@@ -16,6 +16,24 @@
 #error "PYCO_SCRIPT_ASSERTS must be defined to 0 or 1 by the build (cmake/pyco_script_flags.cmake)"
 #endif
 
+// Whether this is a build with the address sanitizer, which the compiler alone says.
+#if defined(__SANITIZE_ADDRESS__)
+#define PYCO_SCRIPT_ADDRESS_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define PYCO_SCRIPT_ADDRESS_SANITIZED 1
+#endif
+#endif
+#if !defined(PYCO_SCRIPT_ADDRESS_SANITIZED)
+#define PYCO_SCRIPT_ADDRESS_SANITIZED 0
+#endif
+
+#if PYCO_SCRIPT_ADDRESS_SANITIZED
+// The sanitizer's own two, declared as its interface header does, so no module includes a header of the compiler's.
+extern "C" void __asan_poison_memory_region(const volatile void *memory, size_t size);
+extern "C" void __asan_unpoison_memory_region(const volatile void *memory, size_t size);
+#endif
+
 namespace pyco_script
 {
     // What a failed PYCO_SCRIPT_ASSERT does: one line on stderr naming the place and the condition, then a trap. There
@@ -57,6 +75,30 @@ namespace pyco_script
         // Defined only where the tests are built (PYCO_SCRIPT_TEST_HOOKS, AQ507).
         uint64_t heap_defaults();
 
+        // ---- memory no block holds ----------------------------------------------------------------------------------
+
+        // The address sanitizer guards what malloc hands out. An allocator of ours that takes a block from its parent
+        // and hands out parts of it knows the bytes that no part holds, and tells the sanitizer of them: they are
+        // poisoned, so an access there stops the program, as one past the end of a block of malloc's does (AQ586).
+        // Whoever poisons memory unpoisons it before writing there itself and before the parent has it back.
+        //
+        // The sanitizer keeps, for every 8 bytes, how many of them from the first on may be used. So a poisoned region
+        // holds to the byte where it begins, and a part that begins on a multiple of 8 opens no byte before it. Both
+        // functions do nothing in a build without the sanitizer.
+        inline void poison([[maybe_unused]] const void *memory, [[maybe_unused]] size_t size)
+        {
+#if PYCO_SCRIPT_ADDRESS_SANITIZED
+            __asan_poison_memory_region(memory, size);
+#endif
+        }
+
+        inline void unpoison([[maybe_unused]] const void *memory, [[maybe_unused]] size_t size)
+        {
+#if PYCO_SCRIPT_ADDRESS_SANITIZED
+            __asan_unpoison_memory_region(memory, size);
+#endif
+        }
+
         // ---- arenas (core/arena.cpp) --------------------------------------------------------------------------------
 
         // Bump allocation in chunks taken from a parent allocator. Nothing is freed on its own: an arena gives memory
@@ -65,6 +107,10 @@ namespace pyco_script
         // `{.parent = allocator}` names another parent.
         //
         // An arena is neither moved nor copied once allocator_of has been called: the view it returns points at it.
+        //
+        // In a build with the address sanitizer every byte of its chunks that no live block holds is poisoned, and a
+        // gap of such bytes follows each block, so an access past a block's end, or of a block that a rewind, a free
+        // or a move gave back, stops the program.
         struct arena_chunk_t;
 
         struct arena_t
@@ -109,6 +155,9 @@ namespace pyco_script
         // Wraps a parent and checks every call made through it: what it records is reported, never trapped on, so a
         // test that misuses memory fails with a report instead of crashing. Every test case runs under one. It is
         // not thread-safe, and like an arena it is neither moved nor copied once allocator_of has been called.
+        //
+        // The guard after a block shows a write there once the block is checked. In a build with the address sanitizer
+        // it is poisoned too, so a read there, or a write, stops the program where it is made.
         enum class tracking_error_kind_t : uint32_t
         {
             none = 0,
@@ -146,6 +195,11 @@ namespace pyco_script
             uint64_t fail_at;          // 0 = never; otherwise the allocation with this number (counting from 1) returns 0
             uint64_t break_at;         // 0 = never; otherwise that allocation traps, so a debugger shows who made it
             size_t limit_bytes;        // 0 = none; otherwise one that would take the live bytes past it returns 0
+#if PYCO_SCRIPT_MOVED_BELOW
+            // The setting's moves (core/containers.h) numbered, and refused, as an allocation is. Otherwise they are
+            // not, and none is made while `fail_at` is ahead.
+            bool counts_moves;
+#endif
             tracking_record_t *_records;
             uint32_t _capacity;
             uint32_t _live;

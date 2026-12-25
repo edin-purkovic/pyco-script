@@ -12,8 +12,8 @@
 
 using namespace pyco_script;
 
-static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds", "generics"};
-static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::generics) + 1, "a name for each check");
+static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds", "generics", "faulted"};
+static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::faulted) + 1, "a name for each check");
 
 static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
@@ -30,7 +30,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .codes = {.allocator = allocator}, .places = {.allocator = allocator}, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .constants_limited = 0, .constant_steps = 0, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -384,10 +384,21 @@ static bool _files_of(const generator::program_t *program, core::array_t<char> *
 // trap. The program is then judged again with each trapping constant's definition taken out and its use in `main`
 // written as its call, `(<call>)`, and that twin's O0 run must trap with the kind the first one's E1802 names, `main`
 // asserting the constants in the order they are numbered.
+//
+// One whose call's work passes compile-time evaluation's steps or memory is E9903 (AQ593), and rightly: a loop over a
+// string that its body appends to doubles it each time. It is judged the same way, written as its call, and that call's
+// run must have ended at a limit of its own or made LIMITED_STEPS_LEAST steps or LIMITED_BYTES_LEAST bytes. The two are
+// counted apart (a run's step is a loop's turn or a call, a constant's an operation and the units of its work), so the
+// floor is far under what either limit takes: a constant refused under it did not earn its refusal. E9903 comes once a
+// compile and leaves the constants after it quietly in error, so its twin holds every constant written as its call.
+static constexpr uint64_t LIMITED_STEPS_LEAST = 256;
+static constexpr uint64_t LIMITED_BYTES_LEAST = uint64_t{1} << 20;
+
 struct _constant_trap_t
 {
     uint32_t number;
-    ir::trap_t trap;
+    ir::trap_t trap; // `none` for one that met E9903, or none itself
+    bool quiet;      // it has no error of its own: written as its call beside one that met E9903
     core::string_view_t call; // in the program's main.pyco
 };
 
@@ -469,9 +480,17 @@ static bool _named_trap(core::string_view_t message, ir::trap_t *trap)
     return false;
 }
 
-// Each error of a compile that failed, when every one is E1802 at a constant `R_n`: at its range, or at its stack's
-// outermost label on a constant's line (R8, a trap inside the call). False when any error is otherwise, or the
-// allocator refused.
+// Whether E9903's message names the step limit or the memory limit, which a call's work passes; its depth and its
+// value's nesting are bounded by the generator, so passing either is a diagnostic like any other.
+static bool _work_limit(core::string_view_t message)
+{
+    uint32_t at = 0;
+    return core::find(message, core::text("step limit"), &at) || core::find(message, core::text("memory limit"), &at);
+}
+
+// Each error of a compile that failed, when every one is at a constant `R_n`, E1802 or E9903 for its work: at its
+// range, or at its stack's outermost label on a constant's line (R8, a trap inside the call). False when any error is
+// otherwise, or the allocator refused.
 static bool _constants_trapped(const built_program_t *built, core::array_t<_constant_trap_t> *trapped)
 {
     bool every = true;
@@ -482,8 +501,8 @@ static bool _constants_trapped(const built_program_t *built, core::array_t<_cons
         {
             continue;
         }
-        _constant_trap_t constant = {.number = 0, .trap = ir::trap_t::none, .call = {}};
-        bool at = shown.code == diagnostics::code_t::e1802 && _named_trap(shown.message, &constant.trap);
+        _constant_trap_t constant = {.number = 0, .trap = ir::trap_t::none, .quiet = false, .call = {}};
+        bool at = shown.code == diagnostics::code_t::e1802 ? _named_trap(shown.message, &constant.trap) : shown.code == diagnostics::code_t::e9903 && _work_limit(shown.message);
         bool found = at && _constant_at(&built->registry, shown.range, &constant.number);
         for (uint32_t label = shown.labels.count; at && !found && label > 0; label--)
         {
@@ -541,7 +560,7 @@ static bool _constants_as_calls(const generator::program_t *program, core::array
     {
         if (trapped->data[index].call.data == nullptr)
         {
-            PYCO_SCRIPT_UNUSED(core::append(detail, core::text("Q11: a constant's E1802 at R_")) && core::append_unsigned(detail, trapped->data[index].number) && core::append(detail, core::text(", whose line `R_n :: <call>` main.pyco does not hold")));
+            PYCO_SCRIPT_UNUSED(core::append(detail, core::text("Q11: a constant's error at R_")) && core::append_unsigned(detail, trapped->data[index].number) && core::append(detail, core::text(", whose line `R_n :: <call>` main.pyco does not hold")));
             return false;
         }
     }
@@ -732,8 +751,9 @@ static bool _marked(const generator::program_t *program, uint32_t end, uint32_t 
 }
 
 // How a marked program's O0 run, by the interpreter, ended: at the marker, so every statement before it returned; by
-// a trap of a limit, which a constant's run at compile time meets by other limits than the oracle's runs (`LIMITS`),
-// so it places nothing; by another trap, written to `trap`; or it did not build or run, written to `why`.
+// a trap of a limit or by a cap of the tests' own, which a constant's run at compile time meets by other limits than
+// the oracle's runs (`LIMITS`), so it places nothing; by another trap, `trap`; or it did not build or run, as `why`
+// says. With the steps it took, and the bytes it allocated and those its forms walked besides.
 enum class _marker_t : uint8_t
 {
     reached,
@@ -742,32 +762,50 @@ enum class _marker_t : uint8_t
     unbuilt,
 };
 
+struct _marked_run_t
+{
+    _marker_t ended;
+    ir::trap_t trap;
+    const char *why;
+    uint64_t steps;
+    uint64_t bytes;
+};
+
 static bool _limit_trap(ir::trap_t trap)
 {
     return trap == ir::trap_t::budget_exhausted || trap == ir::trap_t::stack_overflow || trap == ir::trap_t::out_of_memory;
 }
 
-static _marker_t _marker_run(const allocator_t *allocator, const generator::program_t *program, ir::trap_t *trap, const char **why)
+static _marked_run_t _marker_run(const allocator_t *allocator, const generator::program_t *program)
 {
     core::array_t<char> texts = {.allocator = allocator};
     core::array_t<ir_file_t> files = {.allocator = allocator};
-    _marker_t ended = _marker_t::unbuilt;
-    *why = "the allocator refused its files";
+    _marked_run_t marked = {.ended = _marker_t::unbuilt, .trap = ir::trap_t::none, .why = "the allocator refused its files", .steps = 0, .bytes = 0};
     if (_files_of(program, &texts, &files))
     {
         built_program_t built = {};
         build_program(allocator, files.data, files.count, true, &built);
-        *why = "it did not compile";
+        marked.why = "it did not compile";
         if (built.compiled && built.built)
         {
             interpreter::outcome_t run = {.allocator = allocator};
-            interpreter::ran_t ran = interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0}, {.recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .run_parent = nullptr, .unpaid = nullptr, .unpaid_limit = 0}, &run);
-            *why = "its run did not end";
+            differential::work_t made = {.limit = differential::WORK_BYTES_MOST * differential::WORK_INTERPRETER_TIMES, .made = 0, .refused = false};
+            differential::work_allocator_t working = {.parent = allocator, .work = &made, .view = {}};
+            uint64_t unpaid = 0;
+            interpreter::ran_t ran = interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0},
+                                                      {.recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .run_parent = differential::working(&working), .unpaid = &unpaid, .unpaid_limit = differential::UNPAID_BYTES_MOST * differential::WORK_INTERPRETER_TIMES}, &run);
+            marked.why = "its run did not end";
+            marked.steps = run.steps;
+            marked.bytes = made.made + unpaid;
             if (ran == interpreter::ran_t::ran)
             {
                 bool marker = run.trap == ir::trap_t::assertion_failed && run.has_message && core::equal(core::view(&run.message), core::text(_MARKER));
-                *trap = run.trap;
-                ended = marker ? _marker_t::reached : _limit_trap(run.trap) ? _marker_t::limited : _marker_t::trapped;
+                marked.trap = run.trap;
+                marked.ended = marker ? _marker_t::reached : _limit_trap(run.trap) ? _marker_t::limited : _marker_t::trapped;
+            }
+            else if (ran == interpreter::ran_t::capped || ran == interpreter::ran_t::unpaid || made.refused)
+            {
+                marked.ended = _marker_t::limited;
             }
             interpreter::destroy(&run);
         }
@@ -775,17 +813,18 @@ static _marker_t _marker_run(const allocator_t *allocator, const generator::prog
     }
     core::destroy(&files);
     core::destroy(&texts);
-    return ended;
+    return marked;
 }
 
-// Fails `report` with `holds`: Q11's constant R_<number> and its call's run disagree, as `what` says, and the run
-// ended as `marker` and `trap` say.
-static void _fail_placed(oracle_report_t *report, uint32_t number, const char *what, _marker_t marker, ir::trap_t trap, const char *why)
+// Fails `report` with `holds`: Q11's constant R_<number> and its call's run disagree, as `what` says, and the marked
+// run ended as `run` says.
+static void _fail_placed(oracle_report_t *report, uint32_t number, const char *what, const _marked_run_t &run)
 {
     core::string_builder_t difference = {.bytes = {.allocator = report->detail.bytes.allocator}};
-    core::string_view_t ended = marker == _marker_t::unbuilt ? core::text(why) : marker == _marker_t::reached ? core::text("reached the marker") : trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(trap);
+    core::string_view_t ended = run.ended == _marker_t::unbuilt ? core::text(run.why) : run.ended == _marker_t::reached ? core::text("reached the marker") : run.trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(run.trap);
     PYCO_SCRIPT_UNUSED(core::append(&difference, core::text("Q11 (AQ498): the constant R_")) && core::append_unsigned(&difference, number) && core::append(&difference, core::text(what)) &&
-                       core::append(&difference, core::text("; the marked run: ")) && core::append(&difference, ended));
+                       core::append(&difference, core::text("; the marked run: ")) && core::append(&difference, ended) && core::append(&difference, core::text(", steps ")) && core::append_unsigned(&difference, run.steps) &&
+                       core::append(&difference, core::text(", bytes ")) && core::append_unsigned(&difference, run.bytes));
     _fail(report, oracle_check_t::holds, core::view(&difference));
     core::destroy(&difference.bytes);
 }
@@ -811,12 +850,10 @@ static void _judge_constants_returned(const allocator_t *allocator, const genera
         }
         else
         {
-            ir::trap_t ran = ir::trap_t::none;
-            const char *why = "";
-            _marker_t marker = _marker_run(allocator, &marked, &ran, &why);
-            if (marker != _marker_t::reached && marker != _marker_t::limited)
+            _marked_run_t run = _marker_run(allocator, &marked);
+            if (run.ended != _marker_t::reached && run.ended != _marker_t::limited)
             {
-                _fail_placed(report, last.number, " and the constants before it returned, and the program's run traps before main passes their assertions", marker, ran, why);
+                _fail_placed(report, last.number, " and the constants before it returned, and the program's run traps before main passes their assertions", run);
             }
         }
         generator::destroy(&marked);
@@ -828,7 +865,9 @@ static void _judge_constants_returned(const allocator_t *allocator, const genera
 // its run must reach the marker, since every constant before it returned; with the marker after that constant's own
 // assertion, it must trap there with the kind its E1802 names. So the twin's trap is that assertion's. The fault
 // `constant_place` writes the second marker where the first is, so a twin that traps in its assertion is read as
-// passing it.
+// passing it. For a constant that met E9903 (`named` is `none`, AQ593) the second run ends as it may, at the marker or
+// by a trap the constant's run never came to, and what it did past the first is held to the floor, unless a limit
+// ended it; the fault `constant_limit` reads it as having done nothing.
 static void _place_constants_trapped(const allocator_t *allocator, const generator::program_t *program, core::array_t<_constant_trap_t> *trapped, uint32_t first_number, ir::trap_t named, oracle_report_t *report, oracle_fault_t fault)
 {
     core::array_t<_constant_assertion_t> assertions = {.allocator = allocator};
@@ -842,6 +881,7 @@ static void _place_constants_trapped(const allocator_t *allocator, const generat
     {
         _fail(report, oracle_check_t::refused, core::text("the oracle's list of Q11's assertions"));
     }
+    _marked_run_t before = {};
     for (uint32_t side = at == 0 ? 1u : 0u; listed && at < assertions.count && side < 2 && report->check == oracle_check_t::none; side++)
     {
         bool misplaced = side == 1 && fault == oracle_fault_t::constant_place && at > 0;
@@ -855,17 +895,25 @@ static void _place_constants_trapped(const allocator_t *allocator, const generat
         }
         else
         {
-            ir::trap_t ran = ir::trap_t::none;
-            const char *why = "";
-            _marker_t marker = _marker_run(allocator, &twin, &ran, &why);
-            if (side == 0 && marker != _marker_t::reached && marker != _marker_t::limited)
+            _marked_run_t run = _marker_run(allocator, &twin);
+            if (side == 0 && run.ended != _marker_t::reached && run.ended != _marker_t::limited)
             {
-                _fail_placed(report, first_number, " is E1802, and the twin's run traps before its assertion, where every constant before it returned", marker, ran, why);
+                _fail_placed(report, first_number, " is in error, and the twin's run traps before its assertion, where every constant before it returned", run);
             }
-            else if (side == 1 && marker != _marker_t::limited && (marker != _marker_t::trapped || ran != named))
+            else if (side == 1 && named != ir::trap_t::none && run.ended != _marker_t::limited && (run.ended != _marker_t::trapped || run.trap != named))
             {
-                _fail_placed(report, first_number, " is E1802, and the twin's run does not trap with its kind in its assertion", marker, ran, why);
+                _fail_placed(report, first_number, " is E1802, and the twin's run does not trap with its kind in its assertion", run);
             }
+            else if (side == 1 && named == ir::trap_t::none)
+            {
+                bool nothing = fault == oracle_fault_t::constant_limit;
+                bool worked = run.steps - before.steps >= LIMITED_STEPS_LEAST || run.bytes - before.bytes >= LIMITED_BYTES_LEAST;
+                if (run.ended == _marker_t::unbuilt || nothing || (run.ended != _marker_t::limited && !worked))
+                {
+                    _fail_placed(report, first_number, " is E9903, and its call's run ends at no limit and does little work", run);
+                }
+            }
+            before = run;
         }
         core::destroy(&detail.bytes);
         generator::destroy(&twin);
@@ -874,18 +922,44 @@ static void _place_constants_trapped(const allocator_t *allocator, const generat
     core::destroy(&assertions);
 }
 
+// Every constant `R_n` of main.pyco that is not among `trapped` pushed there, quiet. False when the allocator refused.
+static bool _add_quiet_constants(const generator::program_t *program, core::array_t<_constant_trap_t> *trapped)
+{
+    core::string_view_t main_text = generator::text(program, 0);
+    bool kept = true;
+    for (uint32_t start = 0; start < main_text.length && kept;)
+    {
+        uint32_t end = _line_end(main_text, start);
+        _constant_trap_t constant = {.number = 0, .trap = ir::trap_t::none, .quiet = true, .call = {}};
+        bool listed = !_constant_line(core::slice(main_text, start, end), &constant.number, &constant.call);
+        for (uint32_t index = 0; index < trapped->count && !listed; index++)
+        {
+            listed = trapped->data[index].number == constant.number;
+        }
+        kept = listed || core::push(trapped, constant);
+        start = end + 1;
+    }
+    return kept;
+}
+
 // `judge`, for a program or for the twin of one whose constants trapped (`of_constants`). In a twin, the trap is
 // placed by `_place_constants_trapped`, not by `_judge_constants_returned`: an assertion after the trapping constant's
 // is never reached there.
 static void _judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool of_constants);
 
-// Judges the program whose constants `trapped` met E1802, by its twin with them written as their calls, into `report`:
-// the twin's report, a constant run counted each, and `holds` when the twin's O0 run does not trap with the kind the
-// first constant's E1802 names.
+// Judges the program whose constants `trapped` met E1802, or E9903 for their work (AQ593), by its twin with them
+// written as their calls, into `report`: the twin's report, a constant run counted each, and `holds` when the twin's O0
+// run does not trap with the kind the first constant's E1802 names, or did too little for its E9903.
 static void _judge_constants_trapped(const allocator_t *allocator, const generator::program_t *program, core::array_t<_constant_trap_t> *trapped, oracle_report_t *report, oracle_fault_t fault)
 {
     generator::program_t twin = {};
-    if (!_constants_as_calls(program, trapped, &twin, &report->detail))
+    uint32_t errors = trapped->count;
+    uint32_t limited = 0;
+    for (uint32_t index = 0; index < errors; index++)
+    {
+        limited += trapped->data[index].trap == ir::trap_t::none ? 1 : 0;
+    }
+    if ((limited > 0 && !_add_quiet_constants(program, trapped)) || !_constants_as_calls(program, trapped, &twin, &report->detail))
     {
         bool refused = report->detail.bytes.count == 0;
         report->check = refused ? oracle_check_t::refused : oracle_check_t::holds;
@@ -893,26 +967,42 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
         return;
     }
     const _constant_trap_t *first = &trapped->data[0];
-    for (uint32_t index = 1; index < trapped->count; index++)
+    for (uint32_t index = 1; index < errors; index++)
     {
         first = trapped->data[index].number < first->number ? &trapped->data[index] : first;
     }
     ir::trap_t named = first->trap;
-    if (fault == oracle_fault_t::constant_trap)
+    if (fault == oracle_fault_t::constant_trap && named != ir::trap_t::none)
     {
         named = named == ir::trap_t::integer_overflow ? ir::trap_t::division_by_zero : ir::trap_t::integer_overflow;
     }
+    if (named == ir::trap_t::none)
+    {
+        // Before the twin's own judge, whose runs together may pass the program's work and end there, passed over.
+        oracle_report_t placed = empty_report(allocator);
+        _place_constants_trapped(allocator, program, trapped, first->number, named, &placed, fault);
+        if (placed.check != oracle_check_t::none)
+        {
+            generator::destroy(&twin);
+            destroy(report);
+            *report = placed;
+            return;
+        }
+        destroy(&placed);
+    }
     oracle_report_t judged = {};
-    _judge(allocator, &twin, &judged, fault == oracle_fault_t::constant_trap || fault == oracle_fault_t::constant_place ? oracle_fault_t::none : fault, true);
+    bool own = fault == oracle_fault_t::constant_trap || fault == oracle_fault_t::constant_place || fault == oracle_fault_t::constant_limit;
+    _judge(allocator, &twin, &judged, own ? oracle_fault_t::none : fault, true);
     generator::destroy(&twin);
     destroy(report);
     *report = judged;
-    report->constants_trapped += trapped->count;
+    report->constants_trapped += errors - limited;
+    report->constants_limited += limited;
     if (report->check != oracle_check_t::none)
     {
         PYCO_SCRIPT_UNUSED(core::append(&report->detail, core::text(" (Q11: the program with its trapping constants written as their calls)")));
     }
-    else if (report->trap != named)
+    else if (named != ir::trap_t::none && report->trap != named && !_limit_trap(report->trap))
     {
         core::string_builder_t difference = {.bytes = {.allocator = allocator}};
         core::string_view_t ran = report->trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(report->trap);
@@ -921,7 +1011,7 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
         _fail(report, oracle_check_t::holds, core::view(&difference));
         core::destroy(&difference.bytes);
     }
-    else
+    else if (named != ir::trap_t::none)
     {
         _place_constants_trapped(allocator, program, trapped, first->number, named, report, fault);
     }
@@ -946,6 +1036,7 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
     }
     built_program_t built = {};
     build_program(allocator, files.data, files.count, true, &built);
+    report->constant_steps = built.constant_steps;
     interpreter::outcome_t built_run = {.allocator = allocator};
     interpreter::outcome_t optimized_run = {.allocator = allocator};
     core::array_t<_constant_trap_t> trapped = {.allocator = allocator};
@@ -955,21 +1046,36 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
     // Q11's constants that trap: judged below, by the program with them written as their calls, once this build is
     // given back.
     bool constants_trapped = !built.compiled && _constants_trapped(&built, &trapped);
-    if (!built.compiled && !constants_trapped)
+    if (built.model.run_faulted)
     {
-        // The first error, by its code, and every diagnostic rendered.
+        PYCO_SCRIPT_UNUSED(diagnostics::render_text(&built.diagnostics, &built.registry, &report->detail));
+        _fail(report, oracle_check_t::faulted, core::text("a constant's run broke on a fault of ours"));
+    }
+    else if (!built.compiled && !constants_trapped)
+    {
+        // The first error, by its code, each code once, and every diagnostic rendered.
+        bool every = true;
         for (uint32_t index = 0; index < diagnostics::count(&built.diagnostics); index++)
         {
             diagnostics::diagnostic_t shown = diagnostics::diagnostic(&built.diagnostics, index);
-            report->errors += shown.severity == diagnostics::severity_t::error ? 1u : 0u;
-            if (shown.severity == diagnostics::severity_t::error && report->code == 0)
+            uint32_t code = shown.severity == diagnostics::severity_t::error ? static_cast<uint32_t>(shown.code) : 0;
+            report->errors += code != 0 ? 1u : 0u;
+            report->code = report->code == 0 ? code : report->code;
+            bool held = code == 0;
+            for (uint32_t kept = 0; kept < report->codes.count && !held; kept++)
             {
-                report->code = static_cast<uint32_t>(shown.code);
+                held = report->codes.data[kept] == code;
+            }
+            every = (held || core::push(&report->codes, code)) && every;
+            every = (code == 0 || core::push(&report->places, error_place_t{.code = code, .offset = source::position(&built.registry, shown.range.start).offset})) && every;
+            for (uint32_t label = 0; label < shown.labels.count && code == static_cast<uint32_t>(diagnostics::code_t::e0603); label++)
+            {
+                every = core::push(&report->places, error_place_t{.code = code, .offset = source::position(&built.registry, shown.labels.data[label].range.start).offset}) && every;
             }
         }
         PYCO_SCRIPT_UNUSED(diagnostics::render_text(&built.diagnostics, &built.registry, &report->detail));
         bool unsupported = built.model.status == semantic::status_t::unsupported;
-        report->check = unsupported ? oracle_check_t::unsupported : oracle_check_t::diagnostic;
+        report->check = !every ? oracle_check_t::refused : unsupported ? oracle_check_t::unsupported : oracle_check_t::diagnostic;
     }
     else if (!built.built)
     {
@@ -1047,6 +1153,8 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
 void destroy(oracle_report_t *report)
 {
     core::destroy(&report->results);
+    core::destroy(&report->codes);
+    core::destroy(&report->places);
     core::destroy(&report->detail.bytes);
 }
 

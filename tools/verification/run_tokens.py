@@ -7,7 +7,8 @@
 # __LINE__, which a line the forms add moves, so they are held here instead: vm.cpp preprocessed with the macro off in
 # both trees, under each configuration the presets build it in (PYCO_SCRIPT_ASSERTS, PYCO_SCRIPT_COVERAGE and
 # PYCO_SCRIPT_VM_SWITCH_DISPATCH, each 0 or 1), with the asserts' file and line arguments and the trees' roots written
-# as fixed tokens.
+# as fixed tokens. The sanitize preset's moving storage (PYCO_SCRIPT_MOVED_BELOW, core/containers.h) is off here: every
+# line it adds is inside its own `#if`, and it changes the containers of that preset alone, on purpose.
 #
 # The allowance (R28's order struct): a cut that changes the run's source on purpose names the declarations it changes
 # in tools/verification/run_tokens_allowance.txt, whose `cut <name>` line names that cut. It counts only for the cut
@@ -44,7 +45,8 @@ KEYWORDS_OF_TYPES = ("struct", "class", "enum", "union")
 def _preprocessed(tree, configuration):
     asserts, coverage, switch = configuration
     command = ["clang++", "-E", "-P", "-std=c++20", "-arch", "arm64", f"-I{tree}", f"-I{os.path.join(tree, 'pyco-script', 'config')}",
-               f"-DPYCO_SCRIPT_ASSERTS={asserts}", f"-DPYCO_SCRIPT_COVERAGE={coverage}", f"-DPYCO_SCRIPT_VM_SWITCH_DISPATCH={switch}", os.path.join(tree, VM)]
+               f"-DPYCO_SCRIPT_ASSERTS={asserts}", f"-DPYCO_SCRIPT_COVERAGE={coverage}", f"-DPYCO_SCRIPT_VM_SWITCH_DISPATCH={switch}",
+               "-DPYCO_SCRIPT_MOVED_BELOW=0", os.path.join(tree, VM)]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         sys.exit(f"run tokens: {tree}'s vm.cpp did not preprocess: {result.stderr.strip()[:400]}")

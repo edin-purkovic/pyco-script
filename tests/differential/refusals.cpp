@@ -51,6 +51,7 @@ namespace
     {
         bool compiler;
         pyco_script::compiled_t compiled;
+        bool listed; // refused, and it lists a diagnostic all the same (AQ580)
         bool program;
         bool context;
         pyco_script::call_status_t status;
@@ -132,6 +133,7 @@ namespace
             pyco_script::source_files_t files = {.user_data = const_cast<pyco_script::differential::hosted_input_t *>(input), .list = _list, .read = _read};
             pyco_script::text_t root = {.data = input->files.data[0].path.data, .length = input->files.data[0].path.length};
             hosted.compiled = pyco_script::compile(compiler, {.root = root, .files = files, .required_entry = {.data = "main", .length = 4}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &compiled);
+            hosted.listed = hosted.compiled == pyco_script::compiled_t::refused && (pyco_script::diagnostic_count(compiler) != 0 || pyco_script::diagnostics_text(compiler).length != 0);
         }
         hosted.program = compiled != nullptr;
         hosted.compiled_at = pyco_script::core::allocation_count(tracking);
@@ -190,7 +192,12 @@ namespace
 bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, const hosted_input_t *input, uint64_t draw, refusal_report_t *report)
 {
     *report = {};
+    // On the sanitize preset every push may be the one refused, not only one that finds its array full
+    // (`counts_moves`).
     pyco_script::core::tracking_allocator_t counting = {.parent = allocator};
+#if PYCO_SCRIPT_MOVED_BELOW
+    counting.counts_moves = true;
+#endif
     hosted_t whole = _host(&counting, input);
     report->allocations = pyco_script::core::allocation_count(&counting);
     bool clean = pyco_script::core::live_count(&counting) == 0 && pyco_script::core::error_count(&counting) == 0;
@@ -222,6 +229,9 @@ bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, co
     uint64_t last = firsts[part] <= lasts[part] ? lasts[part] : (report->allocations > 0 ? report->allocations : 1);
     report->refused_at = first + (draw / 3) % (last - first + 1);
     pyco_script::core::tracking_allocator_t refusing = {.parent = allocator, .fail_at = report->refused_at};
+#if PYCO_SCRIPT_MOVED_BELOW
+    refusing.counts_moves = true;
+#endif
     hosted_t refused = _host(&refusing, input);
     bool reached = report->refused_at <= pyco_script::core::allocation_count(&refusing);
     clean = pyco_script::core::live_count(&refusing) == 0 && pyco_script::core::error_count(&refusing) == 0;
@@ -247,9 +257,10 @@ bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, co
         report->ended = "leaked";
         return false;
     }
-    if (!reached || report->ended == nullptr)
+    if (!reached || report->ended == nullptr || refused.listed)
     {
-        report->ended = !reached ? "the refused allocation never made" : "ended otherwise than refused";
+        report->ended = !reached ? "the refused allocation never made" : refused.listed ? "a refused compile lists diagnostics (AQ580)"
+                                                                                        : "ended otherwise than refused";
         report->compiled = static_cast<uint32_t>(refused.compiled);
         report->status = static_cast<uint32_t>(refused.status);
         return false;

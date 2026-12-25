@@ -676,7 +676,7 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed, .runner = compile_time::runner(&running)});
     compile_time::destroy(&running);
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
-    kept = kept && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}) == ir::built_t::built);
+    kept = kept && !model.run_faulted && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}) == ir::built_t::built);
     bool generating = compiled && kept && !diagnostics::has_errors(&list);
     kept = kept && (!generating || ir::verify_program(&built, &message) == ir::verified_t::held);
     for (uint32_t function = 0; generating && kept && function < built.functions.count; function++)
@@ -1073,9 +1073,9 @@ void compile_time_runs_end_refused_at_any_allocation(test::context_t *context)
     // plans/006-abstraction 04 R5: every example of 18 and 06 (06's defaults, its calls 04-2's), each allocation of
     // its compile refused in turn, the allocations of a constant's run inside the compile among them: the compile's
     // allocator refusing is the compile `refused`, through the run's wrapper's record, on every path the examples
-    // reach. Then one program for each of the three ends a run's allocation can have (R5): its value made, the
-    // language's memory limit (E9903, the context's count refusing), and the run's own `out_of_memory` (E1802, a
-    // length past R1's bound, refused before any count), each swept so too.
+    // reach. Then one program for each end a run's allocation can have (R5): its value made, the language's memory
+    // limit (E9903, the context's count refusing), the copy of its trap's message (E1802, AQ588), and the run's own
+    // `out_of_memory` (E1802, a length past R1's bound, refused before any count), each swept so too.
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
     uint32_t swept = 0;
@@ -1108,6 +1108,7 @@ void compile_time_runs_end_refused_at_any_allocation(test::context_t *context)
     static const char *const ENDS[][2] = {
         {"a run's value made", "squares :: function(count int) []int {\n    made := []int{}\n    for at in 0 ..< count {\n        made.push(at * at)\n    }\n    return made\n}\n\nSQUARES :: squares(8)\n\nmain :: function() int {\n    return SQUARES[7]\n}\n"},
         {"a run past the memory limit (E9903)", "big :: function() int {\n    made := []int{}\n    made.reserve(20000000)\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n"},
+        {"a run's trap with a message (E1802), its copy refused (AQ588)", "checked :: function(health int) int {\n    assert(health > 0, \"health must stay positive, is {health}\")\n    return health\n}\n\nSTART :: checked(-5)\n\nmain :: function() int {\n    return START\n}\n"},
         {"a run's own out_of_memory (E1802)", "big :: function() int {\n    made := []int{}\n    made.reserve(int64(3000000000))\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n"},
     };
     for (const auto &end : ENDS)
@@ -1234,8 +1235,8 @@ void ir_survives_mutated_programs(test::context_t *context)
         compile_time::destroy(&compiling);
         bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
         sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir) == ir::built_t::built) && diagnostics::finish(&list, &registry);
-        const char *what = "failed";
-        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, SOURCE_MOST_STEPS, &what));
+        const char *what = sound && model.run_faulted ? "faulted in a constant's run" : "failed";
+        sound = sound && !model.run_faulted && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, SOURCE_MOST_STEPS, &what));
         carried += compiled ? 1 : 0;
         if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
         {

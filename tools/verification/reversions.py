@@ -59,7 +59,7 @@
 #   runs.
 # The table runs its own workers as `worker:<k>/<n>`, `fuzz:<k>/<n>` and `generator:<k>/<n>`, passing them its
 # `rows:`, `suites:` and `select:`.
-import atexit, builtins, json, os, random, re, shutil, signal, subprocess, sys, time
+import ast, atexit, builtins, json, os, random, re, shutil, signal, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -358,6 +358,72 @@ def drawn_misses(lines, rows, keys, columns, cost, fuzz_row, generator_row):
                 sent.setdefault((kind, name), []).append(entry["key"])
     return misses, sent
 
+# ---- the gate's slot (above the self-test, which holds it) ----
+# Every process of the table that builds or runs takes its slot through pyco-script's gate (gate.py, AQ159), group
+# `table` within the table's workers: the main where it builds or runs (pass 2, the bases, the rows on other presets,
+# the build rows), giving it back before a phase's workers start, and each worker when it joins, its slot given back
+# when it ends. So the table, the presets beside it, the long fuzzes and development work are counted in one place
+# (2026-11-10: three of our heavy runs went at once, which no one count saw). The main takes no slot as a phase's
+# workers end: what it does then, reading their records and writing the log's end, needs none, and `slot_held` takes
+# one before the next build (006-04-3's time account: two trials with nothing left to run waited 13 min 6 s for one).
+CLAIM = [None]
+
+def take_slot(what, stop=None):
+    CLAIM[0] = gate.acquire(what, "table", WORKERS, os.getpid(), say, stop=stop)
+    return CLAIM[0] is not None
+
+def give_slot():
+    if CLAIM[0] is not None:
+        gate.release(CLAIM[0])
+        CLAIM[0] = None
+
+atexit.register(give_slot)
+
+# The slot a build or a run needs, taken when this process holds none: a worker holds its own for its life, so only the
+# main ever takes one here. Every suite the main runs follows a build of its own, and `suite` is judging code
+# (carry.py), so it asks nothing itself.
+def slot_held(what="the table's main"):
+    if CLAIM[0] is None:
+        take_slot(what)
+
+# A phase's workers waited for, the main holding no slot while they run, nor after until it builds.
+def wait_for(processes):
+    while any(process.poll() is None for process in processes):
+        time.sleep(10)
+
+def build(target=None, preset="debug"):
+    slot_held()
+    targets = [target] if isinstance(target, str) else list(target or [])
+    command = ["cmake", "--build", "--preset", preset, "-j", "4"] + (["--target"] + targets if targets else [])
+    result = run(command)
+    if result.returncode != 0:
+        # The compiler's first error, or else what CMake or make said: a check's failure (the column check's, the
+        # dependency check's) is a CMake Error with no "error:" (table102c's void base builds named nothing).
+        lines = [line.strip() for line in (result.stdout + result.stderr).split("\n") if line.strip()]
+        first = next((line for line in lines if "error:" in line), "")
+        if not first:
+            at = next((index for index, line in enumerate(lines) if "CMake Error" in line), None)
+            shown = lines[at:at + 4] if at is not None else lines[-4:]
+            first = " | ".join(shown)
+        return "BUILD FAILED, so the row is not shown: " + first
+    return None
+
+# A suite's hang guard under load (the auditor's ruling of 2026-12-24): while the machine's load is past 14, one a
+# performance core and the four others, a suite launched by `suite` has ten times its time by the clock, so a loaded
+# machine ends no run that would pass (006-04-3b: five suites reached a wall limit at a load of 40, each passing in
+# under its limit of processor time). A case's own limit counts the processor's time (tests/test/test.cpp), so it stands
+# as it is, and a row that hangs is ended as soon as on a quiet machine. The guard is given at the launch, outside the
+# judged code, and the entry's arguments are without it: no result depends on it but one a limit made, which is a load
+# mark and reruns alone.
+GUARD_LOAD = 14.0
+_SUITE_LAUNCH = ["perl", "-e", "alarm shift; exec @ARGV", "300"]
+
+def guarded_launch(command, load):
+    # The command as it is launched, and whether its guard is the longer one.
+    if not isinstance(command, list) or command[:4] != _SUITE_LAUNCH or load <= GUARD_LOAD:
+        return command, False
+    return command[:3] + ["3000"] + command[4:], True
+
 def worker_self_test():
     import tempfile
     failures = []
@@ -369,6 +435,12 @@ def worker_self_test():
         failures.append(f"passed on: {passed_on(table)}")
     if caught("NOT RUN: the harness failed in this row: PermissionError: FAIL x TIMED OUT") or not caught("FAIL x pyco-script-ir-tests: 1 failed"):
         failures.append("a row NOT RUN must never be a catch, and a FAIL must be one")
+    # A suite's guard is ten times longer past the load, everything else it is launched with alike, and no other
+    # command's changes.
+    launched = _SUITE_LAUNCH + ["lldb", "--batch", "--", "/s/bin/pyco-script-ir-tests", "--case-times", "--seed=1"]
+    if guarded_launch(launched, GUARD_LOAD) != (launched, False) or guarded_launch(["cmake", "--build", "x"], 60.0) != (["cmake", "--build", "x"], False) or \
+       guarded_launch(launched, GUARD_LOAD + 1) != (launched[:3] + ["3000"] + launched[4:], True):
+        failures.append(f"a suite's guard under load: {guarded_launch(launched, GUARD_LOAD + 1)}")
     # AQ297: a base runs ctest's framework entries and its rows' own entries, each once, never ctest whole.
     entries = [{"ctest": "pyco-script-fuzzer-hang"}, {"ctest": None}, {}, {"ctest": "pyco-script-fuzzer-hang"}, {"ctest": "pyco-script-generator-one-input"}]
     if ctest_entries(entries) != f"({FRAMEWORK_ENTRIES})|(pyco-script-fuzzer-hang)|(pyco-script-generator-one-input)" or ctest_entries([{}]) != f"({FRAMEWORK_ENTRIES})":
@@ -581,6 +653,31 @@ def worker_self_test():
     misses_p, sent_p = drawn_misses(["2026-11-21 14:00:00 ROW D1 a checked row (on release): built: the whole preset; ctest pyco-script-dispatch-check: 100% tests passed", log_p1], judged, {"D1", "P1"}, {}, set(), no_column, no_column)
     if misses_p != [("D1", "the vm suite")] or sent_p != {("pass1@release", "vm"): ["D2"]}:
         failures.append(f"a row judged through a ctest entry reruns that entry's undrawn rows alone: {misses_p}, {sent_p}")
+    # The main's slot (006/05, 04-3's time account), on a planted gate: none is taken as a phase's workers end, one is
+    # before the next build, and one alone while it is held; and what builds or runs outside `build` asks first.
+    asked = []
+    planted_gate = type("planted_gate", (), {"acquire": staticmethod(lambda what, *rest, **named: asked.append(("acquire", what)) or "claim"), "release": staticmethod(lambda claim: asked.append(("release", claim)))})
+    done = type("done", (), {"poll": staticmethod(lambda: 0)})
+    had = {name: globals().get(name) for name in ("gate", "say", "run", "WORKERS")}
+    try:
+        globals().update(gate=planted_gate, say=lambda line: None, WORKERS=1, run=lambda command: asked.append(("run", command[0])) or subprocess.CompletedProcess(command, 0, "", ""))
+        wait_for([done])
+        if asked:
+            failures.append(f"a main whose workers ended takes no slot: {asked}")
+        build()
+        build()
+        give_slot()
+        if asked != [("acquire", "the table's main"), ("run", "cmake"), ("run", "cmake"), ("release", "claim")]:
+            failures.append(f"a main with no slot takes one before its build, and one alone: {asked}")
+    finally:
+        CLAIM[0] = None
+        globals().update(had)
+    defined = {node.name: node for node in ast.parse(open(os.path.abspath(__file__), encoding="utf-8").read()).body if isinstance(node, ast.FunctionDef)}
+    for name in ("build", "ctest", "build_row"):
+        calls = [node.func.id for node in ast.walk(defined[name]) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]
+        lines = {called: min(node.lineno for node in ast.walk(defined[name]) if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == called) for called in ("slot_held", "run") if called in calls or name == "ctest"}
+        if "slot_held" not in lines or lines["slot_held"] > lines["run"]:
+            failures.append(f"{name} must hold a slot before it runs anything: {lines}")
     for failure in failures:
         print(f"reversions self-test: FAILED: {failure}")
     print("reversions self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
@@ -727,30 +824,6 @@ def say(line):
     print(line, flush=True)
     os.write(log_fd, (line + "\n").encode())
 
-# Every process of the table that builds or runs takes its slot through pyco-script's gate (gate.py, AQ159), group
-# `table` within the table's workers: the main for its own work (the preflight's, pass 2, the bases, the rows on other
-# presets, the build rows), giving it back before a phase's workers start and taking it again when they end, and each
-# worker when it joins, its slot given back when it ends. So the table, the presets beside it, the long fuzzes and
-# development work are counted in one place (2026-11-10: three of our heavy runs went at once, which no one count saw).
-CLAIM = [None]
-
-def take_slot(what, stop=None):
-    CLAIM[0] = gate.acquire(what, "table", WORKERS, os.getpid(), say, stop=stop)
-    return CLAIM[0] is not None
-
-def give_slot():
-    if CLAIM[0] is not None:
-        gate.release(CLAIM[0])
-        CLAIM[0] = None
-
-atexit.register(give_slot)
-
-# A phase's workers waited for, the main's slot given back while they run and taken again after.
-def wait_for(processes):
-    while any(process.poll() is None for process in processes):
-        time.sleep(10)
-    take_slot("the table's main")
-
 # Up to WORKERS workers share a pass or a column while the machine's memory pressure is normal (design §10; CLAUDE.md,
 # the second amendment of 2026-11-03). Each joins through the gate, which holds it until pyco-script has a slot, the
 # level is 1 and swap has not grown since a reading a minute old; a worker past 0 gives up once no row is left. Before
@@ -853,22 +926,6 @@ def reports():
     folder = os.path.expanduser("~/Library/Logs/DiagnosticReports")
     return sum(1 for name in os.listdir(folder) if OURS.match(name)) if os.path.isdir(folder) else 0
 
-def build(target=None, preset="debug"):
-    targets = [target] if isinstance(target, str) else list(target or [])
-    command = ["cmake", "--build", "--preset", preset, "-j", "4"] + (["--target"] + targets if targets else [])
-    result = run(command)
-    if result.returncode != 0:
-        # The compiler's first error, or else what CMake or make said: a check's failure (the column check's, the
-        # dependency check's) is a CMake Error with no "error:" (table102c's void base builds named nothing).
-        lines = [line.strip() for line in (result.stdout + result.stderr).split("\n") if line.strip()]
-        first = next((line for line in lines if "error:" in line), "")
-        if not first:
-            at = next((index for index, line in enumerate(lines) if "CMake Error" in line), None)
-            shown = lines[at:at + 4] if at is not None else lines[-4:]
-            first = " | ".join(shown)
-        return "BUILD FAILED, so the row is not shown: " + first
-    return None
-
 def reap(binary):
     found = subprocess.run(["pgrep", "-f", binary], capture_output=True, text=True).stdout.split()
     for pid in found:
@@ -895,6 +952,15 @@ def record_times(name, stdout, row_key, growth, preset):
         if found:
             TIMES.write(json.dumps({"who": who.strip(), "row": row_key, "suite": name, "preset": preset, "growth": growth, "case": found.group(1), "seconds": float(found.group(2))}) + "\n")
     TIMES.flush()
+
+class _GuardedLaunch(subprocess.Popen):
+    def __init__(self, command, *rest, **named):
+        command, self.longer = guarded_launch(command, os.getloadavg()[0])
+        super().__init__(command, *rest, **named)
+    def communicate(self, input=None, timeout=None):
+        return super().communicate(input, 3300 if self.longer and timeout is not None else timeout)
+
+subprocess.Popen = _GuardedLaunch
 
 # A suite's command line past its binary, which the carry records as the run's arguments.
 def suite_arguments(growth=True, fuzzing=False, arguments=()):
@@ -955,6 +1021,7 @@ def load_shown():
 # ctest's entries matching `pattern` in the worker's tree, on `preset`: the names of those that failed, or that all
 # passed, which a row's catch reads as any other run's.
 def ctest(pattern, preset="debug"):
+    slot_held()
     started = time.time()
     try:
         result = subprocess.run([carry.CTEST, "--preset", preset, "-R", pattern], capture_output=True, text=True, errors="replace", timeout=600, start_new_session=True, env=carry.ENVIRONMENT)
@@ -1267,10 +1334,50 @@ def prepare(tree, debug=True):
 
 SUITES = ("runner", "core", "source", "diagnostics", "syntax", "semantic", "ir", "bytecode", "codegen", "spec", "vm", "api", "generator", "benchmark", "fuzzer")
 
+# A base's suite carried from an earlier base in this scratch directory (the auditor's ruling of 2026-12-24): a base is
+# the tree's own code, so a table begun again, one suite of its base ended by the machine's load, runs that suite and
+# not the others (006-04-3b's bases took 16 minutes each, twice). A passed run carries by the rows' own comparison
+# (carry.decide): its objects, its link, what it read, its seed and arguments, the harness, the toolchain. Pass 2's
+# never does: its growth ratios are the floor its rows' catches are held to, measured beside them.
+BASE_STORE = "base_suites.jsonl"
+
+def base_held(name):
+    # The last entry this scratch directory holds for the suite, or None.
+    path, held = os.path.join(scratch, BASE_STORE), None
+    for line in open(path, encoding="utf-8") if os.path.exists(path) else []:
+        entry = json.loads(line)
+        held = entry if entry["key"] == f"base/{name}" else held
+    return held
+
+def base_entry(name, previous=None):
+    row_of = {"key": f"base/{name}", "path": "", "old": "", "new": "", "also": [], "flagged": False, "suite": name, "preset": "debug", "ctest": None}
+    return carry.make_entry(row_of, "base@debug", "", SEED, suite_arguments(False), os.path.join(work, "build", "debug"), work, f"pyco-script-{name}-tests", _tools(), previous)
+
+def base_suite(name, growth):
+    if growth:
+        return suite(name, growth=True)
+    previous = base_held(name)
+    try:
+        alike, _ = carry.decide(previous, base_entry(name, previous) if previous else None)
+    except carry.Uncomparable:
+        alike = False
+    if alike:
+        return f"CARRIED from the base of {previous['at']}: {previous['result']}"
+    shown = suite(name, growth=False)
+    if not caught(shown) and re.search(r"cases, \d+ checks, 0 failed", shown):
+        try:
+            made = carry.inputs_read(base_entry(name), os.path.join(work, "build", "debug", "bin", f"pyco-script-{name}-tests.inputs"), os.path.join(work, "build", "debug"), work)
+        except carry.Uncomparable as why:
+            say(f"the base's {name} suite is not recorded: {why}")
+        else:
+            with open(os.path.join(scratch, BASE_STORE), "a", encoding="utf-8") as kept:
+                kept.write(json.dumps(dict(made, result=shown, at=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")
+    return shown
+
 # The base: every suite, or those named (pass 2's, its rows' alone, AQ149; pass 1's too, AQ257), and ctest's entries
 # unless left out, so a ctest row's catch is its edit's; `pattern` narrows them (pass 1's framework entries).
 def base(growth, names=SUITES, with_ctest=True, pattern="."):
-    shown = " | ".join(suite(name, growth=growth) for name in SUITES if name in names)
+    shown = " | ".join(base_suite(name, growth) for name in SUITES if name in names)
     return shown + (" | " + ctest(pattern) if with_ctest else "")
 
 # Pass 1's base (AQ257): the suites its rows run, every worker's, and the runner suite, with ctest's framework entries,
@@ -1304,7 +1411,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_006_04_3.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_006_05_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1347,6 +1454,7 @@ def build_row(name, path, old, new, expected, target="pyco-script-dependency-che
     if original.count(old) != 1:
         say(f"ROW {name}: EDIT DID NOT APPLY ({original.count(old)} matches), so the row is not shown")
         return
+    slot_held()
     time.sleep(1)
     open(path, "w", encoding="utf-8").write(original.replace(old, new))
     try:
@@ -1703,7 +1811,6 @@ def main():
         say("RUN ENDED")
         sys.exit(0)
     open_times()
-    take_slot("the table's main")
     say(f"RUN BEGINS: the reversion table ({os.path.relpath(ROWS_FILE, HERE)}{', the selection ' + selection_path if SELECTION else ''}), and the generator's column, two passes and the fuzz column, {WORKERS} workers in pass 1 and the column, every suite with --seed={SEED}; this log" + (" (a trial: pass 1 alone)" if trial else "") + (" (resumed after pass 1, whose main process stopped)" if resume else "") + (" (the fuzz column carried)" if nofuzz else "") + (f" ({only[5:].count(',') + 1} rows named)" if only else "") + (f" (the passes on {','.join(suites)} alone)" if suites else ""))
     say(f"the preflight: {' '.join(preflight)}")
     say(f"crash reports before: {reports()}")
@@ -1756,7 +1863,6 @@ def main():
     if not whole:
         say(f"pass 1 begins: {len(left)} rows")
     workers = []
-    give_slot()
     for k in range(0 if whole else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"worker:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         workers.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"worker{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
@@ -2203,18 +2309,15 @@ def recorder(k, n):
     return 0
 
 def record_main():
-    take_slot("the table's main")
     say(f"RUN BEGINS: the carry's store recorded from the table in {record_from}, built from {BUILT_FROM}, {WORKERS} workers, no suite run; this log")
     os.chdir(source)
     define_rows()
     results = table_results(record_from)
     say(f"that table's results: {len(results)} runs of {len({key for key, _ in results})} rows")
     ROWS.clear()
-    give_slot()
     workers = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"recorder:{k}/{WORKERS}"] + PASSED_ON, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"recorder{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True) for k in range(WORKERS)]
     for process in workers:
         process.wait()
-    take_slot("the table's main")
     for k, process in enumerate(workers):
         if process.returncode != 0:
             say(f"recorder {k} ended with status {process.returncode}")

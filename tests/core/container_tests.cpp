@@ -135,6 +135,129 @@ void array_push_of_its_own_element(test::context_t *context)
     core::destroy(&tracking);
 }
 
+void arrays_kept_in_step_take_their_room_together(test::context_t *context)
+{
+    // `reserve_each` (AQ576): room in every array before any is pushed to. A refusal at any of them leaves each count
+    // as it was, and once it holds, no push after it allocates, so none can be refused.
+    for (uint64_t fail_at = 1; fail_at <= 10; fail_at++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        const allocator_t *allocator = core::allocator_of(&tracking);
+        core::array_t<uint8_t> first = {.allocator = allocator};
+        core::array_t<uint64_t> second = {.allocator = allocator};
+        core::array_t<uint32_t> third = {.allocator = allocator};
+        tracking.fail_at = fail_at;
+        bool refused = false;
+        for (uint32_t index = 0; index < 3 * core::ARRAY_FIRST_CAPACITY; index++)
+        {
+            uint32_t count = first.count;
+            uint64_t before = core::allocation_count(&tracking);
+            bool kept = core::reserve_each(uint64_t{count} + 1, &first, &second, &third);
+            uint64_t after = core::allocation_count(&tracking);
+            PYCO_SCRIPT_CHECK(context, kept == (fail_at <= before || fail_at > after));
+            refused = refused || !kept;
+            PYCO_SCRIPT_REQUIRE(context, first.count == count && second.count == count && third.count == count);
+            if (kept)
+            {
+                PYCO_SCRIPT_CHECK(context, core::push(&first, uint8_t{1}) && core::push(&second, uint64_t{index}) && core::push(&third, index));
+                PYCO_SCRIPT_CHECK_EQUAL(context, core::allocation_count(&tracking), after);
+            }
+        }
+        // Three growths of three arrays: 8, 16 and 32 elements.
+        PYCO_SCRIPT_CHECK_EQUAL(context, refused, fail_at <= 9);
+        core::destroy(&first);
+        core::destroy(&second);
+        core::destroy(&third);
+        PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+        core::destroy(&tracking);
+    }
+}
+
+void small_containers_move_when_the_build_says(test::context_t *context)
+{
+    // MOVED_BELOW, the sanitize preset's: a growth of the count past the room asked for moves an array's and a map's
+    // storage though it fits; within that room, or where the setting is 0, it stays. The allocator has no reallocate,
+    // so a move is a new block while the old one still stands.
+    core::tracking_allocator_t tracking = {.parent = context->allocator};
+    allocator_t copying = *core::allocator_of(&tracking);
+    copying.reallocate = nullptr;
+    core::array_t<int32_t> values = {.allocator = &copying};
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&values, 5));
+    const int32_t *asked = values.data;
+    for (int32_t value = 0; value < 5; value++)
+    {
+        PYCO_SCRIPT_REQUIRE(context, core::push(&values, value) && values.data == asked);
+    }
+    PYCO_SCRIPT_REQUIRE(context, core::push(&values, 5)); // past what it has: ten
+    PYCO_SCRIPT_CHECK(context, values.data != asked && values.capacity == 10);
+    const int32_t *full = values.data;
+    PYCO_SCRIPT_REQUIRE(context, core::push(&values, 6));
+    PYCO_SCRIPT_CHECK(context, (values.data != full) == (PYCO_SCRIPT_MOVED_BELOW > 7) && values.capacity == 10 && values.data[6] == 6);
+    const int32_t *grown = values.data;
+    PYCO_SCRIPT_REQUIRE(context, core::reserve_grown(&values, 9));
+    PYCO_SCRIPT_CHECK(context, (values.data != grown) == (PYCO_SCRIPT_MOVED_BELOW > 9) && values.capacity == 10);
+    grown = values.data;
+    PYCO_SCRIPT_REQUIRE(context, core::push(&values, 7) && core::push(&values, 8) && values.data == grown);
+    core::destroy(&values);
+
+    core::hash_map_t<uint32_t, uint32_t> map = {.allocator = &copying};
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&map, 3));
+    const uint32_t *hashes = map._hashes;
+    for (uint32_t key = 0; key < 3; key++)
+    {
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key) && map._hashes == hashes);
+    }
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&map, 0u, 9u) && map._hashes == hashes); // a key already there moves nothing
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&map, 3u, 3u));
+    PYCO_SCRIPT_CHECK(context, (map._hashes != hashes) == (PYCO_SCRIPT_MOVED_BELOW > 4) && map._capacity == core::HASH_MAP_FIRST_CAPACITY);
+    PYCO_SCRIPT_CHECK(context, map.count == 4 && *core::find(&map, 0u) == 9u && *core::find(&map, 3u) == 3u);
+    core::destroy(&map);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+    core::destroy(&tracking);
+    // Nothing moves while a tracker has a refusal ahead, since a sweep makes that run whole first, and everything does
+    // again from the refusal on.
+    core::tracking_allocator_t refusing = {.parent = context->allocator, .fail_at = 2};
+    core::array_t<int32_t> held = {.allocator = core::allocator_of(&refusing)};
+    PYCO_SCRIPT_REQUIRE(context, core::push(&held, 0));
+    const int32_t *before = held.data;
+    PYCO_SCRIPT_REQUIRE(context, core::push(&held, 1) && core::push(&held, 2) && held.data == before);
+    core::array_t<int32_t> refused = {.allocator = core::allocator_of(&refusing)};
+    PYCO_SCRIPT_REQUIRE(context, !core::push(&refused, 0));
+    // The new block may stand where the old one did but under the address sanitizer, which keeps a freed one aside.
+    PYCO_SCRIPT_REQUIRE(context, core::push(&held, 3));
+    PYCO_SCRIPT_CHECK(context, (held.data != before) == (PYCO_SCRIPT_MOVED_BELOW > 4) && held.count == 4);
+    core::destroy(&held);
+    core::destroy(&refusing);
+    // Through an allocator that reallocates, a move is neither numbered nor refused, unless the tracker is told to:
+    // then each push past the first may be the one refused, the array and the map as they were.
+    for (uint32_t moves = 0; moves < (PYCO_SCRIPT_MOVED_BELOW > 0 ? 2u : 1u); moves++)
+    {
+        core::tracking_allocator_t counted = {.parent = context->allocator, .fail_at = 5};
+#if PYCO_SCRIPT_MOVED_BELOW
+        counted.counts_moves = moves == 1;
+#endif
+        core::array_t<int32_t> pushed = {.allocator = core::allocator_of(&counted)};
+        core::hash_map_t<uint32_t, uint32_t> inserted = {.allocator = core::allocator_of(&counted)};
+        bool whole = true;
+        for (uint32_t index = 0; index < 7 && whole; index++)
+        {
+            whole = core::push(&pushed, 1) && core::insert(&inserted, index, index);
+        }
+        PYCO_SCRIPT_CHECK_EQUAL(context, whole, moves == 0);
+        PYCO_SCRIPT_CHECK_EQUAL(context, core::allocation_count(&counted), moves == 0 ? uint64_t{2} : uint64_t{5});
+        PYCO_SCRIPT_CHECK(context, pushed.count == (moves == 0 ? 7u : 2u) && inserted.count == (moves == 0 ? 7u : 2u));
+        for (uint32_t index = 0; index < inserted.count; index++)
+        {
+            const uint32_t *found = core::find(&inserted, index);
+            PYCO_SCRIPT_CHECK(context, found != nullptr && *found == index);
+        }
+        core::destroy(&inserted);
+        core::destroy(&pushed);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&counted) == 0 && core::error_count(&counted) == 0);
+        core::destroy(&counted);
+    }
+}
+
 void view_reads_and_writes_an_array(test::context_t *context)
 {
     core::array_t<int32_t> values = {.allocator = context->allocator};
@@ -686,7 +809,7 @@ void hash_map_grows_exactly_at_its_load_limit(test::context_t *context)
 {
     // One key at a time, across nine growths: after every insert the map is within its load limit and has the smallest
     // capacity that holds it, and the allocations number exactly one per growth, so it never rehashes to the size it
-    // has and never skips a growth.
+    // has and never skips a growth. A move of the build's setting is none.
     core::tracking_allocator_t tracking = {.parent = context->allocator};
     core::hash_map_t<uint32_t, uint32_t> map = {.allocator = core::allocator_of(&tracking)};
     bool held = true;

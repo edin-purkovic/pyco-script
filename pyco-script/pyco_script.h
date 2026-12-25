@@ -198,7 +198,7 @@ namespace pyco_script
         compiled,    // `*program` holds the program, which the host destroys
         failed,      // the diagnostics hold an error
         unsupported, // the program uses a construct beyond this version's subset, which unsupported_feature names
-        refused,     // the allocator refused, which is no fault of the source
+        refused,     // the allocator refused, which is no fault of the source; it lists no diagnostics
         faulted,     // Pyco Script broke one of its own rules, which fault() says: a bug to report
     };
 
@@ -238,6 +238,7 @@ namespace pyco_script
     // compile.
     [[nodiscard]] compiled_t compile_text(compiler_t *compiler, text_t text, const compile_options_t &options, program_t **program);
 
+    // The last compile's diagnostics; none when it was refused, whatever it had reported by then.
     uint32_t diagnostic_count(const compiler_t *compiler);
     // The diagnostic at `index`, in the list's order; all zero at an index past diagnostic_count.
     diagnostic_t diagnostic(const compiler_t *compiler, uint32_t index);

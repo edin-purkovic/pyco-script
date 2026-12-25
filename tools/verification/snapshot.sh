@@ -19,6 +19,10 @@
 # (005-08-1: a whole cut that left vm.cpp alone ran no check, and release's figure had been 275 of 557 against the
 # bound 24 since the reading cut; 005-08-1c: the fix of a defect on such a base, the auditor's ruling on AQ286.) Write
 # the note before the cut, since the figures go into it.
+# The cut's bytes are taken first, once, into the scratch directory, and every check's copy is made from that tar: what
+# is checked is what is cut, however long a check waits for its slot, and the tree is free from the line `bytes taken`
+# on (but for this tool's own files, which the run still reads). A reading cut is put in snapshots/ there and then, so
+# its reading begins while its checks wait, and its figures follow into the note; a whole one once every check holds.
 # Usage: bash tools/verification/snapshot.sh <name, e.g. 004-00> <the HEAD it is cut against> <scratch directory>
 #   [reading]
 # The scratch directory holds the hash lists, the unpacked copy and the dispatch check's copy and logs. A whole cut
@@ -56,6 +60,34 @@ case "$format" in
     "format: held"*) ;;
     *) echo "the saved format's version does not follow its fingerprint: the cut is refused"; exit 1 ;;
 esac
+# The bytes, before anything waits: the manifest, the tar and the diff, the tar unpacked and held to the manifest.
+B=$D/cut_$NAME
+rm -rf "${B:?}" && mkdir -p "$B/unpacked" || exit 1
+shasum -a 256 $files > "$B/$NAME.sha256"
+find pyco-script tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > "$D/sources_$NAME.sha"
+{
+    echo "# Diff of snapshot $NAME against HEAD $head"
+    git diff HEAD -- $changed $deleted
+    for path in $added; do git diff --no-index /dev/null "$path"; done
+} > "$B/$NAME.diff"
+COPYFILE_DISABLE=1 tar -cf "$B/$NAME.tar" $files && tar -xf "$B/$NAME.tar" -C "$B/unpacked" || { echo "the tar could not be made: the cut is refused"; exit 1; }
+owed=$(wc -l < "$B/$NAME.sha256" | tr -d ' ')
+checked=$(cd "$B/unpacked" && shasum -a 256 -c "$B/$NAME.sha256" | grep -c ': OK$')
+echo "unpacked and checked: $checked of $owed"
+[ "$checked" = "$owed" ] || { echo "the tree changed while its bytes were taken: the cut is refused"; exit 1; }
+echo "sources: $(wc -l < "$D/sources_$NAME.sha" | tr -d ' ') files, together $(shasum -a 256 "$D/sources_$NAME.sha" | cut -d' ' -f1)"
+echo "bytes taken: the tar $(shasum -a 256 "$B/$NAME.tar" | cut -d' ' -f1), $(tar -tf "$B/$NAME.tar" | wc -l | tr -d ' ') files"
+echo "manifest: $(shasum -a 256 "$B/$NAME.sha256" | cut -d' ' -f1)"
+echo "diff: $(wc -l < "$B/$NAME.diff" | tr -d ' ') lines, $(shasum -a 256 "$B/$NAME.diff" | cut -d' ' -f1)"
+echo "head: $head"
+_put_in_snapshots() {
+    local kind
+    for kind in tar sha256 diff; do
+        cp "$B/$NAME.$kind" "snapshots/$NAME.$kind" || { echo "snapshots/$NAME.$kind could not be written"; exit 1; }
+    done
+    echo "in snapshots/: $NAME.tar, $NAME.sha256 and $NAME.diff"
+}
+[ "$READING" != reading ] || _put_in_snapshots
 # A note this tool wrote into before (a refused cut run again) loses the figures it holds at its top, so each run's
 # stand there alone (AQ396: 006-01-2's note held the dispatch and exhaustive paragraphs three times). Its sections are
 # the paragraphs under the title that begin with one of its four headers, a dispatch paragraph's `- dev:` and
@@ -152,7 +184,7 @@ _dispatch() {
 if [ -n "$vm_inputs" ]; then
     C=$D/dispatch_$NAME
     rm -rf "${C:?}" && mkdir -p "$C/tree" || exit 1
-    git archive HEAD | tar -x -C "$C/tree" && COPYFILE_DISABLE=1 tar -cf - $files | tar -x -C "$C/tree" || { echo "the dispatch check's copy could not be made: the cut is refused"; exit 1; }
+    git archive HEAD | tar -x -C "$C/tree" && tar -xf "$B/$NAME.tar" -C "$C/tree" || { echo "the dispatch check's copy could not be made: the cut is refused"; exit 1; }
     for path in $deleted; do rm -f "$C/tree/$path"; done
     refused=no
     below=no
@@ -231,7 +263,7 @@ fi
 # reading cut is cut either way; any other is refused while owed.
 X=$D/exhaustive_$NAME
 rm -rf "${X:?}" && mkdir -p "$X/tree" || exit 1
-git archive HEAD | tar -x -C "$X/tree" && COPYFILE_DISABLE=1 tar -cf - $files | tar -x -C "$X/tree" || { echo "the exhaustive check's copy could not be made: the cut is refused"; exit 1; }
+git archive HEAD | tar -x -C "$X/tree" && tar -xf "$B/$NAME.tar" -C "$X/tree" || { echo "the exhaustive check's copy could not be made: the cut is refused"; exit 1; }
 for path in $deleted; do rm -f "$X/tree/$path"; done
 if ! (cd "$X/tree" && cmake --preset release > "$X/configure.log" 2>&1) ||
     ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's exhaustive objects (release)" dev 1 cmake --build "$X/tree/build/release" -j 4 --target pyco-script-exhaustive > "$X/build.log" 2>&1; then
@@ -270,24 +302,7 @@ if [ -n "$rows_inputs" ]; then
 else
     echo "handler rows: no library source, kernel or table changed"
 fi
-shasum -a 256 $files > $D/tree_$NAME.sha
-find pyco-script tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > $D/sources_$NAME.sha
-echo "sources: $(wc -l < $D/sources_$NAME.sha | tr -d ' ') files, together $(shasum -a 256 $D/sources_$NAME.sha | cut -d' ' -f1)"
-rm -f snapshots/$NAME.tar
-COPYFILE_DISABLE=1 tar -cf snapshots/$NAME.tar $files
-cat $D/tree_$NAME.sha > snapshots/$NAME.sha256
-{
-    echo "# Diff of snapshot $NAME against HEAD $head"
-    git diff HEAD -- $changed $deleted
-    for path in $added; do git diff --no-index /dev/null "$path"; done
-} > snapshots/$NAME.diff
-rm -rf $D/unpack_$NAME && mkdir $D/unpack_$NAME && tar -xf snapshots/$NAME.tar -C $D/unpack_$NAME
-checked=$(cd $D/unpack_$NAME && shasum -a 256 -c $REPO/snapshots/$NAME.sha256 | grep -c ': OK$')
-echo "unpacked and checked: $checked of $(wc -l < snapshots/$NAME.sha256 | tr -d ' ')"
-echo "tar: $(shasum -a 256 snapshots/$NAME.tar | cut -d' ' -f1), $(tar -tf snapshots/$NAME.tar | wc -l | tr -d ' ') files"
-echo "manifest: $(shasum -a 256 snapshots/$NAME.sha256 | cut -d' ' -f1)"
-echo "diff: $(wc -l < snapshots/$NAME.diff | tr -d ' ') lines, $(shasum -a 256 snapshots/$NAME.diff | cut -d' ' -f1)"
-echo "head: $head"
+[ "$READING" = reading ] || _put_in_snapshots
 # AQ338: a whole cut installs its gate, the one every claimant then runs (installed_gate.py), once the gate's self-test
 # passes on it; a reading cut installs nothing, its tools not yet held to a verification.
 if [ -z "$READING" ]; then

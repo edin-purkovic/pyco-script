@@ -435,6 +435,9 @@ The grammar alone reads some text two ways. Each is settled as follows.
 - **`[` at an operand** begins an array literal (`[1, 2]`), a map literal (`["a": 1]`) when a `:` follows its first
   element, or a type when a type or a `{` follows its `]` on the line: `[]int{}`, `[4]float{}`, `[string: int]{}`. An
   empty `[]` followed by neither is E0912.
+  `[K: V]` with nothing after it could be a map's type or a literal of one entry. As a definition's right side it is
+  read by what `K` and `V` denote: a type when they name types (`pairs :: [string: int]`), a literal when one names a
+  value (`LOOKUP :: [SIZE: WIDTH]`). In a bracket it is a type argument when the bracket follows a generic type.
 - **`[` in a type** begins a map type when a `:` follows its first part, and an array type otherwise.
 - **`?`** begins an optional type where a type is expected and at an operand (`?int{}`). After an operand, `?.` is a
   member and `??` a fallback. In a type, `??` is two `?`: `??int` is an optional optional.

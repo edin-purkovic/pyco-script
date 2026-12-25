@@ -275,6 +275,10 @@ namespace pyco_script
         // operand: a node of the `operators` layout, its children and then those tokens (AQ27).
         static uint32_t _operator_list(_parser_t *parser, node_kind_t kind, uint32_t mark, uint32_t first_token, uint32_t last_token)
         {
+            if (parser->refused)
+            {
+                return _drop(parser, mark); // an operand or an operator the allocator refused does not wait (AQ572)
+            }
             core::array_t<uint32_t> *extra = &parser->tree->extra;
             uint32_t start = extra->count;
             uint32_t waiting = parser->pending.count - mark;
@@ -342,6 +346,13 @@ namespace pyco_script
             }
             _expected(parser, token_spelling(kind));
             return false;
+        }
+
+        // Whether a list the grammar wants one item of at least has another to read: its first, at `first`, always, so
+        // an empty list is E0121 where its item would stand (AQ599), and after a comma, whatever `end` does not end.
+        static bool _listed(const _parser_t *parser, uint32_t first, token_kind_t end)
+        {
+            return !parser->skipping && (parser->at == first || _kind(parser) != end);
         }
 
         // A reserved word where a name goes (E0119): its definition is skipped as an error, like E0121's.
@@ -528,6 +539,29 @@ namespace pyco_script
         }
 
         // ---- the shapes of nodes ------------------------------------------------------------------------------------
+
+        // `node`, read from `first_token` to the current one, marked NODE_IN_ERROR when an error was reported in its
+        // text (AQ566): by the parser since there were `errors`, or by the lexer in one of its tokens. Asked of an item
+        // (`_item`), and of what gives a compile-time run its code inside one: a field, a case, a fixed array's length.
+        static uint32_t _marked(_parser_t *parser, uint32_t node, uint32_t first_token, uint32_t errors)
+        {
+            const core::array_t<uint32_t> *lexical = &parser->tree->tokens.errors;
+            uint32_t low = 0;
+            uint32_t high = lexical->count;
+            while (low < high)
+            {
+                uint32_t middle = low + (high - low) / 2;
+                bool before = lexical->data[middle] < first_token;
+                low = before ? middle + 1 : low;
+                high = before ? high : middle;
+            }
+            bool reported = diagnostics::errors_reported(parser->diagnostics) != errors || (low < lexical->count && lexical->data[low] < parser->at);
+            if (node != 0 && reported)
+            {
+                parser->tree->nodes.data[node].flags |= NODE_IN_ERROR;
+            }
+            return node;
+        }
 
         // Whether a node holds an operator of 03's order, so that `!` before it needs parentheses (E0313's fix).
         static bool _holds_operator(node_kind_t kind)
@@ -926,6 +960,7 @@ namespace pyco_script
         // as far as its `or`s go, and is a result type when _joins_types says so, its second error type E0810.
         static uint32_t _logic(_parser_t *parser)
         {
+            uint32_t begun = parser->at;
             uint32_t first = _logic_operand(parser);
             if (!_logic_follows(parser))
             {
@@ -957,12 +992,15 @@ namespace pyco_script
                     uint32_t error = parser->pending.data[mark + 2];
                     _as_type(parser, success);
                     _as_type(parser, error);
+                    uint32_t last = _previous(parser);
                     if (parser->pending.count - mark > 3)
                     {
-                        _second_error_type(parser, parser->pending.data[mark + 3]);
+                        last = parser->pending.data[mark + 3] - 1;
+                        _second_error_type(parser, last + 1);
                     }
                     _drop(parser, mark);
-                    return _node(parser, node_kind_t::result_type, first_token, _last_token(parser, error), success, error);
+                    // Its sides may be values, which the checker tells (E0313). Whole, a side's parentheses included.
+                    return _node(parser, node_kind_t::result_type, begun, last, success, error, NODE_JOINED);
                 }
                 // An expression after all: each `or` is the word E0313 replaces, closing a group of one.
                 for (uint32_t index = mark + 1; index < parser->pending.count; index += 2)
@@ -1875,6 +1913,7 @@ namespace pyco_script
         static uint32_t _bracket_operand(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
+            uint32_t errors = diagnostics::errors_reported(parser->diagnostics);
             _advance(parser);
             parser->brackets++;
             uint32_t mark = _mark(parser);
@@ -1964,7 +2003,7 @@ namespace pyco_script
                 if (_same_line(parser) && _begins_type(_kind(parser)))
                 {
                     uint32_t element = _part_type_operand(parser);
-                    return parser->skipping ? 0 : _node(parser, node_kind_t::fixed_array_type, first_token, _previous(parser), key, element);
+                    return parser->skipping ? 0 : _node(parser, node_kind_t::fixed_array_type, first_token, _previous(parser), _marked(parser, key, first_token, errors), element);
                 }
                 _pend(parser, key);
                 return _list(parser, node_kind_t::array_literal, mark, first_token, _previous(parser));
@@ -1989,7 +2028,7 @@ namespace pyco_script
         }
 
         static uint32_t _function_type(_parser_t *parser, uint8_t flags);
-        static uint32_t _error_type(_parser_t *parser);
+        static uint32_t _error_type(_parser_t *parser, uint32_t *last);
         static uint32_t _results(_parser_t *parser);
         static bool _results_follow(const _parser_t *parser);
         static void _annotations(_parser_t *parser);
@@ -2463,7 +2502,8 @@ namespace pyco_script
                 {
                     _advance(parser);
                     parser->brackets++;
-                    while (!parser->skipping && _kind(parser) != token_kind_t::right_parenthesis)
+                    uint32_t first = parser->at;
+                    while (_listed(parser, first, token_kind_t::right_parenthesis))
                     {
                         if (_kind(parser) == token_kind_t::identifier)
                         {
@@ -2771,7 +2811,7 @@ namespace pyco_script
         }
 
         // A function type's results: one type, or two or more in parentheses, each one level below. One in parentheses
-        // is E0523, read as the one type.
+        // is E0523, read as the one type, but a result that an `or` follows.
         static uint32_t _results(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
@@ -2802,11 +2842,15 @@ namespace pyco_script
             }
             parser->brackets--;
             bool one = parser->pending.count - mark == 1;
-            if (one)
+            bool joined = _continues(parser, token_kind_t::keyword_or);
+            // `(int or fault) or problem`: the parentheses group a result that is another's success (grammar.md
+            // `type_operand`), so taking them away would leave another type (AQ533).
+            bool grouped = one && joined && _kind_of(parser, parser->pending.data[mark]) == node_kind_t::result_type;
+            if (one && !grouped)
             {
                 _one_result_in_parentheses(parser, first_token, _previous(parser));
             }
-            if (!_continues(parser, token_kind_t::keyword_or))
+            if (!joined)
             {
                 return _list(parser, node_kind_t::results, mark, first_token, _previous(parser));
             }
@@ -2814,16 +2858,17 @@ namespace pyco_script
             uint32_t success = one ? parser->pending.data[mark] : _list(parser, node_kind_t::results, mark, first_token, _previous(parser));
             _drop(parser, mark);
             uint32_t error = 0;
+            uint32_t last = 0;
             if (_enter(parser))
             {
-                error = _error_type(parser);
+                error = _error_type(parser, &last);
                 _leave(parser);
             }
             if (parser->skipping)
             {
                 return 0;
             }
-            _pend(parser, _node(parser, node_kind_t::result_type, first_token, _last_token(parser, error), success, error));
+            _pend(parser, _node(parser, node_kind_t::result_type, first_token, last, success, error));
             return _list(parser, node_kind_t::results, mark, first_token, _previous(parser));
         }
 
@@ -2957,6 +3002,7 @@ namespace pyco_script
                     return parser->skipping ? 0 : _node(parser, node_kind_t::array_type, first_token, _previous(parser), element, 0);
                 }
                 uint32_t inside_token = parser->at;
+                uint32_t errors = diagnostics::errors_reported(parser->diagnostics);
                 uint32_t outer = _follow(parser, ENDS_BRACKET | ENDS_COLON);
                 _type_site_t site = parser->type_site;
                 parser->type_site = {.place = _type_place_t::key, .level = parser->level + 1};
@@ -2985,7 +3031,7 @@ namespace pyco_script
                 }
                 parser->brackets--;
                 uint32_t element = _part_type_operand(parser);
-                return parser->skipping ? 0 : _node(parser, node_kind_t::fixed_array_type, first_token, _previous(parser), inside, element);
+                return parser->skipping ? 0 : _node(parser, node_kind_t::fixed_array_type, first_token, _previous(parser), _marked(parser, inside, first_token, errors), element);
             }
             case token_kind_t::question:
             {
@@ -3035,12 +3081,14 @@ namespace pyco_script
             diagnostics::report(parser->diagnostics, code_t::e0810, _span(parser, token, _previous(parser)));
         }
 
-        // What follows a result type's success: `or` and its error type, at the level it is read at. A second error
-        // type and those after it are E0810, read and dropped.
-        static uint32_t _error_type(_parser_t *parser)
+        // What follows a result type's success: `or` and its error type, at the level it is read at, and in `last` the
+        // token it ends at, a `)` that groups it included. A second error type and those after it are E0810, read and
+        // dropped.
+        static uint32_t _error_type(_parser_t *parser, uint32_t *last)
         {
             _advance(parser); // `or`
             uint32_t error = _type_operand(parser);
+            *last = _previous(parser);
             if (!_continues(parser, token_kind_t::keyword_or))
             {
                 return error;
@@ -3060,16 +3108,19 @@ namespace pyco_script
         }
 
         // A type (grammar.md `type`): a type operand, or a result type, `T or E` (08), its success and its error type
-        // at its own level, as an operator's operands are.
+        // at its own level, as an operator's operands are. Its range is all of it: `(int or fault) or problem` from the
+        // `(`, which has no node of its own.
         static uint32_t _type(_parser_t *parser)
         {
+            uint32_t first_token = parser->at;
             uint32_t success = _type_operand(parser);
             if (!_continues(parser, token_kind_t::keyword_or))
             {
                 return success;
             }
-            uint32_t error = _error_type(parser);
-            return parser->skipping ? 0 : _node(parser, node_kind_t::result_type, _first_token(parser, success), _last_token(parser, error), success, error);
+            uint32_t last = 0;
+            uint32_t error = _error_type(parser, &last);
+            return parser->skipping ? 0 : _node(parser, node_kind_t::result_type, first_token, last, success, error);
         }
 
         // ---- annotations (19) ---------------------------------------------------------------------------------------
@@ -3221,7 +3272,8 @@ namespace pyco_script
             _advance(parser); // `[`
             parser->brackets++;
             uint32_t mark = _mark(parser);
-            while (!parser->skipping && _kind(parser) != token_kind_t::right_bracket)
+            uint32_t first = parser->at;
+            while (_listed(parser, first, token_kind_t::right_bracket))
             {
                 uint32_t parameter_token = parser->at;
                 uint32_t parameter_mark = _mark(parser);
@@ -3409,6 +3461,7 @@ namespace pyco_script
         static uint32_t _struct_field(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
+            uint32_t errors = diagnostics::errors_reported(parser->diagnostics);
             uint32_t mark = _mark(parser);
             _annotations(parser);
             _pend(parser, _definition_name(parser, core::text("a field's name")));
@@ -3417,13 +3470,14 @@ namespace pyco_script
                 _pend(parser, _type(parser));
             }
             _entry_value(parser);
-            return parser->skipping ? _drop(parser, mark) : _list(parser, node_kind_t::struct_field, mark, first_token, _previous(parser));
+            return parser->skipping ? _drop(parser, mark) : _marked(parser, _list(parser, node_kind_t::struct_field, mark, first_token, _previous(parser)), first_token, errors);
         }
 
         // An enum's case (07): its annotations, its name, its payload's fields in parentheses, and a value after `=`.
         static uint32_t _enum_case(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
+            uint32_t errors = diagnostics::errors_reported(parser->diagnostics);
             uint32_t mark = _mark(parser);
             _annotations(parser);
             _pend(parser, _definition_name(parser, core::text("a case's name")));
@@ -3431,7 +3485,8 @@ namespace pyco_script
             {
                 _advance(parser);
                 parser->brackets++;
-                while (!parser->skipping && _kind(parser) != token_kind_t::right_parenthesis)
+                uint32_t first = parser->at;
+                while (_listed(parser, first, token_kind_t::right_parenthesis))
                 {
                     uint32_t field_token = parser->at;
                     uint32_t name = _definition_name(parser, core::text("a payload field's name"));
@@ -3453,7 +3508,7 @@ namespace pyco_script
                 }
             }
             _entry_value(parser);
-            return parser->skipping ? _drop(parser, mark) : _list(parser, node_kind_t::enum_case, mark, first_token, _previous(parser));
+            return parser->skipping ? _drop(parser, mark) : _marked(parser, _list(parser, node_kind_t::enum_case, mark, first_token, _previous(parser)), first_token, errors);
         }
 
         // An interface's member (13): its annotations, `name :: mutable function(...) results`, a method's signature
@@ -4731,9 +4786,6 @@ namespace pyco_script
             }
         }
 
-        // One item, made by `parse`: a statement, a match arm or the module's, with recovery. One that holds an error
-        // becomes one error node over its tokens, skipped to its end (R3), and what it built is dropped. `in_block`
-        // says a block's `}` may end it.
         // Where the body of a definition whose header is broken begins, so that its statements' errors are each
         // reported (R3, the reading's Q3): a `{` on the line of the error, outside the brackets opened since, that ends
         // its line or closes at once. 0 when there is none.
@@ -4817,8 +4869,12 @@ namespace pyco_script
             return parser->refused ? 0 : _node(parser, node_kind_t::declaration, first_token, last_token, bindings, values);
         }
 
+        // One item, made by `parse`: a statement, a match arm or the module's, with recovery. One that holds an error
+        // becomes one error node over its tokens, skipped to its end (R3), and what it built is dropped. `in_block`
+        // says a block's `}` may end it. Whether it holds one or not, one with an error in it is marked (AQ566).
         static uint32_t _item(_parser_t *parser, _parse_t parse, bool in_block)
         {
+            uint32_t errors = diagnostics::errors_reported(parser->diagnostics);
             uint32_t first_token = parser->at;
             bool definition = _kind(parser) == token_kind_t::at || _kind(parser) == token_kind_t::keyword_export || _definition_head(parser);
             uint32_t nodes = parser->tree->nodes.count;
@@ -4836,7 +4892,7 @@ namespace pyco_script
             parser->statement = statement;
             if (!parser->skipping)
             {
-                return item;
+                return _marked(parser, item, first_token, errors);
             }
             parser->level = level;
             parser->brackets = brackets;
@@ -4866,7 +4922,7 @@ namespace pyco_script
             error = error ? error : _node(parser, node_kind_t::error, first_token, _previous(parser), 0, 0);
             parser->skipping = parser->refused;
             _semicolons(parser, first_token);
-            return error;
+            return _marked(parser, error, first_token, errors);
         }
 
         // ---- the module (17) ----------------------------------------------------------------------------------------

@@ -277,6 +277,9 @@ void fixed_arrays_are_checked(test::context_t *context)
         _one("a length below 0", "grid :: [-1]int\n\nmain :: function() int {\n    return 0\n}\n", "E0913 main.pyco:1 `-1`\n"),
         _one("a length that is no integer", "grid :: [2.5]int\n\nflags :: [true]int\n\nmain :: function() int {\n    return 0\n}\n", "E0913 main.pyco:1 `2.5`\nE0913 main.pyco:3 `true`\n"),
         _one("a distinct type's length", "count :: distinct int\n\nN :: count(4)\n\ngrid :: [N]int\n\nlevel :: enum { low, high }\n\nbad :: [level.high]int\n\nmain :: function() int {\n    return 0\n}\n", "E0913 main.pyco:5 `N`\nE0913 main.pyco:9 `level.high`\n"),
+        _one("a function's name for a length, with no value to fold (AQ542)",
+             "twice :: function(v int) int {\n    return v * 2\n}\n\nsame :: function[T](held T) T {\n    return held\n}\n\ngrid :: [twice]int\n\nflags :: [same[int]]int\n\nmain :: function() int {\n    return twice(same(1))\n}\n",
+             "E0913 main.pyco:9 `twice`\nE0913 main.pyco:11 `same[int]`\n"),
         _one("a length that is no constant", "main :: function() int {\n    n := 4\n    grid := [n]int{}\n    return grid.length()\n}\n", "E0209 main.pyco:3 `n`\n"),
         _one("a type of 2^31 bytes", "main :: function() int {\n    grid := [2147483648]uint8{}\n    return grid.length()\n}\n", "E9915 main.pyco:2 `[2147483648]uint8`\n"),
         _one("constant indexes outside", "main :: function() int {\n    grid := [4]int{}\n    return grid[4] + grid[-1] + grid[uint64(9)]\n}\n", "E0901 main.pyco:3 `4`\nE0901 main.pyco:3 `-1`\nE0901 main.pyco:3 `uint64(9)`\n"),
@@ -612,7 +615,9 @@ void cycles_through_composed_types_are_e0210(test::context_t *context)
         {"a distinct fixed array", "pair :: distinct [2]holder\n\nN :: if pair{} == pair{} then 1 else 2\n", AT_FIVE},
         {"an enum's payload", "shape :: enum { empty, boxed(inner holder) }\n\nN :: if ?shape{} == none then 1 else 2\n", AT_FIVE},
         {"a struct holding it", "outer :: struct { inner holder }\n\nN :: if ?outer{} == none then 1 else 2\n", AT_FIVE},
-        {"a struct's field of a composed type", "outer :: struct { inner ?[2]holder }\n\nN :: if outer{}.inner == none then 1 else 2\n", AT_FIVE},
+        // The field's default, `none`, is made of the zero of the type it holds, so it is in the cycle too.
+        {"a struct's field of a composed type", "outer :: struct { inner ?[2]holder }\n\nN :: if outer{}.inner == none then 1 else 2\n",
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `inner` in the cycle\n  label main.pyco:5 `N` in the cycle\n"},
         {"no cycle: an array's elements", "N :: []holder{}.length() + 2\n", ""},
         {"no cycle: a map's values", "N :: [string: holder]{}.length() + 3\n", ""},
         {"no cycle: an optional array", "EMPTY :: ?[]holder{}\n\nN :: if EMPTY == none then 1 else 2\n", ""},
@@ -657,4 +662,17 @@ void cycles_through_composed_types_are_e0210(test::context_t *context)
         .count = 2,
         .listing = "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `N` in the cycle\n  label shapes.pyco:1 `empty` in the cycle\n"};
     run_programs(context, &QUALIFIED, 1, "main", __FILE__, __LINE__);
+    // AQ532: a result's default is its success's, met by its type's syntax while a length in it is being resolved: the
+    // success's fields are in the cycle, and the error's first payload is no part of it.
+    const program_case_t RESULTS[] = {
+        {.name = "a length in a result, its success's default in the cycle",
+         .files = {{"main.pyco", "holder :: struct { r [N]spot or fault, n int = 4 }\n\nN :: holder{}.n\n\nspot :: struct { width int = N }\n\nfault :: enum { worse, bad(code int) }\n\nmain :: function() int {\n    return N\n}\n"}},
+         .count = 1,
+         .listing = "E0210 main.pyco:1 `r`\n  label main.pyco:3 `N` in the cycle\n  label main.pyco:5 `width` in the cycle\n"},
+        {.name = "a length in a result, its error's default no part of it",
+         .files = {{"main.pyco", "holder :: struct { r [N]int or problem, n int = 4 }\n\nN :: holder{}.n\n\nspot :: struct { width int = N }\n\nproblem :: enum { bad(at spot), worse }\n\nmain :: function() int {\n    return N\n}\n"}},
+         .count = 1,
+         .listing = "E0210 main.pyco:1 `r`\n  label main.pyco:3 `N` in the cycle\n"},
+    };
+    run_programs(context, RESULTS, PYCO_SCRIPT_COUNT_OF(RESULTS), "main", __FILE__, __LINE__);
 }

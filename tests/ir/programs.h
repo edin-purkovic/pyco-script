@@ -23,6 +23,7 @@ struct built_program_t
     pyco_script::semantic::program_t program;
     pyco_script::semantic::model_t model;
     pyco_script::ir::program_t ir;
+    uint64_t constant_steps;                       // its constants' runs' steps, summed (compile_time::state_t)
     bool compiled;                                 // checked, with no error
     bool built;                                    // and built, every function verified
     pyco_script::core::string_builder_t violation; // the verifier's first, when one failed

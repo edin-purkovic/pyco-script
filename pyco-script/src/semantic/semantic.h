@@ -141,7 +141,8 @@ namespace pyco_script
             type_kind_t kind;
             uint32_t first;
             uint32_t count;
-            bool mentions; // a parameter, or a type mentioning one, among its operands (03 R2): set when interned
+            bool mentions;  // a parameter, or a type mentioning one, among its operands (03 R2): set when interned
+            uint8_t levels; // the least it nests, as E9918 counts it, a record in it counted as none; 255 for more
         };
 
         // One compilation's types. `type_table_t types = {}` is empty; the checker fills in the built-ins first.
@@ -184,6 +185,9 @@ namespace pyco_script
         // Whether a type is a parameter or holds one anywhere in its operands: an optional's value, an array's element,
         // a signature's parameter (03 R2: the constraint table is asked wherever an operand's type mentions one).
         bool mentions_parameter(const type_table_t *table, type_t type);
+        // The least levels a type nests, as E9918 counts them, a struct or an enum in it counted as none: known with no
+        // record laid out. 255 stands for that many and more.
+        uint32_t levels_of(const type_table_t *table, type_t type);
         bool is_distinct(const type_table_t *table, type_t type);
         uint32_t distinct_symbol(const type_table_t *table, type_t distinct); // its definition's symbol
         type_t distinct_base(const type_table_t *table, type_t distinct);     // the type it was defined over: a distinct type's own base
@@ -296,6 +300,9 @@ namespace pyco_script
         // A type as diagnostics and the dump write it: `int`, `float`, `untyped integer`,
         // `function(int, &mutable float) (int, int)`.
         [[nodiscard]] bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type);
+        // The same where an operand of `?`, `[]`, `[N]` or `or` goes (grammar.md `type_operand`): a result in its
+        // parentheses, since `?int or fault` is another type than `?(int or fault)`.
+        [[nodiscard]] bool append_operand_name(core::string_builder_t *out, const type_table_t *table, type_t type);
 
         // ---- symbols ------------------------------------------------------------------------------------------------
 
@@ -449,6 +456,12 @@ namespace pyco_script
         // no local, its `value` the part of the match's value it names where that is constant and its arm the one
         // taken, else none.
         constexpr uint32_t SYMBOL_CONSTANT_BINDING = 1u << 10;
+        // A field in error by its default alone, beside SYMBOL_ERRONEOUS: its type is sound, so what reads no default
+        // of it, `none` of its struct or a run that gives it a value, is no error's.
+        constexpr uint32_t SYMBOL_DEFAULT_ERRONEOUS = 1u << 11;
+        // A capture whose variable is declared outside the constant's expression the capture is made in (18): no
+        // constant there, as the variable is not, so each use of it is E0209 (AQ601).
+        constexpr uint32_t SYMBOL_OUTSIDE_CONSTANT = 1u << 12;
         // R12's two limits: how deep one instance may ask for another (E9923), and the source bytes a program's
         // instances are charged together, past a floor, for each byte of its source (E9924).
         constexpr uint32_t INSTANCE_DEPTH_MAXIMUM = 64;
@@ -575,6 +588,14 @@ namespace pyco_script
             map_keys,
             map_values,
         };
+
+        // A string's own methods (10), by their calls' resolutions, from the first to the last above. A new one goes
+        // between them, and each table of them asserts their number (AQ615).
+        constexpr uint32_t STRING_METHOD_COUNT = static_cast<uint32_t>(resolution_t::string_split) - static_cast<uint32_t>(resolution_t::string_length) + 1;
+        constexpr bool is_string_method(resolution_t resolution)
+        {
+            return resolution >= resolution_t::string_length && resolution <= resolution_t::string_split;
+        }
 
         // A converted node's value before its conversion (plans/006-abstraction 02 R19): its type, and its constant
         // value, 0 when it has none.
@@ -789,6 +810,9 @@ namespace pyco_script
             core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
+            // A constant's run broke on a fault of ours, whatever else was reported: an error beside it ends the
+            // program `failed`, so what judges a check holds this false (AQ577: the error hid the fault).
+            bool run_faulted;
             symbol_t entry;    // the required entry point (20 "Entry points"), 0 when none was asked, found, or can run
             feature_t feature; // when unsupported
             uint32_t feature_file;

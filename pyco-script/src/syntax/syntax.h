@@ -80,6 +80,7 @@ namespace pyco_script
             core::array_t<core::decimal_number_t> floats; // rounded once, to the type they take, by the checker
             core::array_t<core::string_view_t> strings;   // each string part's decoded text, valid UTF-8
             core::array_t<documentation_t> documentation; // in token order
+            core::array_t<uint32_t> errors;               // the tokens a lexical error was reported in or just before, in order
             core::arena_t _text;
         };
 
@@ -133,6 +134,11 @@ namespace pyco_script
         constexpr uint8_t NODE_MUTABLE = 1u << 3;   // a parameter type passed by `&mutable`, with NODE_REFERENCE
         constexpr uint8_t NODE_FORMATTED = 1u << 4; // an interpolation with a format specifier
         constexpr uint8_t NODE_EXPORTED = 1u << 5;  // a definition written after `export`
+        constexpr uint8_t NODE_JOINED = 1u << 6;    // a result type in an expression, whose sides may be values
+        // An item of the module, a statement, a match's arm, a field, a case or a fixed array's length whose text holds
+        // an error the lexer or the parser reported, whether it is an error node, holds one, or was read as if written
+        // right (AQ566): what runs none of a program in error asks this, since no type says it.
+        constexpr uint8_t NODE_IN_ERROR = 1u << 7;
 
         // A node: 20 bytes (plans/003 02 R2). Its range runs from its first token's start to its last token's end, so
         // diagnostics and the dump get its exact text from the tokens.

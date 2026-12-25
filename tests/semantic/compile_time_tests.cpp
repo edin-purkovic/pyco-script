@@ -3,6 +3,7 @@
 // it would be there; the cycles through a function's body or a record's layout, one E0210 by the one rule. The
 // examples of 18 are the spec suite's; these hold what no example shows.
 
+#include "accounting.h"
 #include "cases.h"
 #include "programs.h"
 
@@ -122,6 +123,7 @@ void module_constants_run_their_calls(test::context_t *context)
         {"a struct", "pair :: struct { name string, count int }\n\nP :: make()\n\nmake :: function() pair {\n    return pair{ .name = \"ab\", .count = 3 }\n}\n\nX :: P.name.length() + P.count\n\nmain :: function() int {\n    return X\n}\n", "X", 5, nullptr},
         {"an array", "squares :: function(count int) []int {\n    result := []int{}\n    for index in 0 ..< count {\n        result.push(index * index)\n    }\n    return result\n}\n\nSQUARES :: squares(8)\n\nX :: SQUARES[7] + SQUARES.length()\n\nmain :: function() int {\n    return X\n}\n", "X", 57, nullptr},
         {"an optional, present and absent", "find :: function(n int) ?int {\n    if n > 2 {\n        return n\n    }\n    return none\n}\n\nA :: find(5)\n\nB :: find(1)\n\nX :: (A ?? 0) + (B ?? 100)\n\nmain :: function() int {\n    return X\n}\n", "X", 105, nullptr},
+        {"fixed arrays smaller than a word, alone, in a struct and in one another (AQ585)", "small :: struct { flags [3]bool, one [1]int8 }\n\nBYTES :: bytes()\n\nbytes :: function() [4]uint8 {\n    made := [4]uint8{}\n    made[3] = 5\n    return made\n}\n\nONE :: one()\n\none :: function() [1]bool {\n    made := [1]bool{}\n    made[0] = true\n    return made\n}\n\nSMALL :: packed()\n\npacked :: function() small {\n    made := small{}\n    made.flags[2] = true\n    made.one[0] = -3\n    return made\n}\n\nROWS :: rows()\n\nrows :: function() [2][2]uint8 {\n    made := [2][2]uint8{}\n    made[1][1] = 9\n    return made\n}\n\nN :: int(BYTES[3]) + (if ONE[0] && SMALL.flags[2] then 100 else 0) + int(SMALL.one[0]) + int(ROWS[1][1]) * 10\n\nmain :: function() int {\n    return N\n}\n", "N", 192, nullptr},
         {"a fixed array and a vector", "grid :: function() [3]int {\n    made := [3]int{}\n    made[1] = 7\n    return made\n}\n\nGRID :: grid()\n\nAXIS :: axis()\n\naxis :: function() vec3 {\n    return vec3{ .x = 1.0, .y = 2.0, .z = 3.0 }\n}\n\nX :: GRID[1] + int(AXIS.z)\n\nmain :: function() int {\n    return X\n}\n", "X", 10, nullptr},
         {"a map", "counts :: function() [string: int] {\n    made := [\"a\": 1]\n    made[\"b\"] = 2\n    return made\n}\n\nCOUNTS :: counts()\n\nX :: COUNTS.length()\n\nmain :: function() int {\n    return X\n}\n", "X", 2, nullptr},
         {"a payload enum's case", "shape :: enum { circle(radius int), square(side int, extra int), empty }\n\nmake :: function() shape {\n    return shape.square(4, 5)\n}\n\nS :: make()\n\nX :: S is .square(_, _)\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
@@ -167,11 +169,28 @@ void module_constants_run_their_calls(test::context_t *context)
         {"results in an array, a fixed array, a map and an optional (AQ530)", "problem :: enum { bad(code int), worse }\n\nready :: function(n int) int or problem {\n    if n > 5 {\n        fail problem.worse\n    }\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n\n}\n\nscore :: function(outcome int or problem) int {\n    return match outcome {\n        .ok(value) => value\n        .failed(why) => match why {\n            .bad(code) => 100 + code\n            .worse => 200\n        }\n    }\n}\n\nall :: function(count int) [](int or problem) {\n    made := [](int or problem){}\n    for index in 0 ..< count {\n        made.push(ready(index))\n    }\n    return made\n}\n\ntwo :: function() [2](int or problem) {\n    made := [2](int or problem){}\n    made[1] = ready(7)\n    return made\n}\n\nnamed :: function() [string: int or problem] {\n    made := [string: int or problem]{}\n    made[\"a\"] = ready(1)\n    made[\"b\"] = ready(4)\n    return made\n}\n\nmaybe :: function(n int) ?(int or problem) {\n    if n < 0 {\n        return none\n    }\n    return ready(n)\n}\n\nALL :: all(8)\n\nTWO :: two()\n\nNAMED :: named()\n\nSOME :: maybe(5)\n\nGONE :: maybe(-1)\n\nX :: ALL.length() == 8 && score(ALL[4]) == 104 && score(ALL[7]) == 200 && score(TWO[0]) == 0 && score(TWO[1]) == 200 && NAMED == named() && SOME == maybe(5) && SOME != maybe(4) && GONE == none\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
         {"a result of an optional struct that holds one (AQ530)", "problem :: enum { bad(code int), worse }\n\nready :: function(n int) int or problem {\n    if n > 5 {\n        fail problem.worse\n    }\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n\n}\n\nscore :: function(outcome int or problem) int {\n    return match outcome {\n        .ok(value) => value\n        .failed(why) => match why {\n            .bad(code) => 100 + code\n            .worse => 200\n        }\n    }\n}\n\nrow :: struct { each int or problem }\n\ndeep :: function(n int) ?row or problem {\n    held := ?row{}\n    if n > 0 {\n        held = row{ .each = ready(n) }\n    }\n    return held\n}\n\nholder :: struct { r ?row or problem }\n\nbuild :: function(n int) holder {\n    return holder{ .r = deep(n) }\n}\n\nH :: build(4)\n\nE :: build(0)\n\nread :: function(given holder) int {\n    if one := given.r ?? none {\n        return score(one.each)\n    }\n    return 7\n}\n\nX :: read(H) * 10 + read(E)\n\nmain :: function() int {\n    return X\n}\n", "X", 1047, nullptr},
         {"a result of several values, its type a generic's by inference (AQ530)", "problem :: enum { bad(code int), worse }\n\nbox[T] :: struct { held T }\n\nwrap :: function[T](value T) box[T] {\n    return box[T]{ .held = value }\n}\n\nboth :: function(n int) (int, string) or problem {\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n, \"a\"\n}\n\nA :: wrap(both(1))\n\nB :: wrap(both(4))\n\nX :: A == wrap(both(1)) && B == wrap(both(4)) && A != B && A != wrap(both(2)) && B.held is .failed(_)\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
-        // AQ532: a field's default that is a result's `ok`, made of a struct's or an enum's below it.
-        {"a default's result of a struct below it, its written defaults kept (AQ532)", "holder :: struct { r size or fault, both [2](size or fault), n int }\n\nbuild :: function() holder {\n    return holder{}\n}\n\nMADE :: build()\n\nX :: read(MADE.r) * 10000 + read(MADE.both[1]) * 100 + read(holder{}.r)\n\nread :: function(given size or fault) int {\n    return match given {\n        .ok(value) => value.width * 10 + value.height\n        .failed(_) => 99\n    }\n}\n\nmain :: function() int {\n    return X\n}\n\nsize :: struct { width int = 3, height int }\n\nfault :: enum { worse, bad(code int) }\n", "X", 303030, nullptr},
         // AQ536: a type's text keeps the parentheses of a result inside it, which make it the type it is.
         {"the text of empty arrays and maps of results, and of a span (AQ536)", "TEXT :: written()\n\nwritten :: function() string {\n    rows := [](int or fault){}\n    deep := []((int or fault) or fault){}\n    named := [int: int or fault]{}\n    maybe := [int: ?(int or fault)]{}\n    plain := [](?int or fault){}\n    fixed := [0](int or fault){}\n    return \"{rows} {deep} {named} {maybe} {plain} {fixed} {shown(rows)}\"\n}\n\nshown :: function(&rows span[int or fault]) string {\n    return \"{rows}\"\n}\n\nfault :: enum { worse, bad(code int) }\n\nmain :: function() int {\n    return TEXT.length()\n}\n", "TEXT", 0,
          "[](int or fault){} []((int or fault) or fault){} [int: int or fault]{} [int: ?(int or fault)]{} [](?int or fault){} [0](int or fault){} [](int or fault){}"},
+        // AQ532: a field's default that is a result's `ok`, made of a struct's or an enum's below it.
+        {"a default's result of a struct below it, its written defaults kept (AQ532)", "holder :: struct { r size or fault, both [2](size or fault), n int }\n\nbuild :: function() holder {\n    return holder{}\n}\n\nMADE :: build()\n\nX :: read(MADE.r) * 10000 + read(MADE.both[1]) * 100 + read(holder{}.r)\n\nread :: function(given size or fault) int {\n    return match given {\n        .ok(value) => value.width * 10 + value.height\n        .failed(_) => 99\n    }\n}\n\nmain :: function() int {\n    return X\n}\n\nsize :: struct { width int = 3, height int }\n\nfault :: enum { worse, bad(code int) }\n", "X", 303030, nullptr},
+        {"the default of a result of several success values, the second a struct below it, its written default kept (AQ532)", "box[T] :: struct { held T, n int }\n\nfresh :: function[T: defaulted](_like T) box[T] {\n    return box[T]{}\n}\n\nboth :: function() (int, size) or fault {\n    fail fault.worse\n}\n\nX :: read()\n\nread :: function() int {\n    made := fresh(both())\n    return match made.held {\n        .ok(count, value) => count * 100 + value.width * 10 + value.height\n        .failed(_) => 99\n    }\n}\n\nmain :: function() int {\n    return X\n}\n\nsize :: struct { width int = 3, height int }\n\nfault :: enum { worse, bad(code int) }\n", "X", 30, nullptr},
+        // AQ540: an instance's defaults and cases by need, as a declared type's: one only named makes none, so none is
+        // in a cycle the type written out would not be in.
+        {"an instance's literal giving every field, in what its argument's default runs (AQ540)", "pair[T] :: struct { first T, n int }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := pair[size]{ .first = size{ .width = 1, .height = 2 }, .n = 3 }\n    return made.n\n}\n\nX :: size{}.width\n\nmain :: function() int {\n    return X\n}\n", "X", 3, nullptr},
+        {"an instance behind an optional parameter there (AQ540)", "pair[T] :: struct { first T, n int }\n\nsize :: struct { width int = count(none), height int }\n\ncount :: function(given ?pair[size]) int {\n    return if given == none then 4 else 5\n}\n\nX :: size{}.width\n\nmain :: function() int {\n    return X\n}\n", "X", 4, nullptr},
+        {"an array of an instance there (AQ540)", "pair[T] :: struct { first T, n int = 4 }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := []pair[size]{}\n    return made.length() + 4\n}\n\nX :: size{}.width\n\nmain :: function() int {\n    return X\n}\n", "X", 4, nullptr},
+        {"a generic enum's later payload there (AQ540)", "holder :: struct { r state[size], n int = 4 }\n\nstate[T] :: enum { waiting, ready(last T) }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := holder{}\n    return made.n\n}\n\nX :: size{}.width\n\nmain :: function() int {\n    return X\n}\n", "X", 4, nullptr},
+        {"a generic enum's later payload, a result's success (AQ540)", "holder :: struct { r state[size], n int = 4 }\n\nstate[T] :: enum { waiting, ready(last T or fault) }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := holder{}\n    return made.n\n}\n\nfault :: enum { worse, bad(code int) }\n\nX :: size{}.width\n\nmain :: function() int {\n    return X\n}\n", "X", 4, nullptr},
+        {"an instance's written default, a call that names the instance (AQ540)", "pair[T] :: struct { first T, n int = count(none) }\n\ncount :: function(given ?pair[size]) int {\n    return if given == none then 4 else 5\n}\n\nsize :: struct { width int = 2, height int }\n\nX :: pair[size]{}.n\n\nmain :: function() int {\n    return X\n}\n", "X", 4, nullptr},
+        {"an instance's cases, one a call's (AQ540)", "level[T] :: enum { low = 3, high = seven() }\n\nseven :: function() int {\n    return 7\n}\n\nLOW :: level[int].low\n\nX :: read(level[string].high) + int(LOW) * 10\n\nread :: function(given level[string]) int {\n    return int(given)\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 37, nullptr},
+        {"instances in an instance, made by need in a run (AQ540)", "outer[T] :: struct { held middle[T], n int = 5 }\n\nmiddle[T] :: struct { inner leaf[T], all []outer[T] }\n\nleaf[T] :: struct { value T, last []outer[T], m int = 6 }\n\nX :: read()\n\nread :: function() int {\n    made := outer[size]{}\n    return made.n + made.held.inner.m + made.held.inner.value.width\n}\n\nsize :: struct { width int = zero(), height int }\n\nzero :: function() int {\n    seen := []outer[size]{}\n    return seen.length()\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 11, nullptr},
+        {"an instance's written default met first in a generic function's (AQ540)", "holder[T] :: struct { first T, n int = nine() }\n\nnine :: function() int {\n    return 9\n}\n\nmake :: function[T](given T) int {\n    made := holder[T]{ .first = given }\n    return made.n\n}\n\nX :: make(true) + make(\"a\") + make(size{})\n\nsize :: struct { width int, height int = make(3) }\n\nmain :: function() int {\n    return X\n}\n", "X", 27, nullptr},
+        {"an instance behind a distinct type, a fixed array and a result (AQ540)", "holder[T] :: struct { first T, n int = 4 }\n\nkept :: distinct holder[size]\n\nboth :: struct { pair [2]kept, last holder[size] or fault, m int }\n\nfault :: enum { worse, bad(code int) }\n\nX :: read(both{})\n\nread :: function(given both) int {\n    last := given.last ?? holder[size]{ .n = 100 }\n    return given.pair[1].n * 10 + last.first.width\n}\n\nsize :: struct { width int = 2, height int }\n\nmain :: function() int {\n    return X\n}\n", "X", 42, nullptr},
+        {"a generic's own default needed first through a type parameter's `T{}` (AQ540)", "make :: function[T: defaulted]() T {\n    return T{}\n}\n\nX :: make[holder[int]]().n\n\nholder[T] :: struct { first T, n int = nine() }\n\nnine :: function() int {\n    return 9\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 9, nullptr},
+        {"an instance's fixed array of an instance, its length another's default (AQ540)", "grid[T: defaulted] :: struct { cells [pair[int]{}.n]pair[T], last int = 6 }\n\npair[T] :: struct { first T, n int = 3 }\n\nsize :: struct { width int = 2, height int }\n\nX :: read(grid[size]{})\n\nread :: function(given grid[size]) int {\n    return given.cells.length() * 100 + given.last * 10 + given.cells[2].first.width\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 362, nullptr},
+        {"a generic enum's case made where its first case's payload's default runs it (AQ544)", "state[T] :: enum { ready(last T), waiting }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := state[size].waiting\n    return if made is .waiting then 4 else 5\n}\n\nX :: size{}.width\n\nmain :: function() int {\n    return X\n}\n", "X", 4, nullptr},
+        {"the same written out (AQ544)", "state :: enum { ready(last size), waiting }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := state.waiting\n    return if made is .waiting then 4 else 5\n}\n\nX :: size{}.width\n\nmain :: function() int {\n    return X\n}\n", "X", 4, nullptr},
         // The reading's findings (006-04-1-reading): a distinct type's scalar (AQ479), a script type's method, `math`
         // and `strings` (the plan's owed calls), an inline function as an argument (AQ480), and a string near the
         // memory limit returned, its copy counted once (AQ481).
@@ -248,8 +267,18 @@ void a_growth_not_whole_spends_the_compile_time_program(test::context_t *context
     destroy_program(&compiled);
     compile_grown(context->allocator, files, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, &compiled, &counts);
     PYCO_SCRIPT_CHECK(context, compiled.checked && compiled.model.status == semantic::status_t::failed && diagnostics::count(&compiled.diagnostics) == 1 &&
-                                   diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::e1802);
+                                   diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::e1802 && !compiled.model.run_faulted);
     destroy_program(&compiled);
+    // An error beside a run's fault ends the program `failed`, and the model says the run faulted all the same, so no
+    // suite takes the error's report for the whole of it (AQ577).
+    const program_file_t beside[] = {{"main.pyco", "A :: twice(1)\n\ntwice :: function(n int) int {\n    return n + n\n}\n\nmain :: function() int {\n    return A + other\n}\n"}};
+    for (uint32_t planted = 0; planted < 2; planted++)
+    {
+        compile_grown(context->allocator, beside, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = planted}, &compiled, &counts);
+        PYCO_SCRIPT_CHECK(context, compiled.checked && compiled.model.status == semantic::status_t::failed && compiled.model.run_faulted == (planted == 1) &&
+                                       errors_accounted_for(&compiled.model) == (planted == 0));
+        destroy_program(&compiled);
+    }
 }
 
 void a_member_past_the_figure_in_a_growth_is_e9913(test::context_t *context)
@@ -423,6 +452,14 @@ void runs_end_at_their_limits(test::context_t *context)
     _grow_text(texts[2], sizeof texts[2], "[made]", 127);
     const program_case_t PROGRAMS[] = {
         _one("a trap in a callee", "first_of :: function(values []int) int {\n    return values[0]\n}\n\nFIRST :: first_of([]int{})\n\nmain :: function() int {\n    return FIRST\n}\n", "E1802 main.pyco:5 `first_of([]int{})`\n  label main.pyco:2 `values[0]` trapped here, in `first_of`\n"),
+        _one("a trap in a generic's default, needed first through a type parameter (AQ543)", "make :: function[T: defaulted]() T {\n    return T{}\n}\n\nX :: make[holder[int]]().n + make[holder[string]]().n\n\nholder[T] :: struct { first T, n int = index(9) }\n\nindex :: function(at int) int {\n    values := [1, 2, 3]\n    return values[at]\n}\n\nmain :: function() int {\n    return X\n}\n",
+             "E1802 main.pyco:7 `index(9)`\n  label main.pyco:11 `values[at]` trapped here, in `index`\n"),
+        _one("a trap in the constant such a default names (AQ543)", "make :: function[T: defaulted]() T {\n    return T{}\n}\n\nX :: make[holder[int]]().n + make[holder[string]]().n\n\nholder[T] :: struct { first T, n int = N }\n\nN :: index(9)\n\nindex :: function(at int) int {\n    values := [1, 2, 3]\n    return values[at]\n}\n\nmain :: function() int {\n    return X\n}\n",
+             "E1802 main.pyco:9 `index(9)`\n  label main.pyco:13 `values[at]` trapped here, in `index`\n"),
+        _one("a trap in the constant a plain struct's default names, needed first there (AQ543)", "make :: function[T: defaulted]() T {\n    return T{}\n}\n\nX :: make[holder]().n\n\nholder :: struct { n int = N }\n\nN :: index(9)\n\nindex :: function(at int) int {\n    values := [1, 2, 3]\n    return values[at]\n}\n\nmain :: function() int {\n    return X\n}\n",
+             "E1802 main.pyco:9 `index(9)`\n  label main.pyco:13 `values[at]` trapped here, in `index`\n"),
+        _one("a cycle met first there (AQ543)", "make :: function[T: defaulted]() T {\n    return T{}\n}\n\nX :: make[holder]().n\n\nholder :: struct { n int = N }\n\nN :: make[holder]().n\n\nmain :: function() int {\n    return X\n}\n",
+             "E0210 main.pyco:7 `n`\n  label main.pyco:1 `make` in the cycle\n  label main.pyco:9 `N` in the cycle\n"),
         _one("a trap in the expression", "zero :: function() int {\n    return 0\n}\n\nN :: 5 / zero()\n\nmain :: function() int {\n    return N\n}\n", "E1802 main.pyco:5 `/`\n"),
         _one("the steps", "count_up :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += 1\n    }\n    return total\n}\n\nN :: count_up(10000000)\n\nmain :: function() int {\n    return N\n}\n", "E9903 main.pyco:9 `count_up(10000000)`\n"),
         _one("the depth", "forever :: function(value int) int {\n    return forever(value + 1)\n}\n\nENDLESS :: forever(0)\n\nmain :: function() int {\n    return ENDLESS\n}\n", "E9903 main.pyco:5 `forever(0)`\n"),
@@ -729,6 +766,33 @@ void a_generic_types_defaults_and_cases_are_its_own(test::context_t *context)
     }
 }
 
+// A program whose module constant `X` ends at `bits`, nothing reported.
+struct ran_t
+{
+    const char *name;
+    const char *text;
+    uint64_t bits;
+};
+
+static void _run_to(test::context_t *context, const ran_t *runs, uint32_t count)
+{
+    for (uint32_t index = 0; index < count; index++)
+    {
+        const program_file_t files[] = {{"main.pyco", runs[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        semantic::symbol_t constant = _constant_named(&compiled, "X");
+        bool same = lists_as(context, &compiled, "", runs[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == runs[index].bits;
+        if (!same)
+        {
+            printf("`%s` ends %u\n", runs[index].name, static_cast<uint32_t>(compiled.model.status));
+            test::fail_at(context, __FILE__, __LINE__, runs[index].name);
+        }
+        destroy_program(&compiled);
+    }
+}
+
 void fixed_array_lengths_run_their_calls(test::context_t *context)
 {
     // A fixed array's length that calls runs at compile time (18, 04-2): a node of the walk of its own, one a (file,
@@ -756,32 +820,12 @@ void fixed_array_lengths_run_their_calls(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
     // The values the runs give, read by module constants that fold them: a local's type, a field's, a generic
     // struct's field's through two instances.
-    struct ran_t
-    {
-        const char *name;
-        const char *text;
-        uint64_t bits;
-    };
     const ran_t RUNS[] = {
         {"a type's length", "cells :: function(side int) int {\n    return side * side\n}\n\nX :: [cells(2)]int{}.length()\n\nmain :: function() int {\n    return X\n}\n", 4},
         {"a field's length", "width :: function() int {\n    return 3\n}\n\ngrid :: struct { values [width()]int }\n\nX :: grid{}.values.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
         {"a generic struct's field's length", "cells :: function(side int) int {\n    return side * side\n}\n\nbox[T: defaulted] :: struct { values [cells(2)]T }\n\nX :: box[int]{}.values.length() + box[bool]{}.values.length()\n\nmain :: function() int {\n    return X\n}\n", 8},
     };
-    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
-    {
-        const program_file_t files[] = {{"main.pyco", RUNS[index].text}};
-        compiled_program_t compiled = {};
-        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
-        semantic::symbol_t constant = _constant_named(&compiled, "X");
-        bool same = lists_as(context, &compiled, "", RUNS[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
-                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == RUNS[index].bits;
-        if (!same)
-        {
-            printf("`%s` ends %u\n", RUNS[index].name, static_cast<uint32_t>(compiled.model.status));
-            test::fail_at(context, __FILE__, __LINE__, RUNS[index].name);
-        }
-        destroy_program(&compiled);
-    }
+    _run_to(context, RUNS, PYCO_SCRIPT_COUNT_OF(RUNS));
     // One run a length, however many instances or resolutions read it (R21): a generic body's and a generic struct's
     // field's, each through two instances, faulted at the first growth and whole past the second.
     const char *ONCE[] = {
@@ -805,6 +849,63 @@ void fixed_array_lengths_run_their_calls(test::context_t *context)
             test::fail_at(context, __FILE__, __LINE__, "a length run once");
         }
     }
+}
+
+void a_run_reaches_types_declared_later(test::context_t *context)
+{
+    // AQ548 (18, 02): a length's run needs every record its code reaches typed, through an array's element, a map's
+    // value, a payload or a signature as well as by value, though no layout asks for it: each record here stands after
+    // the length whose run reaches it. Before the fix the run built a record whose fields had no type and faulted. And
+    // a run that reaches a type past E9915 or E9918 isn't made (AQ583): it was, and faulted beside the type's report.
+    const ran_t RUNS[] = {
+        {"an array's element", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { n int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a map's value", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return [int: item]{}.length() + 3\n}\n\nitem :: struct { n int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a local's, given an element whose own fields reach further", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    held := []item{}\n    held.push(item{})\n    return held.length() + 3\n}\n\nitem :: struct { n int, tags []tag }\n\ntag :: struct { of string, more [string: note] }\n\nnote :: struct { at float }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 4},
+        {"an enum's payload", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: enum { none_of, some(held []tag) }\n\ntag :: struct { of string }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"an interface's signatures", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []shape{}.length() + 3\n}\n\nshape :: interface { area :: function(given []tag) []item }\n\nitem :: struct { n int }\n\ntag :: struct { of string }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a parameter's type", "grid :: struct { cells [size(none, 3)]int }\n\nsize :: function(given ?[]item, n int) int {\n    return if given == none then n else 4\n}\n\nitem :: struct { n int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a function value's type", "grid :: struct { cells [apply(count)]int }\n\napply :: function(f function([]item) int) int {\n    return f([]item{}) + 3\n}\n\ncount :: function(given []item) int {\n    return given.length()\n}\n\nitem :: struct { n int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"an alias and a distinct type", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return rows{}.length() + []named{}.length() + 3\n}\n\nrows :: []item\n\nnamed :: distinct note\n\nitem :: struct { n int }\n\nnote :: struct { at float }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"an instance's field", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []box[item]{}.length() + 3\n}\n\nitem :: struct { n int }\n\nbox[T] :: struct { rows []T }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a constant's run, which a length names", "grid :: struct { cells [N]int }\n\nN :: size()\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { n int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"an alias's own length", "cells :: [size()]int\n\ngrid :: struct { cells cells }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { n int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a record held apart in itself", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { rows []item }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"the length's own expression, run for the call in it", "grid :: struct { cells [twice([]item{}.length() + 2)]int }\n\ntwice :: function(n int) int {\n    return n + n\n}\n\nitem :: struct { n int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 4},
+        {"a length in a type the run reaches", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { rows [more()]int }\n\nmore :: function() int {\n    return []note{}.length() + 2\n}\n\nnote :: struct { at float }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a generic's method, its receiver's own type of no size (AQ583)", "box[T] :: struct { held T, m int = 3 }\n\nbox[T].many :: function() int {\n    return this.m\n}\n\nX :: box[int]{}.many()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"the same by an instance's default, its completion open (AQ583)", "holder :: struct { n int = box[string]{}.many() }\n\nbox[T].many :: function() int {\n    return this.m + 3\n}\n\nX :: holder{}.n\n\nmain :: function() int {\n    return X\n}\n\nbox[T] :: struct { held T, m int = []box[int]{}.length() }\n", 3},
+        {"a folded length of the record's own array, no run", "grid :: struct { cells [[]grid{}.length() + 3]int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+    };
+    _run_to(context, RUNS, PYCO_SCRIPT_COUNT_OF(RUNS));
+    // A type of 24 function types, each taking the one before it twice: its parts are opened once each, not 2^24.
+    char text[2048];
+    int at = snprintf(text, sizeof text, "grid :: struct { cells [size(take)]int }\n\nsize :: function(_f nest24) int {\n    return 3\n}\n\ntake :: function(_a nest23, _b nest23) int {\n    return 3\n}\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n\nnest0 :: function([]item) int\n\nitem :: struct { n int }\n");
+    for (uint32_t level = 1; level <= 24; level++)
+    {
+        at += snprintf(text + at, sizeof text - static_cast<size_t>(at), "\nnest%u :: function(nest%u, nest%u) int\n", level, level - 1, level - 1);
+    }
+    const ran_t NESTED = {"a type of parts shared at every level", text, 3};
+    _run_to(context, &NESTED, 1);
+    // The record the length stands in is reached by its run: a cycle. A record in error is judged at its own place.
+    const program_case_t PROGRAMS[] = {
+        _one("a run that reaches the record its length is in", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []grid{}.length() + 3\n}\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
+             "E0210 main.pyco:1 `cells`\n  label main.pyco:1 `size()` in the cycle\n  label main.pyco:3 `size` in the cycle\n"),
+        _one("the same, a record further", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { rows []grid }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
+             "E0210 main.pyco:1 `cells`\n  label main.pyco:1 `size()` in the cycle\n  label main.pyco:3 `size` in the cycle\n"),
+        _one("the same through an instance", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []box[grid]{}.length() + 3\n}\n\nbox[T] :: struct { rows []T }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
+             "E0210 main.pyco:1 `cells`\n  label main.pyco:1 `size()` in the cycle\n  label main.pyco:3 `size` in the cycle\n"),
+        _one("a type in error, once", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { n missing }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
+             "E0315 main.pyco:7 `missing`\n"),
+        _one("a type past the size limit, once", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { a [1200000000]int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
+             "E9915 main.pyco:7 `item`\n"),
+        _one("the same by a constant's run, made after the records are laid out (AQ583)", "size :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { a [1200000000]int }\n\nX :: size()\n\nmain :: function() int {\n    return X\n}\n",
+             "E9915 main.pyco:5 `item`\n"),
+        _one("an alias past it, at the alias (AQ583)", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []pair{}.length() + 3\n}\n\npair :: [2]half\n\nhalf :: struct { cells [300000000]int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
+             "E9915 main.pyco:7 `[2]half`\n"),
+        _one("a type that holds itself, once", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { a item }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
+             "E0603 main.pyco:7 `item`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
 void an_untyped_part_beside_a_parameter_is_each_instances(test::context_t *context)
@@ -1067,6 +1168,7 @@ void constant_matches_bind_their_parts(test::context_t *context)
         {"the arm not taken traps", "kind :: enum { a(v int), b(w int) }\n\ndivide :: function(x int, y int) int {\n    return x / y\n}\n\nX :: match kind.a(6) {\n    .a(v) => v\n    .b(w) => divide(w, 0)\n}\n\nmain :: function() int {\n    return X\n}\n", 6},
         {"an inline function capturing a binding the run alone knows", "kind :: enum { a(v int), b }\n\nf :: function() kind {\n    return kind.a(3)\n}\n\napply :: function(g function(int) int) int {\n    return g(1)\n}\n\nX :: match f() {\n    .a(v) => apply(function(x int) int { return x + v })\n    .b => 0\n}\n\nmain :: function() int {\n    return X\n}\n", 4},
         {"a match nested in an arm, each binding its own", "kind :: enum { a(v int), b(w int) }\n\nX :: match kind.a(2) {\n    .a(v) => v * 10 + match kind.b(5) {\n        .a(q) => q\n        .b(w) => w + v\n    }\n    .b(w) => w\n}\n\nmain :: function() int {\n    return X\n}\n", 27},
+        {"a run's binding through two inline functions, beside a constant that names none", "kind :: enum { held(v int), nothing }\n\nfind :: function(n int) kind {\n    return if n > 0 then kind.held(n) else kind.nothing\n}\n\ntwice :: function(n int) int {\n    return n * 2\n}\n\napply :: function(f function(int) int) int {\n    return f(1)\n}\n\nX :: match find(3) {\n    .held(v) => apply(function(a int) int {\n        MORE :: twice(4)\n        return apply(function(b int) int { return v * 100 + a * 10 + b + MORE })\n    })\n    .nothing => 0\n}\n\nmain :: function() int {\n    return X\n}\n", 319},
         {"a field's default", "kind :: enum { a(v int), b }\n\nbox :: struct { n int = match kind.a(5) {\n    .a(v) => v\n    .b => 0\n} }\n\nX :: box{}.n\n\nmain :: function() int {\n    return X\n}\n", 5},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
@@ -1094,6 +1196,7 @@ void constant_matches_bind_their_parts(test::context_t *context)
         {"the arm taken traps, at the call it made", "kind :: enum { a(v int), b(w int) }\n\ndivide :: function(x int, y int) int {\n    return x / y\n}\n\nX :: match kind.b(6) {\n    .a(v) => v\n    .b(w) => divide(w, 0)\n}\n\nmain :: function() int {\n    return X\n}\n", "E1802 main.pyco:9 `divide(w, 0)`\n  label main.pyco:4 `/` trapped here, in `divide`\n"},
         {"a binding against a module function's name", "kind :: enum { a(v int), b }\n\nv :: function() int {\n    return 4\n}\n\nX :: match kind.a(6) {\n    .a(v) => v\n    .b => 0\n}\n\nmain :: function() int {\n    return X + v()\n}\n", "E0201 main.pyco:8 `v`\n  label main.pyco:3 `v` declared here first\n"},
         {"an unused binding", "kind :: enum { a(v int), b }\n\nX :: match kind.a(6) {\n    .a(v) => 1\n    .b => 0\n}\n\nmain :: function() int {\n    return X\n}\n", "W0201 main.pyco:4 `v`\n"},
+        {"a run's binding an inline function captured, in a constant of that function's (AQ601)", "kind :: enum { a(v int), b }\n\nf :: function() kind {\n    return kind.a(3)\n}\n\napply :: function(g function(int) int) int {\n    return g(1)\n}\n\nX :: match f() {\n    .a(v) => apply(function(x int) int {\n        made := x + v\n        MORE :: apply(function(y int) int { return y + v })\n        return made + MORE\n    })\n    .b => 0\n}\n\nmain :: function() int {\n    return X\n}\n", "E0209 main.pyco:14 `v`\n"},
         {"a body's constant: a local in its arm", "kind :: enum { a(v int), b }\n\nmain :: function() int {\n    n := 3\n    K :: match kind.a(8) {\n        .a(v) => v + n\n        .b => 0\n    }\n    return K\n}\n", "E0209 main.pyco:6 `n`\n"},
         {"a body's constant's binding", "kind :: enum { a(v int), b }\n\nmain :: function() int {\n    K :: match kind.a(8) {\n        .a(v) => v\n        .b => 0\n    }\n    return K\n}\n", ""},
     };
@@ -1105,6 +1208,74 @@ void constant_matches_bind_their_parts(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, LISTED[index].listing, LISTED[index].name));
         destroy_program(&compiled);
     }
+}
+
+void a_function_with_a_syntax_error_is_never_run(test::context_t *context)
+{
+    // AQ566, AQ568 (18): a run asks for no function, default, case's value or length whose text holds an error the
+    // lexer or the parser reported, so its own trap (`empty[k]`) is not reported beside it; what its run does not reach
+    // may hold one.
+    const program_case_t PROGRAMS[] = {
+        _one("a statement the parser could not read (AQ566)", "step :: function(k int) int {\n    k 3\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:2 `3`\n"),
+        _one("a loop whose one statement it could not read", "step :: function(k int) int {\n    while k < 2 {\n        k 3\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:3 `3`\n"),
+        _one("a match's arm with no result", "step :: function(k int) int {\n    match k {\n        1 =>\n        _ => { }\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:4 `=>`\n"),
+        _one("the last arm's, with no arrow", "step :: function(k int) int {\n    match k {\n        1 => { }\n        _\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:5 `}`\n"),
+        _one("an arm of a stray word", "step :: function(k int) int {\n    match k {\n        1 => { }\n        then\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:4 `then`\n"),
+        _one("arms by two commas", "step :: function(k int) int {\n    match k {\n        1 => { }, , _ => { }\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:3 `,`\n"),
+        _one("a match as a value, an arm it could not read, no E0704 beside it (AQ568)", "step :: function(k int) int {\n    held := match k {\n        1 =>\n        _ => 4\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:4 `=>`\n"),
+        _one("the arm that covers the rest, the same", "step :: function(k int) int {\n    held := match k {\n        1 => 3\n        _ 4\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:4 `4`\n"),
+        _one("a body in an inline function", "step :: function(k int) int {\n    held := apply(function(n int) int { return n + }, k)\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\napply :: function(given function(int) int, n int) int {\n    return given(n)\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:2 `}`\n"),
+        _one("a statement read as if written right: a `;`", "step :: function(k int) int {\n    held := 1;\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0106 main.pyco:2 `;`\n"),
+        _one("an operator that is none here", "step :: function(k int) int {\n    held := --k\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0414 main.pyco:2 `--`\n"),
+        _one("an operator that begins its line", "step :: function(k int) int {\n    held := k\n        + 1\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0122 main.pyco:3 `+`\n"),
+        _one("a loop of another language's form", "step :: function(k int) int {\n    for i := 0; i < 3; i++ {\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0411 main.pyco:2 `i := 0; i < 3; i++`\n"),
+        _one("another arrow in an arm", "step :: function(k int) int {\n    match k {\n        1 -> { }\n        _ => { }\n    }\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0707 main.pyco:3 `->`\n"),
+        _one("a word for `function`", "step :: func(k int) int {\n    held := 1\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0520 main.pyco:1 `func`\n"),
+        _one("a name of letters no name has", "step :: function(k int) int {\n    héld := 1\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0104 main.pyco:2 `é`\n"),
+        _one("a character no token has, in a line of its own", "step :: function(k int) int {\n    $\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0105 main.pyco:2 `$`\n"),
+        _one("a carriage return alone, in a comment", "step :: function(k int) int {\n    # a\r# b\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0103 main.pyco:2 `\r`\n"),
+        _one("an escape no string has", "step :: function(k int) int {\n    held := \"\\q\"\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0113 main.pyco:2 `\\q`\n"),
+        _one("in a function the run's own calls", "step :: function(k int) int {\n    return inner(k)\n}\n\ninner :: function(k int) int {\n    k 3\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:6 `3`\n"),
+        _one("asked by a length, its struct quiet", "grid :: struct { cells [step(1)]int }\n\nstep :: function(k int) int {\n    k 3\n    empty := []int{}\n    return empty[k]\n}\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             "E0121 main.pyco:4 `3`\n"),
+        _one("in a function the run does not call, which is run", "step :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\nother :: function(k int) int {\n    k 3\n    return 1\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:7 `3`\nE1802 main.pyco:11 `step(1)`\n  label main.pyco:3 `empty[k]` trapped here, in `step`\n"),
+        _one("a character no token has just below a function, which is run", "step :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\n$\n\nother :: function(k int) int {\n    return 1\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0105 main.pyco:6 `$`\nE1802 main.pyco:12 `step(1)`\n  label main.pyco:3 `empty[k]` trapped here, in `step`\n"),
+        _one("the same just above it, its own", "other :: function(k int) int {\n    return 1\n}\n\n$\n\nstep :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\nCOUNT :: step(1)\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0105 main.pyco:5 `$`\n"),
+        _one("in a field's default, of no error in its function", "step :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\ngrid :: struct { n int = --step(1) }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0414 main.pyco:6 `--`\n"),
+        _one("in a case's value, the same", "step :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\nway :: enum { low = --step(1), high }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0414 main.pyco:6 `--`\n"),
+        _one("in a length, the same", "step :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\ngrid :: struct { cells [--step(1)]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0414 main.pyco:6 `--`\n"),
+        _one("in an operand's length, the same", "step :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\nmore :: function() int {\n    held := [--step(1)]int{}\n    return held.length()\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0414 main.pyco:7 `--`\n"),
+        _one("in the field beside one whose default runs", "step :: function(k int) int {\n    empty := []int{}\n    return empty[k]\n}\n\ngrid :: struct { n int = step(1), other --int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0121 main.pyco:6 `--`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
 void a_traps_label_stands_at_its_own_row(test::context_t *context)
@@ -1160,4 +1331,431 @@ void a_traps_label_stands_at_its_own_row(test::context_t *context)
         }
     }
     destroy(compiler);
+}
+
+// ---- each kind of constant expression alone, in each place that requires one (18) -----------------------------------
+
+// A template's text with `@` the expression, itself holding `%`, and `%` a type's name; false past `size`.
+static bool _filled(char *out, size_t size, size_t *at, const char *text, const char *expression, const char *name)
+{
+    bool kept = true;
+    for (const char *next = text; *next != '\0' && kept; next++)
+    {
+        const char *part = *next == '@' ? expression : *next == '%' ? name : nullptr;
+        if (part != nullptr)
+        {
+            kept = _filled(out, size, at, part, expression, name);
+        }
+        else
+        {
+            kept = *at + 1 < size;
+            out[kept ? (*at)++ : 0] = *next;
+        }
+    }
+    out[*at] = '\0';
+    return kept;
+}
+
+// The places, `held`'s length each time what the expression gives; a body's `n` is 3.
+struct place_t
+{
+    const char *name;
+    const char *text;
+};
+
+static const place_t _PLACES[] = {
+    {"a field's length", "held :: struct { cells [@]int }\n\n"},
+    {"a constant", "K :: @\n\nheld :: struct { cells [K]int }\n\n"},
+    {"a field's default", "source :: struct { n int = @ }\n\nheld :: struct { cells [source{}.n]int }\n\n"},
+    {"an enum's value", "only :: enum { one = @ }\n\nheld :: struct { cells [int(only.one)]int }\n\n"},
+    {"a body's constant", "read :: function() int {\n    K :: @\n    return K\n}\n\nheld :: struct { cells [read()]int }\n\n"},
+    {"a function a length calls", "read :: function(n int) int {\n    return @\n}\n\nheld :: struct { cells [read(3)]int }\n\n"},
+    {"a function a constant calls", "read :: function(n int) int {\n    return @\n}\n\nK :: read(3)\n\nheld :: struct { cells [K]int }\n\n"},    {"a generic function's instance a length calls", "read :: function[U](n int, _more U) int {\n    return @\n}\n\nheld :: struct { cells [read(3, true)]int }\n\n"},
+};
+constexpr uint32_t _PLACES_WITH_A_BODY = 5; // from here on a body takes `n`
+
+// Compiles a program whole; a refusal or a fault is named with its text. A wrong value is E0506 at `three`'s argument.
+static void _compiles_to_three(test::context_t *context, compiler_t *compiler, const char *head, const place_t &place, const char *expression, const char *name)
+{
+    static char text[8192];
+    size_t at = 0;
+    bool kept = _filled(text, sizeof text, &at, place.text, expression, name) && _filled(text, sizeof text, &at, head, expression, name) &&
+                _filled(text, sizeof text, &at, "three :: function(given [3]int) int {\n    return given.length()\n}\n\nmain :: function() int {\n    return three(held{}.cells)\n}\n", expression, name);
+    program_t *program = nullptr;
+    compile_options_t options = {};
+    options.required_entry = {.data = "main", .length = 4};
+    compiled_t ended = kept ? compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(at)}, options, &program) : compiled_t::failed;
+    if (ended != compiled_t::compiled)
+    {
+        text_t listing = diagnostics_text(compiler);
+        printf("%s, `%s`, ends %u:\n%s\n%.*s\n", place.name, expression, static_cast<uint32_t>(ended), text, static_cast<int>(listing.length), listing.data);
+    }
+    PYCO_SCRIPT_CHECK(context, ended == compiled_t::compiled);
+    if (program != nullptr)
+    {
+        destroy(program);
+    }
+}
+
+static void _each_place(test::context_t *context, const char *head, const char *const *expressions, uint32_t count, const char *name, bool bodies_alone)
+{
+    compiler_t *compiler = create_compiler();
+    for (uint32_t index = 0; index < count; index++)
+    {
+        for (uint32_t place = bodies_alone ? _PLACES_WITH_A_BODY : 0; place < PYCO_SCRIPT_COUNT_OF(_PLACES); place++)
+        {
+            _compiles_to_three(context, compiler, head, _PLACES[place], expressions[index], name);
+        }
+    }
+    destroy(compiler);
+}
+
+void an_enums_instance_is_a_constant_as_an_enum_is(test::context_t *context)
+{
+    // AQ604 (07, 14, 18): a conversion to an enum's instance asked for none of its cases, so `state[int](3)` was E0304,
+    // `checked_convert` of it `none` with nothing said, and one of a value a run gives a fault. Each expression by an
+    // enum's own name, an instance and an alias of it.
+    static const char HEAD[] = "count :: function(right bool, given int) int {\n    return if right then given else 0\n}\n\nsame_as :: function[T](given T) T {\n    return given\n}\n\n"
+                               "applied :: function(convert function(int) ?%, given int) ?% {\n    return convert(given)\n}\n\ntaken :: function(given %) int {\n    return match given {\n        .low => 4\n        .high => 3\n    }\n}\n\n"
+                               "wrap :: enum { some(kept %), other }\n\nopened :: function(given wrap) int {\n    return match given {\n        .some(kept) => int(kept)\n        .other => 0\n    }\n}\n\nholder :: struct { kept % = %(3) }\n\n";
+    static const char *const CONSTANTS[] = {
+        "int(%.high)", "int(%(3))", "count(checked_convert[%](3) != none, 3)", "count(checked_convert[%](2) == none, 3)", "int(%{}) + 2", "count(%(3) == %.high, 3)", "int(([%(3)])[0])", "count(\"{%(3)}\" == \"{%.high}\", 3)",
+        "taken(%.high)", "int(holder{}.kept)", "([%.high: 3])[%(3)] ?? 0", "opened(wrap.some(%(3)))", "int(same_as[%](%(3)))", "count(applied(checked_convert[%], 3) != none, 3)", "count(applied(checked_convert[%], 2) == none, 3)",
+    };
+    static const char *const BODIES[] = {
+        "int(%(n))", "count(checked_convert[%](n) != none, 3)", "count(checked_convert[%](n - 1) == none, 3)", "count(\"{%(n)}\" == \"{%.high}\", 3)", "taken(%(n))", "opened(wrap.some(%(n)))", "int(holder { .kept = %(n) }.kept)",
+        "count(applied(checked_convert[%], n) != none, 3)",
+    };
+    static const struct
+    {
+        const char *head;
+        const char *name;
+    } FORMS[] = {
+        {"state :: enum { low = 1, high = 3 }\n\n", "state"},
+        {"state[T] :: enum { low = 1, high = 3 }\n\n", "state[int]"},
+        {"state[T] :: enum { low = 1, high = 3 }\n\nnamed :: state[int]\n\n", "named"},
+        {"state[T] :: enum { low = 1, high = 3 }\n\n", "state[[2]int]"}, // an argument the walk leaves to the check, so by need
+    };
+    static char head[4096];
+    for (const auto &form : FORMS)
+    {
+        snprintf(head, sizeof head, "%s", form.head);
+        strncat(head, HEAD, sizeof head - strlen(head) - 1);
+        _each_place(context, head, CONSTANTS, PYCO_SCRIPT_COUNT_OF(CONSTANTS), form.name, false);
+        _each_place(context, head, BODIES, PYCO_SCRIPT_COUNT_OF(BODIES), form.name, true);
+    }
+}
+
+void a_built_in_method_runs_in_a_constant(test::context_t *context)
+{
+    // AQ605 (09, 10, 18): a built-in type's method standing alone in a constant's expression was E0209, and in a
+    // length a fault with nothing said, though 18 lists its call; `length()` alone was folded. Each that reads its
+    // receiver, on a constant, a literal and another's value, and through an optional.
+    static const char HEAD[] = "count :: function(right bool, given int) int {\n    return if right then given else 0\n}\n\nITEMS :: [3, 1, 2]\n\nSCORES :: [\"a\": 1, \"bcd\": 3]\n\nTEXT :: \" pyco \"\n\nFIXED :: [4]int{}\n\n"
+                               "options :: struct { name ?string = \"abcd\" }\n\nOPTIONS :: options{}\n\n";
+    static const char *const METHODS[] = {
+        "if ITEMS.contains(2) then 3 else 0", "if [3, 1].contains(2) then 0 else 3", "(ITEMS.index_of(2) ?? 0) + 1", "(ITEMS.last() ?? 0) + 1", "ITEMS.reversed()[2]", "ITEMS.length()", "if FIXED.contains(0) then 3 else 0", "FIXED.reversed().length() - 1",
+        "FIXED.index_of(7) ?? 3", "if SCORES.contains(\"a\") then 3 else 0", "SCORES.keys()[1].length()", "SCORES.values()[1]", "SCORES.length() + 1", "TEXT.find(\"co\") ?? 0", "if TEXT.contains(\"yc\") then 3 else 0", "if TEXT.starts_with(\" p\") then 3 else 0",
+        "if TEXT.ends_with(\"o\") then 0 else 3", "TEXT.trim().length() - 1", "\"a,b,c\".split(\",\").length()", "int(\"abc\".byte(0)) - 94", "TEXT.length() - 3", "OPTIONS.name?.find(\"d\") ?? 0",
+    };
+    _each_place(context, HEAD, METHODS, PYCO_SCRIPT_COUNT_OF(METHODS), "", false);
+    // One that writes its receiver has its own error, a constant being no place to write (E0609), and one that traps
+    // its run's (E1802), never E0209.
+    const program_case_t PROGRAMS[] = {
+        _one("a method that writes", "ITEMS :: [3, 1, 2]\n\nK :: ITEMS.pop()\n\nmain :: function() int {\n    return K\n}\n", "E0609 main.pyco:3 `ITEMS`\n"),
+        _one("a method that traps", "TEXT :: \"abc\"\n\nK :: TEXT.byte(9)\n\nmain :: function() uint8 {\n    return K\n}\n", "E1802 main.pyco:3 `TEXT.byte(9)`\n"),
+        _one("the same in a length", "TEXT :: \"abc\"\n\nmain :: function() int {\n    held := [TEXT.byte(9)]int{}\n    return held.length()\n}\n", "E1802 main.pyco:4 `TEXT.byte(9)`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_run_reaches_the_optional_a_step_takes_apart(test::context_t *context)
+{
+    // AQ608 (08, 18): an optional that a call or a map's index gives and `?.` takes apart has no node of its own, so a
+    // run was not sent its type, and a function that steps through one faulted when a constant called it.
+    static const char HEAD[] = "point :: struct { x int, y int }\n\npoint.sum :: function() int {\n    return this.x + this.y\n}\n\npoint.moved :: function() point {\n    return point { .x = this.x + 1, .y = this.y }\n}\n\n"
+                               "point.near :: function() ?point {\n    return point { .x = this.x, .y = this.y }\n}\n\nWORDS :: [\"a\", \"bcd\"]\n\nPOINTS :: [point { .x = 3, .y = 0 }]\n\nNAMES :: [\"a\": \"bcd\"]\n\nPLACES :: [\"a\": point { .x = 3, .y = 0 }]\n\n";
+    static const char *const STEPS[] = {
+        "WORDS.last()?.length() ?? 0", "(WORDS.last()?.find(\"d\") ?? 0) + 1", "POINTS.last()?.x ?? 0", "POINTS.last()?.sum() ?? 0", "(POINTS.last()?.moved()?.sum() ?? 0) - 1", "POINTS.last()?.near()?.x ?? 0", "NAMES[\"a\"]?.length() ?? 0", "(NAMES[\"a\"]?.find(\"d\") ?? 0) + 1",
+        "PLACES[\"a\"]?.x ?? 0", "PLACES[\"a\"]?.sum() ?? 0", "NAMES[\"b\"]?.length() ?? 3", "\"a,bcd\".split(\",\").last()?.length() ?? 0", "NAMES.values().last()?.length() ?? 0",
+    };
+    _each_place(context, HEAD, STEPS, PYCO_SCRIPT_COUNT_OF(STEPS), "", false);
+}
+
+void a_conversion_is_a_value_that_takes_what_its_call_takes(test::context_t *context)
+{
+    // AQ606 (03, 12): a deliberate conversion named as a value was taken for an instance of a generic, its form lost,
+    // and faulted wherever it was called; with an enum at either end its form asked the enum for a number. AQ607 (03):
+    // `checked_convert` of a value that is no scalar was read as one, and AQ610 so were the other three, a distinct
+    // vector's given its components' absolute values. Each conversion called and named, from a type to itself, to a
+    // distinct type over it and back, and held to its value, a distinct optional and a distinct interface
+    // read through their bases, `==` taking neither; `%` is its target.
+    static const struct
+    {
+        const char *conversion;
+        const char *to;
+        const char *from;
+        const char *value;
+        const char *expected;
+    } ROWS[] = {
+        {"checked_convert", "int8", "int", "3", "3"},
+        {"checked_convert", "int8", "int", "300", "none"},
+        {"checked_convert", "int", "float", "2.5", "2"},
+        {"checked_convert", "float32", "int64", "3", "3.0"},
+        {"checked_convert", "int", "int", "3", "3"},
+        {"checked_convert", "int", "bool", "true", "1"},
+        {"checked_convert", "color", "int", "3", "color.high"},
+        {"checked_convert", "color", "uint8", "2", "none"},
+        {"checked_convert", "int8", "color", "color.high", "3"},
+        {"checked_convert", "color", "color", "color.high", "color.high"},
+        {"checked_convert", "shape", "shape", "shape.circle(3)", "shape.circle(3)"},
+        {"checked_convert", "figure", "shape", "shape.circle(3)", "figure(shape.circle(3))"},
+        {"checked_convert", "shape", "figure", "figure(shape.dot)", "shape.dot"},
+        {"checked_convert", "meters", "int", "3", "meters(3)"},
+        {"checked_convert", "int", "meters", "meters(3)", "3"},
+        {"saturating_convert", "int8", "int", "300", "127"},
+        {"saturating_convert", "int", "float", "2.5", "2"},
+        {"saturating_convert", "meters", "int", "3", "meters(3)"},
+        {"wrapping_convert", "uint8", "int", "259", "3"},
+        {"wrapping_convert", "int", "meters", "meters(3)", "3"},
+        {"bit_cast", "uint32", "float32", "1.0", "1065353216"},
+        {"bit_cast", "meters", "meters", "meters(3)", "meters(3)"},
+        {"checked_convert", "place", "point", "point{}", "place(point{})"},
+        {"checked_convert", "point", "place", "place(point{})", "point{}"},
+        {"checked_convert", "place", "place", "place(point{})", "place(point{})"},
+        {"checked_convert", "site", "place", "place(point{})", "site(place(point{}))"},
+        {"checked_convert", "name", "string", "\"abc\"", "name(\"abc\")"},
+        {"checked_convert", "string", "name", "name(\"abc\")", "\"abc\""},
+        {"checked_convert", "list", "[]int", "[3]", "list([3])"},
+        {"checked_convert", "pair", "couple", "[3, 4]", "pair([3, 4])"},
+        {"checked_convert", "scores", "[string: int]", "[\"a\": 3]", "scores([\"a\": 3])"},
+        {"checked_convert", "velocity", "vec3", "vec3(-1.0, 2.0, -3.0)", "velocity(vec3(-1.0, 2.0, -3.0))"},
+        {"checked_convert", "vec3", "velocity", "velocity(vec3(-1.0, 2.0, -3.0))", "vec3(-1.0, 2.0, -3.0)"},
+        {"checked_convert", "cell", "ivec2", "ivec2(-1, 2)", "cell(ivec2(-1, 2))"},
+        {"checked_convert", "turn", "quat", "quat { .x = -1.0 }", "turn(quat { .x = -1.0 })"},
+        {"checked_convert", "frame", "mat4", "mat4{}", "frame(mat4{})"},
+        {"saturating_convert", "figure", "shape", "shape.circle(3)", "figure(shape.circle(3))"},
+        {"saturating_convert", "shape", "figure", "figure(shape.dot)", "shape.dot"},
+        {"saturating_convert", "handle", "sized", "boxed()", "handle(boxed())"},
+        {"saturating_convert", "place", "point", "point{}", "place(point{})"},
+        {"saturating_convert", "point", "place", "place(point{})", "point{}"},
+        {"saturating_convert", "place", "place", "place(point{})", "place(point{})"},
+        {"saturating_convert", "site", "place", "place(point{})", "site(place(point{}))"},
+        {"saturating_convert", "name", "string", "\"abc\"", "name(\"abc\")"},
+        {"saturating_convert", "string", "name", "name(\"abc\")", "\"abc\""},
+        {"saturating_convert", "list", "[]int", "[3]", "list([3])"},
+        {"saturating_convert", "pair", "couple", "[3, 4]", "pair([3, 4])"},
+        {"saturating_convert", "scores", "[string: int]", "[\"a\": 3]", "scores([\"a\": 3])"},
+        {"saturating_convert", "velocity", "vec3", "vec3(-1.0, 2.0, -3.0)", "velocity(vec3(-1.0, 2.0, -3.0))"},
+        {"saturating_convert", "vec3", "velocity", "velocity(vec3(-1.0, 2.0, -3.0))", "vec3(-1.0, 2.0, -3.0)"},
+        {"saturating_convert", "cell", "ivec2", "ivec2(-1, 2)", "cell(ivec2(-1, 2))"},
+        {"saturating_convert", "turn", "quat", "quat { .x = -1.0 }", "turn(quat { .x = -1.0 })"},
+        {"saturating_convert", "frame", "mat4", "mat4{}", "frame(mat4{})"},
+        {"saturating_convert", "reading", "maybe", "-1.5", "reading(-1.5)"},
+        {"saturating_convert", "maybe", "reading", "reading(-1.5)", "-1.5"},
+        {"saturating_convert", "maybe", "reading", "reading(none)", "none"},
+        {"saturating_convert", "reading", "reading", "reading(-1.5)", "reading(-1.5)"},
+        {"wrapping_convert", "figure", "shape", "shape.circle(3)", "figure(shape.circle(3))"},
+        {"wrapping_convert", "shape", "figure", "figure(shape.dot)", "shape.dot"},
+        {"wrapping_convert", "handle", "sized", "boxed()", "handle(boxed())"},
+        {"wrapping_convert", "place", "point", "point{}", "place(point{})"},
+        {"wrapping_convert", "point", "place", "place(point{})", "point{}"},
+        {"wrapping_convert", "place", "place", "place(point{})", "place(point{})"},
+        {"wrapping_convert", "site", "place", "place(point{})", "site(place(point{}))"},
+        {"wrapping_convert", "name", "string", "\"abc\"", "name(\"abc\")"},
+        {"wrapping_convert", "string", "name", "name(\"abc\")", "\"abc\""},
+        {"wrapping_convert", "list", "[]int", "[3]", "list([3])"},
+        {"wrapping_convert", "pair", "couple", "[3, 4]", "pair([3, 4])"},
+        {"wrapping_convert", "scores", "[string: int]", "[\"a\": 3]", "scores([\"a\": 3])"},
+        {"wrapping_convert", "velocity", "vec3", "vec3(-1.0, 2.0, -3.0)", "velocity(vec3(-1.0, 2.0, -3.0))"},
+        {"wrapping_convert", "vec3", "velocity", "velocity(vec3(-1.0, 2.0, -3.0))", "vec3(-1.0, 2.0, -3.0)"},
+        {"wrapping_convert", "cell", "ivec2", "ivec2(-1, 2)", "cell(ivec2(-1, 2))"},
+        {"wrapping_convert", "turn", "quat", "quat { .x = -1.0 }", "turn(quat { .x = -1.0 })"},
+        {"wrapping_convert", "frame", "mat4", "mat4{}", "frame(mat4{})"},
+        {"wrapping_convert", "reading", "maybe", "-1.5", "reading(-1.5)"},
+        {"wrapping_convert", "maybe", "reading", "reading(-1.5)", "-1.5"},
+        {"wrapping_convert", "maybe", "reading", "reading(none)", "none"},
+        {"wrapping_convert", "reading", "reading", "reading(-1.5)", "reading(-1.5)"},
+        {"bit_cast", "figure", "shape", "shape.circle(3)", "figure(shape.circle(3))"},
+        {"bit_cast", "shape", "figure", "figure(shape.dot)", "shape.dot"},
+        {"bit_cast", "handle", "sized", "boxed()", "handle(boxed())"},
+        {"bit_cast", "place", "point", "point{}", "place(point{})"},
+        {"bit_cast", "point", "place", "place(point{})", "point{}"},
+        {"bit_cast", "place", "place", "place(point{})", "place(point{})"},
+        {"bit_cast", "site", "place", "place(point{})", "site(place(point{}))"},
+        {"bit_cast", "name", "string", "\"abc\"", "name(\"abc\")"},
+        {"bit_cast", "string", "name", "name(\"abc\")", "\"abc\""},
+        {"bit_cast", "list", "[]int", "[3]", "list([3])"},
+        {"bit_cast", "pair", "couple", "[3, 4]", "pair([3, 4])"},
+        {"bit_cast", "scores", "[string: int]", "[\"a\": 3]", "scores([\"a\": 3])"},
+        {"bit_cast", "velocity", "vec3", "vec3(-1.0, 2.0, -3.0)", "velocity(vec3(-1.0, 2.0, -3.0))"},
+        {"bit_cast", "vec3", "velocity", "velocity(vec3(-1.0, 2.0, -3.0))", "vec3(-1.0, 2.0, -3.0)"},
+        {"bit_cast", "cell", "ivec2", "ivec2(-1, 2)", "cell(ivec2(-1, 2))"},
+        {"bit_cast", "turn", "quat", "quat { .x = -1.0 }", "turn(quat { .x = -1.0 })"},
+        {"bit_cast", "frame", "mat4", "mat4{}", "frame(mat4{})"},
+        {"bit_cast", "reading", "maybe", "-1.5", "reading(-1.5)"},
+        {"bit_cast", "maybe", "reading", "reading(-1.5)", "-1.5"},
+        {"bit_cast", "maybe", "reading", "reading(none)", "none"},
+        {"bit_cast", "reading", "reading", "reading(-1.5)", "reading(-1.5)"},
+    };
+    static const char HEAD[] = "point :: struct { x int = 3, y int }\n\ncolor :: enum { low = 1, high = 3 }\n\nshape :: enum { circle(size int), dot }\n\nplace :: distinct point\n\nfigure :: distinct shape\n\nname :: distinct string\n\nlist :: distinct []int\n\nmeters :: distinct int\n\nsite :: distinct place\n\ncouple :: [2]int\n\npair :: distinct couple\n\nscores :: distinct [string: int]\n\nvelocity :: distinct vec3\n\ncell :: distinct ivec2\n\nturn :: distinct quat\n\nframe :: distinct mat4\n\nmaybe :: ?float\n\nreading :: distinct maybe\n\n"
+                               "sized :: interface { size :: function() int }\n\nhandle :: distinct sized\n\nbox :: struct { n int }\n\nbox.size :: function() int {\n    return this.n\n}\n\nboxed :: function() sized {\n    return box { .n = 3 }\n}\n\n"
+                               "size_of :: function(given handle) int {\n    return sized(given).size()\n}\n\n"
+                               "called :: function(given FROM) RESULT {\n    return CONVERSION[%](given)\n}\n\napplied :: function(convert function(FROM) RESULT, given FROM) RESULT {\n    return convert(given)\n}\n\nknown :: function() RESULT {\n    return EXPECTED\n}\n\n";
+    static const char *const EXPRESSION = "if READ(called(VALUE)) == READ(known()) && READ(applied(CONVERSION[%], VALUE)) == READ(known()) then 3 else 0";
+    compiler_t *compiler = create_compiler();
+    for (const auto &row : ROWS)
+    {
+        // The words in capitals written in.
+        char texts[2][4096] = {};
+        const char *sources[] = {HEAD, EXPRESSION};
+        for (uint32_t part = 0; part < 2; part++)
+        {
+            char *out = texts[part];
+            for (const char *next = sources[part]; *next != '\0';)
+            {
+                const char *words[] = {"FROM", "RESULT", "CONVERSION", "VALUE", "EXPECTED", "READ"};
+                const char *given[] = {row.from, row.to, row.conversion, row.value, row.expected, strcmp(row.to, "reading") == 0 ? "maybe" : strcmp(row.to, "handle") == 0 ? "size_of" : ""};
+                uint32_t word = 0;
+                while (word < PYCO_SCRIPT_COUNT_OF(words) && strncmp(next, words[word], strlen(words[word])) != 0)
+                {
+                    word++;
+                }
+                if (word == PYCO_SCRIPT_COUNT_OF(words))
+                {
+                    *out++ = *next++;
+                    continue;
+                }
+                bool optional = word == 1 && strcmp(row.conversion, "checked_convert") == 0;
+                out += snprintf(out, sizeof texts[part] - static_cast<size_t>(out - texts[part]), "%s%s", optional ? "?" : "", given[word]);
+                next += strlen(words[word]);
+            }
+        }
+        for (const place_t &place : _PLACES)
+        {
+            _compiles_to_three(context, compiler, texts[0], place, texts[1], row.to);
+        }
+    }
+    destroy(compiler);
+}
+void a_step_follows_a_conversion(test::context_t *context)
+{
+    // AQ612 (09, 10, 16): a step written right after a conversion reads the conversion's type at its arguments, where
+    // none was recorded: a map's, `pages(held)["b"]`, and any record's by the three deliberate ones,
+    // `bit_cast[words](held)[1]`, each an assert and else a fault. Every form of conversion, to a type and to a
+    // distinct type over it, with a step of each kind its type has.
+    static const char HEAD[] = "point :: struct { x int, y int }\n\npoint.sum :: function() int {\n    return this.x + this.y\n}\n\nspot :: distinct point\n\nspot.sum :: function() int {\n    return point(this).x\n}\n\npages :: [string: int]\n\nbook :: distinct pages\n\n"
+                               "words :: []string\n\nline :: distinct words\n\ntrio :: [3]int\n\ncells :: distinct trio\n\nlabel :: distinct string\n\nplace :: distinct vec3\n\nmaybe :: ?point\n\nfound :: distinct maybe\n\nfind :: function() maybe {\n    return point { .x = 3, .y = 0 }\n}\n\n"
+                               "shape :: enum { round(radius int), flat }\n\nshape.size :: function() int {\n    return match this {\n        .round(radius) => radius\n        .flat => 0\n    }\n}\n\nfigure :: distinct shape\n\nsized :: interface { size :: function() int }\n\nhandle :: distinct sized\n\n"
+                               "boxed :: function() sized {\n    return shape.round(3)\n}\n\nPAGES :: [\"a\": 1, \"b\": 3]\n\nWORDS :: [\"ab\", \"cde\"]\n\n";
+    static const struct
+    {
+        const char *to;
+        const char *value;
+        const char *step;
+    } ROWS[] = {
+        {"pages", "book(PAGES)", "[\"b\"] ?? 0"},
+        {"pages", "book(PAGES)", ".values()[1]"},
+        {"pages", "book(PAGES)", ".length() + 1"},
+        {"words", "line(WORDS)", "[1].length()"},
+        {"words", "line(WORDS)", "[0..<1].length() + 2"},
+        {"words", "line(WORDS)", ".last()?.length() ?? 0"},
+        {"trio", "cells([4, 3, 6])", "[1]"},
+        {"string", "label(\"abc\")", ".length()"},
+        {"label", "\"abc\"", "[0..<2].length() + 1"},
+        {"point", "spot(point { .x = 3, .y = 0 })", ".x"},
+        {"spot", "point { .x = 3, .y = 5 }", ".sum()"},
+        {"vec3", "place(vec3(3.0, -1.0, 2.0))", ".xy == vec2(3.0, -1.0)"},
+        {"maybe", "found(find())", "?.sum() ?? 0"},
+        {"shape", "figure(shape.round(3))", ".size()"},
+        {"sized", "handle(boxed())", ".size()"},
+    };
+    static const char *const WAYS[] = {"", "must(checked_convert", "saturating_convert", "wrapping_convert", "bit_cast"};
+    compiler_t *compiler = create_compiler();
+    for (const auto &row : ROWS)
+    {
+        for (const char *way : WAYS)
+        {
+            char step[256] = {};
+            bool plain = way[0] == '\0';
+            snprintf(step, sizeof step, "%s%s%s%s(%s)%s%s", way, plain ? "" : "[", row.to, plain ? "" : "]", row.value, strncmp(way, "must", 4) == 0 ? ")" : "", row.step);
+            char expression[320] = {};
+            snprintf(expression, sizeof expression, strstr(row.step, "==") != nullptr ? "if %s then 3 else 0" : "%s", step);
+            for (const place_t &place : _PLACES)
+            {
+                _compiles_to_three(context, compiler, HEAD, place, expression, "");
+            }
+        }
+    }
+    destroy(compiler);
+}
+void a_call_not_taken_leaves_its_expression_to_the_run(test::context_t *context)
+{
+    // AQ613 (08, 18): `KH.set ?? called(4)` folds to `KH.set`, the call not taken, and a ternary over it, in a constant
+    // whose run the call asked for, was left untyped, which no run returns: a fault. An expression in which a call
+    // stands has no value until its run, whatever its parts fold to, by each operator that may skip one.
+    static const char HEAD[] = "hold :: struct { set ?int = 4, empty ?int, text ?string = \"ab\" }\n\nKH :: hold{}\n\nmode :: enum { on, off }\n\ncalled :: function(given int) int {\n    return given\n}\n\nmade :: function() string {\n    return \"zz\"\n}\n\nboxed[T] :: struct { count int = called(4) }\n\n";
+    static const char *const CONDITIONS[] = {
+        "(KH.set ?? called(9)) == 4", "(KH.empty ?? called(9)) == 9", "(KH.set ?? called(9)) + 1 < 9", "(KH.text ?? made()) == \"ab\"", "(KH.text ?? made()).length() == 2", "(KH.text?.find(made()) ?? 7) == 7", "KH.set == 4 || called(9) == 3",
+        "!(KH.set == 5 && called(9) == 9)", "(if true then 4 else called(9)) == 4", "(match mode.on {\n        .on => 4\n        .off => called(9)\n    }) == 4", "must(KH.set, made()) == 4", "(KH.empty ?? KH.set ?? called(9)) == 4",
+        // A call in a part that is a constant of its own, a length and an instance's default, is not theirs.
+        "[called(2)]int{}.length() == 2", "boxed[int]{}.count == 4", "boxed[[called(2)]int]{}.count == 4",
+    };
+    static const struct
+    {
+        const char *before;
+        const char *after;
+    } FORMS[] = {{"if ", " then 3 else 6"}, {"(if ", " then 1 else 6) + 2"}, {"[6, 3][if ", " then 1 else 0]"}, {"if ", " then (if true then 3 else 5) else 6"}};
+    compiler_t *compiler = create_compiler();
+    for (const char *condition : CONDITIONS)
+    {
+        for (const auto &form : FORMS)
+        {
+            char expression[256] = {};
+            snprintf(expression, sizeof expression, "%s%s%s", form.before, condition, form.after);
+            for (const place_t &place : _PLACES)
+            {
+                _compiles_to_three(context, compiler, HEAD, place, expression, "");
+            }
+        }
+    }
+    destroy(compiler);
+    // Its type is an `int`, whether the call is taken or not, never an untyped constant's.
+    const program_case_t PROGRAMS[] = {
+        _one("the call not taken", "hold :: struct { set ?int = 4 }\n\ncalled :: function() int {\n    return 3\n}\n\nK :: if (hold{}.set ?? called()) == 4 then 1 else 6\n\nmain :: function() float {\n    return K\n}\n", "E0316 main.pyco:10 `K`\n"),
+        _one("the call taken", "hold :: struct { set ?int }\n\ncalled :: function() int {\n    return 3\n}\n\nK :: if (hold{}.set ?? called()) == 4 then 1 else 6\n\nmain :: function() float {\n    return K\n}\n", "E0316 main.pyco:10 `K`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+void every_string_method_goes_through_an_optional_step(test::context_t *context)
+{
+    // AQ615 (08, 10): `?.` took a string's methods from a list `split` was not in, and the compiler read the row of no
+    // symbol: an assert, and a crash without asserts. Each method, on an optional field, a call's and a map's, stored,
+    // tested and stepped past; the number of them is the checker's own.
+    static const char HEAD[] = "options :: struct { name ?string = \"abcb\", other ?string }\n\nOPTIONS :: options{}\n\nWORDS :: [\"a\", \"abcb\"]\n\nNAMES :: [\"key\": \"abcb\"]\n\n"
+                               "stored :: function(given ?string) int {\n    parts := given?.split(\"b\")\n    if found := parts {\n        return found.length()\n    }\n    return 0\n}\n\n";
+    static const char *const METHODS[] = {
+        "(@?.length() ?? 0) - 1", "int(@?.byte(0) ?? 0) - 94", "(@?.find(\"c\") ?? 0) + 1", "if @?.contains(\"cb\") ?? false then 3 else 0", "if @?.starts_with(\"ab\") ?? false then 3 else 0", "if @?.ends_with(\"cb\") ?? false then 3 else 0", "must(@?.trim()).length() - 1", "must(@?.split(\"b\")).length()",
+    };
+    static_assert(PYCO_SCRIPT_COUNT_OF(METHODS) == semantic::STRING_METHOD_COUNT, "every method of a string");
+    static const char *const OPTIONALS[] = {"OPTIONS.name", "WORDS.last()", "NAMES[\"key\"]"};
+    compiler_t *compiler = create_compiler();
+    for (const char *method : METHODS)
+    {
+        for (const char *optional : OPTIONALS)
+        {
+            char expression[256] = {};
+            size_t written = 0;
+            PYCO_SCRIPT_CHECK(context, _filled(expression, sizeof expression, &written, method, optional, ""));
+            for (const place_t &place : _PLACES)
+            {
+                _compiles_to_three(context, compiler, HEAD, place, expression, "");
+            }
+        }
+    }
+    destroy(compiler);
+    static const char *const SPLITS[] = {
+        "stored(OPTIONS.name)", "stored(OPTIONS.other) + 3", "(OPTIONS.name?.split(\"b\") ?? []string{}).length()", "(OPTIONS.other?.split(\"b\") ?? [\"a\", \"b\", \"c\"]).length()", "if OPTIONS.name?.split(\"b\") == none then 0 else 3", "must(OPTIONS.name?.split(\"b\"))[1].length() + 2",
+    };
+    _each_place(context, HEAD, SPLITS, PYCO_SCRIPT_COUNT_OF(SPLITS), "", false);
 }

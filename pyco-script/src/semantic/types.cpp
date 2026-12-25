@@ -70,6 +70,51 @@ namespace pyco_script
             }
         }
 
+        // The levels a type adds by itself, an optional's two, a fixed array's one, over the most of what it holds by
+        // value, its operands' own (E9918, as `_type_layout` counts them): a struct's or an enum's are its fields',
+        // which no row holds, so they count none here. Known with no record laid out.
+        static uint8_t _levels(const type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands)
+        {
+            uint32_t added = 0;
+            uint32_t held = 0; // the operands held by value
+            switch (kind)
+            {
+            case type_kind_t::optional:
+            case type_kind_t::result:
+                added = 2;
+                held = operands.count;
+                break;
+            case type_kind_t::results:
+                held = operands.count;
+                break;
+            case type_kind_t::fixed:
+                added = 1;
+                held = 1;
+                break;
+            case type_kind_t::distinct:
+                return operands.data[1] < table->rows.count ? core::at(&table->rows, operands.data[1]).levels : uint8_t{0};
+            case type_kind_t::array:
+            case type_kind_t::map:
+            case type_kind_t::interface:
+                added = 1; // a word or two, what it holds elsewhere
+                break;
+            default:
+                return 0;
+            }
+            uint32_t most = 0;
+            for (uint32_t index = 0; index < held; index++)
+            {
+                uint32_t levels = operands.data[index] < table->rows.count ? core::at(&table->rows, operands.data[index]).levels : 0u;
+                most = levels > most ? levels : most;
+            }
+            return most + added > UINT8_MAX ? uint8_t{UINT8_MAX} : static_cast<uint8_t>(most + added);
+        }
+
+        uint32_t levels_of(const type_table_t *table, type_t type)
+        {
+            return type._value < table->rows.count ? core::at(&table->rows, type._value).levels : 0u;
+        }
+
         static bool _intern(type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands, type_t *type)
         {
             uint64_t hash = _row_hash(kind, operands);
@@ -97,8 +142,7 @@ namespace pyco_script
             uint32_t handle = table->rows.count;
             uint32_t first = table->operands.count;
             // Grown as push grows, so a program of many types interns them in linear time.
-            if (!core::reserve_grown(&table->operands, uint64_t{first} + operands.count) || !core::reserve_grown(&table->rows, uint64_t{handle} + 1) || !core::reserve_grown(&table->_same_hash, uint64_t{handle} + 1) ||
-                !core::insert(&table->_by_hash, hash, handle))
+            if (!core::reserve_grown(&table->operands, uint64_t{first} + operands.count) || !core::reserve_each(uint64_t{handle} + 1, &table->rows, &table->_same_hash) || !core::insert(&table->_by_hash, hash, handle))
             {
                 return false;
             }
@@ -115,7 +159,8 @@ namespace pyco_script
             {
                 mentions = _type_operand(kind, index, operands.count) && operands.data[index] < handle && core::at(&table->rows, operands.data[index]).mentions;
             }
-            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count, .mentions = mentions}) || !core::push(&table->_same_hash, previous))
+            uint8_t levels = _levels(table, kind, operands);
+            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count, .mentions = mentions, .levels = levels}) || !core::push(&table->_same_hash, previous))
             {
                 return false; // reserved above, so never
             }
@@ -159,23 +204,28 @@ namespace pyco_script
             return _intern(table, type_kind_t::results, operands, results);
         }
 
-        // A nominal type's name by its row, the rows before it with none.
-        static bool _name(type_table_t *table, type_t type, core::string_view_t name)
+        // A nominal type and its name by its row, the rows before it with none. The name's room is taken first, so a
+        // refusal leaves no nominal type without one: the check goes on to its phase's end, and writes it (AQ588).
+        static bool _intern_named(type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands, core::string_view_t name, type_t *type)
         {
+            if (!core::reserve_grown(&table->names, uint64_t{table->rows.count} + 1) || !_intern(table, kind, operands, type))
+            {
+                return false;
+            }
             while (table->names.count < table->rows.count)
             {
                 if (!core::push(&table->names, core::string_view_t{}))
                 {
-                    return false;
+                    return false; // reserved above, so never
                 }
             }
-            core::at(&table->names, type._value) = name;
+            core::at(&table->names, type->_value) = name;
             return true;
         }
 
         bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure)
         {
-            return _intern(table, type_kind_t::structure, {.data = &symbol, .count = 1}, structure) && _name(table, *structure, name);
+            return _intern_named(table, type_kind_t::structure, {.data = &symbol, .count = 1}, name, structure);
         }
 
         // An instance's operands: its symbol, an enum's underlying type, then its type arguments. Its symbol alone
@@ -201,7 +251,7 @@ namespace pyco_script
             {
                 operands[first + index] = arguments.data[index]._value;
             }
-            bool interned = _intern(table, kind, {.data = operands, .count = needed}, type) && _name(table, *type, name);
+            bool interned = _intern_named(table, kind, {.data = operands, .count = needed}, name, type);
             core::destroy(&grown);
             return interned;
         }
@@ -219,23 +269,23 @@ namespace pyco_script
         bool intern_distinct(type_table_t *table, uint32_t symbol, type_t base, core::string_view_t name, type_t *distinct)
         {
             const uint32_t operands[] = {symbol, base._value};
-            return _intern(table, type_kind_t::distinct, {.data = operands, .count = 2}, distinct) && _name(table, *distinct, name);
+            return _intern_named(table, type_kind_t::distinct, {.data = operands, .count = 2}, name, distinct);
         }
 
         bool intern_interface(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *interface_type)
         {
-            return _intern(table, type_kind_t::interface, {.data = &symbol, .count = 1}, interface_type) && _name(table, *interface_type, name);
+            return _intern_named(table, type_kind_t::interface, {.data = &symbol, .count = 1}, name, interface_type);
         }
 
         bool intern_parameter(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *parameter)
         {
-            return _intern(table, type_kind_t::parameter, {.data = &symbol, .count = 1}, parameter) && _name(table, *parameter, name);
+            return _intern_named(table, type_kind_t::parameter, {.data = &symbol, .count = 1}, name, parameter);
         }
 
         bool intern_enumeration(type_table_t *table, uint32_t symbol, type_t underlying, core::string_view_t name, type_t *enumeration)
         {
             const uint32_t operands[] = {symbol, underlying._value};
-            return _intern(table, type_kind_t::enumeration, {.data = operands, .count = 2}, enumeration) && _name(table, *enumeration, name);
+            return _intern_named(table, type_kind_t::enumeration, {.data = operands, .count = 2}, name, enumeration);
         }
 
         bool intern_optional(type_table_t *table, type_t value, type_t *optional)
@@ -321,7 +371,7 @@ namespace pyco_script
             }
             for (uint32_t kind = 0; kind < BUILT_IN_TYPE_COUNT; kind++)
             {
-                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0, .mentions = false}) || !core::push(&table->_same_hash, 0u))
+                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0, .mentions = false, .levels = 0}) || !core::push(&table->_same_hash, 0u))
                 {
                     return false; // reserved above, so never
                 }
@@ -869,9 +919,7 @@ namespace pyco_script
             return written && core::append(out, core::text(")"));
         }
 
-        // A type where an operand of `?`, `[]`, `[N]` or `or` goes (grammar.md `type_operand`): a result in its
-        // parentheses, since `?int or fault` is another type than `?(int or fault)`.
-        static bool _append_operand_name(core::string_builder_t *out, const type_table_t *table, type_t type)
+        bool append_operand_name(core::string_builder_t *out, const type_table_t *table, type_t type)
         {
             bool grouped = kind_of(table, type) == type_kind_t::result;
             return (!grouped || core::append(out, core::text("("))) && append_type_name(out, table, type) && (!grouped || core::append(out, core::text(")")));
@@ -897,11 +945,11 @@ namespace pyco_script
             }
             if (kind == type_kind_t::optional)
             {
-                return core::append(out, core::text("?")) && _append_operand_name(out, table, optional_value(table, type));
+                return core::append(out, core::text("?")) && append_operand_name(out, table, optional_value(table, type));
             }
             if (kind == type_kind_t::array)
             {
-                return core::append(out, core::text("[]")) && _append_operand_name(out, table, array_element(table, type));
+                return core::append(out, core::text("[]")) && append_operand_name(out, table, array_element(table, type));
             }
             if (kind == type_kind_t::span)
             {
@@ -922,7 +970,7 @@ namespace pyco_script
             }
             if (kind == type_kind_t::fixed)
             {
-                return core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]")) && _append_operand_name(out, table, fixed_element(table, type));
+                return core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]")) && append_operand_name(out, table, fixed_element(table, type));
             }
             if (kind == type_kind_t::map)
             {
@@ -932,7 +980,7 @@ namespace pyco_script
             if (kind == type_kind_t::result)
             {
                 // `int or parse_error`, `(layout, int) or parse_error`: its success as a signature writes its results.
-                return _append_operand_name(out, table, result_success(table, type)) && core::append(out, core::text(" or ")) && _append_operand_name(out, table, result_error(table, type));
+                return append_operand_name(out, table, result_success(table, type)) && core::append(out, core::text(" or ")) && append_operand_name(out, table, result_error(table, type));
             }
             if (kind != type_kind_t::signature)
             {

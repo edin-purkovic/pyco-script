@@ -5,8 +5,12 @@
 #include "cases.h"
 
 #include "differential/differential.h"
+#include "ir/programs.h"
+
+#include <pyco-script/src/compile_time/compile_time.h>
 #if PYCO_SCRIPT_COVERAGE
 #include <pyco-script/src/vm/vm.h>
+#include <pyco-script/src/vm/vm_compile_time.h>
 #endif
 
 #include <stdio.h>
@@ -277,6 +281,8 @@ struct _census_t
     uint64_t twin_types[ir::TYPE_COUNT];
     uint64_t twin_outcomes[TWIN_OUTCOMES];
     uint64_t constants_trapped; // Q11's constants met E1802, each held to its call's run
+    uint64_t constants_limited; // and those met E9903 for their work, each held to its call's (AQ593)
+    uint64_t constant_steps_most; // the most a program's constants ran at compile time (006/05 R4)
 };
 
 static void _add(_census_t *census, const generator::program_t *program, const oracle_report_t *report, uint64_t milliseconds)
@@ -329,6 +335,8 @@ static void _add(_census_t *census, const generator::program_t *program, const o
         census->twin_outcomes[index] += report->twin_outcomes[index];
     }
     census->constants_trapped += report->constants_trapped;
+    census->constants_limited += report->constants_limited;
+    census->constant_steps_most = report->constant_steps > census->constant_steps_most ? report->constant_steps : census->constant_steps_most;
     census->steps_most = report->trap == ir::trap_t::none && !report->pressure_limited && report->steps > census->steps_most ? report->steps : census->steps_most;
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
 }
@@ -396,7 +404,8 @@ static void _print_census(const char *program_name, const _census_t *census)
         core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(index));
         printf("%s %.*s %llu", index > 0 ? "," : "", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->constructs[index]));
     }
-    printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu", program_name, static_cast<unsigned long long>(census->constants_trapped));
+    printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu, and E9903, each held to its call's work (AQ593): %llu; the most steps a program's constants ran, %llu of the tests' %llu", program_name,
+           static_cast<unsigned long long>(census->constants_trapped), static_cast<unsigned long long>(census->constants_limited), static_cast<unsigned long long>(census->constant_steps_most), static_cast<unsigned long long>(compile_time::TEST_STEPS));
     printf("\n%s: the generator's census, the values by type:", program_name);
     for (uint32_t index = 1; index < ir::TYPE_COUNT; index++)
     {
@@ -478,6 +487,10 @@ static bool write_corpus_entry(const char *directory, const oracle_report_t *rep
     return written;
 }
 
+// A case that holds a reduction to its end gives it ten times a failure's bound, its own time limit ending a hang: on
+// the sanitize preset, where small containers move at every growth, a whole one took 60 s of processor time.
+static constexpr uint64_t _REDUCED_WHOLE_MILLISECONDS = 10 * generator::REDUCE_MILLISECONDS_MOST;
+
 // A failing program reduced and printed, with the seed and the input that repeat it (R4), and written as a corpus
 // entry where `--corpus-out=` names a directory (R11).
 static void _report_failure(test::context_t *context, uint64_t seed, uint32_t input, generator::program_t *program, const oracle_report_t *report)
@@ -555,20 +568,22 @@ bool work_ratios_measure = false;
 #if PYCO_SCRIPT_COVERAGE
 // 005/11 R4: each row's, built-in's and parser type's count of the programs that dispatched it, counted inside this
 // process as the coverage run's counts are (test.cpp, PYCO_SCRIPT_CODE_COUNTS), by the counts' growth over each input.
-// Its names are the counts file's: a row's, `string_call.<built-in>`, `string_call.parse_int.<T>`.
+// Its names are the counts file's: a row's, `string_call.<built-in>`, `string_call.parse_int.<T>`, and each of them
+// again after `compile_time.` for the compile-time VM's (006/05 R1): a program's constants run while it compiles,
+// inside its input, so what they dispatch counts for it.
 struct _program_counts_t
 {
-    core::array_t<uint64_t> before; // the process's counts as the input began: rows, built-ins, parsers
+    core::array_t<uint64_t> before; // the process's counts as the input began: rows, built-ins, parsers, for each VM
     core::array_t<uint64_t> programs;
     uint32_t inputs;
 };
 
-// The process's counts, rows then built-ins then parsers, into `into`.
+// The process's counts, rows then built-ins then parsers, the run's VM's and then the compile-time VM's, into `into`.
 static bool _all_counts(core::array_t<uint64_t> *into)
 {
-    core::view_t<const uint64_t> parts[3] = {vm::code_counts(), vm::built_in_counts(), vm::parse_counts()};
+    core::view_t<const uint64_t> parts[6] = {vm::code_counts(), vm::built_in_counts(), vm::parse_counts(), vm::compile_time::code_counts(), vm::compile_time::built_in_counts(), vm::compile_time::parse_counts()};
     core::clear(into);
-    for (uint32_t part = 0; part < 3; part++)
+    for (uint32_t part = 0; part < 6; part++)
     {
         for (uint32_t at = 0; at < parts[part].count; at++)
         {
@@ -614,18 +629,22 @@ static bool _write_program_counts(const _program_counts_t *counts)
     fprintf(file, "programs %u\n", counts->inputs);
     uint32_t rows = vm::code_counts().count;
     uint32_t built_ins = vm::built_in_counts().count;
-    for (uint32_t at = 0; at < counts->programs.count; at++)
+    // One VM's counts, as many for each: the two objects are one source's.
+    uint32_t whole = rows + built_ins + vm::parse_counts().count;
+    for (uint32_t index = 0; index < counts->programs.count; index++)
     {
-        uint64_t programs = counts->programs.data[at];
+        uint64_t programs = counts->programs.data[index];
+        const char *prefix = index < whole ? "" : "compile_time.";
+        uint32_t at = index % whole;
         if (at < rows)
         {
             core::string_view_t name = bytecode::opcode_info(static_cast<bytecode::opcode_t>(at)).name;
-            fprintf(file, "%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
+            fprintf(file, "%s%.*s %llu\n", prefix, static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
         }
         else if (at < rows + built_ins)
         {
             core::string_view_t name = bytecode::built_in_name(static_cast<bytecode::built_in_t>(at - rows));
-            fprintf(file, "string_call.%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
+            fprintf(file, "%sstring_call.%.*s %llu\n", prefix, static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
         }
         else
         {
@@ -635,7 +654,7 @@ static bool _write_program_counts(const _program_counts_t *counts)
             if (floats ? bytecode::is_float(type) : bytecode::is_integer(type))
             {
                 core::string_view_t name = bytecode::type_name(type);
-                fprintf(file, "string_call.%s.%.*s %llu\n", floats ? "parse_float" : "parse_int", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
+                fprintf(file, "%sstring_call.%s.%.*s %llu\n", prefix, floats ? "parse_float" : "parse_int", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
             }
         }
     }
@@ -1164,6 +1183,176 @@ void the_drawn_seeds_write_every_production(test::context_t *context)
 // made a program by fuzz_one's FNV-1a), generation alone. The constructs are required over the seeds together; each
 // one's least count on a seed is printed, the least of all first, so a construct grown thin is seen before a seed
 // draws none of it. No seed is held to a figure: the generator's draws move with each production added.
+// `text` written after what `out` holds, a number after it when `number` is not 0.
+static bool _put(core::array_t<char> *out, core::string_view_t text, uint32_t number = 0)
+{
+    bool kept = true;
+    for (uint32_t at = 0; at < text.length && kept; at++)
+    {
+        kept = core::push(out, text.data[at]);
+    }
+    char digits[16] = "";
+    snprintf(digits, sizeof(digits), "%u", number);
+    for (uint32_t at = 0; number != 0 && digits[at] != 0 && kept; at++)
+    {
+        kept = core::push(out, digits[at]);
+    }
+    return kept;
+}
+
+// Where `piece` first stands in `text` from `from` on, or the text's length.
+static uint32_t _place_of(core::string_view_t text, uint32_t from, const char *piece)
+{
+    uint32_t length = static_cast<uint32_t>(strlen(piece));
+    for (uint32_t at = from; at + length <= text.length; at++)
+    {
+        if (memcmp(text.data + at, piece, length) == 0)
+        {
+            return at;
+        }
+    }
+    return text.length;
+}
+
+// Whether the type written from `from` to `end` is a map's: its first bracket holds a key's type and closes at its end.
+// `[int: string] or fault_1`, a result whose success is a map, closes it sooner.
+static bool _map_written(core::string_view_t text, uint32_t from, uint32_t end)
+{
+    if (_place_of(text, from, "[int: ") != from && _place_of(text, from, "[string: ") != from)
+    {
+        return false;
+    }
+    uint32_t depth = 0;
+    for (uint32_t at = from; at < end; at++)
+    {
+        depth += text.data[at] == '[' ? 1 : 0;
+        depth -= text.data[at] == ']' ? 1 : 0;
+        if (depth == 0)
+        {
+            return at + 1 == end;
+        }
+    }
+    return false;
+}
+
+void a_drawn_constant_is_compared_bit_for_bit(test::context_t *context)
+{
+    // 006/05 R4, R12: `same_<n>`, which a drawn constant's assertion holds the two runs by, over the functions drawn
+    // programs write. A value made twice is one value, a NaN's too, so an assertion fails by the compiler alone; and a
+    // map is not the map of its entries turned about, which 09 lets a program tell. Each program is one drawn, its
+    // `main` exported under another name and one of the case's own in its place.
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    // No constant is drawn beside a planted trap, and the case's program is one file.
+    options.features = generator::FEATURE_ALL & ~(generator::FEATURE_PRESSURE | generator::FEATURE_TRAPS | generator::FEATURE_MODULES);
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t floats = 0;
+    uint32_t maps = 0;
+    for (uint32_t input = 0; input < 400 && (floats < 4 || maps < 4); input++)
+    {
+        generator::program_t drawn = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &drawn));
+        core::string_view_t text = generator::text(&drawn, 0);
+        // One whose constant's run traps or passes a limit is no program of the case's: that is E1802 or E9903,
+        // whatever `main` does.
+        oracle_report_t whole = {};
+        judge(context->allocator, &drawn, &whole);
+        bool usable = whole.check == oracle_check_t::none && whole.constants_trapped + whole.constants_limited == 0;
+        destroy(&whole);
+        if (!usable)
+        {
+            generator::destroy(&drawn);
+            continue;
+        }
+        core::array_t<char> written = {.allocator = context->allocator};
+        core::array_t<char> body = {.allocator = context->allocator};
+        uint32_t entry = _place_of(text, 0, "\nmain :: function(");
+        bool kept = entry < text.length;
+        kept = kept && _put(&written, {.data = text.data, .length = entry}) && _put(&written, core::text("\nexport main_drawn")) && _put(&written, {.data = text.data + entry + 5, .length = text.length - entry - 5});
+        kept = kept && _put(&body, core::text("\n\nmain :: function() int {\n    turned := 0\n    for seed in 0 ..< 15 {\n"));
+        bool float_held = false;
+        bool map_held = false;
+        for (uint32_t at = _place_of(text, 0, "\nsame_"); kept && at < text.length; at = _place_of(text, at + 1, "\nsame_"))
+        {
+            uint32_t number = static_cast<uint32_t>(strtoul(text.data + at + 6, nullptr, 10));
+            uint32_t type = _place_of(text, at, "(a ") + 3;
+            uint32_t type_end = _place_of(text, type, ", b ");
+            uint32_t end = _place_of(text, at, "\n}\n");
+            char made[32];
+            snprintf(made, sizeof(made), "\nmake_%u ::", number);
+            uint32_t maker = _place_of(text, 0, made);
+            if (maker == text.length)
+            {
+                continue; // a struct's of the root, compared by its fields, which no function makes from a seed
+            }
+            float_held = float_held || _place_of(text, at, "bit_cast[") < end;
+            kept = _put(&body, core::text("        assert(same_"), number) && _put(&body, core::text("(make_"), number) && _put(&body, core::text("(seed), make_"), number) && _put(&body, core::text("(seed)))\n"));
+            // A map of one entry at most, its count `seed % 2`, has no other order.
+            uint32_t maker_end = _place_of(text, maker, "\n}\n");
+            bool map = _map_written(text, type, type_end) && _place_of(text, maker, "0 ..< seed % 2 {") > maker_end;
+            if (kept && map)
+            {
+                core::string_view_t map_type = {.data = text.data + type, .length = type_end - type};
+                map_held = true;
+                kept = _put(&written, core::text("\n\nturned_"), number) && _put(&written, core::text(" :: function(given ")) && _put(&written, map_type) && _put(&written, core::text(") ")) && _put(&written, map_type);
+                kept = kept && _put(&written, core::text(" {\n    out := ")) && _put(&written, map_type) && _put(&written, core::text("{}\n    keys := given.keys()\n    for index in 0 ..< keys.length() {\n        key := keys[keys.length() - 1 - index]\n"
+                                                                                                                                     "        if value := given[key] {\n            out[key] = value\n        }\n    }\n    return out\n}"));
+                kept = kept && _put(&body, core::text("        if make_"), number) && _put(&body, core::text("(seed).length() > 1 {\n            assert(!same_"), number) && _put(&body, core::text("(make_"), number);
+                kept = kept && _put(&body, core::text("(seed), turned_"), number) && _put(&body, core::text("(make_"), number) && _put(&body, core::text("(seed))))\n            turned += 1\n        }\n"));
+            }
+        }
+        kept = kept && _put(&body, core::text(map_held ? "    }\n    assert(turned > 0)\n    return turned\n}\n" : "    }\n    return turned\n}\n")) && _put(&written, {.data = body.data, .length = body.count});
+        PYCO_SCRIPT_REQUIRE(context, kept);
+        if (float_held || map_held)
+        {
+            generator::program_t program = {.allocator = context->allocator};
+            oracle_report_t report = {};
+            PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, {.data = written.data, .length = written.count}, &program));
+            judge(context->allocator, &program, &report);
+            bool held = report.check == oracle_check_t::none && report.trap == ir::trap_t::none;
+            if (!held)
+            {
+                printf("drawn program %u: %s %u: %.*s\n%.*s\n", input, oracle_check_name(report.check), report.code, static_cast<int>(report.detail.bytes.count), report.detail.bytes.data, static_cast<int>(written.count), written.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            floats += float_held ? 1 : 0;
+            maps += map_held ? 1 : 0;
+            destroy(&report);
+            generator::destroy(&program);
+        }
+        core::destroy(&body);
+        core::destroy(&written);
+        generator::destroy(&drawn);
+    }
+    PYCO_SCRIPT_CHECK(context, floats >= 4 && maps >= 4);
+}
+
+void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
+{
+    // 006/05 R4: each shape of a drawn constant's charged work, at the most its draw gives, compiles and takes at most
+    // a sixteenth of the tests' step limit, so an E9903 at one is the generator's fault. The figures are
+    // generator.md's.
+    static const char *const NAMES[generator::WORK_SHAPES] = {"a string searched", "a map filled", "a sort", "floats written", "a parse"};
+    for (uint32_t which = 0; which < 2 * generator::WORK_SHAPES; which++)
+    {
+        generator::work_shape_t shape = static_cast<generator::work_shape_t>(which / 2);
+        bool other = which % 2 == 1;
+        if (other && shape != generator::work_shape_t::sort && shape != generator::work_shape_t::parse)
+        {
+            continue; // the others have one form
+        }
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, generator::work_at_its_bound(shape, other, &text) && core::append_byte(&text, 0));
+        built_program_t built;
+        build_text(context->allocator, text.bytes.data, &built);
+        const char *name = NAMES[which / 2];
+        printf("pyco-script-generator-tests: %s%s at its bound: %s, %llu constant steps, of the tests' %llu\n", name, !other ? "" : shape == generator::work_shape_t::sort ? " by a key" : " of floats", built.built ? "built" : "NOT BUILT",
+               static_cast<unsigned long long>(built.constant_steps), static_cast<unsigned long long>(compile_time::TEST_STEPS));
+        PYCO_SCRIPT_CHECK(context, built.built && built.constant_steps > 0 && built.constant_steps <= compile_time::TEST_STEPS / 16);
+        destroy(&built);
+        core::destroy(&text.bytes);
+    }
+}
+
 void the_census_holds_over_drawn_seeds(test::context_t *context)
 {
     test::random_t seeds = {.state = test::seed(context)};
@@ -1567,7 +1756,7 @@ void the_reducer_keeps_the_failure(test::context_t *context)
             _trapping_t trapping = {.allocator = context->allocator, .trap = report.trap};
             uint32_t before = program.bytes.count;
             generator::reduced_t reduced = {};
-            PYCO_SCRIPT_CHECK(context, generator::reduce(&program, _traps_alike, &trapping, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
+            PYCO_SCRIPT_CHECK(context, generator::reduce(&program, _traps_alike, &trapping, generator::REDUCE_CANDIDATES_MOST, _REDUCED_WHOLE_MILLISECONDS, &reduced));
             oracle_report_t after = {};
             judge(context->allocator, &program, &after);
             printf("pyco-script-generator-tests: the reducer: a program trapping with %s, from %u bytes to %u, %u of %u candidates kept, in %llu ms\n", _TRAP_NAMES[static_cast<uint32_t>(report.trap)], before, program.bytes.count, reduced.kept, reduced.candidates, static_cast<unsigned long long>(reduced.milliseconds));
@@ -1646,7 +1835,7 @@ void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(test::conte
             _limited_t limited = {.allocator = context->allocator};
             uint32_t before = program.bytes.count;
             generator::reduced_t reduced = {};
-            PYCO_SCRIPT_CHECK(context, generator::reduce(&program, _still_limited, &limited, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
+            PYCO_SCRIPT_CHECK(context, generator::reduce(&program, _still_limited, &limited, generator::REDUCE_CANDIDATES_MOST, _REDUCED_WHOLE_MILLISECONDS, &reduced));
             uint32_t left = _pressure_values(&program);
             printf("pyco-script-generator-tests: the reducer: a program meeting E9909 at %u values live, from %u bytes to %u and %u values, %u of %u candidates kept, in %llu ms\n", values, before, program.bytes.count, left, reduced.kept, reduced.candidates,
                    static_cast<unsigned long long>(reduced.milliseconds));
@@ -1949,6 +2138,58 @@ void the_oracle_reports_each_fault(test::context_t *context)
         destroy(&constant_run);
         PYCO_SCRIPT_CHECK(context, _judged(context, &trapping, oracle_fault_t::constant_trap, &code) == oracle_check_t::holds);
         generator::destroy(&trapping);
+    }
+    // AQ593: a constant whose call's work passes compile-time evaluation's step limit is E9903, judged as its call too,
+    // whose run ends at a limit of its own (`f_5(400000)`) or returns having done the work (`f_3(1500)`); read as
+    // having done none (the fault), it is `holds`, also where the program's runs together pass its work and it is
+    // passed over (`f_2`, a string that doubles with each byte of `held`). The constants after it, in error quietly,
+    // are calls in its twin, and one that traps before it is judged as ever. A trapping one's twin may end at a run's
+    // own limit first (`f_5(25000)`, turns a constant may take), which places nothing. One past the depth limit, which
+    // the generator's calls never come near, is a diagnostic as any other.
+    static const char LIMITED[] = "f_1 :: function(x int) int {\n    return x + 2147483647\n}\n\n"
+                                  "f_2 :: function(x int) int {\n    text := \"0123456789abcdef\"\n    held := text\n    for outer in held {\n        for inner in text {\n            text = (text + \"a\")\n        }\n    }\n    return text.length() + x\n}\n\n"
+                                  "f_3 :: function(turns int) int {\n    out := \"\"\n    for index in 0 ..< turns {\n        x7 := float64(index) / 7.0\n        x9 := float64(index) / 9.0\n        out = \"{x7} {x9} {x7 * x9} {x7 + x9} {x7 - x9} {x9 * 3.0} {x7 * 5.0} {x9 * x9} {out.length()}\"\n    }\n    return out.length()\n}\n\n"
+                                  "f_4 :: function(x int) int {\n    return if x == 0 then 0 else f_4(x - 1) + 1\n}\n\n"
+                                  "f_5 :: function(turns int) int {\n    total := 0\n    for index in 0 ..< turns {\n        total = total ^ index\n    }\n    return total\n}\n\nmain :: function() int {\n";
+    struct limited_t
+    {
+        const char *body;
+        oracle_check_t check;
+        ir::trap_t trap;
+        uint32_t trapped;
+        uint32_t limited;
+    };
+    static const limited_t PAST_A_LIMIT[] = {
+        {"    assert(R_2 == f_2(1))\n    return 0\n}\n\nR_2 :: f_2(1)\n", oracle_check_t::refused, ir::trap_t::none, 0, 1},
+        {"    assert(R_2 == f_5(400000))\n    return 0\n}\n\nR_2 :: f_5(400000)\n", oracle_check_t::none, ir::trap_t::budget_exhausted, 0, 1},
+        {"    assert(R_2 == f_3(1500))\n    return 0\n}\n\nR_2 :: f_3(1500)\n", oracle_check_t::none, ir::trap_t::none, 0, 1},
+        {"    assert(R_2 == f_1(0))\n    assert(R_3 == f_3(1500))\n    assert(R_4 == f_1(1))\n    return 0\n}\n\nR_2 :: f_1(0)\nR_3 :: f_3(1500)\nR_4 :: f_1(1)\n", oracle_check_t::none, ir::trap_t::integer_overflow, 0, 1},
+        {"    assert(R_2 == f_1(1))\n    assert(R_3 == f_3(1500))\n    assert(R_4 == f_1(1))\n    return 0\n}\n\nR_2 :: f_1(1)\nR_3 :: f_3(1500)\nR_4 :: f_1(1)\n", oracle_check_t::none, ir::trap_t::integer_overflow, 1, 1},
+        {"    assert(R_2 == f_5(25000))\n    assert(R_3 == f_1(1))\n    return 0\n}\n\nR_2 :: f_5(25000)\nR_3 :: f_1(1)\n", oracle_check_t::none, ir::trap_t::budget_exhausted, 1, 0},
+        {"    assert(R_2 == f_4(2000))\n    return 0\n}\n\nR_2 :: f_4(2000)\n", oracle_check_t::diagnostic, ir::trap_t::none, 0, 0},
+    };
+    for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(PAST_A_LIMIT); which++)
+    {
+        const limited_t &expected = PAST_A_LIMIT[which];
+        char text[2048];
+        snprintf(text, sizeof text, "%s%s", LIMITED, expected.body);
+        generator::program_t limited = {};
+        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text(text), &limited));
+        oracle_report_t constant_run = {};
+        judge(context->allocator, &limited, &constant_run);
+        bool as_expected = constant_run.check == expected.check && constant_run.trap == expected.trap && constant_run.constants_trapped == expected.trapped && constant_run.constants_limited == expected.limited && constant_run.work_capped == (expected.check == oracle_check_t::refused);
+        if (!as_expected)
+        {
+            printf("AQ593, program %u judged %s, `%.*s`, %u trapped, %u limited: %.*s\n", which, oracle_check_name(constant_run.check), static_cast<int>(ir::trap_name(constant_run.trap).length), ir::trap_name(constant_run.trap).data,
+                   constant_run.constants_trapped, constant_run.constants_limited, static_cast<int>(constant_run.detail.bytes.count), constant_run.detail.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, as_expected);
+        destroy(&constant_run);
+        if (expected.limited == 1 && expected.trapped == 0)
+        {
+            PYCO_SCRIPT_CHECK(context, _judged(context, &limited, oracle_fault_t::constant_limit, &code) == oracle_check_t::holds);
+        }
+        generator::destroy(&limited);
     }
     // AQ498: Q11 held both ways. A constant that returned holds its call's run to return before main passes the
     // assertions: a trap of the program's own after them passes, and a call that traps in its assertion, written
@@ -2306,7 +2547,7 @@ void a_diagnostic_failure_reduces_to_a_valid_program(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, planted.check == oracle_check_t::diagnostic && planted.code == static_cast<uint32_t>(diagnostics::code_t::e0415) && planted.errors == 1);
     _failure_t failure = {.allocator = context->allocator, .report = &planted};
     generator::reduced_t reduced = {};
-    PYCO_SCRIPT_REQUIRE(context, generator::reduce(&program, _fails_alike, &failure, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
+    PYCO_SCRIPT_REQUIRE(context, generator::reduce(&program, _fails_alike, &failure, generator::REDUCE_CANDIDATES_MOST, _REDUCED_WHOLE_MILLISECONDS, &reduced));
     core::array_t<char> written = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, text_of_program(&program, &written));
     core::string_view_t reduced_text = {.data = written.data, .length = written.count};

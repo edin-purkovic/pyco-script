@@ -1194,5 +1194,9 @@ void nested_checks_share_the_nesting_limit(test::context_t *context)
     _write_need_chain(text, sizeof(text), 12, 0);
     PYCO_SCRIPT_CHECK(context, !_reports_code(context, text, "E9925"));
     _write_need_chain(text, sizeof(text), 40, 0);
-    PYCO_SCRIPT_CHECK(context, _reports_code(context, text, "E9925"));
+    const program_file_t files[] = {{"main.pyco", text}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E9925 main.pyco:130 `t15{}.m()`\n  note while computing `y`\nE9925 main.pyco:274 `t31{}.m()`\n  note while computing `y`\n", "forty links"));
+    destroy_program(&compiled);
 }

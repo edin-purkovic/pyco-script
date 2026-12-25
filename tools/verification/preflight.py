@@ -117,7 +117,7 @@ OPEN_SITES = {
     ("tests/runner/run_tests.cpp", 'FILE *opened = fopen(path, "wb");'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
     ("tests/runner/run_tests.cpp", 'FILE *opened = fopen(path, "rb");'): "the environment: the run's inputs record, beside its binary in the build directory, from PYCO_SCRIPT_INPUTS (AQ98)",
     ("tests/runner/run_tests.cpp", 'const char *record = getenv("PYCO_SCRIPT_INPUTS");'): "the environment: PYCO_SCRIPT_INPUTS, which the runner's own run sets (AQ98)",
-    ("tests/runner/run_tests.cpp", 'FILE *child = popen(command, "r");'): "the environment: the runner's own binary, from PYCO_SCRIPT_INPUTS, run as a child (AQ98)",
+    ("tests/runner/run_tests.cpp", 'return popen(command, "r");'): "the environment: the runner's own binary, from PYCO_SCRIPT_INPUTS, run as a child (AQ98), or a shell's words that open no file (AQ550)",
     ("tests/runner/run_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_RUNNER_SCRATCH "/listing_empty", ".parent", &names));'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
     ("tests/runner/run_tests.cpp", 'PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, directory, ".block", &names));'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
     ("tests/runner/run_tests.cpp", 'PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, directory, ".pyco", &names));'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",

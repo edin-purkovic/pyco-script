@@ -121,6 +121,25 @@ main :: function() (int, int, int) {
 ```
 
 ```pyco
+next :: function(&mutable count int) int {
+    count += 1
+    return count
+}
+
+main :: function() ([]int, int, ?int) {
+    count := 0
+    cells := [0, 0, 0]
+    cells[next(&mutable count)] = next(&mutable count) * 10
+    cells[next(&mutable count) - 3], count = count, 7
+    ages := ["ana": 30]
+    name := "ana"
+    name, ages[name] = "bo", 31
+    return cells, count, ages["ana"]
+}
+# expect: [3, 20, 0], 7, 31
+```
+
+```pyco
 value :: function() int {
     return 1
 }

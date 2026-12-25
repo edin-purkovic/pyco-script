@@ -403,6 +403,7 @@ namespace pyco_script
             function_write_back,  // a scalar `&mutable` parameter of a function type, written back through the value
             sort_string_key,      // `sort_by` with a string key
             fixed_sort_key,       // a fixed array's `sort_by`, the `fixed_sort_by` row (AQ416)
+            function_struct,      // a function value that gives a struct, declared, assigned and returned (AQ545)
             interface_conversion, // a value converted to an interface, at each place 02 R19 names (plans/006-abstraction 02)
             interface_member,     // a member called through an interface value, over an array of them
             interface_mutable,    // a `mutable` member called, on an element and on a copy sharing its block
@@ -420,6 +421,26 @@ namespace pyco_script
             generic_interface,      // over an interface, its member called directly in each instance (X7)
             generic_struct,         // a generic struct with methods, at two types, beside a struct written for each
             constant_run,           // a call run at compile time as a constant, held to the same call at run time (04 Q11)
+            constant_fields,        // one of those whose struct holds a float, compared field by field (006/05 R4)
+            constant_scalar,        // a drawn constant's type and those it is made of, one of each kind 18 lets it hold (R4)
+            constant_vector,        // a vector, a quaternion or a matrix
+            constant_string,
+            constant_enum,
+            constant_optional,
+            constant_struct,
+            constant_fixed,
+            constant_array,
+            constant_map,
+            constant_result,        // a result held in one of the others, `ok` or its error (AQ530)
+            constant_generic,       // an enum or a struct of those that is a generic's instance, over its first part's type
+            constant_empty_last,    // an enum of those whose case with no payload is its last, its tag not 0 (R14, AQ519)
+            constant_work_search,   // a constant that does charged work (04 R24): a string built, searched and split
+            constant_work_map,      // a map filled, read and an entry removed
+            constant_work_sort,     // an array sorted, by itself or by a key
+            constant_work_text,     // floats written at a precision
+            constant_work_parse,    // integers or floats read from text
+            reversed_declarations,  // a program whose files hold their declarations last first, so uses stand above (02)
+            shuffled_declarations,  // one whose files hold them in a drawn order
             count,
         };
 
@@ -476,6 +497,19 @@ namespace pyco_script
         bool is_pressure_function(const program_t *program, core::string_view_t name);
         // The names of the census's constructs, as it prints them.
         core::string_view_t construct_name(construct_t construct);
+        // The shapes of the charged work a drawn constant does (006/05 R4), and one's program at its bound, the most
+        // its draw gives: its constant `R_3`, and a `main` that does nothing. `other` is a sort by a key and a parse of
+        // floats. False when the allocator refused.
+        enum class work_shape_t : uint8_t
+        {
+            search, // a string built, searched and split
+            map,    // a map filled, read and an entry removed
+            sort,
+            text,   // floats written at a precision
+            parse,
+        };
+        constexpr uint32_t WORK_SHAPES = static_cast<uint32_t>(work_shape_t::parse) + 1;
+        bool work_at_its_bound(work_shape_t shape, bool other, core::string_builder_t *out);
         // `program` copied into `copy`, which the caller destroys; false when the allocator refused.
         bool copy(const program_t *program, program_t *copy);
 
@@ -503,6 +537,18 @@ namespace pyco_script
         // from the lines `X :: ` and `    computed := `. False when the text holds no such program.
         bool twin_of_text(core::string_view_t text, ir::type_t *type, core::string_view_t *literal, core::string_view_t *opaque);
 
+        // ---- generic types that need each other (instances.cpp, 006 and 14) ----------------------------------------
+
+        // Draws a program of generic types and functions whose structs' defaults and lengths, functions, constants and
+        // aliases name each other's instances, into `generic`, and its twin, every instance written out as a
+        // declaration of its own, into `written_out`: each the text of one file, `main` returning an int. The two end
+        // alike, but for what a rule of the specification lets differ. False when the allocator refused.
+        bool write_instances(test::random_t *random, const allocator_t *allocator, core::array_t<char> *generic, core::array_t<char> *written_out);
+        // A program's text with its declarations in another order, into `out`: a blank line stands between each two of
+        // them, as `write_instances` leaves them; from the last to the first, or shuffled. False when the allocator
+        // refused.
+        bool write_in_order(test::random_t *random, core::string_view_t text, bool reversed, core::array_t<char> *out);
+
         // ---- reduction (reducer.cpp, R4) ----------------------------------------------------------------------------
 
         // Whether `candidate` still fails as the program being reduced does: the same check, of the same kind (the
@@ -514,7 +560,7 @@ namespace pyco_script
             uint32_t candidates; // tried
             uint32_t kept;       // that still failed, each now in the program
             bool finished;       // no deletion left that keeps the failure, within the bounds
-            uint64_t milliseconds;
+            uint64_t milliseconds; // of processor time, as its bound is
         };
 
         constexpr uint32_t REDUCE_CANDIDATES_MOST = 10000;

@@ -65,7 +65,9 @@ any other: `small := uint8(3)`. A local can then be assigned new values of that 
   - `x: T = value` becomes `x := T(value)` when `T` is a scalar type and the value an untyped constant, and
     `x := value` when the value already is a `T`;
   - any other `x: T = value` gets a manual fix to `x := T(value)`, since the conversion may not exist, or may trap
-    where the author wrote a mismatch.
+    where the author wrote a mismatch;
+  - a `T` written with `or`, `x: int or fault`, stands in no expression ([grammar.md](grammar.md#ambiguities)), so there
+    is no fix where one would write it, and a note says to name it by an alias.
 - **Several at once.** `a, b := 1, 2` declares two locals, and `low, high := bounds()` declares one for each result of
   a call ([05](05-functions.md#multiple-results)). Every name on the left is new; a name that is already visible is an
   error (E0201), even when the others are new. `_` on the left discards that value

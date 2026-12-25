@@ -3401,7 +3401,10 @@ namespace pyco_script
                 {
                     return true;
                 }
-                memcpy(&words[which], referred[which].bytes, sizeof(uint64_t));
+                if (named[which].role != role_t::element)
+                {
+                    memcpy(&words[which], referred[which].bytes, sizeof(uint64_t)); // an array's word or a string's; an element may be shorter
+                }
             }
             for (uint32_t which = 0; which < value_count; which++)
             {

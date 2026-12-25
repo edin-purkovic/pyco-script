@@ -57,6 +57,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
         .program = {.allocator = allocator},
         .model = {.allocator = allocator},
         .ir = {.allocator = ir_allocator, .functions = {.allocator = ir_allocator}, .types = {.allocator = ir_allocator}, .modes = {.allocator = ir_allocator}, .module_paths = {.allocator = ir_allocator}, ._by_symbol = {.allocator = ir_allocator}, .entry = -1},
+        .constant_steps = 0,
         .compiled = false,
         .built = false,
         .violation = {.bytes = {.allocator = allocator}},
@@ -69,6 +70,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
     semantic::check_options_t options = {.required_entry = entry ? core::text("main") : core::string_view_t{}, .runner = compile_time::runner(&running)};
     bool kept = semantic::resolve(source, core::text("main.pyco"), &built->registry, &built->interner, &built->diagnostics, &built->program) &&
                 semantic::check(&built->program, &built->registry, &built->interner, &built->diagnostics, &built->model, options);
+    built->constant_steps = running.steps_run;
     compile_time::destroy(&running);
     built->compiled = kept && built->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&built->diagnostics);
     // The resolver read the rows; the registry keeps their texts, which are the caller's.
@@ -81,7 +83,7 @@ bool build_ir(built_program_t *built)
     bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir) == ir::built_t::built;
     // E9908 is the builder's, reported before the list is finished.
     bool kept = diagnostics::finish(&built->diagnostics, &built->registry);
-    return kept && (!built->compiled || constructed);
+    return kept && !built->model.run_faulted && (!built->compiled || constructed);
 }
 
 void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built)

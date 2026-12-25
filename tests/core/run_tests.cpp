@@ -3,7 +3,9 @@
 // container cases core/container_tests.cpp). `pyco-script-core-tests --deliberate-assert` fails a PYCO_SCRIPT_ASSERT on
 // purpose, `--deliberate-break-at` reaches a tracking allocator's break_at, and `--deliberate-out-of-bounds` and
 // `--deliberate-change-during-iteration` trip the containers' asserts; ctest entries run each under lldb and check the
-// report and the trap (tests/CMakeLists.txt).
+// report and the trap (tests/CMakeLists.txt). `--deliberate-held-reference` and `--deliberate-held-value` read what a
+// growth moved, `--deliberate-past-a-block` and `--deliberate-past-an-arenas-block` the byte after a block, and the
+// sanitize preset's entries hold that each is stopped on.
 
 #include "cases.h"
 
@@ -151,6 +153,68 @@ static int32_t _deliberate_change_during_iteration()
     return 3;
 }
 
+// What `--deliberate-held-reference` runs: an element's reference held across a push that its capacity had room for.
+static int32_t _deliberate_held_reference()
+{
+    core::array_t<int32_t> values = {};
+    if (!core::push(&values, 1))
+    {
+        return 4;
+    }
+    const int32_t &first = core::at(&values, 0);
+    bool pushed = core::push(&values, 2);
+    int32_t read = first; // stopped on, the storage moved
+    core::destroy(&values);
+    return pushed && read == 1 ? 3 : 4;
+}
+
+// What `--deliberate-held-value` runs: a map's value held across an insert that its slots had room for.
+static int32_t _deliberate_held_value()
+{
+    core::hash_map_t<uint32_t, uint32_t> map = {};
+    if (!core::insert(&map, 1u, 10u))
+    {
+        return 4;
+    }
+    const uint32_t *first = core::find(&map, 1u);
+    bool inserted = core::insert(&map, 2u, 20u);
+    uint32_t read = *first; // stopped on, the entries moved
+    core::destroy(&map);
+    return inserted && read == 10 ? 3 : 4;
+}
+
+// What `--deliberate-past-a-block` runs: the byte after a block of a tracker's read, which is its guard's first.
+static int32_t _deliberate_past_a_block()
+{
+    core::tracking_allocator_t tracking = {};
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(core::allocator_of(&tracking), 13));
+    if (block == nullptr)
+    {
+        return 4;
+    }
+    memset(block, 1, 13);
+    uint8_t read = block[13]; // stopped on
+    core::destroy(&tracking);
+    return read != 1 ? 3 : 4;
+}
+
+// What `--deliberate-past-an-arenas-block` runs: the byte after the first of an arena's two blocks read.
+static int32_t _deliberate_past_an_arenas_block()
+{
+    core::arena_t arena = {};
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(&arena, 13, 1));
+    uint8_t *next = static_cast<uint8_t *>(core::allocate(&arena, 13, 1));
+    if (block == nullptr || next == nullptr)
+    {
+        return 4;
+    }
+    memset(block, 1, 13);
+    memset(next, 2, 13);
+    uint8_t read = block[13]; // stopped on
+    core::destroy(&arena);
+    return read != 1 ? 3 : 4;
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 static const test::case_t CASES[] = {
@@ -179,6 +243,8 @@ static const test::case_t CASES[] = {
     {"tracking_limit_bytes_refuses_past_it", tracking_limit_bytes_refuses_past_it},
     {"tracking_survives_churn", tracking_survives_churn},
     {"tracking_fills_freed_memory", tracking_fills_freed_memory},
+    {"a_guard_is_poisoned_to_the_byte", a_guard_is_poisoned_to_the_byte},
+    {"an_arenas_bytes_are_poisoned_but_its_blocks", an_arenas_bytes_are_poisoned_but_its_blocks},
     {"case_allocator_is_tracked", case_allocator_is_tracked},
     {"array_zero_value_uses_the_heap", array_zero_value_uses_the_heap},
     {"array_grows_by_doubling", array_grows_by_doubling},
@@ -186,6 +252,8 @@ static const test::case_t CASES[] = {
     {"array_reserve_and_resize_are_exact", array_reserve_and_resize_are_exact},
     {"array_reserve_grown_doubles", array_reserve_grown_doubles},
     {"array_push_of_its_own_element", array_push_of_its_own_element},
+    {"arrays_kept_in_step_take_their_room_together", arrays_kept_in_step_take_their_room_together},
+    {"small_containers_move_when_the_build_says", small_containers_move_when_the_build_says},
     {"view_reads_and_writes_an_array", view_reads_and_writes_an_array},
     {"array_in_an_arena_grows_in_place", array_in_an_arena_grows_in_place},
     {"array_refusal_changes_nothing", array_refusal_changes_nothing},
@@ -296,6 +364,22 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-change-during-iteration") == 0)
     {
         return _deliberate_change_during_iteration();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-held-reference") == 0)
+    {
+        return _deliberate_held_reference();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-held-value") == 0)
+    {
+        return _deliberate_held_value();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-a-block") == 0)
+    {
+        return _deliberate_past_a_block();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-an-arenas-block") == 0)
+    {
+        return _deliberate_past_an_arenas_block();
     }
     return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

@@ -258,8 +258,12 @@ namespace pyco_script
         bool _fixed_index_folds(const _function_state_t *state, const ir::instruction_t &row)
         {
             ir::form_t form = ir::operation_info(row.opcode).form;
+            if (form != ir::form_t::fixed_load && form != ir::form_t::fixed_store)
+            {
+                return false; // before any operand is read: another row may have none, nor its function (AQ591)
+            }
             uint32_t index = state->function->operands.data[row.first_operand]._value;
-            if ((form != ir::form_t::fixed_load && form != ir::form_t::fixed_store) || !_value_is_constant(state, index))
+            if (!_value_is_constant(state, index))
             {
                 return false;
             }

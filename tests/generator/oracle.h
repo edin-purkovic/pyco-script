@@ -28,6 +28,7 @@ enum class oracle_check_t : uint32_t
     refused,     // an allocator refused, which skips the program
     holds,       // the program's own check failed: an assertion trapped where no assertion trap was planted (AQ442)
     generics,    // an instance's bytecode is not its twin's written by hand (plans/006-abstraction 03 X7, R10)
+    faulted,     // a constant's run broke on a fault of ours, whatever the compile reported beside it (AQ577)
 };
 
 // How a twin's side programs ended (R15), for the census: its folded copies alike with its run, or an error of the
@@ -46,11 +47,21 @@ enum class twin_outcome_t : uint32_t
 
 constexpr uint32_t TWIN_OUTCOMES = static_cast<uint32_t>(twin_outcome_t::count);
 
+// Where an error stands, by its offset in its file: its own place, and for a struct that contains itself (E0603) the
+// place of every other struct on the cycle too, which its labels give.
+struct error_place_t
+{
+    uint32_t code;
+    uint32_t offset;
+};
+
 struct oracle_report_t
 {
     oracle_check_t check;
     uint32_t code;                                // the diagnostic's, for `diagnostic`
     uint32_t errors;                              // for `diagnostic`, the errors the compile gave, the code's among them
+    pyco_script::core::array_t<uint32_t> codes;   // for `diagnostic`, each of those errors' codes once
+    pyco_script::core::array_t<error_place_t> places; // and where each of them stands
     bool pressure_limited;                        // E9909 at a pressure function, which passes
     pyco_script::ir::trap_t trap;                 // the O0 run's trap, `none` when it returned
     uint64_t steps;                               // the O0 run's
@@ -66,6 +77,8 @@ struct oracle_report_t
     uint32_t twin_types[pyco_script::ir::TYPE_COUNT];
     uint32_t twin_outcomes[TWIN_OUTCOMES];
     uint32_t constants_trapped;                 // Q11's constants met E1802, each held to its call's run (R11)
+    uint32_t constants_limited;                 // and those met E9903 for their work, each held to its call's (AQ593)
+    uint64_t constant_steps;                    // its constants' runs' steps at compile time, summed (006/05 R4)
     pyco_script::core::string_builder_t detail; // what failed, for the report
 };
 
@@ -78,6 +91,7 @@ enum class oracle_fault_t : uint32_t
     optimized_results, // the optimized interpreter run, a result bit flipped
     constant_trap,     // a Q11 constant's E1802 read as naming another trap than it does
     constant_place,    // a trapped Q11 constant's own marker written before its assertion, not after it (AQ498)
+    constant_limit,    // the run of a Q11 constant's call that met E9903 read as having done nothing (AQ593)
 };
 
 const char *oracle_check_name(oracle_check_t check);

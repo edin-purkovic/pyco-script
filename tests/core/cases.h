@@ -25,6 +25,8 @@ void tracking_fail_at_fails_that_allocation(pyco_script::test::context_t *contex
 void tracking_limit_bytes_refuses_past_it(pyco_script::test::context_t *context);
 void tracking_survives_churn(pyco_script::test::context_t *context);
 void tracking_fills_freed_memory(pyco_script::test::context_t *context);
+void a_guard_is_poisoned_to_the_byte(pyco_script::test::context_t *context);
+void an_arenas_bytes_are_poisoned_but_its_blocks(pyco_script::test::context_t *context);
 void case_allocator_is_tracked(pyco_script::test::context_t *context);
 
 // core/container_tests.cpp: arrays and views, the hash map, the pool, and allocator views.
@@ -34,6 +36,8 @@ void array_edits_keep_their_order(pyco_script::test::context_t *context);
 void array_reserve_and_resize_are_exact(pyco_script::test::context_t *context);
 void array_reserve_grown_doubles(pyco_script::test::context_t *context);
 void array_push_of_its_own_element(pyco_script::test::context_t *context);
+void arrays_kept_in_step_take_their_room_together(pyco_script::test::context_t *context);
+void small_containers_move_when_the_build_says(pyco_script::test::context_t *context);
 void view_reads_and_writes_an_array(pyco_script::test::context_t *context);
 void array_in_an_arena_grows_in_place(pyco_script::test::context_t *context);
 void array_refusal_changes_nothing(pyco_script::test::context_t *context);

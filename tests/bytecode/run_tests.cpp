@@ -59,6 +59,7 @@ static const test::case_t CASES[] = {
     {"spans_live_from_their_make_to_their_call", spans_live_from_their_make_to_their_call},
     {"a_spans_elements_hold_inside_its_callee", a_spans_elements_hold_inside_its_callee},
     {"no_record_holds_a_span", no_record_holds_a_span},
+    {"a_made_span_is_apart_from_every_reference", a_made_span_is_apart_from_every_reference},
     {"function_values_hold_their_pins_and_records", function_values_hold_their_pins_and_records},
     {"interface_values_are_made_and_called", interface_values_are_made_and_called},
     {"interface_rules_refuse_their_programs", interface_rules_refuse_their_programs},

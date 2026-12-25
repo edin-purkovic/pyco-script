@@ -235,9 +235,13 @@ namespace pyco_script
                 case bytecode::record_kind_t::array:
                 case bytecode::record_kind_t::fixed:
                 {
-                    // A dynamic array's elements from its header, 0 for the empty array; a fixed array's inline.
+                    // A dynamic array's elements from its header, 0 for the empty array; a fixed array's inline, whose
+                    // bytes may be fewer than a header's address (AQ585: `[4]uint8`'s were read as one).
                     bool fixed = row.kind == bytecode::record_kind_t::fixed;
-                    memcpy(&word, top.at, sizeof(word));
+                    if (!fixed)
+                    {
+                        memcpy(&word, top.at, sizeof(word));
+                    }
                     const bytecode::array_header_t *header = fixed ? nullptr : reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(word));
                     uint32_t element = fixed ? row.fields.data[0] : header == nullptr ? 0 : header->element;
                     uint32_t length = fixed ? row.length : header == nullptr ? 0 : header->length;
@@ -425,7 +429,7 @@ namespace pyco_script
                     report->limit = semantic::run_limit_t::memory;
                     end = semantic::run_end_t::limited;
                 }
-                else if (trap == bytecode::trap_t::out_of_memory && state->recording.refused)
+                else if (state->recording.refused) // the copy of a trap's message too, whatever the trap (R28, AQ588)
                 {
                     end = semantic::run_end_t::refused;
                 }

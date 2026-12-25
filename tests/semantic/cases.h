@@ -53,6 +53,7 @@ void nested_checks_share_the_nesting_limit(pyco_script::test::context_t *context
 // body_tests.cpp: function bodies (plans/003 05): their statements, scopes, calls, fixes and what M3 lacks in them,
 // their flow, the warnings, renames and scalars' default values.
 void bodies_report_each_statements_mistakes(pyco_script::test::context_t *context);
+void forms_of_other_languages_note_what_to_write(pyco_script::test::context_t *context);
 void bodies_resolve_names_in_their_scopes(pyco_script::test::context_t *context);
 void calls_follow_their_signatures(pyco_script::test::context_t *context);
 void body_fixes_say_what_was_meant(pyco_script::test::context_t *context);
@@ -75,6 +76,7 @@ void defaults_and_constants_resolve_together(pyco_script::test::context_t *conte
 void exclusivity_holds_for_field_paths(pyco_script::test::context_t *context);
 void fields_are_written_not_read(pyco_script::test::context_t *context);
 void public_faces_hold_exported_structs(pyco_script::test::context_t *context);
+void a_public_face_names_no_private_type(pyco_script::test::context_t *context);
 void struct_limits_are_reported(pyco_script::test::context_t *context);
 void zero_and_default_values_are_shared(pyco_script::test::context_t *context);
 // method_tests.cpp: methods (plans/005-data 02, R1-R3, R8, R13): definitions and their names, `this`, receivers and
@@ -101,6 +103,7 @@ void payloads_are_checked(pyco_script::test::context_t *context);
 void optionals_are_types_of_their_own(pyco_script::test::context_t *context);
 void optionals_compare_and_need_their_values(pyco_script::test::context_t *context);
 void optionals_give_their_values(pyco_script::test::context_t *context);
+void a_none_in_a_place_in_error_is_quiet(pyco_script::test::context_t *context);
 void an_optionals_constant_dumps(pyco_script::test::context_t *context);
 void results_are_types_of_their_own(pyco_script::test::context_t *context);
 void results_give_their_values(pyco_script::test::context_t *context);
@@ -176,6 +179,15 @@ void a_generics_parameters_are_its_definitions_limit(pyco_script::test::context_
 void generic_types_take_their_arguments(pyco_script::test::context_t *context);
 void generic_types_ask_what_their_parameters_give(pyco_script::test::context_t *context);
 void generic_types_are_held_by_value(pyco_script::test::context_t *context);
+void an_instances_defaults_are_made_by_need(pyco_script::test::context_t *context);
+void what_a_length_makes_is_judged_once(pyco_script::test::context_t *context);
+void an_instance_asks_for_its_arguments_layout_by_need(pyco_script::test::context_t *context);
+void a_field_in_error_by_its_default_keeps_its_type(pyco_script::test::context_t *context);
+void an_instance_laid_out_early_counts_in_its_holder(pyco_script::test::context_t *context);
+void an_instance_in_error_ends_as_what_it_is_written_from(pyco_script::test::context_t *context);
+void what_a_length_asks_of_a_type_is_by_need(pyco_script::test::context_t *context);
+void a_type_past_its_limits_is_reported_once(pyco_script::test::context_t *context);
+void a_length_in_a_generic_names_no_type_parameter(pyco_script::test::context_t *context);
 void an_instance_is_judged_where_it_is_asked_for(pyco_script::test::context_t *context);
 void a_generic_enums_case_is_a_constant(pyco_script::test::context_t *context);
 void an_alias_before_its_enum_has_its_cases(pyco_script::test::context_t *context);
@@ -234,7 +246,11 @@ void methods_scale_linearly(pyco_script::test::context_t *context);
 void interface_conversions_scale_linearly(pyco_script::test::context_t *context);
 void generic_instances_scale_linearly(pyco_script::test::context_t *context);
 void instance_chains_scale_linearly(pyco_script::test::context_t *context);
+void instance_defaults_scale_linearly(pyco_script::test::context_t *context);
+void chains_through_instances_compile(pyco_script::test::context_t *context);
 void constant_runs_scale_linearly(pyco_script::test::context_t *context);
+void layouts_asked_for_scale_linearly(pyco_script::test::context_t *context);
+void shared_parts_scale_linearly(pyco_script::test::context_t *context);
 
 // compile_time_tests.cpp
 void early_checks_are_judged_as_late_ones(pyco_script::test::context_t *context);
@@ -245,6 +261,13 @@ void a_member_past_the_figure_in_a_growth_is_e9913(pyco_script::test::context_t 
 void a_constants_expression_meets_a_functions_limits(pyco_script::test::context_t *context);
 void runs_end_at_their_limits(pyco_script::test::context_t *context);
 void a_traps_label_stands_at_its_own_row(pyco_script::test::context_t *context);
+void an_enums_instance_is_a_constant_as_an_enum_is(pyco_script::test::context_t *context);
+void a_built_in_method_runs_in_a_constant(pyco_script::test::context_t *context);
+void a_run_reaches_the_optional_a_step_takes_apart(pyco_script::test::context_t *context);
+void a_conversion_is_a_value_that_takes_what_its_call_takes(pyco_script::test::context_t *context);
+void a_step_follows_a_conversion(pyco_script::test::context_t *context);
+void a_call_not_taken_leaves_its_expression_to_the_run(pyco_script::test::context_t *context);
+void every_string_method_goes_through_an_optional_step(pyco_script::test::context_t *context);
 // kind_limit_tests.cpp: each kind of work reaches the step limit by the measure's own program (04 R24, R27).
 void each_kind_of_work_reaches_the_step_limit(pyco_script::test::context_t *context);
 void the_step_option_at_the_languages_limit_is_the_language(pyco_script::test::context_t *context);
@@ -255,6 +278,7 @@ void generic_constants_are_computed_once(pyco_script::test::context_t *context);
 void a_signature_in_its_cycle_is_read_quietly(pyco_script::test::context_t *context);
 void a_generic_types_defaults_and_cases_are_its_own(pyco_script::test::context_t *context);
 void fixed_array_lengths_run_their_calls(pyco_script::test::context_t *context);
+void a_run_reaches_types_declared_later(pyco_script::test::context_t *context);
 void an_instance_takes_its_generics_folds(pyco_script::test::context_t *context);
 void an_untyped_part_beside_a_parameter_is_each_instances(pyco_script::test::context_t *context);
 void a_trap_labels_its_stack(pyco_script::test::context_t *context);
@@ -262,6 +286,7 @@ void each_place_ends_at_each_limit(pyco_script::test::context_t *context);
 void unwrapping_forms_run_to_their_values(pyco_script::test::context_t *context);
 void a_runs_literals_start_from_their_defaults(pyco_script::test::context_t *context);
 void constant_matches_bind_their_parts(pyco_script::test::context_t *context);
+void a_function_with_a_syntax_error_is_never_run(pyco_script::test::context_t *context);
 void defaults_and_cases_run_their_calls(pyco_script::test::context_t *context);
 void instances_are_complete_where_they_are_read(pyco_script::test::context_t *context);
 void exported_constants_are_places(pyco_script::test::context_t *context);

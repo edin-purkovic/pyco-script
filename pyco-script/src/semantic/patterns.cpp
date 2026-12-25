@@ -278,7 +278,7 @@ namespace pyco_script
             {
                 return TYPE_ERROR;
             }
-            return _row(checker, {_row(checker, found).first_field + index}).type;
+            return _field_type_walked(checker, {_row(checker, found).first_field + index});
         }
 
         // E0712 (005/04 R15): every alternative binds the names the first binds, each of one type, by a map of the
@@ -677,7 +677,8 @@ namespace pyco_script
             {
                 return core::append(out, same(type, TYPE_UNTYPED_INTEGER) ? core::text("int") : core::text("float"));
             }
-            *written = !same(type, TYPE_ERROR) && !same(type, TYPE_NONE) && kind_of(types, type) != type_kind_t::signature && kind_of(types, type) != type_kind_t::results;
+            *written = !same(type, TYPE_ERROR) && !same(type, TYPE_NONE) && kind_of(types, type) != type_kind_t::signature && kind_of(types, type) != type_kind_t::results &&
+                       !is_result(types, type); // a result's `T or E{}` is no expression (grammar.md)
             return !*written || append_type_name(out, types, type);
         }
 
@@ -998,6 +999,7 @@ namespace pyco_script
             type_t type = TYPE_NONE;
             type_t optional = TYPE_NONE; // the first arm's type that is an optional, which the others take (005/04 R2)
             bool deferred = false;
+            bool unknown = false; // an arm is in error, whose type might have been a `none`'s (AQ570)
             // In a constant expression (R23), the pattern a constant case's subject matches, met as each arm's covers
             // are made, so the bindings of the arm it takes name its parts; the point is fixed for a case's subject.
             bool watching = context.requires_constant && match.subject.value._value != 0 && (match.kind == _subject_kind_t::enumeration || match.kind == _subject_kind_t::result);
@@ -1008,7 +1010,10 @@ namespace pyco_script
                 core::at(&values, index) = ERROR_OPERAND;
                 if (_kind(context, arm) != syntax::node_kind_t::match_arm)
                 {
-                    failed = true; // an arm the parser could not read, which it reported
+                    // An arm the parser could not read, which it reported: what it covers is not known, so no E0704.
+                    failed = true;
+                    match.failed = true;
+                    unknown = true;
                     continue;
                 }
                 uint32_t covers = match.covers.count;
@@ -1025,6 +1030,7 @@ namespace pyco_script
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, result));
                     failed = true;
+                    unknown = true;
                     continue;
                 }
                 uint32_t expression = syntax::child(context.tree, result, 0);
@@ -1048,6 +1054,7 @@ namespace pyco_script
                 if (same(operand.type, TYPE_ERROR))
                 {
                     failed = true;
+                    unknown = true;
                 }
                 else if (is_untyped(&checker->model->types, operand.type))
                 {
@@ -1076,7 +1083,7 @@ namespace pyco_script
                 uint32_t expression = syntax::child(context.tree, syntax::child(context.tree, arm, 1), 0);
                 if (_defers_none(checker, context, expression, expected))
                 {
-                    core::at(&values, index) = _expression(checker, context, expression, type);
+                    core::at(&values, index) = _expression(checker, context, expression, same(type, TYPE_NONE) && unknown ? TYPE_ERROR : type);
                     failed = failed || same(core::at(&values, index).type, TYPE_ERROR);
                 }
             }

@@ -683,6 +683,120 @@ void frames_memory_crosses_chunks_and_comes_back(test::context_t *context)
     bytecode::destroy(&program);
 }
 
+// AQ586: `outer()`, whose frame's one slot is a `[4]uint8`, calls `inner()`, whose frame's is a `[3]uint8` and which
+// calls itself, so at a recursion limit of 2 the run traps with both frames as they stood; and `quiet()` and
+// `wide()`, which return, the one's frame `outer`'s size, the other's 16 bytes.
+static bool _small_frames(const allocator_t *allocator, bytecode::verified_program_t *program)
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    static const uint32_t BYTE_FIELD[] = {static_cast<uint32_t>(bytecode::type_t::uint8)};
+    static const hand_record_t RECORDS[] = {{{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 4}, {{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 3}, {{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 16}};
+    static const hand_memory_t MEMORY = {{RECORDS, 3}, {}};
+    static const instruction_t OUTER[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::call, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    static const instruction_t INNER[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::call, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    static const instruction_t QUIET[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    static const instruction_t WIDE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    static const bytecode::slot_t SIXTEEN[] = {{bytecode::slot_kind_t::memory, 2, 0}};
+    static const bytecode::slot_t FOUR[] = {{bytecode::slot_kind_t::memory, 0, 0}};
+    static const bytecode::slot_t THREE[] = {{bytecode::slot_kind_t::memory, 1, 0}};
+    static const hand_function_t FUNCTIONS[] = {
+        {.name = "outer", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {OUTER, PYCO_SCRIPT_COUNT_OF(OUTER)}, .name_range = {},
+         .modes = {}, .slots = {FOUR, 1}, .memory_size = 4},
+        {.name = "inner", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {INNER, PYCO_SCRIPT_COUNT_OF(INNER)}, .name_range = {},
+         .modes = {}, .slots = {THREE, 1}, .memory_size = 3},
+        {.name = "quiet", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {QUIET, PYCO_SCRIPT_COUNT_OF(QUIET)}, .name_range = {},
+         .modes = {}, .slots = {FOUR, 1}, .memory_size = 4},
+        {.name = "wide", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDE, PYCO_SCRIPT_COUNT_OF(WIDE)}, .name_range = {},
+         .modes = {}, .slots = {SIXTEEN, 1}, .memory_size = 16},
+    };
+    return verify_hand(allocator, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), false, program, &MEMORY);
+}
+
+void a_frames_memory_is_open_to_its_last_byte(test::context_t *context)
+{
+    // The frames stand side by side in a chunk, each one's room rounded up to 8, so a read past a frame's last slot
+    // was sound to the address sanitizer. A chunk is poisoned but the frames' own bytes, with the stacks moved at
+    // every call and without, after a trap, after a return, and in the chunk's next run; and the host's allocator has
+    // it back open, which its arena shows.
+    alignas(16) static uint8_t buffer[1u << 18];
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, _small_frames(context->allocator, &program));
+    for (uint32_t mode = 0; mode < 4; mode++) // moved at every call, and the first chunk made with the context
+    {
+        arena_t arena = {};
+        initialize(&arena, buffer, sizeof(buffer));
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = allocator_of(&arena), .recursion_limit = 2, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = mode % 2 == 1, .first_chunk = mode >= 2}, &machine));
+        for (uint32_t round = 0; round < 2; round++)
+        {
+            PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, 0, {}, nullptr) == vm::ran_t::trapped && machine.trap == bytecode::trap_t::stack_overflow);
+            PYCO_SCRIPT_REQUIRE(context, machine.frame_count == 2);
+            PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(machine.frames[0].memory, 5, 4), 4u);
+            PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(machine.frames[1].memory, 4, 3), 3u);
+            PYCO_SCRIPT_CHECK(context, test::closed(machine.frames[0].memory + 4, 4) && test::closed(machine.frames[1].memory + 3, 5));
+            const uint8_t *first = machine.frames[0].memory;
+            PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, 2, {}, nullptr) == vm::ran_t::returned);
+            // Moved at every call, the frame's chunk is freed at its return; else it stays, closed whole, the frames
+            // the trap left included.
+            PYCO_SCRIPT_CHECK(context, mode % 2 == 1 || (machine.chunk_count == 1 && machine.chunks[0].bytes == first && test::closed(first, 64)));
+        }
+        vm::destroy(&machine);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
+    }
+    // With chunks of 8 bytes each frame has its own, and one too small for the frame that comes to it is given back,
+    // as `shrink` gives back every one the context was not made with.
+    arena_t arena = {};
+    initialize(&arena, buffer, sizeof(buffer));
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = allocator_of(&arena), .recursion_limit = 2, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false, .memory_chunk_size = 8}, &machine));
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, 0, {}, nullptr) == vm::ran_t::trapped);
+    PYCO_SCRIPT_REQUIRE(context, machine.chunk_count == 2);
+    const uint8_t *small = machine.chunks[1].bytes;
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, 3, {}, nullptr) == vm::ran_t::returned && machine.chunks[1].bytes != small);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(small, 8, 8), 8u);
+    const uint8_t *kept = machine.chunks[1].bytes;
+    PYCO_SCRIPT_CHECK(context, test::closed(kept, 16) && vm::shrink(&machine));
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(kept, 16, 16), 16u);
+    vm::destroy(&machine);
+    bytecode::destroy(&program);
+}
+
+int deliberate_past_a_frame()
+{
+    bytecode::verified_program_t program = {};
+    vm::context_t machine = {};
+    if (!_small_frames(nullptr, &program) || !vm::create({.allocator = nullptr, .recursion_limit = 2, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
+    {
+        printf("the program with small frames was not made\n");
+        return 4;
+    }
+    bool stood = vm::run(&machine, &program, 0, {}, nullptr) == vm::ran_t::trapped && machine.frame_count == 2;
+    uint8_t last = stood ? machine.frames[0].memory[3] : uint8_t{1};
+    uint8_t past = stood ? machine.frames[0].memory[4] : uint8_t{1}; // stopped on
+    vm::destroy(&machine);
+    bytecode::destroy(&program);
+    return last == 0 && past != 1 ? 3 : 4;
+}
+
 void narrow_fields_load_as_the_evaluator_loads_them(test::context_t *context)
 {
     // R4: an int8, an int16 and an int32 field, each stored -1 and loaded back, sign-extended to a register's 64 bits
@@ -2024,6 +2138,44 @@ void retaining_rows_are_the_irs_copies(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, by_method[static_cast<uint32_t>(bytecode::array_method_t::last)] > 0 && by_method[static_cast<uint32_t>(bytecode::array_method_t::reversed)] > 0);
 }
 
+// Runs `f(1)` of a program at both levels, the VM's run held to the evaluator's in both stack modes (vm_runs_alike) and
+// the checking evaluator's to `result`, or to `trap`.
+static void _runs_to(test::context_t *context, const char *name, const char *text, uint64_t result, bytecode::trap_t trap)
+{
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    for (uint32_t optimized = 0; optimized < 2; optimized++)
+    {
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        bool generated = generate_text(context, text, optimized == 1, false, &built, &program);
+        if (!generated)
+        {
+            core::string_builder_t said = {.bytes = {.allocator = context->allocator}};
+            bool rendered = diagnostics::render_text(&built.diagnostics, &built.registry, &said);
+            printf("%s (optimized %u): not generated: %.*s\n", name, optimized, rendered ? static_cast<int>(said.bytes.count) : 0, said.bytes.data);
+            core::destroy(&said);
+        }
+        PYCO_SCRIPT_REQUIRE(context, generated);
+        uint32_t function = function_named(&program, "f");
+        PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+        const uint64_t arguments[1] = {1};
+        PYCO_SCRIPT_CHECK(context, verifies_audited(context, &program, name));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, function, {arguments, 1}, limits, name));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {arguments, 1}, limits, &outcome, evaluator::mode_t::checking);
+        bool held = ran == evaluator::ran_t::ran && outcome.trap == trap && (trap != bytecode::trap_t::none || (outcome.results.count == 1 && outcome.results.data[0] == result));
+        if (!held)
+        {
+            printf("%s (optimized %u): ran %u, trap %u, %u results, first %llu\n", name, optimized, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count,
+                   static_cast<unsigned long long>(outcome.results.count > 0 ? outcome.results.data[0] : 0));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+        destroy(&built);
+    }
+}
+
 void an_element_is_written_through_its_reference(test::context_t *context)
 {
     // 06 R4: a record element written through its reference, at O0 and optimized, the VM's run held to the
@@ -2069,40 +2221,278 @@ void an_element_is_written_through_its_reference(test::context_t *context)
         {"a mutable method on an element under a by-value walk", PYCO_SCRIPT_CELL "cell.grow :: mutable function(amount int) {\n    this.x += amount\n}\n\nf :: function(n int) int {\n    cells := [2]cell{}\n    cells[0] = cell{ .x = n }\n    cells[1] = cell{ .x = 2 }\n    total := 0\n    for c in cells {\n        cells[1].grow(10)\n        total += c.x\n    }\n    return cells[1].x * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 2203, bytecode::trap_t::none},
     };
 #undef PYCO_SCRIPT_CELL
-    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
     for (const row_t &row : ROWS)
     {
-        for (uint32_t optimized = 0; optimized < 2; optimized++)
+        _runs_to(context, row.name, row.text, row.result, row.trap);
+    }
+}
+
+// ---- where a write's parts are evaluated and its place is bound (04, 08, AQ616 to AQ619) ----------------------------
+
+static const char _WRITES[] =
+                           "point :: struct { x int, y int = 2 }\n"
+                           "\n"
+                           "point.bump :: mutable function() { this.x += 100 }\n"
+                           "\n"
+                           "point.take :: mutable function() int {\n"
+                           "    this.x += 100\n"
+                           "    return this.x\n"
+                           "}\n"
+                           "\n"
+                           "point.grow :: mutable function(more int) point {\n"
+                           "    this.x += more\n"
+                           "    return point { .x = this.x }\n"
+                           "}\n"
+                           "\n"
+                           "point.seen :: function() int { return this.x }\n"
+                           "\n"
+                           "meters :: distinct int\n"
+                           "\n"
+                           "meters.up :: mutable function() { this = meters(int(this) + 100) }\n"
+                           "\n"
+                           "steps :: interface {\n"
+                           "    step :: mutable function() int,\n"
+                           "    at :: function() int,\n"
+                           "}\n"
+                           "\n"
+                           "walker :: struct { n int }\n"
+                           "\n"
+                           "walker.step :: mutable function() int {\n"
+                           "    this.n += 100\n"
+                           "    return this.n\n"
+                           "}\n"
+                           "\n"
+                           "walker.at :: function() int { return this.n }\n"
+                           "\n"
+                           "hold :: struct { o ?point = point { .x = 7 }, m [string: int] = [\"a\": 1], l []int = [1, 2, 3], c [3]int = [1, 2, 0], k int = 2, v vec3 = vec3(1.0, 2.0, 3.0), s string = \"ab\", w ?meters = meters(7), g [][]int = [[1, 2], [2, 0]] }\n"
+                           "\n"
+                           "hold.write :: mutable function(at int) {\n"
+                           "    this.g[at][this.g[0][0]] = this.g[1][0] + 7\n"
+                           "}\n"
+                           "\n"
+                           "spot :: struct { x int }\n"
+                           "\n"
+                           "next :: function(&mutable n int) int {\n"
+                           "    n += 1\n"
+                           "    return n\n"
+                           "}\n"
+                           "\n"
+                           "pair :: function(&mutable n int) (int, int) {\n"
+                           "    n += 2\n"
+                           "    return n - 1, n\n"
+                           "}\n"
+                           "\n";
+// A program: `declared`, then `f`, its body `made` and `body`, whose statements "; " parts.
+struct write_t
+{
+    const char *name;
+    const char *declared;
+    const char *made;
+    const char *body;
+    uint64_t result;
+    bytecode::trap_t trap;
+};
+
+// Appends a text, `%` in it a call that counts `n` up by 1, `@` the place, and "; " a statement's end; false past the
+// room.
+static bool _append_statements(char *out, size_t size, size_t *at, const char *text, const char *place)
+{
+    bool kept = true;
+    for (const char *next = text; *next != '\0' && kept; next++)
+    {
+        bool parted = next[0] == ';' && next[1] == ' ';
+        const char *part = parted ? "\n    " : *next == '%' ? "next(&mutable n)" : *next == '@' ? place : nullptr;
+        int written = part != nullptr ? snprintf(out + *at, size - *at, "%s", part) : snprintf(out + *at, size - *at, "%c", *next);
+        kept = written >= 0 && static_cast<size_t>(written) < size - *at;
+        *at += kept ? static_cast<size_t>(written) : 0;
+        next += parted ? 1 : 0;
+    }
+    return kept;
+}
+
+static void _write_runs(test::context_t *context, const write_t &row, const char *place)
+{
+    static char text[8192];
+    int head = snprintf(text, sizeof text, "%s%sf :: function(one int) int {\n    ", _WRITES, row.declared != nullptr ? row.declared : "");
+    size_t at = head > 0 ? static_cast<size_t>(head) : sizeof text;
+    bool kept = at < sizeof text && (row.made == nullptr || _append_statements(text, sizeof text, &at, row.made, place)) && _append_statements(text, sizeof text, &at, row.body, place) &&
+                _append_statements(text, sizeof text, &at, "\n}\n\nmain :: function() int {\n    return f(1)\n}\n", place);
+    PYCO_SCRIPT_REQUIRE(context, kept);
+    _runs_to(context, row.name, text, row.result, row.trap);
+}
+
+void a_targets_parts_come_before_its_values(test::context_t *context)
+{
+    // 04's order: every target's indexes and map keys, in order, then every value, then each write (AQ618: an array's
+    // index was evaluated after the value); and no place is bound for writing while anything is still read or called
+    // (AQ616: a map in an array's element was, so a value that read the array ended `faulted`). An index's bounds are
+    // checked at the write.
+    static const char ONES[] = "n := one - 1; xs := [0, 0, 0, 0, 0]; g := [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]; ps := [point{}, point{}, point{}, point{}]; hs := [hold{}, hold{}, hold{}, hold{}]; m := [int: int]{}; ms := [[int: int]{}, [int: int]{}, [int: int]{}, [int: int]{}]; cs := [5]int{}; gs := [3][4]int{}; ";
+    static const char TWO[] = "g := [[1, 2], [2, 0]]; hs := [hold{}, hold{}]; ms := [[\"a\": 1], [\"b\": 2]]; ks := [[\"a\", \"b\"], [\"c\"]]; mk := [[1: 1], [2: 2]]; mp := [[1: point { .x = 4 }], [2: point { .x = 5 }]]; gm := [[\"a\": [1]], [\"b\": [2]]]; ";
+    static const char TOTAL[] = "total :: function(g [][]int) int {\n    sum := 0\n    for row in g {\n        for v in row { sum += v }\n    }\n    return sum\n}\n\n";
+    static const write_t ROWS[] = {
+        {"an array's", nullptr, ONES, "xs[%] = % * 10; return xs[1] + xs[2] * 1000", 20, bytecode::trap_t::none},
+        {"a fixed array's", nullptr, ONES, "cs[%] = % * 10; return cs[1] + cs[2] * 1000", 20, bytecode::trap_t::none},
+        {"an array's in an array's", nullptr, ONES, "g[%][%] = %; return g[1][2]", 3, bytecode::trap_t::none},
+        {"a fixed array's in a fixed array's", nullptr, ONES, "gs[%][%] = %; return gs[1][2]", 3, bytecode::trap_t::none},
+        {"a record element's", nullptr, ONES, "ps[%] = point { .x = % }; return ps[1].x + ps[2].x * 1000", 2, bytecode::trap_t::none},
+        {"an element's field", nullptr, ONES, "ps[%].x = %; return ps[1].x + ps[2].x * 1000", 2, bytecode::trap_t::none},
+        {"an element's field's element", nullptr, ONES, "hs[%].l[%] = %; return hs[1].l[2]", 3, bytecode::trap_t::none},
+        {"an element's field's cell", nullptr, ONES, "hs[%].c[%] = %; return hs[1].c[2]", 3, bytecode::trap_t::none},
+        {"a map's", nullptr, ONES, "m[%] = %; return m[1] ?? 0", 2, bytecode::trap_t::none},
+        {"a map's in an array", nullptr, ONES, "ms[%][%] = %; return ms[1][2] ?? 0", 3, bytecode::trap_t::none},
+        {"a swizzle's", nullptr, ONES, "hs[%].v.zx = vec2(float(%), float(%)); return int(hs[1].v.z * 10.0 + hs[1].v.x)", 23, bytecode::trap_t::none},
+        {"a component's", nullptr, ONES, "hs[%].v.y = float(%); return int(hs[1].v.y)", 2, bytecode::trap_t::none},
+        {"a string's", nullptr, ONES, "hs[%].s = \"{%}\"; return hs[1].s.length() * 10 + int(hs[1].s.byte(0)) - 48", 12, bytecode::trap_t::none},
+        {"two at once", nullptr, ONES, "xs[%], xs[%] = %, %; return xs[1] * 10 + xs[2]", 34, bytecode::trap_t::none},
+        {"two of a call's", nullptr, ONES, "xs[%], xs[%] = pair(&mutable n); return xs[1] * 10 + xs[2]", 34, bytecode::trap_t::none},
+        {"an element's and a map's at once", nullptr, ONES, "g[%][%], m[%] = %, %; return g[1][2] * 10 + (m[3] ?? 0)", 45, bytecode::trap_t::none},
+        {"an index of the values swapped", nullptr, ONES, "xs[0], xs[1] = 1, 0; xs[xs[0]], xs[0] = 9, 8; return xs[1] * 10 + xs[0]", 98, bytecode::trap_t::none},
+        {"an index the value's call changes", nullptr, ONES, "xs[n] = %; return xs[0] * 10 + xs[1]", 10, bytecode::trap_t::none},
+        {"a compound's", nullptr, ONES, "xs[%] += %; return xs[1] + xs[2] * 1000", 2, bytecode::trap_t::none},
+        {"a compound's in an array's", nullptr, ONES, "g[%][%] += %; return g[1][2]", 3, bytecode::trap_t::none},
+        {"a compound field's", nullptr, ONES, "ps[%].x += %; return ps[1].x", 2, bytecode::trap_t::none},
+        {"a trap in the value leaves the target", nullptr, ONES, "xs[0] = 1; xs[1] = 6 / xs[0]; return xs[1]", 6, bytecode::trap_t::none},
+        {"a map's text key the value's call changes", "renamed :: function(&mutable s string) int {\n    s = \"b\"\n    return 9\n}\n\n", nullptr, "m := [\"a\": 1]; s := \"a\"; m[s] = renamed(&mutable s); return m.length() * 10 + (m[\"a\"] ?? 0)", 19, bytecode::trap_t::none},
+        {"a map's text key a later target's value changes", nullptr, nullptr, "m := [string: int]{}; s := \"a\"; m[s], s = 1, \"b\"; return m[\"a\"] ?? 0", 1, bytecode::trap_t::none},
+        {"a map's text key an earlier target writes (AQ621)", nullptr, nullptr, "m := [string: int]{}; s := \"a\"; s, m[s] = \"b\", 5; return m[\"a\"] ?? 0", 5, bytecode::trap_t::none},
+        {"a map's record key an earlier target writes a part of (AQ621)", nullptr, nullptr, "m := [spot: int]{}; k := spot { .x = 1 }; k.x, m[k] = 2, 5; return (m[spot { .x = 1 }] ?? 0) * 10 + k.x", 52, bytecode::trap_t::none},
+        {"a map's key in the struct an earlier target writes (AQ621)", nullptr, nullptr, "h := hold{}; h.s, h.m[h.s] = \"b\", 5; return (h.m[\"ab\"] ?? 0) * 10 + h.m.length()", 52, bytecode::trap_t::none},
+        {"an index past the length after its value's trap", nullptr, ONES, "xs[one + 8] = 1 / n; return 0", 0, bytecode::trap_t::division_by_zero},
+        {"an array's bounds after its element's index's trap", nullptr, ONES, "g[one + 8][1 / n] = 1; return 0", 0, bytecode::trap_t::division_by_zero},
+        {"an index past the length", nullptr, ONES, "xs[one + 8] = %; return 0", 0, bytecode::trap_t::index_out_of_bounds},
+        {"a map's own value", nullptr, TWO, "ms[1][\"b\"] = (ms[1][\"b\"] ?? 0) + 4; return ms[1][\"b\"] ?? 0", 6, bytecode::trap_t::none},
+        {"another map's value", nullptr, TWO, "ms[1][\"b\"] = ms[0][\"a\"] ?? 0; return ms[1][\"b\"] ?? 0", 1, bytecode::trap_t::none},
+        {"a map's length", nullptr, TWO, "ms[1][\"c\"] = ms.length() + ms[1].length(); return ms[1][\"c\"] ?? 0", 3, bytecode::trap_t::none},
+        {"a key of the maps", nullptr, TWO, "mk[1][mk[0].keys()[0]] = 9; return mk[1][1] ?? 0", 9, bytecode::trap_t::none},
+        {"a key and a value of the maps", nullptr, TWO, "mk[1][mk[0][1] ?? 0] = mk[1][2] ?? 0; return mk[1][1] ?? 0", 2, bytecode::trap_t::none},
+        {"a text key of the elements", nullptr, TWO, "hs[1].m[hs[0].s] = hs[0].k + 5; return hs[1].m[\"ab\"] ?? 0", 7, bytecode::trap_t::none},
+        {"a map's in an element's field", nullptr, TWO, "hs[1].m[\"a\"] = (hs[1].m[\"a\"] ?? 0) + (hs[0].m[\"a\"] ?? 0); return hs[1].m[\"a\"] ?? 0", 2, bytecode::trap_t::none},
+        {"a record value of the maps", nullptr, TWO, "mp[1][2] = must(mp[0][1]); return must(mp[1][2]).x", 4, bytecode::trap_t::none},
+        {"a record value of its own map", nullptr, TWO, "mp[1][3] = must(mp[1][2]); return must(mp[1][3]).x", 5, bytecode::trap_t::none},
+        {"an array value of the maps", nullptr, TWO, "gm[1][\"b\"] = gm[0][\"a\"] ?? []int{}; return must(gm[1][\"b\"])[0]", 1, bytecode::trap_t::none},
+        {"a call that takes the maps", "total :: function(ms [][string: int]) int {\n    sum := 0\n    for m in ms {\n        for v in m { sum += v }\n    }\n    return sum\n}\n\n", TWO, "ms[1][\"b\"] = total(ms); return ms[1][\"b\"] ?? 0", 3, bytecode::trap_t::none},
+        {"a value that writes the maps", "emptied :: function(&mutable ms [][string: int]) int {\n    ms[0].clear()\n    return 9\n}\n\n", TWO, "ms[1][\"b\"] = emptied(&mutable ms); return ms.length() * 10 + (ms[1][\"b\"] ?? 0)", 29, bytecode::trap_t::none},
+        {"an array's index of itself", nullptr, TWO, "g[1][g[0][0]] = 5; return g[1][1]", 5, bytecode::trap_t::none},
+        {"a value of the arrays", nullptr, TWO, "g[1][g[0][0]] = g[1][0] + g[0][1]; return g[1][1]", 4, bytecode::trap_t::none},
+        {"both indexes of the arrays", nullptr, TWO, "g[g[0][0]][g[1][0] - 1] = g[0][1] + 5; return g[1][1]", 7, bytecode::trap_t::none},
+        {"an element's field's element", nullptr, TWO, "hs[1].l[hs[0].l[0]] = 9; return hs[1].l[1]", 9, bytecode::trap_t::none},
+        {"an element's field's cell", nullptr, TWO, "hs[1].c[hs[0].c[0]] = 9; return hs[1].c[1]", 9, bytecode::trap_t::none},
+        {"a deep one", nullptr, TWO, "hs[1].g[hs[0].g[0][0]][hs[1].g[0][0] - 1] = 9; return hs[1].g[1][0]", 9, bytecode::trap_t::none},
+        {"this", nullptr, TWO, "hs[1].write(1); return hs[1].g[1][1]", 9, bytecode::trap_t::none},
+        {"an element's field from it", nullptr, TWO, "hs[1].k = hs[hs[0].k - 1].k + hs[0].l[2]; return hs[1].k", 5, bytecode::trap_t::none},
+        {"a swizzle's index", nullptr, TWO, "hs[hs[0].k - 1].v.zx = hs[0].v.xy; return int(hs[1].v.z * 10.0 + hs[1].v.x)", 12, bytecode::trap_t::none},
+        {"a compound's index of itself", nullptr, TWO, "g[1][g[0][0]] += g[0][1]; return g[1][1]", 2, bytecode::trap_t::none},
+        {"an increment's index of itself", nullptr, TWO, "g[1][g[0][0]]++; return g[1][1]", 1, bytecode::trap_t::none},
+        {"a deep increment's", nullptr, TWO, "hs[1].g[hs[0].g[0][0]][hs[1].g[0][0]]++; return hs[1].g[1][1]", 1, bytecode::trap_t::none},
+        {"an increment field's", nullptr, TWO, "hs[hs[0].l[0]].k++; return hs[1].k", 3, bytecode::trap_t::none},
+        {"a push's argument", nullptr, TWO, "g[1].push(g[0][1]); return g[1][2]", 2, bytecode::trap_t::none},
+        {"a remove's argument", nullptr, TWO, "_ = mk[1].remove(mk[1].keys()[0]); return mk[1].length()", 0, bytecode::trap_t::none},
+        {"a string's piece", nullptr, TWO, "hs[1].s += hs[0].s + hs[1].s; return hs[1].s.length()", 6, bytecode::trap_t::none},
+        {"a string element's piece", nullptr, TWO, "ks[1][0] += ks[0][0] + ks[1][0]; return ks[1][0].length()", 3, bytecode::trap_t::none},
+        {"two at once", nullptr, TWO, "g[1][g[0][0]], g[0][g[1][1]] = g[0][1], g[1][0]; return g[1][1] * 10 + g[0][0]", 22, bytecode::trap_t::none},
+        {"two maps at once", nullptr, TWO, "ms[1][\"b\"], ms[0][\"a\"] = ms[0][\"a\"] ?? 0, ms[1][\"b\"] ?? 0; return (ms[1][\"b\"] ?? 0) * 10 + (ms[0][\"a\"] ?? 0)", 12, bytecode::trap_t::none},
+        {"a record element of the arrays", nullptr, nullptr, "ps := [[point { .x = 1 }], [point { .x = 2 }, point{}]]; ps[1][ps[0][0].x] = ps[1][0]; return ps[1][1].x", 2, bytecode::trap_t::none},
+        {"an index and a value of calls that take the arrays", TOTAL, TWO, "g[1][total(g) - 4] = total(g); return g[1][1]", 5, bytecode::trap_t::none},
+        {"an increment's index of a call that takes the arrays", TOTAL, TWO, "g[1][total(g) - 4]++; return g[1][1]", 1, bytecode::trap_t::none},
+        {"a reference loop's subject of a call that takes the arrays", "count :: function(g [][][]int) int { return g.length() }\n\n", nullptr, "g := [[[1, 2], [3]], [[4], [5, 6]]]; for &mutable v in g[1][count(g) - 1] { v += 1 }; return g[1][1][0] * 10 + g[1][1][1]", 67, bytecode::trap_t::none},
+        {"a reference loop's element's map by its own text", nullptr, TWO, "for &mutable h in hs { h.m[h.s] = h.k + 1 }; return hs[1].m[\"ab\"] ?? 0", 3, bytecode::trap_t::none},
+    };
+    for (const write_t &row : ROWS)
+    {
+        _write_runs(context, row, "");
+    }
+}
+
+void a_step_writes_its_optional_where_it_stands(test::context_t *context)
+{
+    // 08: `maybe?.method()` of a `mutable` method changes the value the optional holds, in place, wherever that is
+    // (AQ617: behind an index it changed a copy), and of an interface's `mutable` member too (AQ619: on a field it
+    // ended `faulted`). Each place by each use, the optional holding 7; then the other roads to one.
+    struct place_t
+    {
+        const char *made;
+        const char *path;
+    };
+    static const char DEEP[] = "deep :: struct { l []?point = [point { .x = 1 }, point { .x = 7 }], c [3]?point }\n\n";
+    static const place_t PLACES[] = {
+        {"o := ?point{}; o = point { .x = 7 }", "o"},
+        {"h := hold{}", "h.o"},
+        {"xs := [?point{}, ?point{}]; xs[1] = point { .x = 7 }", "xs[1]"},
+        {"xs := [hold{}, hold{}]", "xs[1].o"},
+        {"xs := [2]?point{}; xs[1] = point { .x = 7 }", "xs[1]"},
+        {"d := deep{}", "d.l[1]"},
+        {"d := deep{}; d.c[2] = point { .x = 7 }", "d.c[2]"},
+        {"xs := [[?point{}], [?point{}, ?point{}]]; xs[1][1] = point { .x = 7 }", "xs[1][1]"},
+        {"ds := [deep{}, deep{}]", "ds[1].l[1]"},
+        {"ds := [deep{}, deep{}]", "ds[ds[0].l.length() - 1].l[1]"},
+    };
+    static const write_t USES[] = {
+        {"nothing given", DEEP, nullptr, "; @?.bump(); return must(@).x", 107, bytecode::trap_t::none},
+        {"a value given", DEEP, nullptr, "; got := @?.take() ?? 0; return got * 1000 + must(@).x", 107107, bytecode::trap_t::none},
+        {"a record given", DEEP, nullptr, "; got := @?.grow(3); return must(got).x * 1000 + must(@).x", 10010, bytecode::trap_t::none},
+        {"a step after it", DEEP, nullptr, "; got := @?.grow(3)?.seen() ?? 0; return got * 1000 + must(@).x", 10010, bytecode::trap_t::none},
+        {"an argument read from it", DEEP, nullptr, "; got := @?.grow(@?.x ?? 0); return must(got).x * 1000 + must(@).x", 14014, bytecode::trap_t::none},
+        {"a method that only reads", DEEP, nullptr, "; return (@?.seen() ?? 0) + must(@).x", 14, bytecode::trap_t::none},
+        {"twice", DEEP, nullptr, "; @?.bump(); @?.bump(); return must(@).x", 207, bytecode::trap_t::none},
+        {"none there", DEEP, nullptr, "; @ = none; @?.bump(); return if @ == none then 3 else 4", 3, bytecode::trap_t::none},
+        {"a copy kept beside", DEEP, nullptr, "; kept := @; @?.bump(); return must(kept).x * 1000 + must(@).x", 7107, bytecode::trap_t::none},
+    };
+    char name[128];
+    for (const place_t &place : PLACES)
+    {
+        for (const write_t &use : USES)
         {
-            built_program_t built = {};
-            bytecode::verified_program_t program = {};
-            bool generated = generate_text(context, row.text, optimized == 1, false, &built, &program);
-            if (!generated)
-            {
-                core::string_builder_t said = {.bytes = {.allocator = context->allocator}};
-                bool rendered = diagnostics::render_text(&built.diagnostics, &built.registry, &said);
-                printf("%s (optimized %u): not generated: %.*s\n", row.name, optimized, rendered ? static_cast<int>(said.bytes.count) : 0, said.bytes.data);
-                core::destroy(&said);
-            }
-            PYCO_SCRIPT_REQUIRE(context, generated);
-            uint32_t function = function_named(&program, "f");
-            PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
-            const uint64_t arguments[1] = {1};
-            PYCO_SCRIPT_CHECK(context, verifies_audited(context, &program, row.name));
-            PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, function, {arguments, 1}, limits, row.name));
-            evaluator::outcome_t outcome = {.allocator = context->allocator};
-            evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {arguments, 1}, limits, &outcome, evaluator::mode_t::checking);
-            bool held = ran == evaluator::ran_t::ran && outcome.trap == row.trap && (row.trap != bytecode::trap_t::none || (outcome.results.count == 1 && outcome.results.data[0] == row.result));
-            if (!held)
-            {
-                printf("%s (optimized %u): ran %u, trap %u, %u results, first %llu\n", row.name, optimized, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count,
-                       static_cast<unsigned long long>(outcome.results.count > 0 ? outcome.results.data[0] : 0));
-            }
-            PYCO_SCRIPT_CHECK(context, held);
-            evaluator::destroy(&outcome);
-            bytecode::destroy(&program);
-            destroy(&built);
+            write_t row = use;
+            snprintf(name, sizeof name, "%s, %s", place.path, use.name);
+            row.name = name;
+            row.made = place.made;
+            _write_runs(context, row, place.path);
         }
+    }
+    static const char WALK[] = "walk :: struct { k int, s ?steps }\n\nouter :: struct { k int, w walk }\n\n";
+    static const place_t INTERFACES[] = {
+        {"o := ?steps{}; o = walker { .n = 7 }", "o"},
+        {"h := walk{}; h.s = walker { .n = 7 }", "h.s"},
+        {"d := outer{}; d.w.s = walker { .n = 7 }", "d.w.s"},
+        {"xs := [?steps{}, ?steps{}]; xs[1] = walker { .n = 7 }", "xs[1]"},
+        {"xs := [walk{}, walk{}]; xs[1].s = walker { .n = 7 }", "xs[1].s"},
+        {"xs := [2]?steps{}; xs[1] = walker { .n = 7 }", "xs[1]"},
+        {"xs := [2]walk{}; xs[1].s = walker { .n = 7 }", "xs[1].s"},
+    };
+    static const write_t MEMBERS[] = {
+        {"an interface's member", WALK, nullptr, "; got := @?.step() ?? 0; return got * 1000 + (@?.at() ?? 0)", 107107, bytecode::trap_t::none},
+        {"an interface's member, a copy kept beside", WALK, nullptr, "; kept := @; _ = @?.step(); return (kept?.at() ?? 0) * 1000 + (@?.at() ?? 0)", 7107, bytecode::trap_t::none},
+        {"an interface's member, none there", WALK, nullptr, "; @ = none; got := @?.step() ?? 4; return got", 4, bytecode::trap_t::none},
+    };
+    for (const place_t &place : INTERFACES)
+    {
+        for (const write_t &use : MEMBERS)
+        {
+            write_t row = use;
+            snprintf(name, sizeof name, "%s, %s", place.path, use.name);
+            row.name = name;
+            row.made = place.made;
+            _write_runs(context, row, place.path);
+        }
+    }
+    static const write_t ROADS[] = {
+        {"a distinct number's field", nullptr, nullptr, "h := hold{}; h.w?.up(); return int(must(h.w))", 107, bytecode::trap_t::none},
+        {"a distinct number's element", nullptr, nullptr, "xs := [?meters{}, ?meters{}]; xs[1] = meters(7); xs[1]?.up(); return int(must(xs[1]))", 107, bytecode::trap_t::none},
+        {"a distinct number's element's field", nullptr, nullptr, "xs := [hold{}, hold{}]; xs[1].w?.up(); return int(must(xs[1].w))", 107, bytecode::trap_t::none},
+        {"a span's element", "change :: function(&mutable s span[?point]) { s[1]?.bump() }\n\n", nullptr, "xs := [?point{}, ?point{}]; xs[1] = point { .x = 7 }; change(&mutable xs); return must(xs[1]).x", 107, bytecode::trap_t::none},
+        {"a span's element's field", "change :: function(&mutable s span[hold]) { s[1].o?.bump() }\n\n", nullptr, "xs := [hold{}, hold{}]; change(&mutable xs); return must(xs[1].o).x", 107, bytecode::trap_t::none},
+        {"a reference's element", "change :: function(&mutable xs []hold) { xs[1].o?.bump() }\n\n", nullptr, "xs := [hold{}, hold{}]; change(&mutable xs); return must(xs[1].o).x", 107, bytecode::trap_t::none},
+        {"this's field and its element", "nest :: struct { h hold, l []hold = [hold{}] }\n\nnest.change :: mutable function() {\n    this.h.o?.bump()\n    this.l[0].o?.bump()\n}\n\n", nullptr, "d := nest{}; d.change(); return must(d.h.o).x + must(d.l[0].o).x", 214, bytecode::trap_t::none},
+        {"a reference loop's elements", nullptr, nullptr, "xs := [hold{}, hold{}]; for &mutable h in xs { h.o?.bump() }; return must(xs[0].o).x + must(xs[1].o).x", 214, bytecode::trap_t::none},
+        {"a map's binding", nullptr, nullptr, "m := [\"a\": hold{}]; if &mutable h := m[\"a\"] { h.o?.bump() }; return must(must(m[\"a\"]).o).x", 107, bytecode::trap_t::none},
+        {"a map's binding's interface", "walk :: struct { k int, s ?steps }\n\n", nullptr, "m := [\"a\": walk{ .s = walker { .n = 7 } }]; if &mutable w := m[\"a\"] { _ = w.s?.step() }; return must(must(m[\"a\"]).s).at()", 107, bytecode::trap_t::none},
+        {"this's interface", "walk :: struct { k int, s ?steps }\n\nwalk.go :: mutable function() int { return this.s?.step() ?? 0 }\n\n", nullptr, "w := walk{ .s = walker { .n = 7 } }; return w.go() * 1000 + must(w.s).at()", 107107, bytecode::trap_t::none},
+        {"an index past the length", nullptr, nullptr, "xs := [hold{}]; xs[one].o?.bump(); return 0", 0, bytecode::trap_t::index_out_of_bounds},
+    };
+    for (const write_t &row : ROADS)
+    {
+        _write_runs(context, row, "");
     }
 }
 

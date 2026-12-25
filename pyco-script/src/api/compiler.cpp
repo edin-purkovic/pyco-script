@@ -277,6 +277,10 @@ namespace pyco_script
         core::float_environment_t entered = core::enter_float_environment();
         compiled_t compiled = _compile(compiler, options, program);
         core::leave_float_environment(entered);
+        if (compiled == compiled_t::refused)
+        {
+            diagnostics::finish_empty(&compiler->diagnostics); // whichever stage was refused, so no reader meets half a list
+        }
         return compiled;
     }
 

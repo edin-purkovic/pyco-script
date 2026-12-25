@@ -1,7 +1,8 @@
 // core/tracking_allocator.cpp - the tracking allocator (pyco-script/src/internal.h): every block made through it is
 // recorded with its size, alignment and allocation number, guarded by 16 bytes after it, and checked when it is freed
 // or reallocated. Misuse is recorded as an error and refused, never trapped on, so the test that misused memory reports
-// it and the suite goes on.
+// it and the suite goes on. With the address sanitizer the guard is poisoned but while it is checked: the parent's
+// block ends after the guard, so the sanitizer alone would let an access there pass (AQ586).
 //
 // The records are an open-addressing table keyed by address, with linear probing and backward-shift removal, allocated
 // from the parent and not tracked itself. It can't be core's hash map: the containers are built on this allocator.
@@ -134,17 +135,34 @@ namespace pyco_script
             tracking->_error_count++;
         }
 
+        // The guard after a block of `size` bytes, written and poisoned.
+        static void _set_guard(void *block, size_t size)
+        {
+            uint8_t *guard = static_cast<uint8_t *>(block) + size;
+            memset(guard, _GUARD_FILL, TRACKING_GUARD_SIZE);
+            core::poison(guard, TRACKING_GUARD_SIZE);
+        }
+
         static bool _guard_intact(const tracking_record_t &record)
         {
             const uint8_t *guard = static_cast<const uint8_t *>(record._pointer) + record._size;
+            bool intact = true;
+            core::unpoison(guard, TRACKING_GUARD_SIZE);
             for (size_t index = 0; index < TRACKING_GUARD_SIZE; index++)
             {
-                if (guard[index] != _GUARD_FILL)
-                {
-                    return false;
-                }
+                intact = intact && guard[index] == _GUARD_FILL;
             }
-            return true;
+            core::poison(guard, TRACKING_GUARD_SIZE);
+            return intact;
+        }
+
+        // Gives a block back to the parent, its bytes and its guard's filled. All of it is unpoisoned first: a chunk of
+        // an arena that was never destroyed still has poisoned bytes inside it.
+        static void _give_back(tracking_allocator_t *tracking, const tracking_record_t &record)
+        {
+            core::unpoison(record._pointer, record._size + TRACKING_GUARD_SIZE);
+            memset(record._pointer, _FREED_FILL, record._size + TRACKING_GUARD_SIZE);
+            core::free(tracking->parent, record._pointer, record._size + TRACKING_GUARD_SIZE, record._alignment);
         }
 
         // Every allocate and reallocate has a number; `break_at` and `fail_at` name them.
@@ -197,7 +215,7 @@ namespace pyco_script
             {
                 return _refusal(tracking, limited);
             }
-            memset(static_cast<uint8_t *>(block) + size, _GUARD_FILL, TRACKING_GUARD_SIZE);
+            _set_guard(block, size);
             _place(tracking, {._pointer = block, ._size = size, ._alignment = alignment, ._sequence = sequence});
             tracking->_live++;
             tracking->_live_bytes += size;
@@ -240,7 +258,18 @@ namespace pyco_script
             tracking_allocator_t *tracking = static_cast<tracking_allocator_t *>(user_data);
             uint64_t limited = tracking->_past_limit;
             uint64_t sequence = 0;
-            if (!_take_number(tracking, &sequence))
+            bool numbered = true;
+#if PYCO_SCRIPT_MOVED_BELOW
+            // A move of the setting's. While a refusal is ahead, the run is the one a sweep has made whole, with every
+            // move, and only what follows the refusal is new: the block stays until then (006/05-1: moved at every
+            // refusal's every growth, a sweep of a compile took many times its time).
+            if (new_size == old_size && !tracking->counts_moves && tracking->fail_at > tracking->_sequence)
+            {
+                return pointer;
+            }
+            numbered = new_size != old_size || tracking->counts_moves;
+#endif
+            if (numbered && !_take_number(tracking, &sequence))
             {
                 return _refusal(tracking, limited);
             }
@@ -249,12 +278,15 @@ namespace pyco_script
             {
                 return _refusal(tracking, limited);
             }
+            uint8_t *old_guard = static_cast<uint8_t *>(pointer) + old_size;
+            core::unpoison(old_guard, TRACKING_GUARD_SIZE);
             void *moved = core::reallocate(tracking->parent, pointer, old_size + TRACKING_GUARD_SIZE, new_size + TRACKING_GUARD_SIZE, alignment);
             if (!moved)
             {
+                core::poison(old_guard, TRACKING_GUARD_SIZE); // the block stays as it was
                 return _refusal(tracking, limited);
             }
-            memset(static_cast<uint8_t *>(moved) + new_size, _GUARD_FILL, TRACKING_GUARD_SIZE);
+            _set_guard(moved, new_size);
             // The block keeps the number of the allocation that made it, which is what break_at finds it by.
             tracking_record_t updated = {._pointer = moved, ._size = new_size, ._alignment = alignment, ._sequence = record->_sequence};
             _remove(tracking, record);
@@ -270,8 +302,7 @@ namespace pyco_script
         static void _release(tracking_allocator_t *tracking, tracking_record_t *record)
         {
             size_t size = record->_size;
-            memset(record->_pointer, _FREED_FILL, size + TRACKING_GUARD_SIZE);
-            core::free(tracking->parent, record->_pointer, size + TRACKING_GUARD_SIZE, record->_alignment);
+            _give_back(tracking, *record);
             _remove(tracking, record);
             tracking->_live--;
             tracking->_live_bytes -= size;
@@ -377,15 +408,20 @@ namespace pyco_script
                 const tracking_record_t &record = tracking->_records[slot];
                 if (record._pointer)
                 {
-                    memset(record._pointer, _FREED_FILL, record._size + TRACKING_GUARD_SIZE);
-                    core::free(tracking->parent, record._pointer, record._size + TRACKING_GUARD_SIZE, record._alignment);
+                    _give_back(tracking, record);
                 }
             }
             if (tracking->_records)
             {
                 core::free(tracking->parent, tracking->_records, sizeof(tracking_record_t) * tracking->_capacity, alignof(tracking_record_t));
             }
+#if PYCO_SCRIPT_MOVED_BELOW
+            bool counts_moves = tracking->counts_moves;
+#endif
             *tracking = {.parent = tracking->parent, .fail_at = tracking->fail_at, .break_at = tracking->break_at, .limit_bytes = tracking->limit_bytes, ._view = tracking->_view};
+#if PYCO_SCRIPT_MOVED_BELOW
+            tracking->counts_moves = counts_moves;
+#endif
         }
     } // namespace core
 } // namespace pyco_script

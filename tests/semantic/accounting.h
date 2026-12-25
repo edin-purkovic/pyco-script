@@ -6,6 +6,6 @@
 
 // A compilation that ended `compiled`, so with no error reported, holds the error type nowhere, as no node's type, no
 // declared symbol's and no part of a type its table interned, and has no erroneous symbol. Any other compilation is
-// accounted for, by its errors or by what `unsupported` left unchecked. A model the checker could not finish is not
-// judged.
+// accounted for, by its errors or by what `unsupported` left unchecked, unless a constant's run broke on a fault of
+// ours, which no error beside it accounts for (AQ577). A model the checker could not finish is not judged.
 bool errors_accounted_for(const pyco_script::semantic::model_t *model);

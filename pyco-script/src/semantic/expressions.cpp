@@ -408,7 +408,7 @@ namespace pyco_script
                 {
                     continue; // in the cycle of the node being checked, its E0210 the report (006/04 R17)
                 }
-                const symbol_row_t &wanted = _row(checker, {member});
+                const symbol_row_t wanted = _row(checker, {member}); // a copy: the method's instance made below moves the rows (AQ561)
                 symbol_t method = _type_member(checker, given, wanted.name);
                 method = method._value != 0 && _row(checker, method).kind == symbol_kind_t::method ? method : symbol_t{0};
                 // A generic type's instance is satisfied by its methods' instances at its arguments, whose signatures
@@ -798,9 +798,11 @@ namespace pyco_script
             source::range_t range = _range(context, node);
             diagnostics::report(checker->diagnostics, code_t::e0802, range);
             type_t value = result ? result_success(types, operand.type) : optional_value(types, operand.type);
-            if (kind_of(types, value) == type_kind_t::results)
+            if (kind_of(types, value) == type_kind_t::results || is_result(types, value))
             {
-                return ERROR_OPERAND; // a success of several values, which `??` does not take (E0811)
+                // A success of several values, which `??` does not take (E0811), or a value that is a result itself,
+                // whose default no expression writes: before braces `or` is an operator (grammar.md).
+                return ERROR_OPERAND;
             }
             core::string_builder_t *fallback = _scratch(checker);
             if (!core::append(fallback, _text(checker, range)) || !core::append(fallback, core::text(" ?? ")) || !append_type_name(fallback, types, value) ||
@@ -814,6 +816,23 @@ namespace pyco_script
         }
 
         // ---- leaves -------------------------------------------------------------------------------------------------
+
+        // E0607's fix for a type with a default that an expression can write (06): `T{}`, or `(T{})` where a `{`
+        // follows on the line, since that one opens a header's body and a literal before it stands in parentheses
+        // (E0612, AQ541).
+        static void _default_value_fix(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            source::range_t range = _range(context, node);
+            const core::array_t<syntax::token_t> *tokens = &context.tree->tokens.tokens;
+            uint32_t after = _node(context, node).last_token + 1;
+            bool header = after < tokens->count && syntax::kind(core::at(tokens, after)) == syntax::token_kind_t::left_brace && !(core::at(tokens, after).flags & syntax::TOKEN_LINE_BREAK_BEFORE);
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the type's default value"));
+            if (header)
+            {
+                diagnostics::edit(checker->diagnostics, {.start = range.start, .end = range.start}, core::text("("));
+            }
+            diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text(header ? "{})" : "{}"));
+        }
 
         static const syntax::token_t &_first_token(const _context_t &context, uint32_t node)
         {
@@ -934,8 +953,7 @@ namespace pyco_script
             case symbol_kind_t::structure:
                 // A type where a value goes is E0607, whose fix writes the default value `T{}` (06).
                 diagnostics::report(checker->diagnostics, code_t::e0607, range);
-                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the type's default value"));
-                diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{}"));
+                _default_value_fix(checker, context, node);
                 return ERROR_OPERAND;
             case symbol_kind_t::field: // in a namespace of its own, which only a selector or a literal reaches
             case symbol_kind_t::method:
@@ -993,6 +1011,14 @@ namespace pyco_script
                 }
                 return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
             case symbol_kind_t::capture:
+                if (context.requires_constant || (row.flags & SYMBOL_OUTSIDE_CONSTANT))
+                {
+                    // A copy of a variable declared outside the constant's expression, in the inline function the
+                    // constant is in or around one inside the expression: no constant there, as a local is not (02,
+                    // 18; AQ601).
+                    diagnostics::report(checker->diagnostics, code_t::e0209, range);
+                    return ERROR_OPERAND;
+                }
                 // An inline function's copy of an enclosing variable (12, plans/006-abstraction 01 R6); a function
                 // value or a span is no capture's, since it would outlive its call (11, E1103, R10, Q4).
                 if (is_signature(&checker->model->types, row.type) || is_span(&checker->model->types, row.type))
@@ -2473,7 +2499,8 @@ namespace pyco_script
             {
                 arm = syntax::child(context.tree, arm, 0);
             }
-            return _kind(context, arm) == syntax::node_kind_t::none && !is_optional(&checker->model->types, expected);
+            // A place whose type is in error is no arm's fault, so its `none` waits for nothing (AQ570).
+            return _kind(context, arm) == syntax::node_kind_t::none && !is_optional(&checker->model->types, expected) && !same(expected, TYPE_ERROR);
         }
 
         // A ternary's arm, which is a value: a call that returns nothing is E0419 (04), and one of several results
@@ -2505,6 +2532,7 @@ namespace pyco_script
             type_t optional = TYPE_NONE; // the first arm's type that is an optional, which the others take (005/04 R2)
             bool any_float = false;
             bool deferred = false;
+            bool unknown = false; // an arm is in error, whose type might have been a `none`'s
             for (uint32_t index = 0; index < count; index++)
             {
                 uint32_t part = syntax::child(context.tree, node, index);
@@ -2522,6 +2550,7 @@ namespace pyco_script
                 if (same(operand.type, TYPE_ERROR))
                 {
                     failed = true;
+                    unknown = unknown || !condition;
                     continue;
                 }
                 constant = constant && operand.value._value != 0;
@@ -2545,7 +2574,7 @@ namespace pyco_script
                 uint32_t part = syntax::child(context.tree, node, index);
                 if (_defers_none(checker, context, part, expected))
                 {
-                    core::at(&parts, index) = _expression(checker, context, part, type);
+                    core::at(&parts, index) = _expression(checker, context, part, same(type, TYPE_NONE) && unknown ? TYPE_ERROR : type);
                     failed = failed || same(core::at(&parts, index).type, TYPE_ERROR);
                     constant = constant && core::at(&parts, index).value._value != 0;
                 }
@@ -2619,6 +2648,39 @@ namespace pyco_script
             else if (core::equal(written, core::text("rune")))
             {
                 diagnostics::note(checker->diagnostics, core::text("`rune` is not built in: a module that wants one defines it, `rune :: uint32`"));
+            }
+        }
+
+        // `a or b` where a type or a value could stand and a side names a value (AQ539, grammar.md): E0313 at the `or`,
+        // its fix `||`, as the parser gives it where no type could stand. An undeclared name beside the value is an
+        // error of its own.
+        PYCO_SCRIPT_NOINLINE static void _or_of_values(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t word = _node(context, syntax::child(context.tree, node, 0)).last_token + 1;
+            while (syntax::kind(core::at(&context.tree->tokens.tokens, word)) != syntax::token_kind_t::keyword_or)
+            {
+                word++; // past what closes the left side
+            }
+            source::range_t range = _token_range(context, word);
+            diagnostics::report(checker->diagnostics, code_t::e0313, range, _text(checker, range));
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write the operator"));
+            diagnostics::edit(checker->diagnostics, range, core::text("||"));
+            for (uint32_t index = 0; index < 2; index++)
+            {
+                uint32_t side = syntax::child(context.tree, node, index);
+                symbol_t module = {0};
+                if (_side_declared(checker, context, side))
+                {
+                    continue;
+                }
+                if (_kind(context, side) == syntax::node_kind_t::postfix && _is_qualified(checker, context, side, &module))
+                {
+                    PYCO_SCRIPT_UNUSED(_export(checker, context, side, module, true));
+                }
+                else
+                {
+                    _undefined(checker, context, _kind(context, side) == syntax::node_kind_t::name ? side : syntax::child(context.tree, side, 0));
+                }
             }
         }
 
@@ -2799,6 +2861,7 @@ namespace pyco_script
                 _refused(checker);
                 return ERROR_OPERAND;
             }
+            _signed_apart(checker, function);
             _record_symbol(context, node, function);
             _use(checker, function); // its enclosing definition's, so what it uses is reached from there (W0203)
             // Its holder's inline functions, a chain, so a run's closure finds them without a pass over every symbol
@@ -2918,13 +2981,27 @@ namespace pyco_script
                 type = _held_optional(checker, _fixed_type(checker, context, node), range);
                 break;
             case syntax::node_kind_t::map_type:
-                // `[K: V]` (09, 005/07 R1), checked whole.
+            {
+                // `[K: V]` (09, 005/07 R1), checked whole; `[count: ready or done]` is a map of values, not one
+                // (E0313).
+                uint32_t value = syntax::map_type_part(context.tree, node, 1);
+                if (_kind(context, value) == syntax::node_kind_t::result_type && _joins_values(checker, context, value))
+                {
+                    _or_of_values(checker, context, value);
+                    break;
+                }
                 type = _map_type(checker, context, node);
                 break;
+            }
             case syntax::node_kind_t::optional_type:
                 type = _held_optional(checker, _optional_type(checker, _resolve_type(checker, context, syntax::child(context.tree, node, 0))), range);
                 break;
             case syntax::node_kind_t::result_type:
+                if (_joins_values(checker, context, node))
+                {
+                    _or_of_values(checker, context, node);
+                    break;
+                }
                 type = _result_type(checker, context, node);
                 break;
             case syntax::node_kind_t::function_type:
@@ -3649,8 +3726,7 @@ namespace pyco_script
                 if (!same(element, TYPE_NONE))
                 {
                     core::string_builder_t *written = _scratch(checker);
-                    bool spelled = fixed ? append_type_name(written, types, expected) : core::append(written, core::text("[]")) && append_type_name(written, types, element);
-                    if (!spelled || !core::append(written, core::text("{}")))
+                    if (!append_type_name(written, types, expected) || !core::append(written, core::text("{}")))
                     {
                         _refused(checker);
                     }
@@ -3661,9 +3737,10 @@ namespace pyco_script
             }
             core::array_t<_operand_t> operands = {.allocator = checker->allocator};
             bool failed = false;
+            type_t given = same(expected, TYPE_ERROR) ? TYPE_ERROR : element; // the place's type in error is no element's fault (AQ570)
             for (uint32_t index = 0; index < count; index++)
             {
-                _operand_t operand = _expression(checker, context, syntax::child(context.tree, node, index), element);
+                _operand_t operand = _expression(checker, context, syntax::child(context.tree, node, index), given);
                 PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, node, index), &operand, "stored in an element"));
                 failed = failed || same(operand.type, TYPE_ERROR);
                 if (!core::push(&operands, operand))
@@ -3935,8 +4012,9 @@ namespace pyco_script
             for (uint32_t index = 0; index < count && kept; index++)
             {
                 uint32_t entry = syntax::child(context.tree, node, index);
-                _operand_t written_key = _expression(checker, context, syntax::child(context.tree, entry, 0), key);
-                _operand_t written_value = _expression(checker, context, syntax::child(context.tree, entry, 1), value);
+                // In a place whose type is in error, neither is blamed for having no type of its own (AQ570).
+                _operand_t written_key = _expression(checker, context, syntax::child(context.tree, entry, 0), same(expected, TYPE_ERROR) ? TYPE_ERROR : key);
+                _operand_t written_value = _expression(checker, context, syntax::child(context.tree, entry, 1), same(expected, TYPE_ERROR) ? TYPE_ERROR : value);
                 PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 0), &written_key, "stored in an element"));
                 PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 1), &written_value, "stored in an element"));
                 failed = failed || same(written_key.type, TYPE_ERROR) || same(written_value.type, TYPE_ERROR);
@@ -4080,8 +4158,7 @@ namespace pyco_script
                 if (!same(_resolve_type(checker, context, node), TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0607, range);
-                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the type's default value"));
-                    diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{}"));
+                    _default_value_fix(checker, context, node);
                 }
                 return ERROR_OPERAND;
             case syntax::node_kind_t::function_type:
@@ -4097,17 +4174,14 @@ namespace pyco_script
             case syntax::node_kind_t::map_type:
             case syntax::node_kind_t::result_type:
                 // Types where a value goes (AQ538), E0607 as an array's. A map's is one only before a header's `{`:
-                // with none after it `[string: int]` is a map literal, its parts reported (grammar.md). So its fix
-                // writes the default value in parentheses, as a header takes a literal (E0612). A result's has no fix,
-                // since no expression writes its default. A type in error is reported already.
+                // with none after it `[string: int]` is a map literal, its parts reported (grammar.md). A result's has
+                // no fix, since no expression writes its default. A type in error is reported already.
                 if (!same(_resolve_type(checker, context, node), TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0607, range);
                     if (_kind(context, node) == syntax::node_kind_t::map_type)
                     {
-                        diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the type's default value"));
-                        diagnostics::edit(checker->diagnostics, {.start = range.start, .end = range.start}, core::text("("));
-                        diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{})"));
+                        _default_value_fix(checker, context, node);
                     }
                 }
                 return ERROR_OPERAND;
@@ -4451,8 +4525,15 @@ namespace pyco_script
             }
             _at_t at = checker->at; // where a need met inside stands (006/04 R15)
             checker->at = {.file = context.file, .node = node, .level = _node(context, node).level};
+            uint32_t asked = checker->runs_asked;
             _operand_t result = _EXPRESSION_FORMS.forms[static_cast<uint32_t>(_kind(context, node))](checker, context, node, expected);
             checker->at = at;
+            if (checker->runs_asked != asked)
+            {
+                // A call stands in it, so its value is its run's, whatever its parts fold to: `KH.i ?? n()` is `KH.i`'s
+                // where there is one, and a ternary over it took its type by that (18, AQ613).
+                result.value = {0};
+            }
             _record(context, node, result.type, result.value);
             return result;
         }

@@ -171,11 +171,14 @@ namespace pyco_script
                                                        "enum constants", "method chains", "this calls", "float branches", "integer narrowings",
                                                        "calls through values", "inline captures", "sort keys", "built-in values",
                                                        "counted captures", "struct captures", "nested inline functions", "write-backs through values",
-                                                       "string sort keys", "fixed sort keys", "interface conversions", "member calls", "mutable member calls",
+                                                       "string sort keys", "fixed sort keys", "structs from values", "interface conversions", "member calls", "mutable member calls",
                                                        "member calls through ?.", "held scalars", "interface captures", "two held types of one lowered type",
                                                        "generics over ordered", "generics over numeric", "generics over integer", "generics over comparable",
                                                        "generics over hashable", "generics over defaulted", "generics over printable", "generics over an interface",
-                                                       "generic structs", "constants run"};
+                                                       "generic structs", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
+                                                       "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
+                                                       "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing",
+                                                       "declarations reversed", "declarations shuffled"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -3726,7 +3729,8 @@ namespace pyco_script
         // features are, so the family's shapes vary: captures of a string parameter, an array local and, with maps, a
         // map local; a struct local captured and `this` in a method; an inline function inside an inline function,
         // capturing through both; a scalar `&mutable` parameter in a function type, written back through the value;
-        // and `sort_by` with a string key.
+        // `sort_by` with a string key; and a value that gives a struct, held by a declaration, by an assignment and by
+        // a `return` (AQ545).
         constexpr uint32_t _REACH_FN_COUNTED = 1u << 16;
         constexpr uint32_t _REACH_FN_STRUCT = 1u << 17;
         constexpr uint32_t _REACH_FN_NESTED = 1u << 18;
@@ -3735,6 +3739,7 @@ namespace pyco_script
         // Set where `r_N_through` writes a fixed array's `sort_by` (AQ416), so the census counts what was written: the
         // stage's `fixed_sort_by` row, which a `[]T`'s `sort_by` (an array method row) never reaches.
         constexpr uint32_t _REACH_FN_FIXED_KEY = 1u << 21;
+        constexpr uint32_t _REACH_FN_RESULT = 1u << 22;
         // `r_N_math(x, y)`'s functions, each once on a `float32` and once on a `float64` (005/11 R3): one of the
         // table's many rows each, they were the census's thinnest drawn as productions, 1 to 4 a seed.
         static const ir::opcode_t _REACH_MATH_OPERATIONS[] = {
@@ -3991,6 +3996,7 @@ namespace pyco_script
                 parts |= _below(state, 2) == 0 ? _REACH_FN_NESTED : 0;
                 parts |= _below(state, 2) == 0 ? _REACH_FN_WRITE_BACK : 0;
                 parts |= strings && _below(state, 2) == 0 ? _REACH_FN_STRING_KEY : 0;
+                parts |= _has(state, FEATURE_STRUCTS) && _below(state, 2) == 0 ? _REACH_FN_RESULT : 0;
             }
             state->reach_number = r;
             state->reach_parts = parts;
@@ -4238,6 +4244,35 @@ namespace pyco_script
                     _write(state, drawn[2]);
                     _write(state, "\"]\n    names.sort_by(function(&name string) string { return name })\n    return names[0].length() ^ names[2].length()\n}\n\n");
                 }
+                if ((parts & _REACH_FN_RESULT) != 0)
+                {
+                    // `r_N_tile`s made through a value: a declaration's, a `return`'s, passed on, and an assignment's.
+                    _write_name(state, "r_", r);
+                    _write(state, "_tile :: struct { a int, b int, c int }\n\n");
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_place :: function(n int) r_", r);
+                    _write_name(state, "_tile {\n    return r_", r);
+                    _write(state, "_tile{ .a = n & 31, .b = n ^ ");
+                    _write(state, drawn[0]);
+                    _write(state, ", .c = n >> 2 }\n}\n\n");
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_again :: function(n int, make function(int) r_", r);
+                    _write_name(state, "_tile) r_", r);
+                    _write(state, "_tile {\n    return make(n ^ 1)\n}\n\n");
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_placed :: function(s int, make function(int) r_", r);
+                    _write_name(state, "_tile) int {\n    tile := make(s)\n    other := r_", r);
+                    _write(state, "_again(tile.b, make)\n    total := tile.a ^ other.b ^ other.c\n    tile = make(other.a)\n    return total ^ tile.b\n}\n\n");
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_tiles :: function(s int) int {\n    return r_", r);
+                    _write_name(state, "_placed(s, r_", r);
+                    _write_name(state, "_place) ^ r_", r);
+                    _write_name(state, "_placed(s, function(n int) r_", r);
+                    _write_name(state, "_tile { return r_", r);
+                    _write(state, "_tile{ .a = n ^ s, .b = n & 15, .c = ");
+                    _write(state, drawn[2]);
+                    _write(state, " } })\n}\n\n");
+                }
                 _write_name(state, "r_", r);
                 _write(state, "_through :: function(s int) int {\n    base := s & 255\n    held := [s & 15, ");
                 _write(state, drawn[2]);
@@ -4261,7 +4296,7 @@ namespace pyco_script
                 {
                     uint32_t part;
                     const char *call;
-                } CALLS[] = {{_REACH_FN_COUNTED, "_kinds(\"k{s & 15}\", s)"}, {_REACH_FN_STRUCT, "_boxed(s)"}, {_REACH_FN_NESTED, "_nested(s)"}, {_REACH_FN_WRITE_BACK, "_bumped(s)"}, {_REACH_FN_STRING_KEY, "_names(s)"}};
+                } CALLS[] = {{_REACH_FN_COUNTED, "_kinds(\"k{s & 15}\", s)"}, {_REACH_FN_STRUCT, "_boxed(s)"}, {_REACH_FN_NESTED, "_nested(s)"}, {_REACH_FN_WRITE_BACK, "_bumped(s)"}, {_REACH_FN_STRING_KEY, "_names(s)"}, {_REACH_FN_RESULT, "_tiles(s)"}};
                 for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(CALLS); at++)
                 {
                     if ((parts & CALLS[at].part) != 0)
@@ -7442,7 +7477,7 @@ namespace pyco_script
                     construct_t construct;
                 } COUNTED[] = {{_REACH_FN_COUNTED, construct_t::capture_counted}, {_REACH_FN_STRUCT, construct_t::capture_struct}, {_REACH_FN_NESTED, construct_t::inline_nested},
                                {_REACH_FN_WRITE_BACK, construct_t::function_write_back}, {_REACH_FN_STRING_KEY, construct_t::sort_string_key},
-                               {_REACH_FN_FIXED_KEY, construct_t::fixed_sort_key}};
+                               {_REACH_FN_FIXED_KEY, construct_t::fixed_sort_key}, {_REACH_FN_RESULT, construct_t::function_struct}};
                 for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(COUNTED); at++)
                 {
                     if ((parts & COUNTED[at].part) != 0)
@@ -8957,11 +8992,679 @@ namespace pyco_script
             }
         }
 
+        // ---- constants of every kind a constant holds (plans/006-abstraction 05 R4) ---------------------------------
+
+        // The kinds 18 lets a constant hold, each drawn where the mask has its feature.
+        enum class _held_kind_t : uint8_t
+        {
+            scalar,
+            vector, // a quaternion and a matrix too
+            string,
+            enumeration,
+            optional,
+            structure,
+            fixed,
+            array,
+            map,
+            result, // held in another's value: a constant is no result itself (04 U4, AQ530)
+        };
+        constexpr uint32_t _HELD_KINDS = static_cast<uint32_t>(_held_kind_t::result) + 1;
+
+        // Where a drawn type stands, which some kinds may not: the constant's own, a part of another's, a map's key, or
+        // a result's success, which is no result, since a function gives none of a result in its signature.
+        enum class _held_place_t : uint8_t
+        {
+            whole,
+            part,
+            key,
+            success,
+        };
+
+        // A scalar or a vector a held value is made of. Its `make` is a scalar's value, or a vector's component's, from
+        // `seed`, no value past its type for the seeds drawn: over fifteen seeds together a float's gives a NaN, both
+        // infinities and -0.0.
+        struct _held_leaf_t
+        {
+            const char *name;
+            const char *bits;    // the type a float's bits are read as, null for one `==` compares exactly
+            const char *column;  // a matrix's column's type, null for any other
+            uint32_t columns;    // a matrix's, 1 for any other
+            uint32_t components; // a vector's or a matrix's column's, 0 for a scalar
+            uint64_t feature;    // what a mask needs to draw it, 0 for nothing
+            const char *make;
+        };
+
+#define PYCO_SCRIPT_HELD_FLOAT "(float(seed % 5) - 2.0) * 0.37 / (float(seed % 3) - 1.0)"
+        static const _held_leaf_t _HELD_SCALARS[] = {
+            {"int", nullptr, nullptr, 1, 0, 0, "seed * 37 - 90"},
+            {"bool", nullptr, nullptr, 1, 0, FEATURE_BOOLS, "seed % 2 == 0"},
+            {"int8", nullptr, nullptr, 1, 0, FEATURE_NARROW_INTEGERS, "wrapping_convert[int8](seed * 37)"},
+            {"int16", nullptr, nullptr, 1, 0, FEATURE_NARROW_INTEGERS, "wrapping_convert[int16](seed * 4099)"},
+            {"uint8", nullptr, nullptr, 1, 0, FEATURE_NARROW_INTEGERS, "wrapping_convert[uint8](seed * -37)"},
+            {"uint16", nullptr, nullptr, 1, 0, FEATURE_NARROW_INTEGERS, "wrapping_convert[uint16](seed * -91)"},
+            {"uint32", nullptr, nullptr, 1, 0, FEATURE_WIDE_INTEGERS, "wrapping_convert[uint32](seed * -1048583)"},
+            {"int64", nullptr, nullptr, 1, 0, FEATURE_WIDE_INTEGERS, "int64(seed) * -4294967311"},
+            {"uint64", nullptr, nullptr, 1, 0, FEATURE_WIDE_INTEGERS, "uint64(seed) * 1099511628211"},
+            {"float", "uint32", nullptr, 1, 0, FEATURE_FLOATS, PYCO_SCRIPT_HELD_FLOAT},
+            {"float64", "uint64", nullptr, 1, 0, FEATURE_FLOATS, "(float64(seed % 5) - 2.0) * 0.37 / (float64(seed % 3) - 1.0)"},
+        };
+        static const _held_leaf_t _HELD_VECTORS[] = {
+            {"vec2", "uint32", nullptr, 1, 2, 0, PYCO_SCRIPT_HELD_FLOAT},
+            {"vec3", "uint32", nullptr, 1, 3, 0, PYCO_SCRIPT_HELD_FLOAT},
+            {"vec4", "uint32", nullptr, 1, 4, 0, PYCO_SCRIPT_HELD_FLOAT},
+            {"ivec2", nullptr, nullptr, 1, 2, 0, "seed * 37 - 90"},
+            {"ivec3", nullptr, nullptr, 1, 3, 0, "seed * 37 - 90"},
+            {"ivec4", nullptr, nullptr, 1, 4, 0, "seed * 37 - 90"},
+            {"quat", "uint32", nullptr, 1, 4, 0, PYCO_SCRIPT_HELD_FLOAT},
+            {"mat3", "uint32", "vec3", 3, 3, 0, PYCO_SCRIPT_HELD_FLOAT},
+            {"mat4", "uint32", "vec4", 4, 4, 0, PYCO_SCRIPT_HELD_FLOAT},
+        };
+#undef PYCO_SCRIPT_HELD_FLOAT
+
+        // A type a held value is made of. Those it is made of come before it, so each one's functions are written once.
+        struct _held_type_t
+        {
+            _held_kind_t kind;
+            const _held_leaf_t *leaf; // a scalar's or a vector's
+            uint32_t number;          // its functions' `make_<n>` and `same_<n>`, and a declared type's, `h_<n>`
+            uint32_t length;          // a fixed array's; the most an array, a map or a string holds, its seed's to choose
+            uint32_t parts[2];
+            uint32_t part_count;
+            bool generic;    // a declared type's: `h_<n>[T]`, `T` standing for its first part's type
+            bool empty_last; // an enum's case with no payload, its last and not its first (AQ519: tag 0 hid a wrong one)
+        };
+        // Three deep with two parts each: a type, its parts and theirs, and the leaves.
+        constexpr uint32_t _HELD_DEPTH = 3;
+        constexpr uint32_t _HELD_MOST = 15;
+
+        // Draws a type and those it is made of, at most `depth` deep, into `types`; its index. At a map's key, a type a
+        // map takes for one: an `int`, or a string where the mask has them.
+        static uint32_t _draw_held(_state_t *state, _held_type_t *types, uint32_t *count, uint32_t depth, _held_place_t place)
+        {
+            static const uint64_t FEATURES[] = {0, FEATURE_VECTORS, FEATURE_STRINGS, FEATURE_ENUMS, FEATURE_OPTIONALS, FEATURE_STRUCTS, FEATURE_ARRAYS, FEATURE_ARRAYS, FEATURE_MAPS, FEATURE_RESULTS};
+            bool key = place == _held_place_t::key;
+            static_assert(PYCO_SCRIPT_COUNT_OF(FEATURES) == _HELD_KINDS, "a feature for each kind");
+            _held_kind_t kinds[_HELD_KINDS] = {};
+            uint32_t kind_count = 0;
+            for (uint32_t kind = 0; kind < _HELD_KINDS; kind++)
+            {
+                bool leaf = kind <= static_cast<uint32_t>(_held_kind_t::string);
+                bool fits = key ? kind == static_cast<uint32_t>(_held_kind_t::scalar) || kind == static_cast<uint32_t>(_held_kind_t::string) : leaf || depth > 0;
+                fits = fits && (kind != static_cast<uint32_t>(_held_kind_t::result) || place == _held_place_t::part);
+                if (fits && (state->program->features & FEATURES[kind]) == FEATURES[kind])
+                {
+                    kinds[kind_count++] = static_cast<_held_kind_t>(kind);
+                }
+            }
+            // The whole value one of the kinds made of others wherever the mask has one, or most would be leaves.
+            uint32_t first = 0;
+            while (depth == _HELD_DEPTH && first < kind_count && kinds[first] <= _held_kind_t::string)
+            {
+                first++;
+            }
+            first = first == kind_count || _below(state, 4) == 0 ? 0 : first;
+            _held_type_t type = {.kind = kinds[first + _below(state, kind_count - first)], .leaf = nullptr, .number = 0, .length = 1 + _below(state, 3), .parts = {}, .part_count = 0, .generic = false, .empty_last = false};
+            switch (type.kind)
+            {
+                case _held_kind_t::scalar:
+                    type.leaf = &_HELD_SCALARS[key ? 0 : _below(state, PYCO_SCRIPT_COUNT_OF(_HELD_SCALARS))];
+                    type.leaf = _has(state, type.leaf->feature) || type.leaf->feature == 0 ? type.leaf : &_HELD_SCALARS[0];
+                    break;
+                case _held_kind_t::vector: type.leaf = &_HELD_VECTORS[_below(state, PYCO_SCRIPT_COUNT_OF(_HELD_VECTORS))]; break;
+                case _held_kind_t::string: break;
+                case _held_kind_t::map:
+                    type.parts[type.part_count++] = _draw_held(state, types, count, 0, _held_place_t::key);
+                    type.parts[type.part_count++] = _draw_held(state, types, count, depth - 1, _held_place_t::part);
+                    break;
+                case _held_kind_t::enumeration:
+                case _held_kind_t::structure:
+                    type.parts[type.part_count++] = _draw_held(state, types, count, depth - 1, _held_place_t::part);
+                    type.parts[type.part_count++] = _draw_held(state, types, count, depth - 1, _held_place_t::part);
+                    type.generic = _has(state, FEATURE_GENERICS) && _below(state, 2) == 0;
+                    type.empty_last = _below(state, 2) == 0;
+                    break;
+                case _held_kind_t::optional:
+                case _held_kind_t::fixed:
+                case _held_kind_t::array: type.parts[type.part_count++] = _draw_held(state, types, count, depth - 1, _held_place_t::part); break;
+                case _held_kind_t::result: type.parts[type.part_count++] = _draw_held(state, types, count, depth - 1, _held_place_t::success); break;
+            }
+            type.number = _name(state);
+            PYCO_SCRIPT_ASSERT(*count < _HELD_MOST, "a held type and those it is made of");
+            types[*count] = type;
+            return (*count)++;
+        }
+
+        static void _write_held_type(_state_t *state, const _held_type_t *types, uint32_t index);
+
+        // The type after a `?`, a `[]` or a `[N]`, which bind tighter than `or` (08): a result in parentheses.
+        static void _write_held_operand(_state_t *state, const _held_type_t *types, uint32_t index)
+        {
+            bool grouped = types[index].kind == _held_kind_t::result;
+            _write(state, grouped ? "(" : "");
+            _write_held_type(state, types, index);
+            _write(state, grouped ? ")" : "");
+        }
+
+        static void _write_held_type(_state_t *state, const _held_type_t *types, uint32_t index)
+        {
+            const _held_type_t &type = types[index];
+            switch (type.kind)
+            {
+                case _held_kind_t::scalar:
+                case _held_kind_t::vector: _write(state, type.leaf->name); break;
+                case _held_kind_t::string: _write(state, "string"); break;
+                case _held_kind_t::enumeration:
+                case _held_kind_t::structure:
+                    _write_name(state, "h_", type.number);
+                    if (type.generic)
+                    {
+                        _write(state, "[");
+                        _write_held_type(state, types, type.parts[0]);
+                        _write(state, "]");
+                    }
+                    break;
+                case _held_kind_t::optional:
+                    _write(state, "?");
+                    _write_held_operand(state, types, type.parts[0]);
+                    break;
+                case _held_kind_t::fixed:
+                    _write_name(state, "[", type.length);
+                    _write(state, "]");
+                    _write_held_operand(state, types, type.parts[0]);
+                    break;
+                case _held_kind_t::array:
+                    _write(state, "[]");
+                    _write_held_operand(state, types, type.parts[0]);
+                    break;
+                case _held_kind_t::map:
+                    _write(state, "[");
+                    _write_held_type(state, types, type.parts[0]);
+                    _write(state, ": ");
+                    _write_held_type(state, types, type.parts[1]);
+                    _write(state, "]");
+                    break;
+                case _held_kind_t::result:
+                    _write_held_type(state, types, type.parts[0]);
+                    _write_name(state, " or fault_", type.number);
+                    break;
+            }
+        }
+
+        // `make_<n>(<seed>)`, the seed's text `seed`, or `seed + <more>`.
+        static void _write_held_made(_state_t *state, const _held_type_t &type, const char *seed, uint32_t more)
+        {
+            _write_name(state, "make_", type.number);
+            _write(state, "(");
+            _write(state, seed);
+            if (more > 0)
+            {
+                _write_name(state, " + ", more);
+            }
+            _write(state, ")");
+        }
+
+        // `same_<n>(<a>, <b>)`.
+        static void _write_held_same(_state_t *state, const _held_type_t &type, const char *a, const char *b)
+        {
+            _write_name(state, "same_", type.number);
+            _write(state, "(");
+            _write(state, a);
+            _write(state, ", ");
+            _write(state, b);
+            _write(state, ")");
+        }
+
+        // A vector's body of `make_<n>`: each component `part_<n>`'s, a matrix's by its columns.
+        static void _write_held_vector(_state_t *state, const _held_type_t &type)
+        {
+            const _held_leaf_t &leaf = *type.leaf;
+            _write(state, "    return ");
+            _write(state, leaf.name);
+            _write(state, "(");
+            for (uint32_t column = 0; column < leaf.columns; column++)
+            {
+                _write(state, column > 0 ? ", " : "");
+                _write(state, leaf.column != nullptr ? leaf.column : "");
+                _write(state, leaf.column != nullptr ? "(" : "");
+                for (uint32_t component = 0; component < leaf.components; component++)
+                {
+                    _write(state, component > 0 ? ", " : "");
+                    _write_name(state, "part_", type.number);
+                    _write_name(state, "(seed + ", column * leaf.components + component);
+                    _write(state, ")");
+                }
+                _write(state, leaf.column != nullptr ? ")" : "");
+            }
+            _write(state, ")\n");
+        }
+
+        // The body of `make_<n>(seed)`, a value of the type from `seed` alone.
+        static void _write_held_make(_state_t *state, const _held_type_t *types, uint32_t index)
+        {
+            const _held_type_t &type = types[index];
+            const _held_type_t &first = types[type.parts[0]];
+            const _held_type_t &second = types[type.parts[type.part_count > 1 ? 1 : 0]];
+            switch (type.kind)
+            {
+                case _held_kind_t::scalar:
+                    _write(state, "    return ");
+                    _write(state, type.leaf->make);
+                    _write(state, "\n");
+                    break;
+                case _held_kind_t::vector: _write_held_vector(state, type); break;
+                case _held_kind_t::string: _write(state, "    out := \"\"\n    for index in 0 ..< seed % 6 {\n        out += \"{index * seed}|\"\n    }\n    return out\n"); break;
+                case _held_kind_t::enumeration:
+                    _write(state, "    if seed % 3 == 0 {\n        return ");
+                    _write_held_type(state, types, index);
+                    _write(state, ".empty\n    }\n    if seed % 3 == 1 {\n        return ");
+                    _write_held_type(state, types, index);
+                    _write(state, ".one(");
+                    _write_held_made(state, first, "seed", 1);
+                    _write(state, ")\n    }\n    return ");
+                    _write_held_type(state, types, index);
+                    _write(state, ".two(");
+                    _write_held_made(state, first, "seed", 2);
+                    _write(state, ", ");
+                    _write_held_made(state, second, "seed", 3);
+                    _write(state, ")\n");
+                    break;
+                case _held_kind_t::optional:
+                    _write(state, "    if seed % 3 == 0 {\n        return none\n    }\n    return ");
+                    _write_held_made(state, first, "seed", 1);
+                    _write(state, "\n");
+                    break;
+                case _held_kind_t::structure:
+                    _write(state, "    return ");
+                    _write_held_type(state, types, index);
+                    _write(state, " { .x = ");
+                    _write_held_made(state, first, "seed", 1);
+                    _write(state, ", .y = ");
+                    _write_held_made(state, second, "seed", 2);
+                    _write(state, " }\n");
+                    break;
+                case _held_kind_t::fixed:
+                case _held_kind_t::array:
+                case _held_kind_t::map:
+                    _write(state, "    out := ");
+                    _write_held_type(state, types, index);
+                    _write_name(state, type.kind == _held_kind_t::fixed ? "{}\n    for index in 0 ..< " : "{}\n    for index in 0 ..< seed % ", type.length + (type.kind == _held_kind_t::fixed ? 0 : 1));
+                    _write(state, " {\n        out");
+                    _write(state, type.kind == _held_kind_t::array ? ".push(" : type.kind == _held_kind_t::fixed ? "[index] = " : "[");
+                    _write_held_made(state, first, "seed + index", 0);
+                    if (type.kind == _held_kind_t::map)
+                    {
+                        _write(state, "] = ");
+                        _write_held_made(state, second, "seed + index", 1);
+                    }
+                    _write(state, type.kind == _held_kind_t::array ? ")\n    }\n    return out\n" : "\n    }\n    return out\n");
+                    break;
+                case _held_kind_t::result:
+                    _write_name(state, "    if seed % 3 == 0 {\n        fail fault_", type.number);
+                    _write_name(state, ".worse\n    }\n    if seed % 3 == 1 {\n        fail fault_", type.number);
+                    _write(state, ".bad(seed)\n    }\n    return ");
+                    _write_held_made(state, first, "seed", 1);
+                    _write(state, "\n");
+                    break;
+            }
+        }
+
+        // The body of `same_<n>(a, b)`, whether the two are one value bit for bit: a float by its bits, a map by its
+        // entries in their order, which 09 lets a program see (R12).
+        static void _write_held_compared(_state_t *state, const _held_type_t *types, uint32_t index)
+        {
+            static const char *const COMPONENTS[4] = {"x", "y", "z", "w"};
+            const _held_type_t &type = types[index];
+            const _held_type_t &first = types[type.parts[0]];
+            const _held_type_t &second = types[type.parts[type.part_count > 1 ? 1 : 0]];
+            char line[160];
+            switch (type.kind)
+            {
+                case _held_kind_t::scalar:
+                case _held_kind_t::vector:
+                    _write(state, "    return ");
+                    for (uint32_t at = 0; at < type.leaf->columns * (type.leaf->components > 0 ? type.leaf->components : 1); at++)
+                    {
+                        char path[16] = "";
+                        if (type.leaf->column != nullptr)
+                        {
+                            snprintf(path, sizeof(path), ".c%u.%s", at / type.leaf->components, COMPONENTS[at % type.leaf->components]);
+                        }
+                        else if (type.leaf->components > 0)
+                        {
+                            snprintf(path, sizeof(path), ".%s", COMPONENTS[at]);
+                        }
+                        const char *bits = type.leaf->bits;
+                        snprintf(line, sizeof(line), bits != nullptr ? "%sbit_cast[%s](a%s) == bit_cast[%s](b%s)" : "%s%sa%s == %sb%s", at > 0 ? " && " : "", bits != nullptr ? bits : "", path, bits != nullptr ? bits : "", path);
+                        _write(state, line);
+                    }
+                    _write(state, "\n");
+                    break;
+                case _held_kind_t::string: _write(state, "    return a == b\n"); break;
+                case _held_kind_t::enumeration:
+                    _write(state, "    return match a {\n        .empty => b is .empty\n        .one(x) => match b {\n            .one(y) => ");
+                    _write_held_same(state, first, "x", "y");
+                    _write(state, "\n            _ => false\n        }\n        .two(x, y) => match b {\n            .two(z, w) => ");
+                    _write_held_same(state, first, "x", "z");
+                    _write(state, " && ");
+                    _write_held_same(state, second, "y", "w");
+                    _write(state, "\n            _ => false\n        }\n    }\n");
+                    break;
+                case _held_kind_t::optional:
+                    _write(state, "    if x := a {\n        if y := b {\n            return ");
+                    _write_held_same(state, first, "x", "y");
+                    _write(state, "\n        }\n        return false\n    }\n    if _ := b {\n        return false\n    }\n    return true\n");
+                    break;
+                case _held_kind_t::structure:
+                    _write(state, "    return ");
+                    _write_held_same(state, first, "a.x", "b.x");
+                    _write(state, " && ");
+                    _write_held_same(state, second, "a.y", "b.y");
+                    _write(state, " && a.z == b.z && a.z[1] == ");
+                    _write_name(state, "", type.number);
+                    _write(state, "\n");
+                    break;
+                case _held_kind_t::fixed:
+                case _held_kind_t::array:
+                    _write(state, "    if a.length() != b.length() {\n        return false\n    }\n    for index in 0 ..< a.length() {\n        if !");
+                    _write_held_same(state, first, "a[index]", "b[index]");
+                    _write(state, " {\n            return false\n        }\n    }\n    return true\n");
+                    break;
+                case _held_kind_t::map:
+                    _write(state, "    if a.length() != b.length() {\n        return false\n    }\n    keys_a := a.keys()\n    keys_b := b.keys()\n    values_a := a.values()\n    values_b := b.values()\n"
+                                  "    for index in 0 ..< a.length() {\n        if !");
+                    _write_held_same(state, first, "keys_a[index]", "keys_b[index]");
+                    _write(state, " || !");
+                    _write_held_same(state, second, "values_a[index]", "values_b[index]");
+                    _write(state, " {\n            return false\n        }\n    }\n    return true\n");
+                    break;
+                case _held_kind_t::result:
+                    _write(state, "    return match a {\n        .ok(x) => match b {\n            .ok(y) => ");
+                    _write_held_same(state, first, "x", "y");
+                    _write(state, "\n            _ => false\n        }\n        .failed(x) => match b {\n            .failed(y) => x == y\n            _ => false\n        }\n    }\n");
+                    break;
+            }
+        }
+
+        // One type's text: its declaration where it has one, a vector's component, and its two functions.
+        static void _write_held_functions(_state_t *state, const _held_type_t *types, uint32_t index)
+        {
+            const _held_type_t &type = types[index];
+            if (type.kind == _held_kind_t::enumeration || type.kind == _held_kind_t::structure)
+            {
+                bool enumeration = type.kind == _held_kind_t::enumeration;
+                _write_name(state, "h_", type.number);
+                _write(state, type.generic ? "[T]" : "");
+                _write(state, enumeration ? " :: enum { " : " :: struct { x ");
+                _write(state, enumeration && !type.empty_last ? "empty, " : "");
+                for (uint32_t written = 0; written < (enumeration ? 2u : 1u); written++)
+                {
+                    _write(state, !enumeration ? "" : written == 0 ? "one(x " : "), two(x ");
+                    if (type.generic)
+                    {
+                        _write(state, "T");
+                    }
+                    else
+                    {
+                        _write_held_type(state, types, type.parts[0]);
+                    }
+                }
+                _write(state, ", y ");
+                _write_held_type(state, types, type.parts[1]);
+                _write(state, !enumeration ? "" : type.empty_last ? "), empty" : ")");
+                if (!enumeration)
+                {
+                    // Left to its default by `make`, which an instance takes from its generic's own.
+                    _write_name(state, ", z [2]int = [3, ", type.number);
+                    _write(state, "]");
+                }
+                _write(state, " }\n\n");
+            }
+            if (type.kind == _held_kind_t::result)
+            {
+                _write_name(state, "fault_", type.number);
+                _write(state, " :: enum { worse, bad(code int) }\n\n");
+            }
+            if (type.kind == _held_kind_t::vector)
+            {
+                _write_name(state, "part_", type.number);
+                _write(state, type.leaf->bits != nullptr ? " :: function(seed int) float {\n    return " : " :: function(seed int) int {\n    return ");
+                _write(state, type.leaf->make);
+                _write(state, "\n}\n\n");
+            }
+            _write_name(state, "make_", type.number);
+            _write(state, " :: function(seed int) ");
+            _write_held_type(state, types, index);
+            _write(state, " {\n");
+            _write_held_make(state, types, index);
+            _write_name(state, "}\n\nsame_", type.number);
+            _write(state, " :: function(a ");
+            _write_held_type(state, types, index);
+            _write(state, ", b ");
+            _write_held_type(state, types, index);
+            _write(state, ") bool {\n");
+            _write_held_compared(state, types, index);
+            _write(state, "}\n\n");
+        }
+
+        // Exchanges the text being written for `held`, whose text comes after `main`, and back.
+        static void _exchange_held(_state_t *state, core::string_builder_t *held)
+        {
+            core::string_builder_t written = state->out;
+            state->out = *held;
+            *held = written;
+        }
+
+        // `assert(<open>R_<n><between><call><close>)` in `main`, and the constant's line `R_<n> :: <call>` in `held`:
+        // the call run at compile time and at run time, the two held one value.
+        static void _write_held_assertion(_state_t *state, core::string_builder_t *held, const char *open, const char *between, const char *close, const char *call)
+        {
+            uint32_t number = _name(state);
+            _write_indent(state);
+            uint32_t first = _here(state);
+            _write(state, "assert(");
+            _write(state, open);
+            _write_name(state, "R_", number);
+            _write(state, between);
+            _write(state, call);
+            _write(state, close);
+            _write(state, ")\n");
+            _record(state, first, range_kind_t::statement, {});
+            _exchange_held(state, held);
+            _write_name(state, "R_", number);
+            _write(state, " :: ");
+            _write(state, call);
+            _write(state, "\n\n");
+            _exchange_held(state, held);
+        }
+
+        // R4: a constant of a type drawn over every kind a constant holds, made by functions of its own from a seed.
+        static void _write_held_constant(_state_t *state, core::string_builder_t *held)
+        {
+            static const construct_t CONSTRUCTS[_HELD_KINDS] = {construct_t::constant_scalar, construct_t::constant_vector, construct_t::constant_string, construct_t::constant_enum,  construct_t::constant_optional,
+                                                                construct_t::constant_struct, construct_t::constant_fixed,  construct_t::constant_array,  construct_t::constant_map,     construct_t::constant_result};
+            uint32_t before = state->out.bytes.count;
+            _held_type_t types[_HELD_MOST] = {};
+            uint32_t count = 0;
+            uint32_t whole = _draw_held(state, types, &count, _HELD_DEPTH, _held_place_t::whole);
+            _exchange_held(state, held);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _write_held_functions(state, types, index);
+                _count(state, CONSTRUCTS[static_cast<uint32_t>(types[index].kind)]);
+                if (types[index].generic)
+                {
+                    _count(state, construct_t::constant_generic);
+                }
+                if (types[index].kind == _held_kind_t::enumeration && types[index].empty_last)
+                {
+                    _count(state, construct_t::constant_empty_last);
+                }
+            }
+            _exchange_held(state, held);
+            char open[32];
+            char call[32];
+            snprintf(open, sizeof(open), "same_%u(", types[whole].number);
+            snprintf(call, sizeof(call), "make_%u(%u)", types[whole].number, _below(state, 30));
+            _write_held_assertion(state, held, open, ", ", ")", call);
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
+        // R4: a constant that does charged work (04 R24), a function `w_<n>` drawn from five shapes, each sized by
+        // construction far under the tests' step limit, so a constant past it is the generator's fault: a string of at
+        // most _WORK_PIECES pieces built and searched; a map of as many entries filled, read and one removed; at most
+        // _WORK_ELEMENTS elements sorted, by themselves or by a key; and at most _WORK_TEXTS floats written at a
+        // precision, or texts parsed. the_drawn_work_ends_far_under_the_limit holds each at its bound.
+        constexpr uint32_t _WORK_PIECES = 32;
+        constexpr uint32_t _WORK_ELEMENTS = 64;
+        constexpr uint32_t _WORK_TEXTS = 16;
+        constexpr uint32_t _WORK_SEEDS = 8;
+
+        // A shape as drawn, or at its bound.
+        struct _work_t
+        {
+            work_shape_t shape;
+            bool other;     // a sort by a key, not of the elements; a parse of floats, not of integers
+            uint32_t count; // the pieces, the entries, the elements or the texts
+            uint32_t by;    // what an element, a key, a number or the piece looked for is stepped by
+            uint32_t digits; // a text form's precision, or the key's modulus
+        };
+
+        static _work_t _drawn_work(_state_t *state, work_shape_t shape)
+        {
+            _work_t work = {.shape = shape, .other = false, .count = 0, .by = 0, .digits = 0};
+            switch (shape)
+            {
+                case work_shape_t::search:
+                    work.count = 1 + _below(state, _WORK_PIECES);
+                    work.by = _below(state, _WORK_PIECES + 4);
+                    break;
+                case work_shape_t::map:
+                    work.count = 1 + _below(state, _WORK_PIECES);
+                    work.by = 1 + _below(state, 8);
+                    break;
+                case work_shape_t::sort:
+                    work.other = _has(state, FEATURE_FUNCTION_VALUES) && _below(state, 2) == 0;
+                    work.count = 1 + _below(state, _WORK_ELEMENTS);
+                    work.by = 1 + _below(state, 60);
+                    work.digits = 2 + _below(state, 9);
+                    break;
+                case work_shape_t::text:
+                    work.count = 1 + _below(state, _WORK_TEXTS);
+                    work.by = 1 + _below(state, 100000);
+                    work.digits = _below(state, 10);
+                    break;
+                case work_shape_t::parse:
+                    work.other = _has(state, FEATURE_FLOATS) && _below(state, 2) == 0;
+                    work.count = 1 + _below(state, _WORK_TEXTS);
+                    work.by = 1 + _below(state, 100000);
+                    break;
+            }
+            return work;
+        }
+
+        // The shape at the most its draw gives, its text searched for a piece it does not hold.
+        static _work_t _most_work(work_shape_t shape, bool other)
+        {
+            switch (shape)
+            {
+                case work_shape_t::search: return {.shape = shape, .other = other, .count = _WORK_PIECES, .by = _WORK_PIECES + 3, .digits = 0};
+                case work_shape_t::map: return {.shape = shape, .other = other, .count = _WORK_PIECES, .by = 8, .digits = 0};
+                case work_shape_t::sort: return {.shape = shape, .other = other, .count = _WORK_ELEMENTS, .by = 60, .digits = 10};
+                case work_shape_t::text: return {.shape = shape, .other = other, .count = _WORK_TEXTS, .by = 100000, .digits = 9};
+                case work_shape_t::parse: return {.shape = shape, .other = other, .count = _WORK_TEXTS, .by = 100000, .digits = 0};
+            }
+            PYCO_SCRIPT_ASSERT(false, "a shape of a constant's work");
+            return {};
+        }
+
+        // `w_<number>` of `work`, a key function `w_<key>` before a sort by one.
+        static bool _work_text(const _work_t &work, uint32_t number, uint32_t key, core::string_builder_t *out)
+        {
+            char text[1024];
+            int written = 0;
+            switch (work.shape)
+            {
+                case work_shape_t::search:
+                    written = snprintf(text, sizeof(text),
+                                       "w_%u :: function(seed int) int {\n    out := \"\"\n    for index in 0 ..< %u {\n        out += \"{index * seed},\"\n    }\n    found := out.find(\"{seed * %u},\") ?? -1\n    pieces := out.split(\",\")\n"
+                                       "    return out.length() * 1000 + found * 100 + pieces.length() + (if out.contains(\"9,1\") then 1 else 0)\n}\n\n",
+                                       number, work.count, work.by);
+                    break;
+                case work_shape_t::map:
+                    written = snprintf(text, sizeof(text),
+                                       "w_%u :: function(seed int) int {\n    table := [int: int]{}\n    for index in 0 ..< %u {\n        table[index * %u + seed] = index * seed\n    }\n    total := 0\n    for index in 0 ..< %u {\n"
+                                       "        total += table[index + seed] ?? -1\n    }\n    removed := table.remove(seed) ?? -7\n    return total * 100 + table.length() + removed\n}\n\n",
+                                       number, work.count, work.by, work.count);
+                    break;
+                case work_shape_t::sort:
+                {
+                    int before = work.other ? snprintf(text, sizeof(text), "w_%u :: function(x int) int {\n    return x %% %u\n}\n\n", key, work.digits) : 0;
+                    char sorted[48];
+                    snprintf(sorted, sizeof(sorted), work.other ? "sort_by(w_%u)" : "sort()", key);
+                    written = before + snprintf(text + before, sizeof(text) - static_cast<size_t>(before),
+                                                "w_%u :: function(seed int) []int {\n    items := []int{}\n    for index in 0 ..< %u {\n        items.push((index * %u + seed) %% 61 - 30)\n    }\n    items.%s\n    return items\n}\n\n", number,
+                                                work.count, work.by, sorted);
+                    break;
+                }
+                case work_shape_t::text:
+                    written = snprintf(text, sizeof(text), "w_%u :: function(seed int) string {\n    out := \"\"\n    for index in 0 ..< %u {\n        out += \"{float64(index * %u + seed) / 7.0:.%u} \"\n    }\n    return out\n}\n\n", number,
+                                       work.count, work.by, work.digits);
+                    break;
+                case work_shape_t::parse:
+                    written = snprintf(text, sizeof(text),
+                                       work.other ? "w_%u :: function(seed int) float64 {\n    total := float64(0.0)\n    for index in 0 ..< %u {\n        total += strings.parse_float[float64](\"{index * %u + seed}.{index}\") ?? 0.5\n    }\n    return total\n}\n\n"
+                                                  : "w_%u :: function(seed int) int {\n    total := 0\n    for index in 0 ..< %u {\n        total += strings.parse_int[int](\"{index * %u + seed}\") ?? -1\n    }\n    return total\n}\n\n",
+                                       number, work.count, work.by);
+                    break;
+            }
+            PYCO_SCRIPT_ASSERT(written > 0 && static_cast<size_t>(written) < sizeof(text), "a shape's text within its buffer");
+            return core::append(out, core::text(text));
+        }
+
+        bool work_at_its_bound(work_shape_t shape, bool other, core::string_builder_t *out)
+        {
+            char line[80];
+            snprintf(line, sizeof(line), "R_3 :: w_1(%u)\n\nmain :: function() int {\n    return 0\n}\n", _WORK_SEEDS - 1);
+            return core::append(out, core::text(shape == work_shape_t::parse ? "import strings\n\n" : "")) && _work_text(_most_work(shape, other), 1, 2, out) && core::append(out, core::text(line));
+        }
+
+        static void _write_constant_work(_state_t *state, core::string_builder_t *held)
+        {
+            static const uint64_t FEATURES[WORK_SHAPES] = {FEATURE_STRINGS, FEATURE_MAPS, FEATURE_ARRAYS, FEATURE_STRINGS | FEATURE_FLOATS, FEATURE_STRINGS};
+            static const construct_t CONSTRUCTS[WORK_SHAPES] = {construct_t::constant_work_search, construct_t::constant_work_map, construct_t::constant_work_sort, construct_t::constant_work_text, construct_t::constant_work_parse};
+            work_shape_t shapes[WORK_SHAPES] = {};
+            uint32_t shape_count = 0;
+            for (uint32_t shape = 0; shape < WORK_SHAPES; shape++)
+            {
+                if ((state->program->features & FEATURES[shape]) == FEATURES[shape])
+                {
+                    shapes[shape_count++] = static_cast<work_shape_t>(shape);
+                }
+            }
+            if (shape_count == 0)
+            {
+                return;
+            }
+            uint32_t before = state->out.bytes.count;
+            _work_t work = _drawn_work(state, shapes[_below(state, shape_count)]);
+            uint32_t number = _name(state);
+            uint32_t key = work.shape == work_shape_t::sort && work.other ? _name(state) : 0;
+            _exchange_held(state, held);
+            state->kept = state->kept && _work_text(work, number, key, &state->out);
+            _exchange_held(state, held);
+            char call[32];
+            snprintf(call, sizeof(call), "w_%u(%u)", number, _below(state, _WORK_SEEDS));
+            bool floats = work.shape == work_shape_t::parse && work.other;
+            _write_held_assertion(state, held, floats ? "bit_cast[uint64](" : "", floats ? ") == bit_cast[uint64](" : " == ", floats ? ")" : "", call);
+            _count(state, CONSTRUCTS[static_cast<uint32_t>(work.shape)]);
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
         // ---- constants run at compile time (plans/006-abstraction 04 Q11) -------------------------------------------
 
         // Whether `==` holds two values of `type` equal exactly when their bits are: a scalar but a float, or one of
-        // the root's structs whose every field is so. A float is compared by its bits instead; a struct with a float
-        // field, which may hold a NaN, unequal to itself, is not drawn.
+        // the root's structs whose every field is so. A float is compared by its bits instead, and a struct with a
+        // float field, which may hold a NaN, unequal to itself, field by field (006/05 R4, `_write_structures_same`).
         static bool _compares_exactly(const _state_t *state, type_t type)
         {
             if (_is_structure(type))
@@ -8984,23 +9687,118 @@ namespace pyco_script
             return ir::same(type, ir::TYPE_FLOAT32) || ir::same(type, ir::TYPE_FLOAT64);
         }
 
+        // Whether two values of `type` are held alike by the root's `same_<n>`: a struct with a float in it.
+        static bool _compares_by_fields(const _state_t *state, type_t type)
+        {
+            return _is_structure(type) && !_compares_exactly(state, type);
+        }
+
+        // `same_<n>(a, b)` for each of the root's structs that `==` does not compare exactly, `s_<n>`: every field
+        // held, a float by its bits, a struct of an earlier one's by its own function where it has one.
+        static void _write_structures_same(_state_t *state)
+        {
+            for (uint32_t index = 0; index < state->structures.count; index++)
+            {
+                const _structure_t &structure = state->structures.data[index];
+                bool exact = true;
+                for (uint32_t field = 0; field < structure.field_count; field++)
+                {
+                    exact = exact && _compares_exactly(state, structure.fields[field]);
+                }
+                if (exact)
+                {
+                    continue;
+                }
+                char line[192];
+                snprintf(line, sizeof(line), "same_%u :: function(a s_%u, b s_%u) bool {\n    return ", structure.number, structure.number, structure.number);
+                _write(state, line);
+                for (uint32_t field = 0; field < structure.field_count; field++)
+                {
+                    type_t type = structure.fields[field];
+                    uint32_t name = structure.field_numbers[field];
+                    const char *bits = ir::same(type, ir::TYPE_FLOAT32) ? "uint32" : "uint64";
+                    const char *join = field > 0 ? " && " : "";
+                    if (_is_float(type))
+                    {
+                        snprintf(line, sizeof(line), "%sbit_cast[%s](a.a_%u) == bit_cast[%s](b.a_%u)", join, bits, name, bits, name);
+                    }
+                    else if (_compares_exactly(state, type))
+                    {
+                        snprintf(line, sizeof(line), "%sa.a_%u == b.a_%u", join, name, name);
+                    }
+                    else
+                    {
+                        snprintf(line, sizeof(line), "%ssame_%u(a.a_%u, b.a_%u)", join, _structure_of(state, type).number, name, name);
+                    }
+                    _write(state, line);
+                }
+                _write(state, "\n}\n\n");
+            }
+        }
+
         // Whether a call of `function` may be run as a constant beside its run-time twin: callable from `main` in an
         // expression (one result, no `&mutable` parameter, not the recursive one), not a method (its receiver a
-        // value of the root's), not the pressure function (whose E9909 is its own), its result exact or a float.
+        // value of the root's), not the pressure function (whose E9909 is its own), its result a scalar or a struct.
         static bool _runs_as_constant(const _state_t *state, const _function_t &function)
         {
             type_t result = function.results[0];
             bool kind = !function.method && (state->pressure_number == 0 || function.number != state->pressure_number);
-            return kind && _callable_in_expression(state, function, result) && (_compares_exactly(state, result) || _is_float(result));
+            return kind && _callable_in_expression(state, function, result) && (_is_structure(result) || _compares_exactly(state, result) || _is_float(result));
+        }
+
+        // A constant whose struct holds a float, made by a function of its own, `q_<n>`, whose one expression reads the
+        // constants and the functions above `main`: few of a program's own functions give such a struct, so those drawn
+        // alone left a census of 500 programs with none. False where no struct of the root's is one.
+        static bool _write_fields_constant(_state_t *state, core::string_builder_t *held)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->structures.count; index++)
+            {
+                count += _compares_by_fields(state, {ir::TYPE_COUNT + index}) ? 1 : 0;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            uint32_t chosen = _below(state, count);
+            type_t type = {ir::TYPE_COUNT};
+            while (!_compares_by_fields(state, type) || chosen-- > 0)
+            {
+                type._value++;
+            }
+            uint32_t before = state->out.bytes.count;
+            uint32_t number = _name(state);
+            // Its text goes after `main`, so its parts have no place in the file yet: no ranges, as its kin have none.
+            uint32_t ranges = state->program->ranges.count;
+            _exchange_held(state, held);
+            _write_name(state, "q_", number);
+            _write(state, " :: function() ");
+            _write_type(state, type);
+            _write(state, " {\n    return ");
+            PYCO_SCRIPT_UNUSED(_expression(state, type, 2));
+            _write(state, "\n}\n\n");
+            _exchange_held(state, held);
+            state->program->ranges.count = ranges;
+            char open[32];
+            char call[32];
+            snprintf(open, sizeof(open), "same_%u(", _structure_of(state, type).number);
+            snprintf(call, sizeof(call), "q_%u()", number);
+            _write_held_assertion(state, held, open, ", ", ")", call);
+            _count(state, construct_t::constant_run);
+            _count(state, construct_t::constant_fields);
+            state->unbudgeted += state->out.bytes.count - before;
+            return true;
         }
 
         // Q11: a call drawn once and written twice, as a constant `R_n :: <call>`, which the compile runs, and in
         // `main`, which the run computes, held the same by an assertion the oracle holds (`holds`): a float by its bits
-        // (`bit_cast`, a NaN's canonical), so the two are one value bit for bit, at O0 and optimized alike. Written in
-        // `main` before any local, so the call's arguments read constants and calls alone; each constant's line is
-        // kept in `held`, written after `main`. Only where no trap is planted, whose kinds the census counts. A call
-        // may still trap unplanted, as a run may (a value at its type's edge stepped past it, a NaN converted): the
-        // constant is then E1802, and the oracle holds it to its call's run, which must trap with the same kind
+        // (`bit_cast`, a NaN's canonical), and a struct holding one by its fields, so the two are one value bit for
+        // bit, at O0 and optimized alike. After them, a constant of a type drawn over every kind a constant holds, and
+        // one that does charged work (006/05 R4), each made by a function written for it. Written in `main` before any
+        // local, so the call's arguments read constants and calls alone; each constant's line is kept in `held`,
+        // written after `main`. Only where no trap is planted, whose kinds the census counts. A call may still trap
+        // unplanted, as a run may (a value at its type's edge stepped past it, a NaN converted): the constant is then
+        // E1802, and the oracle holds it to its call's run, which must trap with the same kind
         // (`_judge_constants_trapped`, oracle.cpp).
         static void _run_constants(_state_t *state, core::string_builder_t *held)
         {
@@ -9009,17 +9807,24 @@ namespace pyco_script
                 return;
             }
             uint32_t count = 0;
+            uint32_t structure_count = 0; // those whose result is compared by its fields, few of a program's
             for (uint32_t index = 0; index < state->functions.count; index++)
             {
-                count += _runs_as_constant(state, state->functions.data[index]) ? 1 : 0;
+                const _function_t &function = state->functions.data[index];
+                bool runs = _runs_as_constant(state, function);
+                count += runs ? 1 : 0;
+                structure_count += runs && _compares_by_fields(state, function.results[0]) ? 1 : 0;
             }
+            bool fields = false; // a struct compared by its fields, whose functions are owed
             for (uint32_t time = 0; time < 2 && count > 0 && state->kept && !_spent(state); time++)
             {
-                uint32_t chosen = _below(state, count);
+                bool structures = structure_count > 0 && _below(state, 2) == 0;
+                uint32_t chosen = _below(state, structures ? structure_count : count);
                 uint32_t found = 0;
                 for (uint32_t index = 0; index < state->functions.count; index++)
                 {
-                    if (_runs_as_constant(state, state->functions.data[index]) && chosen-- == 0)
+                    const _function_t &candidate = state->functions.data[index];
+                    if (_runs_as_constant(state, candidate) && (!structures || _compares_by_fields(state, candidate.results[0])) && chosen-- == 0)
                     {
                         found = index;
                         break;
@@ -9028,23 +9833,51 @@ namespace pyco_script
                 const _function_t function = state->functions.data[found];
                 type_t result = function.results[0];
                 const char *bits = ir::same(result, ir::TYPE_FLOAT32) ? "bit_cast[uint32](" : ir::same(result, ir::TYPE_FLOAT64) ? "bit_cast[uint64](" : "";
+                bool by_fields = _compares_by_fields(state, result);
+                fields = fields || by_fields;
                 uint32_t number = _name(state);
                 _write_indent(state);
                 uint32_t first = _here(state);
                 _write(state, "assert(");
                 _write(state, bits);
+                if (by_fields)
+                {
+                    _write_name(state, "same_", _structure_of(state, result).number);
+                    _write(state, "(");
+                }
                 _write_name(state, "R_", number);
-                _write(state, bits[0] != 0 ? ") == " : " == ");
+                _write(state, by_fields ? ", " : bits[0] != 0 ? ") == " : " == ");
                 _write(state, bits);
                 uint32_t call = _here(state);
                 _write_callee(state, function);
                 _arguments(state, function, 1 + _below(state, 2));
                 uint32_t end = _here(state);
-                _write(state, bits[0] != 0 ? "))\n" : ")\n");
+                _write(state, by_fields || bits[0] != 0 ? "))\n" : ")\n");
                 _record(state, first, range_kind_t::statement, {});
                 state->kept = state->kept && core::append(held, core::text("R_")) && core::append_unsigned(held, number) && core::append(held, core::text(" :: ")) &&
                               core::append(held, core::string_view_t{.data = state->out.bytes.data + call, .length = end - call}) && core::append_byte(held, '\n');
                 _count(state, construct_t::constant_run);
+                if (by_fields)
+                {
+                    _count(state, construct_t::constant_fields);
+                }
+            }
+            if (state->kept)
+            {
+                state->kept = held->bytes.count == 0 || core::append_byte(held, '\n');
+                fields = _write_fields_constant(state, held) || fields;
+            }
+            if (fields)
+            {
+                _exchange_held(state, held);
+                _write_structures_same(state);
+                _exchange_held(state, held);
+            }
+            // Their functions compute from a parameter, so where every leaf is a literal there are none.
+            if (state->kept && !state->options.literal_leaves)
+            {
+                _write_held_constant(state, held);
+                _write_constant_work(state, held);
             }
         }
 
@@ -9424,6 +10257,99 @@ namespace pyco_script
             return false;
         }
 
+        // The file `file`'s declarations written again in a drawn order, reversed or shuffled, the imports before them
+        // (17). A declaration is a line that opens with a name at the first column, and what follows to the next such
+        // line. Its ranges move with it, so the reducer deletes and replaces what they named.
+        static void _order_file(_state_t *state, uint32_t file, bool reversed)
+        {
+            program_t *program = state->program;
+            const file_t &chosen = program->files.data[file];
+            char *text = program->bytes.data + chosen.text_first;
+            core::array_t<uint32_t> starts = {.allocator = program->allocator};
+            core::array_t<uint32_t> order = {.allocator = program->allocator};
+            core::array_t<uint32_t> placed = {.allocator = program->allocator};
+            core::array_t<char> written = {.allocator = program->allocator};
+            for (uint32_t at = 0; at < chosen.text_length && state->kept; at++)
+            {
+                char byte = text[at];
+                bool opens = (at == 0 || text[at - 1] == '\n') && ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_');
+                if (opens && (chosen.text_length - at < 7 || memcmp(text + at, "import ", 7) != 0))
+                {
+                    state->kept = core::push(&starts, at);
+                }
+            }
+            uint32_t count = starts.count;
+            state->kept = state->kept && core::resize(&order, count) && core::resize(&placed, count) && core::reserve(&written, chosen.text_length);
+            if (state->kept && count > 1)
+            {
+                PYCO_SCRIPT_ASSERT(text[chosen.text_length - 1] == '\n', "a file's last declaration ends its line");
+                if (!reversed)
+                {
+                    _shuffled(state, order.data, count);
+                }
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    uint32_t moved = reversed ? count - 1 - index : order.data[index];
+                    uint32_t first = starts.data[moved];
+                    uint32_t end = moved + 1 < count ? starts.data[moved + 1] : chosen.text_length;
+                    placed.data[moved] = starts.data[0] + written.count;
+                    for (uint32_t at = first; at < end; at++)
+                    {
+                        PYCO_SCRIPT_UNUSED(core::push(&written, text[at])); // within its reserve
+                    }
+                }
+                PYCO_SCRIPT_ASSERT(written.count == chosen.text_length - starts.data[0], "every declaration is written once");
+                memcpy(text + starts.data[0], written.data, written.count);
+                for (uint32_t index = 0; index < program->ranges.count; index++)
+                {
+                    range_t &range = program->ranges.data[index];
+                    if (range.file != file)
+                    {
+                        continue;
+                    }
+                    // The last declaration that starts at or before it.
+                    uint32_t low = 0;
+                    uint32_t high = count;
+                    while (high - low > 1)
+                    {
+                        uint32_t middle = low + (high - low) / 2;
+                        if (starts.data[middle] <= range.first)
+                        {
+                            low = middle;
+                        }
+                        else
+                        {
+                            high = middle;
+                        }
+                    }
+                    PYCO_SCRIPT_ASSERT(range.first >= starts.data[low] && range.end <= (low + 1 < count ? starts.data[low + 1] : chosen.text_length), "a range is within one declaration");
+                    range.end = placed.data[low] + (range.end - starts.data[low]);
+                    range.first = placed.data[low] + (range.first - starts.data[low]);
+                }
+            }
+            core::destroy(&starts);
+            core::destroy(&order);
+            core::destroy(&placed);
+            core::destroy(&written);
+        }
+
+        // The order of a program's declarations, which never matters (02): as they are written one time in four, each
+        // file's reversed one time in four, and shuffled otherwise. Every definition is written above its uses, but for
+        // the constants' runs, so in that one order a checker that reads a definition before its turn is never met
+        // (AQ528: an enum's case read before anything made it, below its use).
+        static void _order_declarations(_state_t *state)
+        {
+            uint32_t drawn = _below(state, 4);
+            for (uint32_t file = 0; file < state->program->files.count && drawn > 0 && state->kept; file++)
+            {
+                _order_file(state, file, drawn == 1);
+            }
+            if (drawn > 0)
+            {
+                _count(state, drawn == 1 ? construct_t::reversed_declarations : construct_t::shuffled_declarations);
+            }
+        }
+
         bool generate(test::random_t *random, const options_t &options, program_t *program)
         {
             const allocator_t *allocator = program->allocator;
@@ -9503,6 +10429,10 @@ namespace pyco_script
                 {
                     program->ranges.data[index].file = 0;
                 }
+            }
+            if (state.kept)
+            {
+                _order_declarations(&state);
             }
             // The twins last, so a program draws the same text whether its mask holds FEATURE_TWINS or not.
             if (state.kept && _has(&state, FEATURE_TWINS))

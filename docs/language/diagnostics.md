@@ -23,7 +23,9 @@ the rule and shows an example that triggers it.
   they would only be noise.
 - **One mistake is reported once.** A construct in error (an undefined name, a parameter without a type, an operation
   on mismatched types) takes an error type that is accepted wherever any type is, so nothing that depends on it is
-  reported again. Every independent error is reported.
+  reported again. Every independent error is reported. *Pending user review (plans/006-abstraction 05):* a generic
+  type's instance at a type that contains itself by value is in error with that type (E0603), so a cycle through the
+  instance's defaults is not reported beside it.
 - **A host may treat warnings as errors.** A warning treated that way keeps its `W` code, and its severity is
   `error`.
 
@@ -72,7 +74,7 @@ what the fix does, and which kind it is.
 | E0202 | A name that is not declared | manual: `:=` in place of `=`, for an assignment | [Assignment](02-declarations-and-scopes.md#assignment) |
 | E0203 | A name used before its declaration, the label pointing at the declaration | | [Blocks and scopes](02-declarations-and-scopes.md#blocks-and-scopes) |
 | E0204 | An assignment to a constant | | [Assignment](02-declarations-and-scopes.md#assignment) |
-| E0205 | A local declared with a written type, `x: int = 5` or `x: int` | machine: `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value an untyped constant, `x := value` when it already is a `T`; manual otherwise; none for `x: T` of a type with no default (E0615's), whose note says so | [Local declarations](02-declarations-and-scopes.md#local-declarations) |
+| E0205 | A local declared with a written type, `x: int = 5` or `x: int` | machine: `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value an untyped constant, `x := value` when it already is a `T`; manual otherwise; none for `x: T` of a type with no default (E0615's), nor where it would write a type with `or`, whose notes say so | [Local declarations](02-declarations-and-scopes.md#local-declarations) |
 | E0206 | A constant whose name is not in UPPER_SNAKE case (with an optional leading `_`) | machine (manual on a collision): rename | [Names](02-declarations-and-scopes.md#names) |
 | E0207 | A name, other than a constant's, that is not in snake_case | machine (manual on a collision): rename; none for a module path's, since renaming a path renames a file | [Names](02-declarations-and-scopes.md#names) |
 | E0208 | A name containing `__` | manual: rename | [Names](02-declarations-and-scopes.md#names) |
@@ -174,7 +176,7 @@ what the fix does, and which kind it is.
 | E0604 | A field or method the type does not have; the note names the nearest one, or for a distinct type over an array or a fixed array the conversion to its base | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
 | E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0606 | A literal value without its field's `.name =` | machine where the field is clear: add the names | [Struct literals](06-structs-and-methods.md#struct-literals) |
-| E0607 | A type used where a value is expected; for `T.name()`, a function of a type, which this version has not, the note says a plain function does that | machine: append `{}`, except for `T.name()`, where `T{}.name()` would call a method on a default value | [Default values](06-structs-and-methods.md#default-values) |
+| E0607 | A type used where a value is expected; for `T.name()`, a function of a type, which this version has not, the note says a plain function does that | machine: append `{}`, in parentheses with the type where a header's `{` follows, and none for a result's type, which no expression writes; except for `T.name()`, where `T{}.name()` would call a method on a default value | [Default values](06-structs-and-methods.md#default-values) |
 | E0608 | An assignment to a field of `this` in a method that is not `mutable` | machine: `mutable function` | [Methods](06-structs-and-methods.md#methods) |
 | E0609 | A mutable method called on a receiver that can't be assigned | | [Methods](06-structs-and-methods.md#methods) |
 | E0610 | A method named like a field or another method of its type | | [Methods](06-structs-and-methods.md#methods) |

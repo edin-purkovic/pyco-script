@@ -19,14 +19,10 @@ namespace pyco_script
         static value_t _add_value(_checker_t *checker, const constant_t &constant, const _float_detail_t &detail)
         {
             model_t *model = checker->model;
-            if (!core::push(&model->constants, constant))
+            const constant_t added = constant; // copied: it may be one of the constants', which the room asked for moves
+            const _float_detail_t given = detail;
+            if (!core::reserve_each(uint64_t{model->constants.count} + 1, &model->constants, &checker->floats) || !core::push(&model->constants, added) || !core::push(&checker->floats, given))
             {
-                _refused(checker);
-                return {0};
-            }
-            if (!core::push(&checker->floats, detail))
-            {
-                model->constants.count--;
                 _refused(checker);
                 return {0};
             }

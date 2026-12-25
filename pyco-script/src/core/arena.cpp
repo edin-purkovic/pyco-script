@@ -4,6 +4,11 @@
 // The chunks in use form a chain from the current one back through `_previous`. A rewind moves the chunks after its
 // marker's to the spare list, from which the next chunks are taken before the parent is asked again, so an arena
 // rewound at the end of every frame or job stops calling its parent once it has grown to what a frame needs.
+//
+// With the address sanitizer (AQ586) a chunk's data is poisoned whole when the parent gives it, a block is unpoisoned
+// when it is handed out, and what a shrink, a move, a free or a rewind gives back is poisoned again. The offset is then
+// past a gap after the last block, at a multiple of 8, so no two blocks touch, and each begins where the sanitizer can
+// tell it from the bytes before it.
 
 #include "../internal.h"
 
@@ -28,6 +33,9 @@ namespace pyco_script
         // rather than stale data that happens to work.
         constexpr uint8_t _RELEASED_FILL = 0xDD;
 
+        // The bytes no block may take after each block, at least: none but in a build with the address sanitizer.
+        constexpr size_t _GAP = PYCO_SCRIPT_ADDRESS_SANITIZED ? 16 : 0;
+
         static uint8_t *_data(arena_chunk_t *chunk)
         {
             return reinterpret_cast<uint8_t *>(chunk) + _HEADER_SIZE;
@@ -47,12 +55,26 @@ namespace pyco_script
         {
             if constexpr (PYCO_SCRIPT_ASSERTS != 0)
             {
+                core::unpoison(bytes, count); // the gaps between the blocks there
                 memset(bytes, _RELEASED_FILL, count);
+            }
+            core::poison(bytes, count);
+        }
+
+        // Where the next block may begin after one that ends at `end`, both offsets into the current chunk's data: past
+        // the gap, or at the chunk's end when that is nearer.
+        static size_t _after(const arena_t *arena, size_t end)
+        {
+            if constexpr (_GAP == 0)
+            {
+                PYCO_SCRIPT_UNUSED(arena); // only a gap is held to the chunk
+                return end;
             }
             else
             {
-                PYCO_SCRIPT_UNUSED(bytes); // released memory is filled only when asserts are on
-                PYCO_SCRIPT_UNUSED(count);
+                size_t capacity = _capacity(arena->_current);
+                size_t next = (end + _GAP + 7) & ~size_t{7};
+                return next < capacity ? next : capacity;
             }
         }
 
@@ -124,6 +146,7 @@ namespace pyco_script
             }
             arena_chunk_t *chunk = static_cast<arena_chunk_t *>(memory);
             chunk->_size = chunk_size;
+            core::poison(_data(chunk), _capacity(chunk));
             _push(arena, chunk);
             if (!dedicated)
             {
@@ -151,8 +174,10 @@ namespace pyco_script
                 end = _fit(arena, size, alignment, &start);
                 PYCO_SCRIPT_ASSERT(end != 0, "a chunk made for a request holds it");
             }
-            arena->_offset = end;
-            return _data(arena->_current) + start;
+            arena->_offset = _after(arena, end);
+            uint8_t *block = _data(arena->_current) + start;
+            core::unpoison(block, size);
+            return block;
         }
 
         arena_marker_t mark(arena_t *arena)
@@ -220,6 +245,7 @@ namespace pyco_script
             {
                 arena_chunk_t *chunk = arena->_spare;
                 arena->_spare = chunk->_previous;
+                core::unpoison(_data(chunk), _capacity(chunk));
                 core::free(arena->parent, chunk, chunk->_size, DEFAULT_ALIGNMENT);
             }
         }
@@ -244,6 +270,7 @@ namespace pyco_script
             // back, which is what keeps every marker taken since valid.
             if (new_size <= old_size)
             {
+                core::poison(static_cast<uint8_t *>(pointer) + new_size, old_size - new_size);
                 return pointer;
             }
             // Growing happens in place when the block is the arena's most recent allocation, its chunk has room, and
@@ -254,10 +281,12 @@ namespace pyco_script
             {
                 uintptr_t data = reinterpret_cast<uintptr_t>(_data(arena->_current));
                 uintptr_t block = reinterpret_cast<uintptr_t>(pointer);
-                size_t start = arena->_current->_start + static_cast<size_t>(block - data);
-                if (block + old_size == data + arena->_offset && block >= data && start >= arena->_floor && new_size <= _capacity(arena->_current) - (block - data))
+                size_t at = static_cast<size_t>(block - data);
+                bool last = block >= data && at < arena->_offset && _after(arena, at + old_size) == arena->_offset;
+                if (last && arena->_current->_start + at >= arena->_floor && new_size <= _capacity(arena->_current) - at)
                 {
-                    arena->_offset = static_cast<size_t>(block - data) + new_size;
+                    arena->_offset = _after(arena, at + new_size);
+                    core::unpoison(pointer, new_size);
                     return pointer;
                 }
             }
@@ -267,15 +296,15 @@ namespace pyco_script
                 return nullptr;
             }
             memcpy(moved, pointer, old_size < new_size ? old_size : new_size);
+            core::poison(pointer, old_size);
             return moved;
         }
 
         static void _arena_free(void *user_data, void *pointer, size_t size, size_t alignment)
         {
-            // An arena gives memory back only when it rewinds.
+            // An arena gives memory back only when it rewinds, but the block is no one's from here on.
+            core::poison(pointer, size);
             PYCO_SCRIPT_UNUSED(user_data);
-            PYCO_SCRIPT_UNUSED(pointer);
-            PYCO_SCRIPT_UNUSED(size);
             PYCO_SCRIPT_UNUSED(alignment);
         }
 

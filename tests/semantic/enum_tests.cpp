@@ -54,6 +54,8 @@ void enums_are_their_cases(test::context_t *context)
              "E0607 main.pyco:8 `priority`\n  note a type has no functions of its own in this version: a plain function does that\n"),
         _one("the enum where a value goes", "priority :: enum { low, high }\n\nmain :: function() int {\n    level := priority\n    return 0\n}\n", "E0607 main.pyco:4 `priority`\n"),
         _one("a case without its enum's name", "priority :: enum { low, high }\n\nmain :: function() priority {\n    return .low\n}\n", "E0702 main.pyco:4 `.low`\n"),
+        _one("one in an inline function, whose text for the enum captures a local of its name (AQ567)", "import math\n\nway :: enum { low, high }\n\ntake :: function(given way) int {\n    return int(given)\n}\n\napply :: function(given function() int) int {\n    return given()\n}\n\nmain :: function() int {\n    way := int(math.floor(3.5))\n    return apply(function() int {\n        return take(.high)\n    }) + way\n}\n",
+             "E0201 main.pyco:14 `way`\n  label main.pyco:3 `way` declared here first\nE0702 main.pyco:16 `.high`\n"),
         _one("an enum in a body", "main :: function() int {\n    level :: enum { low }\n    return 1\n}\n", "E0212 main.pyco:2 `level`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);

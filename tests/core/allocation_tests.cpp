@@ -260,7 +260,8 @@ void arena_rewind_fills_released_memory(test::context_t *context)
     memset(block, 0x11, 32);
     core::rewind(&arena, marker);
     // The bytes are still the arena's, so reading them is reading the arena: filled when asserts are on, as they were
-    // otherwise.
+    // otherwise. The address sanitizer is told of them, since no block holds them.
+    core::unpoison(block, 32);
     PYCO_SCRIPT_CHECK(context, _all_bytes(block, 32, PYCO_SCRIPT_TEST_EXPECTS_ASSERTS ? 0xDD : 0x11));
     core::destroy(&arena);
 }
@@ -307,6 +308,7 @@ void arena_growth_in_place_stops_at_the_last_mark(test::context_t *context)
     uintptr_t block_start = reinterpret_cast<uintptr_t>(block);
     uintptr_t next_start = reinterpret_cast<uintptr_t>(next);
     PYCO_SCRIPT_CHECK(context, next_start >= block_start + 16 || next_start + 16 <= block_start);
+    core::unpoison(block, 16); // the move gave it back, but nothing after the mark may have written there
     PYCO_SCRIPT_CHECK(context, _filled(block, 16, 3));
     // A block made after the mark still grows in place.
     void *later = core::reallocate(view, next, 16, 48);
@@ -388,6 +390,7 @@ void tracking_records_misuse_without_passing_it_on(test::context_t *context)
     core::free(inner_view, block, 16);
     uint8_t *overrun = static_cast<uint8_t *>(core::allocate(inner_view, 16));
     PYCO_SCRIPT_REQUIRE(context, overrun != nullptr);
+    core::unpoison(overrun + 16, 1);     // or the address sanitizer stops the write itself
     overrun[16] = 0;                     // the first guard byte
     core::free(inner_view, overrun, 16); // recorded, and still freed
     PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&inner), 0u);
@@ -410,7 +413,8 @@ void tracking_check_finds_damage_on_live_blocks(test::context_t *context)
     const allocator_t *view = core::allocator_of(&tracking);
     uint8_t *block = static_cast<uint8_t *>(core::allocate(view, 24));
     PYCO_SCRIPT_REQUIRE(context, block != nullptr);
-    block[24 + 3] = 0; // inside the guard, past the block
+    core::unpoison(block + 24, 4); // or the address sanitizer stops the write itself
+    block[24 + 3] = 0;             // inside the guard, past the block
     core::check(&tracking);
     PYCO_SCRIPT_REQUIRE(context, core::error_count(&tracking) == 1);
     PYCO_SCRIPT_CHECK(context, core::error(&tracking, 0).kind == core::tracking_error_kind_t::guard_damaged && core::error(&tracking, 0).sequence == 1);
@@ -501,9 +505,106 @@ void tracking_fills_freed_memory(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, block != nullptr);
     memset(block, 0x11, 32);
     core::free(view, block, 32);
+    core::unpoison(block, 32); // the arena's, which no block holds
     PYCO_SCRIPT_CHECK(context, _all_bytes(block, 32, 0xDD));
     core::destroy(&tracking);
     core::destroy(&arena);
+}
+
+// AQ586: a read past a block of a tracker's landed in its guard, which is the parent's block's own memory, so the
+// address sanitizer let it pass on every suite. The guard is poisoned from the byte after the block on, at every size,
+// after each of a block's changes, and the parent has all of it back.
+void a_guard_is_poisoned_to_the_byte(test::context_t *context)
+{
+    alignas(16) static uint8_t buffer[4096];
+    for (size_t size = 1; size <= 40; size++)
+    {
+        pyco_script::arena_t whole = {};
+        initialize(&whole, buffer, sizeof(buffer));
+        core::tracking_allocator_t tracking = {.parent = allocator_of(&whole)};
+        const allocator_t *view = core::allocator_of(&tracking);
+        uint8_t *block = static_cast<uint8_t *>(core::allocate(view, size));
+        PYCO_SCRIPT_REQUIRE(context, block != nullptr);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(block, size + 1, size), size);
+        PYCO_SCRIPT_CHECK(context, test::closed(block + size, core::TRACKING_GUARD_SIZE / 2)); // all but what the sanitizer's 8 bytes leave open
+        core::check(&tracking); // reads the guard
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(block, size + 1, size), size);
+        tracking.fail_at = core::allocation_count(&tracking) + 1;
+        PYCO_SCRIPT_CHECK(context, core::reallocate(view, block, size, size + 100) == nullptr); // refused by its number
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(block, size + 1, size), size);
+        PYCO_SCRIPT_CHECK(context, core::reallocate(view, block, size, sizeof(buffer)) == nullptr); // refused by the parent
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(block, size + 1, size), size);
+        uint8_t *grown = static_cast<uint8_t *>(core::reallocate(view, block, size, size + 23));
+        PYCO_SCRIPT_REQUIRE(context, grown != nullptr);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(grown, size + 24, size + 23), size + 23);
+        uint8_t *shrunk = static_cast<uint8_t *>(core::reallocate(view, grown, size + 23, 1));
+        PYCO_SCRIPT_REQUIRE(context, shrunk != nullptr);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(shrunk, 2, 1), 1u);
+        void *leaked = core::allocate(view, size); // given back by destroy
+        PYCO_SCRIPT_REQUIRE(context, leaked != nullptr);
+        core::free(view, shrunk, 1);
+        PYCO_SCRIPT_CHECK_EQUAL(context, core::error_count(&tracking), 0u);
+        core::destroy(&tracking);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
+    }
+    // A chunk of an arena that is never destroyed is given back by its tracker, which writes over the poison inside it.
+    core::tracking_allocator_t tracking = {};
+    core::arena_t abandoned = {.parent = core::allocator_of(&tracking)};
+    PYCO_SCRIPT_REQUIRE(context, core::allocate(&abandoned, 8) != nullptr);
+    core::destroy(&tracking);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+}
+
+// The same of an arena's chunks, whose blocks touch in every other build: a source's text and the next, a name and the
+// next (AQ586). A block's bytes are open and no other, through a shrink, a move, a free, a rewind and a chunk's reuse,
+// and the parent has every chunk back open.
+void an_arenas_bytes_are_poisoned_but_its_blocks(test::context_t *context)
+{
+    alignas(16) static uint8_t buffer[32768];
+    pyco_script::arena_t whole = {};
+    initialize(&whole, buffer, sizeof(buffer));
+    core::arena_t arena = {.parent = allocator_of(&whole), .first_chunk_size = 8192, .largest_chunk_size = 8192};
+    const allocator_t *view = core::allocator_of(&arena);
+    for (uint32_t round = 0; round < 2; round++) // the second in the first's chunk, taken again
+    {
+        uint8_t *first = static_cast<uint8_t *>(core::allocate(&arena, 3, 1));
+        PYCO_SCRIPT_REQUIRE(context, first != nullptr);
+        core::arena_marker_t marker = core::mark(&arena);
+        uint8_t *from = nullptr;
+        for (size_t size = 1; size <= 40; size++)
+        {
+            uint8_t *block = static_cast<uint8_t *>(core::allocate(&arena, size, size_t{1} << size % 7));
+            PYCO_SCRIPT_REQUIRE(context, block != nullptr);
+            PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(block, size + 1, size), size);
+            PYCO_SCRIPT_CHECK(context, test::closed(block - 1, 1) && test::closed(block + size, 1));
+            from = from ? from : block;
+        }
+        uint8_t *last = static_cast<uint8_t *>(core::allocate(view, 9));
+        PYCO_SCRIPT_REQUIRE(context, last != nullptr);
+        PYCO_SCRIPT_CHECK(context, core::reallocate(view, last, 9, 70) == last); // in place, the gap moved after it
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(last, 71, 70), 70u);
+        PYCO_SCRIPT_CHECK(context, core::reallocate(view, last, 70, 21) == last);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(last, 22, 21), 21u);
+        uint8_t *moved = static_cast<uint8_t *>(core::reallocate(view, last, 21, 60)); // shrunk, so no longer at the arena's end
+        PYCO_SCRIPT_REQUIRE(context, moved != nullptr && moved != last);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(moved, 61, 60), 60u);
+        PYCO_SCRIPT_CHECK(context, test::closed(last, 70));
+        core::free(view, moved, 60);
+        PYCO_SCRIPT_CHECK(context, test::closed(moved, 60));
+        core::rewind(&arena, marker);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(first, 4, 3), 3u);
+        PYCO_SCRIPT_CHECK(context, test::closed(from - 8, 1024));
+        // One past the largest chunk's size has a chunk of its own, which ends where it does: no room for a gap there,
+        // and the next block takes another chunk.
+        uint8_t *large = static_cast<uint8_t *>(core::allocate(&arena, 8192, 1));
+        PYCO_SCRIPT_REQUIRE(context, large != nullptr && core::allocate(&arena, 1, 1) != nullptr);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(large, 8192, 8192), 8192u);
+        core::reset(&arena);
+        PYCO_SCRIPT_CHECK(context, test::closed(first, 1024) && test::closed(large, 8192));
+    }
+    PYCO_SCRIPT_REQUIRE(context, core::allocate(&arena, 100) != nullptr); // given back with its chunk
+    core::destroy(&arena);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
 }
 
 void case_allocator_is_tracked(test::context_t *context)

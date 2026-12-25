@@ -92,7 +92,9 @@ namespace pyco_script
         // level the field whose leaves hold `leaf`, found by halving the fields' first leaves, which are in order, so a
         // node of n references over a struct of n fields costs n log n, not n squared (AQ180 (d)); a field of no leaves
         // starts where the next does, so the last starting at or before `leaf` is the one that can hold it, and one of
-        // no leaves holds no leaf, so it is never found (AQ190).
+        // no leaves holds no leaf, so it is never found (AQ190). A fixed array's one field stands for each of its
+        // elements, side by side, so the one that holds `leaf` is a division away (AQ589: only element 0 was found, so
+        // a constant list of large structs was refused unless every element was zero).
         static bool _field_at_leaf(const program_t *program, type_t type, uint32_t leaf, type_t want)
         {
             while (!(leaf == 0 && same(type, want)))
@@ -102,9 +104,36 @@ namespace pyco_script
                     return false;
                 }
                 const structure_t &row = structure(program, type);
-                if (row.kind == structure_kind_t::string || row.kind == structure_kind_t::array)
+                switch (row.kind)
                 {
-                    return false; // one word, no field in it
+                case structure_kind_t::structure:
+                case structure_kind_t::payload:
+                case structure_kind_t::enumeration:
+                case structure_kind_t::optional:
+                case structure_kind_t::vector:
+                case structure_kind_t::quaternion:
+                case structure_kind_t::matrix:
+                    break;
+                case structure_kind_t::fixed:
+                {
+                    type = program->fields.data[row.first_field];
+                    uint32_t leaves = leaf_count(program, type);
+                    if (leaves == 0 || leaf >= row.leaves)
+                    {
+                        return false;
+                    }
+                    leaf %= leaves;
+                    continue;
+                }
+                case structure_kind_t::string:
+                case structure_kind_t::array:
+                case structure_kind_t::map:
+                case structure_kind_t::span:
+                case structure_kind_t::function:
+                case structure_kind_t::interface:
+                    // A word or two, no field in it. Every kind named, no default (AQ295): a kind added is a compile
+                    // error here.
+                    return false;
                 }
                 uint32_t low = 0;
                 uint32_t high = row.field_count;

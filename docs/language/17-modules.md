@@ -356,7 +356,8 @@ exported_definition = "export" definition .
   - an exported interface's member signatures;
   - an exported alias's right side and an exported distinct type's base;
   - an exported generic's constraints;
-  - and anywhere inside these: `?size`, `[]size`, `[string: size]`, `stack[size]`, `function(size) int`.
+  - and anywhere inside these: `?size`, `[]size`, `[string: size]`, `stack[size]`, `function(size) int`, and *pending
+    user review (AQ534)* `size or problem` and `span[size]`.
 
   Each would leak a value, or a requirement, of a type that an importer can't name.
 - `export` before an import, or before a definition inside a function body, is an error (E1710).

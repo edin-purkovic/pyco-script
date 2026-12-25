@@ -167,7 +167,7 @@ static void _fail_mismatch(test::context_t *context, const spec::specification_t
 // A failing verdict that is about the manifest, the line to add, remove or correct; or about the model, which holds an
 // error nothing reported.
 static void _fail_listing(test::context_t *context, const spec::specification_t *specification, uint32_t example, spec::verdict_t verdict, core::string_view_t unsupported, const spec::manifest_entry_t *entry,
-                          bool faulted)
+                          const semantic::model_t &model)
 {
     const spec::fence_t &fence = specification->fences.data[specification->examples.data[example].fence];
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
@@ -187,8 +187,13 @@ static void _fail_listing(test::context_t *context, const spec::specification_t 
                 core::append(&message, entry->feature) && core::append(&message, core::text("); correct the line to: ")) && spec::append_manifest_line(&message, specification, example, unsupported);
         break;
     case spec::verdict_t::unaccounted:
+        if (model.run_faulted)
+        {
+            built = core::append(&message, core::text("a constant's run broke on a fault of ours, whatever else the compilation reported (AQ577)"));
+            break;
+        }
         // AQ278: the net's own verdict named as it is, so a `faulted` compile does not read as one built from.
-        built = core::append(&message, faulted ? core::text("the compilation ends `faulted`") : core::text("the compilation ends `compiled`")) &&
+        built = core::append(&message, model.status == semantic::status_t::faulted ? core::text("the compilation ends `faulted`") : core::text("the compilation ends `compiled`")) &&
                 core::append(&message, core::text(" with no error reported, and its model holds the error type or an erroneous symbol: an error went unreported (V3)"));
         break;
     case spec::verdict_t::none:
@@ -307,7 +312,7 @@ static void every_example_agrees_with_its_tags(test::context_t *context)
         }
         if (spec::fails(verdict) && (judgement.comparison.mismatches.count == 0 || verdict == spec::verdict_t::unaccounted))
         {
-            _fail_listing(context, &specification, example, verdict, judgement.compiled.unsupported, judgement.entry, judgement.compiled.model.status == semantic::status_t::faulted);
+            _fail_listing(context, &specification, example, verdict, judgement.compiled.unsupported, judgement.entry, judgement.compiled.model);
         }
         // Nothing waits for the checker: a code it reports is within the reach from the stage that reports it (AQ63),
         // so an example tagged with one is compared, never left pending.

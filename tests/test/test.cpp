@@ -12,6 +12,7 @@
 #endif
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,10 @@
 // A directory's files (test.h, list_files): FindFirstFileA is in <windows.h>.
 #if !defined(_WIN32)
 #include <dirent.h>
+#endif
+
+#if PYCO_SCRIPT_ADDRESS_SANITIZED
+extern "C" int __asan_address_is_poisoned(const volatile void *address); // as the sanitizer's interface header has it
 #endif
 
 namespace pyco_script
@@ -79,16 +84,24 @@ namespace pyco_script
 
         // ---- the per-case time limit ------------------------------------------------------------------------------
 
-        // A thread beside the run that waits on the running case's deadline. A case past it can't be stopped inside
-        // its own process, so the watchdog writes the case's FAIL line and ends the process with exit code 1 at once,
-        // never through abort(), which writes a crash report outside a debugger.
+        // A thread beside the run that waits until the running case has passed its limit. A case past it can't be
+        // stopped inside its own process, so the watchdog writes the case's FAIL line and ends the process with exit
+        // code 1 at once, never through abort(), which writes a crash report outside a debugger.
+        //
+        // The limit is of the processor's time, which is what a case takes on a machine of its own: a hang uses it up
+        // as fast as it can, and a loaded machine, which gives a case a processor a third of the time, ends no case
+        // that would have passed alone. A case that waits for what never comes uses none, so the wall clock bounds it
+        // too, at _WAITING times the limit.
+        constexpr uint64_t _WAITING = 4;
+
         struct _watchdog_t
         {
             const output_t *output;
             const char *program;
             uint32_t seconds;
             const char *case_name; // the case running, 0 between cases
-            uint64_t deadline;     // the running case's, in _milliseconds()
+            uint64_t worked_from;  // process_nanoseconds() when it began
+            uint64_t waited_from;  // and wall_nanoseconds(), which a machine asleep does not count
             bool quit;
 #if defined(_WIN32)
             CRITICAL_SECTION lock;
@@ -127,12 +140,31 @@ namespace pyco_script
         [[noreturn]] static void _past_limit(_watchdog_t *watchdog)
         {
             char line[_LINE_SIZE];
-            snprintf(line, sizeof(line), "FAIL %s: past its %u s limit", watchdog->case_name, watchdog->seconds);
+            double worked = static_cast<double>(process_nanoseconds() - watchdog->worked_from) * 1e-9;
+            double waited = static_cast<double>(wall_nanoseconds() - watchdog->waited_from) * 1e-9;
+            snprintf(line, sizeof(line), "FAIL %s: past its %u s limit, after %.1f s of the processor and %.1f s of the clock", watchdog->case_name, watchdog->seconds, worked, waited);
             _write_ending(*watchdog->output, line);
             snprintf(line, sizeof(line), "%s: case %s passed its time limit, so the run ends (--case-seconds=N)", watchdog->program, watchdog->case_name);
             _write_ending(*watchdog->output, line);
             fflush(stdout);
             _Exit(1);
+        }
+
+        // The milliseconds the running case has before it can have passed its limit, 0 once it has. By then a case the
+        // machine gave less has worked less, so the watchdog looks again: each look leaves it less to wait, and a case
+        // on a machine of its own is looked at once.
+        static uint64_t _left(const _watchdog_t &watchdog)
+        {
+            uint64_t limit = static_cast<uint64_t>(watchdog.seconds) * 1000;
+            uint64_t worked = (process_nanoseconds() - watchdog.worked_from) / 1000000;
+            uint64_t waited = (wall_nanoseconds() - watchdog.waited_from) / 1000000;
+            if (worked >= limit || waited >= limit * _WAITING)
+            {
+                return 0;
+            }
+            uint64_t work = limit - worked;
+            uint64_t wait = limit * _WAITING - waited;
+            return work < wait ? work : wait;
         }
 
 #if defined(_WIN32)
@@ -147,12 +179,12 @@ namespace pyco_script
                     SleepConditionVariableCS(&watchdog->changed, &watchdog->lock, INFINITE);
                     continue;
                 }
-                uint64_t now = _milliseconds();
-                if (now >= watchdog->deadline)
+                uint64_t left = _left(*watchdog);
+                if (left == 0)
                 {
                     _past_limit(watchdog);
                 }
-                SleepConditionVariableCS(&watchdog->changed, &watchdog->lock, static_cast<DWORD>(watchdog->deadline - now));
+                SleepConditionVariableCS(&watchdog->changed, &watchdog->lock, static_cast<DWORD>(left < INFINITE ? left : INFINITE - 1));
             }
             LeaveCriticalSection(&watchdog->lock);
             return 0;
@@ -169,12 +201,14 @@ namespace pyco_script
                     pthread_cond_wait(&watchdog->changed, &watchdog->lock);
                     continue;
                 }
-                if (_milliseconds() >= watchdog->deadline)
+                uint64_t left = _left(*watchdog);
+                if (left == 0)
                 {
                     _past_limit(watchdog);
                 }
-                // Woken by the case's end, a spurious wake or the deadline, the loop looks again in every case.
-                struct timespec until = {.tv_sec = static_cast<time_t>(watchdog->deadline / 1000), .tv_nsec = static_cast<long>(watchdog->deadline % 1000) * 1000000};
+                // Woken by the case's end, a spurious wake or the wait's end, the loop looks again in every case.
+                uint64_t end = _milliseconds() + left;
+                struct timespec until = {.tv_sec = static_cast<time_t>(end / 1000), .tv_nsec = static_cast<long>(end % 1000) * 1000000};
                 pthread_cond_timedwait(&watchdog->changed, &watchdog->lock, &until);
             }
             pthread_mutex_unlock(&watchdog->lock);
@@ -209,7 +243,7 @@ namespace pyco_script
 #endif
         }
 
-        // The case now running, its deadline counted from now; or 0 once it has ended. `quit` ends the thread.
+        // The case now running, its limit counted from now; or 0 once it has ended. `quit` ends the thread.
         static void _tell_watchdog(_watchdog_t *watchdog, const char *case_name, bool quit)
         {
 #if defined(_WIN32)
@@ -218,7 +252,8 @@ namespace pyco_script
             pthread_mutex_lock(&watchdog->lock);
 #endif
             watchdog->case_name = case_name;
-            watchdog->deadline = _milliseconds() + static_cast<uint64_t>(watchdog->seconds) * 1000;
+            watchdog->worked_from = process_nanoseconds();
+            watchdog->waited_from = wall_nanoseconds();
             watchdog->quit = quit;
 #if defined(_WIN32)
             WakeConditionVariable(&watchdog->changed);
@@ -376,8 +411,34 @@ namespace pyco_script
             Sleep((microseconds + 999) / 1000);
 #else
             struct timespec wait = {.tv_sec = static_cast<time_t>(microseconds / 1000000), .tv_nsec = static_cast<long>(microseconds % 1000000) * 1000};
-            nanosleep(&wait, nullptr);
+            while (nanosleep(&wait, &wait) != 0 && errno == EINTR)
+            {
+            }
 #endif
+        }
+
+        bool read_line(FILE *child, char *line, uint32_t size)
+        {
+            size_t length = 0;
+            line[0] = '\0';
+            while (length + 1 < size)
+            {
+                errno = 0;
+                if (fgets(line + length, static_cast<int>(size - length), child))
+                {
+                    length += strlen(line + length);
+                    if (length > 0 && line[length - 1] == '\n')
+                    {
+                        return true;
+                    }
+                }
+                if (!ferror(child) || errno != EINTR)
+                {
+                    break; // the output's end, or an error that waiting again would only repeat
+                }
+                clearerr(child);
+            }
+            return length > 0;
         }
 
         uint64_t wall_nanoseconds()
@@ -440,6 +501,35 @@ namespace pyco_script
             pthread_getcpuclockid(pthread_self(), &clock);
             return {._handle = static_cast<uintptr_t>(clock)};
 #endif
+        }
+
+        size_t open_bytes(const void *memory, size_t size, size_t expected)
+        {
+#if PYCO_SCRIPT_ADDRESS_SANITIZED
+            PYCO_SCRIPT_UNUSED(expected); // the answer of a build without the sanitizer
+            const uint8_t *bytes = static_cast<const uint8_t *>(memory);
+            size_t open = 0;
+            while (open < size && __asan_address_is_poisoned(bytes + open) == 0)
+            {
+                open++;
+            }
+            return open;
+#else
+            PYCO_SCRIPT_UNUSED(memory); // nothing is poisoned here
+            PYCO_SCRIPT_UNUSED(size);
+            return expected;
+#endif
+        }
+
+        bool closed(const void *memory, size_t size)
+        {
+            const uint8_t *bytes = static_cast<const uint8_t *>(memory);
+            bool stops = true;
+            for (size_t index = 0; index < size && stops; index++)
+            {
+                stops = open_bytes(bytes + index, 1, 0) == 0;
+            }
+            return stops;
         }
 
         uint64_t thread_nanoseconds(thread_clock_t clock)
@@ -1001,7 +1091,7 @@ namespace pyco_script
                 _write(output, line);
                 return 2;
             }
-            _watchdog_t watchdog = {.output = &output, .program = program, .seconds = static_cast<uint32_t>(case_seconds), .case_name = nullptr, .deadline = 0, .quit = false};
+            _watchdog_t watchdog = {.output = &output, .program = program, .seconds = static_cast<uint32_t>(case_seconds), .case_name = nullptr, .worked_from = 0, .waited_from = 0, .quit = false};
             if (case_seconds > 0 && !_start_watchdog(&watchdog))
             {
                 snprintf(line, sizeof(line), "%s: the watchdog of --case-seconds could not be started", program);
@@ -1012,7 +1102,7 @@ namespace pyco_script
             uint32_t checks = 0;
             uint32_t cases_failed = 0;
             const char *slowest_name = nullptr;
-            uint64_t slowest_milliseconds = 0;
+            uint64_t slowest_worked = 0; // the processor's nanoseconds, which its limit counts
             for (uint32_t case_index = 0; case_index < case_count; case_index++)
             {
                 const case_t &entry = cases[case_index];
@@ -1025,6 +1115,7 @@ namespace pyco_script
                     _tell_watchdog(&watchdog, entry.name, false);
                 }
                 uint64_t started = _milliseconds();
+                uint64_t worked = process_nanoseconds();
                 core::tracking_allocator_t tracking = {.break_at = break_at, .limit_bytes = static_cast<size_t>(case_bytes)};
                 const allocator_t *tracked = core::allocator_of(&tracking);
                 context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations), ._input = static_cast<uint32_t>(input), ._program = program};
@@ -1046,13 +1137,14 @@ namespace pyco_script
                 if (case_times)
                 {
                     uint64_t taken = _milliseconds() - started;
-                    if (slowest_name == nullptr || taken > slowest_milliseconds)
+                    worked = process_nanoseconds() - worked;
+                    if (slowest_name == nullptr || worked > slowest_worked)
                     {
                         slowest_name = entry.name;
-                        slowest_milliseconds = taken;
+                        slowest_worked = worked;
                     }
-                    snprintf(line, sizeof(line), "%s: case %s took %llu.%03llu s, its peak %llu bytes", program, entry.name, static_cast<unsigned long long>(taken / 1000), static_cast<unsigned long long>(taken % 1000),
-                             static_cast<unsigned long long>(case_peak));
+                    snprintf(line, sizeof(line), "%s: case %s took %llu.%03llu s, its peak %llu bytes, %.3f s of the processor", program, entry.name, static_cast<unsigned long long>(taken / 1000), static_cast<unsigned long long>(taken % 1000),
+                             static_cast<unsigned long long>(case_peak), static_cast<double>(worked) * 1e-9);
                     _write(output, line);
                 }
                 cases_run++;
@@ -1087,17 +1179,17 @@ namespace pyco_script
             // preset").
             if (case_times && slowest_name != nullptr)
             {
-                unsigned long long slowest = slowest_milliseconds;
+                double slowest = static_cast<double>(slowest_worked) * 1e-9;
                 unsigned long long limit = case_seconds;
-                bool nearing = case_seconds > 0 && slowest_milliseconds * 2 > case_seconds * 1000;
+                bool nearing = case_seconds > 0 && slowest_worked * 2 > case_seconds * 1000000000;
                 if (case_seconds > 0)
                 {
-                    snprintf(line, sizeof(line), "%s: the slowest case %s took %llu.%03llu s of its %llu s limit%s", program, slowest_name, slowest / 1000, slowest % 1000, limit,
+                    snprintf(line, sizeof(line), "%s: the slowest case %s worked %.3f s of its %llu s limit%s", program, slowest_name, slowest, limit,
                              nearing ? " (NEARING ITS LIMIT: past half of it)" : "");
                 }
                 else
                 {
-                    snprintf(line, sizeof(line), "%s: the slowest case %s took %llu.%03llu s, no limit given", program, slowest_name, slowest / 1000, slowest % 1000);
+                    snprintf(line, sizeof(line), "%s: the slowest case %s worked %.3f s, no limit given", program, slowest_name, slowest);
                 }
                 _write(output, line);
             }

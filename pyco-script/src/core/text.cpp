@@ -421,15 +421,7 @@ namespace pyco_script
             {
                 return false;
             }
-            if (needed > builder->bytes.capacity)
-            {
-                uint32_t capacity = grown_capacity(builder->bytes.capacity, needed);
-                if (!capacity || !reserve(&builder->bytes, capacity))
-                {
-                    return false;
-                }
-            }
-            return true;
+            return reserve_grown(&builder->bytes, needed);
         }
 
         bool append(string_builder_t *builder, string_view_t text)
@@ -718,9 +710,7 @@ namespace pyco_script
             arena_marker_t before = mark(&interner->_bytes);
             char *copy = static_cast<char *>(allocate(&interner->_bytes, static_cast<size_t>(text.length) + 1, 1));
             // The texts grow by doubling, as a push would; the map by its own rule.
-            uint32_t texts_needed = interner->_texts.count + 1;
-            uint32_t texts_capacity = texts_needed <= interner->_texts.capacity ? interner->_texts.capacity : grown_capacity(interner->_texts.capacity, texts_needed);
-            if (!copy || !texts_capacity || !reserve(&interner->_texts, texts_capacity) || !reserve(&interner->_ids, interner->_ids.count + 1))
+            if (!copy || !reserve_grown(&interner->_texts, interner->_texts.count + 1) || !reserve(&interner->_ids, interner->_ids.count + 1))
             {
                 if (copy)
                 {

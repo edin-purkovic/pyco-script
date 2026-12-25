@@ -3581,8 +3581,17 @@ namespace pyco_script
             return _target_of(state) >= record.slots_count;
         }
 
-        // A field target's three words (R43): its root, its record, its offset in the root.
+        // A field target's three words (R43): its root, its record, its offset in the root. The record's word is marked
+        // within an optional reached from a mutable reference (AQ619): a reference there is read-only, as every one
+        // into an optional is, and a `mutable` member's call alone may write an interface slot through it.
         constexpr uint32_t _FIELD_WORDS = 3;
+        constexpr uint32_t _MEMBER_WRITES = 1u << 31;
+        static_assert(RECORDS_MAXIMUM <= _MEMBER_WRITES, "a record's index leaves the mark's bit");
+
+        static uint32_t _field_target_record(const _verifier_t *verifier, uint32_t at)
+        {
+            return verifier->field_targets.data[_FIELD_WORDS * at + 1] & ~_MEMBER_WRITES;
+        }
 
                 // A reference's slot, whole or the one its field is in, and the record it refers to (R22a).
         static uint32_t _target_slot(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
@@ -3594,7 +3603,7 @@ namespace pyco_script
         static uint32_t _target_record(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
         {
             uint32_t target = _target_of(state);
-            return target < record.slots_count ? verifier->slots[record.slots_first + target].record : verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 1];
+            return target < record.slots_count ? verifier->slots[record.slots_first + target].record : _field_target_record(verifier, target - record.slots_count);
         }
 
         static bool _is_mutable(_state_t state)
@@ -3750,6 +3759,13 @@ namespace pyco_script
             return target < record.slots_count ? 0 : verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 2];
         }
 
+        // Whether a reference's target is marked: within an optional reached from a mutable reference (AQ619).
+        static bool _is_marked(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
+        {
+            uint32_t target = _target_of(state);
+            return target >= record.slots_count && (verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 1] & _MEMBER_WRITES) != 0;
+        }
+
         static uint32_t _field_target(_verifier_t *verifier, uint32_t index, _state_t from, uint32_t offset, bool *full, bool *within)
         {
             const _function_record_t &record = verifier->records[index];
@@ -3759,7 +3775,8 @@ namespace pyco_script
             {
                 return UINT32_MAX;
             }
-            return _intern_target(verifier, index, _target_slot(verifier, record, from), inner, _target_offset(verifier, record, from) + offset, full);
+            bool marked = _is_marked(verifier, record, from) || (*within && _is_mutable(from));
+            return _intern_target(verifier, index, _target_slot(verifier, record, from), marked ? inner | _MEMBER_WRITES : inner, _target_offset(verifier, record, from) + offset, full);
         }
 
         // A program constant's target (005/06 R41): a field target whose slot is _CONSTANT_SLOT, which no frame has,
@@ -3777,7 +3794,9 @@ namespace pyco_script
         // An element's target (plans/005-data 06 R4, R43): a field target whose slot word is _ELEMENT_TARGET with its
         // base target, an array's or a fixed array's place, and whose record is the element's, so every element of one
         // array is one target. An element in storage is always written, so the written rule passes over it, as over a
-        // constant's. UINT32_MAX when the function's targets are full (`*full`) or refused.
+        // constant's. UINT32_MAX when the function's targets are full (`*full`) or refused. An array within an optional
+        // may be two bases, one marked (AQ619): its elements are read-only by either, so no write asks whether they
+        // meet.
         constexpr uint32_t _ELEMENT_TARGET = 1u << 31;
 
         static uint32_t _element_target(_verifier_t *verifier, uint32_t index, _state_t base, uint32_t element_record, bool *full)
@@ -3880,55 +3899,16 @@ namespace pyco_script
         }
 
         // Whether a `mutable` member's call may write the interface slot `held` names though the reference is read-only
-        // (plans/006-abstraction 02, ruled 2026-11-23 09:06): a field target within an optional, which only a whole
-        // write writes, an interface slot's, rooted in a slot the function may write, a memory slot, a result's or a
-        // `&mutable` parameter's. The row writes the slot's block word alone, by a copy's when the block is shared, so
-        // the optional is whole before and after; an absent one's zero slot traps before anything is written. No
-        // other row writes through such a reference.
+        // (plans/006-abstraction 02, ruled 2026-11-23 09:06): one within an optional, which only a whole write writes,
+        // reached from a reference the function may write, a slot's, a field's or an element's bound for writing, as
+        // its target was marked where it was made (AQ619: the test by its offset took an optional's value, at the
+        // optional's own offset, for the optional when that was a field). The row writes the slot's block word alone,
+        // by a copy's when the block is shared, so the optional is whole before and after; an absent one's zero slot
+        // traps before anything is written. No other row writes through such a reference.
         static bool _member_writes_within_optional(const _verifier_t *verifier, uint32_t index, _state_t held)
         {
             const _function_record_t &record = verifier->records[index];
-            uint32_t target = _target_of(held);
-            if (target < record.slots_count || !_is_interface(verifier, _target_record(verifier, record, held)))
-            {
-                return false;
-            }
-            const uint32_t *words = verifier->field_targets.data + _FIELD_WORDS * (target - record.slots_count);
-            uint32_t root = words[0];
-            // A field of a program constant is rooted in no slot (`_CONSTANT_SLOT`), and a constant is written by no
-            // row (the bytecode fuzz's corpus at 006-02-2b's fixes: the root read as a slot's index past the slots).
-            if (root >= record.slots_count)
-            {
-                return false;
-            }
-            bool within = false;
-            if (_field_record(verifier, verifier->slots[record.slots_first + root].record, words[2], &within) == UINT32_MAX || !within)
-            {
-                return false;
-            }
-            slot_kind_t kind = verifier->slots[record.slots_first + root].kind;
-            if (kind == slot_kind_t::memory || kind == slot_kind_t::result)
-            {
-                return true;
-            }
-            if (kind != slot_kind_t::parameter)
-            {
-                return false; // a captures' slot, read through `&`
-            }
-            // The parameter whose address slot it is: the address parameters' slots follow the memory slots in order.
-            uint32_t ordinal = root - _memory_slot_count(verifier, record);
-            for (uint32_t parameter = 0; parameter < record.parameter_count; parameter++)
-            {
-                if (static_cast<type_t>(verifier->types[record.types_first + parameter]) != type_t::address)
-                {
-                    continue;
-                }
-                if (ordinal-- == 0)
-                {
-                    return verifier->modes[record.modes_first + parameter] == static_cast<uint8_t>(parameter_mode_t::mutable_reference);
-                }
-            }
-            return false;
+            return _is_marked(verifier, record, held) && _is_interface(verifier, _target_record(verifier, record, held));
         }
 
         // An address_of's state: a mutable reference to the memory slot at its offset, which the operand rules found.
@@ -6569,7 +6549,7 @@ namespace pyco_script
                 return {.root = target, .offset = 0, .size = verifier->layouts.data[verifier->slots[record.slots_first + target].record].size};
             }
             const uint32_t *words = verifier->field_targets.data + _FIELD_WORDS * (target - record.slots_count);
-            return {.root = words[0], .offset = words[2], .size = verifier->layouts.data[words[1]].size};
+            return {.root = words[0], .offset = words[2], .size = verifier->layouts.data[_field_target_record(verifier, target - record.slots_count)].size};
         }
 
         // Two places overlap when their roots are one and their bytes meet; an element's storage meets nothing in the
@@ -6774,7 +6754,7 @@ namespace pyco_script
             if ((root & _ELEMENT_TARGET) != 0)
             {
                 uint32_t base = root & ~_ELEMENT_TARGET;
-                uint32_t holder = base < record.slots_count ? verifier->slots[record.slots_first + base].record : verifier->field_targets.data[_FIELD_WORDS * (base - record.slots_count) + 1];
+                uint32_t holder = base < record.slots_count ? verifier->slots[record.slots_first + base].record : _field_target_record(verifier, base - record.slots_count);
                 uint32_t element = _fields_of(verifier, holder).data[_is_map(verifier, holder) ? 1 : 0];
                 return element >= RECORD_BASE ? element - RECORD_BASE : UINT32_MAX;
             }
@@ -6783,7 +6763,7 @@ namespace pyco_script
 
         static uint32_t _target_record_of(const _verifier_t *verifier, const _function_record_t &record, uint32_t target)
         {
-            return target < record.slots_count ? verifier->slots[record.slots_first + target].record : verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 1];
+            return target < record.slots_count ? verifier->slots[record.slots_first + target].record : _field_target_record(verifier, target - record.slots_count);
         }
 
         // The field of `holder` holding `size` bytes from `offset` in it, one level down, when it is a record: its
@@ -7192,14 +7172,75 @@ namespace pyco_script
             return true;
         }
 
+        // The audit's oracle, the walk the counts replaced: whether `place` meets a pin of a live register, read whole,
+        // or of a made span (R27) but `left_out`, UINT32_MAX for none.
+        static bool _walk_meets(const _verifier_t *verifier, const _function_record_t &record, const uint64_t *set, const _state_t *frame, uint32_t frame_size, const _place_t &place, bool always, const _span_made_t *made,
+                                uint32_t made_count, uint32_t left_out)
+        {
+            for (uint32_t span = 0; span < made_count; span++)
+            {
+                for (uint32_t pinned = made[span].source; span != left_out && pinned != UINT32_MAX && (always || made[span].writable) && _place_of(verifier, record, made[span].source).root != _CONSTANT_SLOT;
+                     pinned = _chain_next(verifier, record, pinned))
+                {
+                    if (_places_meet(place, _place_of(verifier, record, pinned)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            for (uint32_t index = 0; index < frame_size; index++)
+            {
+                _state_t held = frame[index];
+                if (!_live(set, index) || !_is_reference(held) || (!always && !_is_mutable(held)))
+                {
+                    continue;
+                }
+                for (uint32_t pinned = _chain_next(verifier, record, _target_of(held)); pinned != UINT32_MAX; pinned = _chain_next(verifier, record, pinned))
+                {
+                    if (_places_meet(place, _place_of(verifier, record, pinned)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // Whether the source of a made value a call passes, held as a use of its parameter's kind, meets a pin (AQ624):
+        // a live reference's into it, at any level, or another made value's, its own left out while it is asked. The
+        // reference's own place is held to the value's pins as every use is; this is the other way, a writable span of
+        // an array beside a reference to one of its elements, which a read binding under the span's pin makes.
+        static bool _source_meets(_verifier_t *verifier, const _function_record_t &record, const uint64_t *set, const _state_t *frame, uint32_t frame_size, const _span_made_t *made, uint32_t made_count, uint32_t which,
+                                  bool writable, bool *meets)
+        {
+            *meets = false;
+            if (made[which].source == UINT32_MAX || _place_of(verifier, record, made[which].source).root == _CONSTANT_SLOT)
+            {
+                return true;
+            }
+            _place_t place = _place_of(verifier, record, made[which].source);
+            if (!_pin_span(verifier, record, made[which], -1))
+            {
+                return false;
+            }
+            *meets = _meets_pin(verifier, record, place.root, place.offset, place.size, !writable);
+            if (verifier->audit_pins && *meets != _walk_meets(verifier, record, set, frame, frame_size, place, writable, made, made_count, which))
+            {
+                ::pyco_script::_assert_failed(__FILE__, __LINE__, "*meets == _walk_meets(...)", "the pins' counts answer for a made value's source as the live references read whole");
+            }
+            return _pin_span(verifier, record, made[which], 1);
+        }
+
         // A row's part in its block's made values (R27, 006/01 R5), once its uses are held to the pins: a make or a
         // slice makes its slot, a slice from a made span consuming it and taking over its pin; a call consumes each
-        // made value it passes, lowering its pin, a `&mutable` parameter taking a writable span alone, and a call
-        // through a function value the one it calls when that is made; a move carries a reference as it is; and no
-        // other row reads a span's or a function value's memory slot. Every row that could read a function value's slot
-        // is refused by its record first (`reference_record`, `record_index`), so the walk's own refusal of one names
-        // that rule, and no rule of its own is left that no program reaches.
-        static bool _check_span_slots(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame, _span_made_t *made, uint32_t *made_count)
+        // made value it passes, each source apart from every reference and every other made value first (AQ624),
+        // lowering its pin, a `&mutable` parameter taking a writable span alone, and a call through a function value
+        // the one it calls when that is made; a move carries a reference as it is; and no other row reads a span's or
+        // a function value's memory slot. Every row that could read a function value's slot is refused by its record
+        // first (`reference_record`, `record_index`), so the walk's own refusal of one names that rule, and no rule of
+        // its own is left that no program reaches.
+        static bool _check_span_slots(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const uint64_t *set, const _state_t *frame, uint32_t frame_size, _span_made_t *made,
+                                      uint32_t *made_count)
         {
             const _function_record_t &record = verifier->records[index];
             opcode_t opcode = instruction.opcode;
@@ -7270,6 +7311,26 @@ namespace pyco_script
                 _call_view_t view = _call_view(verifier, instruction);
                 uint32_t first = format == format_t::member_call ? 1 : 0;
                 uint32_t ordinal = 0;
+                for (uint32_t slot = 0; slot + first < instruction.b && *made_count > 0; slot++)
+                {
+                    if (view.types[slot] != static_cast<uint8_t>(type_t::address))
+                    {
+                        continue;
+                    }
+                    bool writable = _view_writable(view, slot, ordinal++);
+                    uint32_t passed = _span_slot(verifier, record, frame, instruction.a + first + slot);
+                    uint32_t which = passed == UINT32_MAX ? UINT32_MAX : _span_made_at(made, *made_count, passed);
+                    bool meets = false;
+                    if (which != UINT32_MAX && !_source_meets(verifier, record, set, frame, frame_size, made, *made_count, which, writable, &meets))
+                    {
+                        return false;
+                    }
+                    if (meets)
+                    {
+                        return _rejected(verifier, rule_t::argument_overlap, index, at);
+                    }
+                }
+                ordinal = 0;
                 for (uint32_t slot = 0; slot + first < instruction.b; slot++)
                 {
                     if (view.types[slot] != static_cast<uint8_t>(type_t::address))
@@ -7315,40 +7376,6 @@ namespace pyco_script
                 }
             }
             return true;
-        }
-
-        // The audit's oracle, the walk the counts replaced: whether `place` meets a pin of a live register, read whole,
-        // or of a made span (R27).
-        static bool _walk_meets(const _verifier_t *verifier, const _function_record_t &record, const uint64_t *set, const _state_t *frame, uint32_t frame_size, const _place_t &place, bool always, const _span_made_t *made,
-                                uint32_t made_count)
-        {
-            for (uint32_t span = 0; span < made_count; span++)
-            {
-                for (uint32_t pinned = made[span].source; pinned != UINT32_MAX && (always || made[span].writable) && _place_of(verifier, record, made[span].source).root != _CONSTANT_SLOT;
-                     pinned = _chain_next(verifier, record, pinned))
-                {
-                    if (_places_meet(place, _place_of(verifier, record, pinned)))
-                    {
-                        return true;
-                    }
-                }
-            }
-            for (uint32_t index = 0; index < frame_size; index++)
-            {
-                _state_t held = frame[index];
-                if (!_live(set, index) || !_is_reference(held) || (!always && !_is_mutable(held)))
-                {
-                    continue;
-                }
-                for (uint32_t pinned = _chain_next(verifier, record, _target_of(held)); pinned != UINT32_MAX; pinned = _chain_next(verifier, record, pinned))
-                {
-                    if (_places_meet(place, _place_of(verifier, record, pinned)))
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
         }
 
         // The element references' pins (R43.2, by counts as ruled): the registers live into each row, by a backward
@@ -7502,7 +7529,7 @@ namespace pyco_script
                         _pin_touch_t touch = uses[use].touch;
                         bool always = touch == _pin_touch_t::writes || touch == _pin_touch_t::binds_mutable || touch == _pin_touch_t::refers_mutable;
                         bool meets = _meets_pin(verifier, record, place.root, place.offset, place.size, !always);
-                        if (verifier->audit_pins && meets != _walk_meets(verifier, record, set, frame, frame_size, place, always, made, made_count))
+                        if (verifier->audit_pins && meets != _walk_meets(verifier, record, set, frame, frame_size, place, always, made, made_count, UINT32_MAX))
                         {
                             ::pyco_script::_assert_failed(__FILE__, __LINE__, "meets == _walk_meets(...)", "the pins' counts answer as the live references read whole");
                         }
@@ -7511,7 +7538,7 @@ namespace pyco_script
                             return _rejected(verifier, touch == _pin_touch_t::binds_mutable ? rule_t::element_writable : rule_t::element_pinned, index, at);
                         }
                     }
-                    if (!_check_span_slots(verifier, index, at, instruction, frame, made, &made_count))
+                    if (!_check_span_slots(verifier, index, at, instruction, set, frame, frame_size, made, &made_count))
                     {
                         return false;
                     }

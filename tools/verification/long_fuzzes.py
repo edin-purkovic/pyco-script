@@ -4,8 +4,9 @@
 # runs froze the Mac on 2026-10-14):
 # - `standing`: the five standing fuzzes on sanitize, each 500,000 on fresh seeds (checker, IR, bytecode, generator,
 #   API) (AQ77: ASan's stack depot and quarantine grow a process about 18 KB an input, so a generator's process is
-#   kept to tens of thousands of inputs);
-# - `release`: R3's seven on release, each a fixed 2,000,000;
+#   kept to tens of thousands of inputs), and the generator's two properties of programs with generics, each a total of
+#   its own (006/05-1: ended as the twin written out, and alike in any order of declarations);
+# - `release`: R3's seven on release, each a fixed 2,000,000, and the two properties;
 #   each target's processes sized to about ten minutes of its inputs by its measured rate, four at least
 #   (`processes_for`, AQ335 for every target, 005/11: a hold ends a process part way and reruns it whole, and stage
 #   09's four generator processes at scale 3 took 32 to 54 minutes each, two holds costing 19 minutes); at the whole
@@ -60,6 +61,12 @@ import math, os, re, subprocess, sys, threading, time
 # 125,000 in 9 s.
 PROCESS_SECONDS = 600
 TOTALS = {"sanitize": 500000, "release": 2000000}
+# A property's input is two or three whole programs, each compiled and run by every engine, so its total is the inputs of
+# four processes of PROCESS_SECONDS by its rate, not the preset's.
+PROPERTIES = {
+    ("sanitize", "a_program_with_generics_ends_as_its_twin"): 130000, ("release", "a_program_with_generics_ends_as_its_twin"): 1610000,
+    ("sanitize", "a_program_ends_alike_in_any_order"): 240000, ("release", "a_program_ends_alike_in_any_order"): 1290000,
+}
 RATES = {
     ("release", "generated_programs_run_alike"): 12.516e-3, ("release", "ir_survives_mutated_programs"): 1.722e-3,
     ("release", "checker_survives_mutated_examples"): 0.366e-3, ("release", "sources_fuzzed_by_coverage"): 0.324e-3,
@@ -68,7 +75,13 @@ RATES = {
     ("sanitize", "generated_programs_run_alike"): 43.395e-3, ("sanitize", "ir_survives_mutated_programs"): 4.680e-3,
     ("sanitize", "checker_survives_mutated_examples"): 1.008e-3, ("sanitize", "bytecode_survives_mutated_programs"): 0.120e-3,
     ("sanitize", "api_operations_fuzzed"): 0.072e-3,
+    ("sanitize", "a_program_with_generics_ends_as_its_twin"): 17.453e-3, ("release", "a_program_with_generics_ends_as_its_twin"): 1.483e-3,
+    ("sanitize", "a_program_ends_alike_in_any_order"): 9.960e-3, ("release", "a_program_ends_alike_in_any_order"): 1.855e-3,
 }
+
+# A target's inputs in all, at full size.
+def total_of(preset, case):
+    return PROPERTIES.get((preset, case), TOTALS[preset])
 
 # A target's processes and each one's inputs for `total`: about PROCESS_SECONDS each by its rate, four at least.
 def processes_for(preset, case, total):
@@ -198,8 +211,8 @@ if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
     if [len(run) for run in runs_of(list(range(16)), 2)] != [2] * 8 or [len(run) for run in runs_of(list(range(4)), 1)] != [1] * 4 or sum(runs_of(list(range(5)), 2), []) != list(range(5)) or runs_of([1, 2, 3, 15], 1) != [[1], [2], [3], [15]]:
         failures.append("a group's runs split it wrong")
     for (preset, case), rate in RATES.items():
-        size, count = processes_for(preset, case, TOTALS[preset])
-        if size < 4 or size * count < TOTALS[preset] or (size > 4 and count * rate > PROCESS_SECONDS * 1.05):
+        size, count = processes_for(preset, case, total_of(preset, case))
+        if size < 4 or size * count < total_of(preset, case) or (size > 4 and count * rate > PROCESS_SECONDS * 1.05):
             failures.append(f"{preset} {case}: {size} processes of {count} inputs, each past ten minutes or the total short")
     if processes_for("sanitize", "generated_programs_run_alike", 500000)[0] < 30 or processes_for("release", "api_operations_fuzzed", 2000000)[0] != 4:
         failures.append("a slow target must take more processes and a fast one four (AQ335)")
@@ -245,7 +258,8 @@ RUNNER = os.path.join(HERE, "fuzz_run.py")
 LONG_RUNS = os.path.join(HERE, "coverage_long_runs.sh")
 LOGS = os.path.join(S, "long")
 os.makedirs(LOGS, exist_ok=True)
-STANDING = [("spec", "checker_survives_mutated_examples"), ("spec", "ir_survives_mutated_programs"), ("spec", "bytecode_survives_mutated_programs"), ("generator", "generated_programs_run_alike"), ("api", "api_operations_fuzzed")]
+STANDING = [("spec", "checker_survives_mutated_examples"), ("spec", "ir_survives_mutated_programs"), ("spec", "bytecode_survives_mutated_programs"), ("generator", "generated_programs_run_alike"), ("api", "api_operations_fuzzed"),
+            ("generator", "a_program_with_generics_ends_as_its_twin"), ("generator", "a_program_ends_alike_in_any_order")]
 RELEASE = STANDING + [("spec", "sources_fuzzed_by_coverage"), ("spec", "blocks_fuzzed_by_coverage")]
 LIMIT = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("limit:")), 1)
 PROCESSES = next((int(argument[10:]) for argument in sys.argv[2:] if argument.startswith("processes:")), LIMIT)
@@ -253,7 +267,7 @@ if LIMIT < 1 or LIMIT > 2 or PROCESSES < 1 or PROCESSES > LIMIT:
     raise SystemExit(f"long_fuzzes.py: processes:{PROCESSES} can't start within limit:{LIMIT}, nor limit:{LIMIT} within pyco-script's two")
 OWED_PATH = next((argument[5:] for argument in sys.argv[2:] if argument.startswith("owed:")), None)
 SCALE = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("scale:")), 1)
-GROUP_SIZES = {(preset, case): processes_for(preset, case, TOTALS[preset] // SCALE)[0] for preset, cases in (("sanitize", STANDING), ("release", RELEASE)) for _, case in cases}
+GROUP_SIZES = {(preset, case): processes_for(preset, case, total_of(preset, case) // SCALE)[0] for preset, cases in (("sanitize", STANDING), ("release", RELEASE)) for _, case in cases}
 OWED = owed_of(open(OWED_PATH).read(), GROUP_SIZES) if OWED_PATH else None
 start = open(os.path.join(LOGS, "start.log"), "a")
 lock = threading.Lock()
@@ -376,7 +390,7 @@ def main():
     for preset, cases, name, limit in (("sanitize", STANDING, "standing", 3600), ("release", RELEASE, "release", 7200)):
         if name in which:
             for suite, case in cases:
-                size, count = processes_for(preset, case, TOTALS[preset] // SCALE)
+                size, count = processes_for(preset, case, total_of(preset, case) // SCALE)
                 threads.append(threading.Thread(target=group, args=(preset, suite, case, count, limit, size)))
     for thread in threads:
         thread.start()

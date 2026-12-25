@@ -46,7 +46,7 @@ pyco_script_configure_target(pyco-script-differential)
 
 # pyco-script-generator: the program generator (plans/003 10 R1) and its reducer (R4), random programs of M3's subset as
 # source text for the generator's suite and the spec suite's mutators; refused in libpyco_script.a as the oracles are.
-add_library(pyco-script-generator STATIC generator/generator.cpp generator/reducer.cpp)
+add_library(pyco-script-generator STATIC generator/generator.cpp generator/instances.cpp generator/reducer.cpp)
 target_include_directories(pyco-script-generator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-script-generator PUBLIC pyco-script-test pyco_script)
 pyco_script_configure_target(pyco-script-generator)
@@ -135,7 +135,7 @@ pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tes
 # The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.
-pyco_script_add_suite(generator oracle.cpp generator_tests.cpp ../ir/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(generator oracle.cpp generator_tests.cpp twin_tests.cpp ../ir/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The fuzzer's suite (plans/003 10-3): its engine held to the planted targets, the dictionary, the merge and the
 # reducer. The mapped file's case is a ctest entry (pyco-script-fuzzer-crash-leaves-its-input, below, beside the other
 # entries that trap), since its target ends the process.
@@ -152,7 +152,7 @@ target_compile_definitions(pyco-script-generator-tests PRIVATE "PYCO_SCRIPT_CORP
 # names the seed and the input.
 add_test(NAME pyco-script-syntax-fuzzes-standing-seed COMMAND pyco-script-syntax-tests lexer_survives_random_input parser_survives_random_expressions --seed=20261027)
 add_test(NAME pyco-script-spec-fuzzes-standing-seed COMMAND pyco-script-spec-tests parser_survives_mutated_examples checker_survives_mutated_examples ir_survives_mutated_programs bytecode_survives_mutated_programs sources_fuzzed_by_coverage blocks_fuzzed_by_coverage --seed=20261027)
-add_test(NAME pyco-script-generator-standing-seed COMMAND pyco-script-generator-tests generated_programs_run_alike --seed=20261027)
+add_test(NAME pyco-script-generator-standing-seed COMMAND pyco-script-generator-tests generated_programs_run_alike a_program_with_generics_ends_as_its_twin a_program_ends_alike_in_any_order --seed=20261027)
 add_test(NAME pyco-script-api-fuzz-standing-seed COMMAND pyco-script-api-tests api_operations_fuzzed --seed=20261027)
 # One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
@@ -309,8 +309,20 @@ add_test(NAME pyco-script-runner-ends-a-nested-run-aloud
         "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 
-# The per-case limit's unit, held from outside the run (AQ54): a case of 100 ms of processor time under
-# `--case-seconds=1` passes, its summary reached.
+# A case that only waits, under the same limit: it uses no processor time, so the wall clock's bound ends it, 4 s in.
+add_test(NAME pyco-script-runner-ends-a-case-that-only-waits
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:pyco-script-runner-tests>"
+        -DARGUMENT=--deliberate-wait
+        -DEXPECTED_EXIT=1
+        "-DEXPECTED_OUTPUT_1=FAIL deliberate_wait: past its 1 s limit, after 0[.][0-9] s of the processor and [0-9]+[.][0-9] s of the clock"
+        "-DEXPECTED_OUTPUT_2=pyco-script-runner-tests: case deliberate_wait passed its time limit, so the run ends"
+        "-DFORBIDDEN_OUTPUT=cases, [0-9]+ checks"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
+
+# The per-case limit's unit and what it counts, held from outside the run (AQ54): a case that works 100 ms and sleeps
+# until 1.5 s of the clock have passed, under `--case-seconds=1`, passes, its summary reached.
 add_test(NAME pyco-script-runner-keeps-a-case-inside-its-limit
     COMMAND "${CMAKE_COMMAND}"
         "-DBINARY=$<TARGET_FILE:pyco-script-runner-tests>"
@@ -518,6 +530,44 @@ if(PYCO_SCRIPT_SANITIZE AND NOT MSVC)
                 "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
                 -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     endforeach()
+    # The memory no block of ours holds, poisoned (pyco-script/src/internal.h, AQ586): the byte after a tracker's block,
+    # after an arena's and after a frame's memory is read, each inside a block of malloc's, and the sanitizer stops
+    # there.
+    foreach(past IN ITEMS a-block an-arenas-block a-frame)
+        string(REPLACE "-" "_" past_function "${past}")
+        set(past_suite pyco-script-core-tests)
+        if(past STREQUAL "a-frame")
+            set(past_suite pyco-script-vm-tests)
+        endif()
+        add_test(NAME pyco-script-a-read-past-${past}-is-stopped-on
+            COMMAND "${CMAKE_COMMAND}"
+                "-DBINARY=$<TARGET_FILE:${past_suite}>"
+                -DARGUMENT=--deliberate-past-${past}
+                "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+                "-DEXPECTED_OUTPUT_1=AddressSanitizer: (use-after-poison|unknown-crash)" # the second beside a part in use
+                "-DEXPECTED_OUTPUT_2=READ of size 1"
+                "-DEXPECTED_OUTPUT_3=deliberate_past_${past_function}"
+                "-DFORBIDDEN_OUTPUT=exited with status = 3"
+                -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
+        set_tests_properties(pyco-script-a-read-past-${past}-is-stopped-on PROPERTIES TIMEOUT 120)
+    endforeach()
+    if(PYCO_SCRIPT_MOVED_BELOW)
+        # The preset's moving storage (core/containers.h, AQ561): a reference and a map's value held across a growth
+        # each had room for are read freed, and the sanitizer stops there.
+        foreach(held IN ITEMS reference value)
+            add_test(NAME pyco-script-a-held-${held}-is-stopped-on
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DBINARY=$<TARGET_FILE:pyco-script-core-tests>"
+                    -DARGUMENT=--deliberate-held-${held}
+                    "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+                    "-DEXPECTED_OUTPUT_1=AddressSanitizer: heap-use-after-free"
+                    "-DEXPECTED_OUTPUT_2=READ of size 4"
+                    "-DEXPECTED_OUTPUT_3=_deliberate_held_${held}"
+                    "-DFORBIDDEN_OUTPUT=exited with status = 3"
+                    -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
+            set_tests_properties(pyco-script-a-held-${held}-is-stopped-on PROPERTIES TIMEOUT 120)
+        endforeach()
+    endif()
 endif()
 
 # The float tables' generator (tools/float_tables.cpp), built so it keeps compiling, and run to check that the committed

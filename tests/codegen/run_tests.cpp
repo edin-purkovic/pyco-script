@@ -89,6 +89,7 @@ static const test::case_t CASES[] = {
     {"a_hint_past_r127_is_taken_only_when_free", a_hint_past_r127_is_taken_only_when_free},
     {"a_dying_string_is_moved_and_a_living_one_copied", a_dying_string_is_moved_and_a_living_one_copied},
     {"a_read_through_an_element_takes_its_part", a_read_through_an_element_takes_its_part},
+    {"a_maps_key_is_copied_where_the_value_may_write_it", a_maps_key_is_copied_where_the_value_may_write_it},
     {"e9909_is_met_at_its_number", e9909_is_met_at_its_number},
     {"e9910_is_met_at_its_number", e9910_is_met_at_its_number},
     {"e9916_is_met_at_its_number", e9916_is_met_at_its_number},

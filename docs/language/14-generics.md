@@ -88,6 +88,10 @@ scripting language's `max[T]` compared two unconstrained values with `>`; in Pyc
   limits once, with no instance or with many, so a program's verdict never turns on how many instances it makes. What
   only an instance folds, since it waits for a type argument, is that instance's, and a limit it passes is reported at
   the call that asked for the instance.
+- *Pending user review (plans/006-abstraction 05):* **a field's default and a case's value written in a generic type are
+  the generic's in the same way,** judged once at the generic. What is wrong with one, a cycle (E0210) or a run that
+  ends (E1802, E9903) among them, is reported there once, however many instances take it, and though each of them is in
+  error for something else.
 
 ## Type arguments
 
@@ -150,6 +154,20 @@ main :: function() (outcome[int], outcome[int]) {
     return safe_divide(7, 2), safe_divide(1, 0)
 }
 # expect: outcome[int].done(3), outcome[int].failed("divide by zero")
+```
+
+An enum's instance converts to and from integers as the enum would ([07](07-enums-and-match.md#enums-without-payloads)),
+a constant's among them:
+
+```pyco
+level[T] :: enum { low = 1, high = 3 }
+
+stage :: struct { at level[int] = level[int](3) }
+
+main :: function() (int, bool) {
+    return int(stage{}.at), checked_convert[level[int]](2) == none
+}
+# expect: 3, true
 ```
 
 ```pyco

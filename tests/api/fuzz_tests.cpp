@@ -99,7 +99,8 @@ namespace
     void *_work_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
     {
         _work_t *work = static_cast<_work_t *>(user_data);
-        return _takes(work, new_size) ? core::reallocate(work->parent, pointer, old_size, new_size, alignment) : nullptr;
+        bool move = PYCO_SCRIPT_MOVED_BELOW > 0 && new_size == old_size; // the setting's (core/containers.h), no work of the call's
+        return move || _takes(work, new_size) ? core::reallocate(work->parent, pointer, old_size, new_size, alignment) : nullptr;
     }
 
     void _work_free(void *user_data, void *pointer, size_t size, size_t alignment)

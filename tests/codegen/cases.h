@@ -89,6 +89,7 @@ void a_hoisted_constant_lives_to_its_loops_end(pyco_script::test::context_t *con
 void a_hint_past_r127_is_taken_only_when_free(pyco_script::test::context_t *context);
 void a_dying_string_is_moved_and_a_living_one_copied(pyco_script::test::context_t *context);
 void a_read_through_an_element_takes_its_part(pyco_script::test::context_t *context);
+void a_maps_key_is_copied_where_the_value_may_write_it(pyco_script::test::context_t *context);
 
 // codegen/refusal_tests.cpp: a refusal at every allocation of codegen.
 void a_refusal_anywhere_in_codegen_ends_clean(pyco_script::test::context_t *context);

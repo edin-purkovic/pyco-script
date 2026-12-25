@@ -274,6 +274,7 @@ void an_elements_holder_is_written(pyco_script::test::context_t *context);
 void spans_live_from_their_make_to_their_call(pyco_script::test::context_t *context);
 void a_spans_elements_hold_inside_its_callee(pyco_script::test::context_t *context);
 void no_record_holds_a_span(pyco_script::test::context_t *context);
+void a_made_span_is_apart_from_every_reference(pyco_script::test::context_t *context);
 // Function values below the checker (plans/006-abstraction 01 R1, R3, R5, R17): function_tests.cpp.
 void function_values_hold_their_pins_and_records(pyco_script::test::context_t *context);
 // Interface values below the checker (plans/006-abstraction 02 R1 to R6): interface_tests.cpp.

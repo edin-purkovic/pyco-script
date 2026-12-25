@@ -87,6 +87,8 @@ namespace
     const instruction_t SUM_WRAPPED[] = {_row(opcode_t::load_through, 1, 0, INT32, 0, 0), _row(opcode_t::return_values, 1, 1, 0, 0, 0)};
     // grow_read(&shape): grow called on an interface value it was given by `&`, read-only (function 6).
     const bytecode::slot_t READ_INTERFACE[] = {{slot_kind_t::parameter, 1, 0}};
+    extern const instruction_t GROW_WITHIN[5];
+    extern const bytecode::slot_t READ_OPTIONAL[1];
     const instruction_t GROW_READ[] = {_row(opcode_t::load_immediate, 2, INT32, 0, 0, 10), _row(opcode_t::member_call_mutable, 1, 2, 0, 0, _member(1, 1)), _row(opcode_t::return_values, 0, 0, 0, 0, 0)};
     // sum_captured(&point, &captures): sum's code, with a captures slot of the wrapper's record after its receiver's.
     const bytecode::slot_t CAPTURED_SLOTS[] = {{slot_kind_t::parameter, 0, 0}, {slot_kind_t::captures, 2, 0}};
@@ -134,9 +136,11 @@ namespace
             _callee("sum_wrapped", {ONE_ADDRESS, 1}, {READ, 1}, {ONE_INT, 1}, 2, SUM_WRAPPED, 2, {WRAPPER_RECEIVER, 1}),
             _callee("grow_wrapped", {ADDRESS_AND_INT, 2}, {MUTABLE_AND_VALUE, 2}, {}, 3, GROW, 4, {WRAPPER_RECEIVER, 1}),
             _callee("sum_mutable", {ONE_ADDRESS, 1}, {MUTABLE, 1}, {ONE_INT, 1}, 4, SUM, 4, {POINT_RECEIVER, 1}),
-            // grow_read, refused wherever it stands, in its own case alone; elsewhere a second sum in its place.
-            held.function_code == GROW_READ ? _callee("grow_read", {ONE_ADDRESS, 1}, {READ, 1}, {}, 3, GROW_READ, 3, {READ_INTERFACE, 1})
-                                            : _callee("sum_again", {ONE_ADDRESS, 1}, {READ, 1}, {ONE_INT, 1}, 4, SUM, 4, {POINT_RECEIVER, 1}),
+            // grow_read and grow_within, refused wherever they stand, in their own cases alone; elsewhere a second
+            // sum in their place.
+            held.function_code == GROW_READ     ? _callee("grow_read", {ONE_ADDRESS, 1}, {READ, 1}, {}, 3, GROW_READ, 3, {READ_INTERFACE, 1})
+            : held.function_code == GROW_WITHIN ? _callee("grow_within", {ONE_ADDRESS, 1}, {READ, 1}, {}, 5, GROW_WITHIN, 5, {READ_OPTIONAL, 1})
+                                                : _callee("sum_again", {ONE_ADDRESS, 1}, {READ, 1}, {ONE_INT, 1}, 4, SUM, 4, {POINT_RECEIVER, 1}),
             _callee("sum_captured", {TWO_ADDRESSES, 2}, {TWO_READS, 2}, {ONE_INT, 1}, 4, SUM, 4, {CAPTURED_SLOTS, 2}),
         };
         bytecode::program_t program = {};
@@ -321,6 +325,32 @@ namespace
                                            _row(opcode_t::member_call_mutable, 5, 2, 0, 4, _member(1, 1)), _row(opcode_t::load_immediate, 7, INT32, 0, 0, 1),
                                            _row(opcode_t::return_values, 7, 1, 0, 0, 0)};
 
+    // AQ619: records 8, a struct of an int32 and the optional, and 9, an array of the optional. A `mutable` member of
+    // the interface slot within the optional, reached from a mutable reference, a slot's (one of record 7), a field's
+    // (one of record 8) or a writable element's: accepted, and the absent optional's zero slot traps, or the empty
+    // array's bounds do. From a read-only element, or a `&` parameter (grow_within, in function 6's place): refused,
+    // `call_member` at the call.
+    const uint32_t BESIDE_FIELDS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + 7};
+    const uint32_t OPTIONALS_FIELDS[] = {bytecode::RECORD_BASE + 7};
+    const hand_record_t WITHIN_RECORDS[] = {OPTIONAL_RECORDS[0], OPTIONAL_RECORDS[1], OPTIONAL_RECORDS[2], OPTIONAL_RECORDS[3], OPTIONAL_RECORDS[4], OPTIONAL_RECORDS[5], OPTIONAL_RECORDS[6], OPTIONAL_RECORDS[7],
+                                            {{BESIDE_FIELDS, 2}}, {{OPTIONALS_FIELDS, 1}, bytecode::record_kind_t::array, 0}};
+    const hand_memory_t WITHIN = {.records = {WITHIN_RECORDS, 10}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
+    const bytecode::slot_t OPTIONAL_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 7, 8}};
+    const bytecode::slot_t BESIDE_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 8, 8}};
+    const bytecode::slot_t OPTIONALS_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 9, 8}};
+#define GROWN_FROM(d) _row(opcode_t::load_immediate, 6, INT32, 0, 0, 10), _row(opcode_t::member_call_mutable, 5, 2, 0, d, _member(1, 1)), _row(opcode_t::load_immediate, 7, INT32, 0, 0, 1), _row(opcode_t::return_values, 7, 1, 0, 0, 0)
+    const instruction_t WITHIN_SLOT[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::address_field, 3, 2, 0, 0, 0), _row(opcode_t::address_field, 4, 3, 0, 0, 0), GROWN_FROM(4)};
+    const instruction_t WITHIN_FIELD[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::address_field, 2, 2, 0, 0, 8), _row(opcode_t::address_field, 3, 2, 0, 0, 0), _row(opcode_t::address_field, 4, 3, 0, 0, 0), GROWN_FROM(4)};
+#define WITHIN_ELEMENT(opcode) {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0), _row(opcode, 4, 2, 3, 0, 7 << 8), _row(opcode_t::address_field, 4, 4, 0, 0, 0), _row(opcode_t::address_field, 4, 4, 0, 0, 0), GROWN_FROM(4)}
+    const instruction_t WITHIN_READ_ELEMENT[] = WITHIN_ELEMENT(opcode_t::array_element);
+    const instruction_t WITHIN_WRITTEN_ELEMENT[] = WITHIN_ELEMENT(opcode_t::array_element_mutable);
+#undef WITHIN_ELEMENT
+#undef GROWN_FROM
+    const bytecode::slot_t READ_OPTIONAL[] = {{slot_kind_t::parameter, 7, 0}};
+    const instruction_t GROW_WITHIN[] = {_row(opcode_t::address_field, 1, 0, 0, 0, 0), _row(opcode_t::address_field, 2, 1, 0, 0, 0), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 10),
+                                         _row(opcode_t::member_call_mutable, 3, 2, 0, 2, _member(1, 1)), _row(opcode_t::return_values, 0, 0, 0, 0, 0)};
+    const instruction_t GROWN_WITHIN_READ[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::call, 2, 1, 0, 0, 6), _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0), _row(opcode_t::return_values, 3, 1, 0, 0, 0)};
+
     // AQ437: an interface's fields are its members' words, all at offset 0, so a field search that took them for types
     // read the last member's word as the type there. Its records: 0 the point, 1 an interface whose members' words are
     // MEMBER_WORDS's, no table naming it.
@@ -414,6 +444,11 @@ void interface_slots_are_no_scalars_and_no_equalities(test::context_t *context)
         {"a constant of a present `?shape` (AQ429)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &PRESENT_CONSTANT, false, bytecode::rule_t::memory_constant, 0, 0, bytecode::trap_t::none},
         {"a `mutable` member through a read-only element (AQ440)", ELEMENT_GROWN, PYCO_SCRIPT_COUNT_OF(ELEMENT_GROWN), 8, &HOLDING, false, bytecode::rule_t::call_member, 4, 0, bytecode::trap_t::none, 0,
          nullptr, {ARRAY_SLOTS, 2}, 16, 1, 1},
+        {"a `mutable` member within an optional", WITHIN_SLOT, PYCO_SCRIPT_COUNT_OF(WITHIN_SLOT), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::empty_interface, 0, nullptr, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
+        {"a `mutable` member within an optional field (AQ619)", WITHIN_FIELD, PYCO_SCRIPT_COUNT_OF(WITHIN_FIELD), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::empty_interface, 0, nullptr, {BESIDE_SLOTS, 2}, 40, 1, 1},
+        {"a `mutable` member within a writable element (AQ619)", WITHIN_WRITTEN_ELEMENT, PYCO_SCRIPT_COUNT_OF(WITHIN_WRITTEN_ELEMENT), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::index_out_of_bounds, 0, nullptr, {OPTIONALS_SLOTS, 2}, 16, 1, 1},
+        {"a `mutable` member within a read-only element", WITHIN_READ_ELEMENT, PYCO_SCRIPT_COUNT_OF(WITHIN_READ_ELEMENT), 8, &WITHIN, false, bytecode::rule_t::call_member, 6, 0, bytecode::trap_t::none, 0, nullptr, {OPTIONALS_SLOTS, 2}, 16, 1, 1},
+        {"a `mutable` member within a `&` parameter's optional", GROWN_WITHIN_READ, PYCO_SCRIPT_COUNT_OF(GROWN_WITHIN_READ), 4, &WITHIN, false, bytecode::rule_t::call_member, 3, 0, bytecode::trap_t::none, 6, GROW_WITHIN, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
     };
     for (const _case_t &one : CASES)
     {

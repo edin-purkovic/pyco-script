@@ -69,7 +69,7 @@ namespace pyco_script
                 }
                 signature_reader_t reader = {};
                 char line[4096];
-                while (fgets(line, sizeof(line), output))
+                while (test::read_line(output, line, sizeof(line)))
                 {
                     read_signature_line(&reader, line);
                 }

@@ -10,6 +10,13 @@
 
 #include <string.h>
 
+// The build's setting (cmake/pyco_script_flags.cmake): one value for every source of a program, since it is part of an
+// array's and a hash map's layout. Every line it adds is inside `#if PYCO_SCRIPT_MOVED_BELOW`, so a build without it
+// reads the containers as they are.
+#if !defined(PYCO_SCRIPT_MOVED_BELOW)
+#error "PYCO_SCRIPT_MOVED_BELOW must be defined by the build (cmake/pyco_script_flags.cmake)"
+#endif
+
 namespace pyco_script
 {
     namespace core
@@ -37,6 +44,18 @@ namespace pyco_script
             }
             return grown > CONTAINER_MAXIMUM_COUNT ? CONTAINER_MAXIMUM_COUNT : static_cast<uint32_t>(grown);
         }
+
+#if PYCO_SCRIPT_MOVED_BELOW
+        // An array's or a hash map's storage with room for fewer elements than this moves at every growth of its count
+        // past the room `reserve` or `reserve_grown` was asked for, not only when it is full: the sanitize preset's
+        // setting (CMakePresets.json), 0 in every other build. So a reference held across a growth is the address
+        // sanitizer's on every program that takes that path, not only on the one whose count stands at a capacity
+        // (AQ561, AQ565). By the room, not the count: a long array cleared and filled again would move all its room
+        // at each element. A move is a reallocation to the block's own size, which nothing else asks for, so whoever
+        // counts allocations tells one apart: a constant's run is charged nothing for it, and the tracking allocator
+        // neither numbers nor refuses it unless asked (`counts_moves`).
+        constexpr uint32_t MOVED_BELOW = PYCO_SCRIPT_MOVED_BELOW;
+#endif
 
         // A script array's room for `room` elements, the one rule the VM and the tests' evaluator both call (005's N11,
         // plans/005-data 06 R5, plans/006-abstraction 04 AQ483, AQ485), from its present room: a push's, an insert's or
@@ -102,6 +121,9 @@ namespace pyco_script
             T *data;
             uint32_t count;
             uint32_t capacity;
+#if PYCO_SCRIPT_MOVED_BELOW
+            uint32_t _reserved; // the elements room was asked for, which move nothing until there are more
+#endif
         };
 
         // Gives the array room for `capacity` elements in all, by exactly that much.
@@ -126,10 +148,32 @@ namespace pyco_script
             return true;
         }
 
+#if PYCO_SCRIPT_MOVED_BELOW
+        // Moves the elements when `count` of them fit where they stand, in room for fewer than MOVED_BELOW, and are
+        // more than room was asked for; a growth past the capacity moves them itself. `asked`: this asks for that room.
+        template <typename T>
+        [[nodiscard]] bool _moved(array_t<T> *array, uint64_t count, bool asked)
+        {
+            bool stays = count > array->capacity || array->capacity >= MOVED_BELOW || count <= array->_reserved;
+            if (!stays && !_set_capacity(array, array->capacity))
+            {
+                return false;
+            }
+            array->_reserved = asked && count > array->_reserved ? static_cast<uint32_t>(count) : array->_reserved;
+            return true;
+        }
+#endif
+
         // Room for one more element than the array holds, doubling.
         template <typename T>
         [[nodiscard]] bool _grow_by_one(array_t<T> *array)
         {
+#if PYCO_SCRIPT_MOVED_BELOW
+            if (!_moved(array, static_cast<uint64_t>(array->count) + 1, false))
+            {
+                return false;
+            }
+#endif
             if (array->count < array->capacity)
             {
                 return true;
@@ -168,6 +212,12 @@ namespace pyco_script
         template <typename T>
         [[nodiscard]] bool reserve(array_t<T> *array, uint32_t capacity)
         {
+#if PYCO_SCRIPT_MOVED_BELOW
+            if (!_moved(array, capacity, true))
+            {
+                return false;
+            }
+#endif
             return capacity <= array->capacity || _set_capacity(array, capacity);
         }
 
@@ -178,12 +228,27 @@ namespace pyco_script
         template <typename T>
         [[nodiscard]] bool reserve_grown(array_t<T> *array, uint64_t count)
         {
+#if PYCO_SCRIPT_MOVED_BELOW
+            if (count > CONTAINER_MAXIMUM_COUNT || !_moved(array, count, true))
+            {
+                return false;
+            }
+#endif
             if (count <= array->capacity)
             {
                 return true;
             }
             uint32_t capacity = grown_capacity(array->capacity, count);
             return capacity >= count && _set_capacity(array, capacity);
+        }
+
+        // Room for `count` elements in each of several arrays one index reads, taken in all before any is pushed to:
+        // the pushes after it take room they have, so a refusal leaves the arrays of one length and a later index is
+        // never past one of them (AQ576). False when any was refused, their counts as they were.
+        template <typename... T>
+        [[nodiscard]] bool reserve_each(uint64_t count, array_t<T> *...arrays)
+        {
+            return (reserve_grown(arrays, count) && ...);
         }
 
         // Makes the count `count`. New elements are zero, every type's default here; growing past the capacity
@@ -418,6 +483,9 @@ namespace pyco_script
             uint32_t *_hashes;       // the slots' hashes, 0 for an empty slot; the keys and values follow in one block
             K *_keys;
             V *_values;
+#if PYCO_SCRIPT_MOVED_BELOW
+            uint32_t _reserved; // the entries room was asked for, which move nothing until there are more
+#endif
         };
 
         constexpr uint32_t HASH_MAP_FIRST_CAPACITY = 8;
@@ -568,10 +636,42 @@ namespace pyco_script
             return static_cast<uint32_t>(capacity);
         }
 
+#if PYCO_SCRIPT_MOVED_BELOW
+        // As an array's: the entries moved when `count` of them fit where they stand, each to its own slot.
+        template <typename K, typename V>
+        [[nodiscard]] bool _moved(hash_map_t<K, V> *map, uint64_t count, bool asked)
+        {
+            bool stays = count > hash_map_load_limit(map->_capacity) || map->_capacity >= MOVED_BELOW || count <= map->_reserved;
+            if (!stays)
+            {
+                size_t keys_offset = 0;
+                size_t values_offset = 0;
+                size_t size = 0;
+                _layout<K, V>(map->_capacity, &keys_offset, &values_offset, &size);
+                uint8_t *block = static_cast<uint8_t *>(reallocate(map->allocator, map->_hashes, size, size, _block_alignment<K, V>()));
+                if (!block)
+                {
+                    return false;
+                }
+                map->_hashes = reinterpret_cast<uint32_t *>(block);
+                map->_keys = reinterpret_cast<K *>(block + keys_offset);
+                map->_values = reinterpret_cast<V *>(block + values_offset);
+            }
+            map->_reserved = asked && count > map->_reserved ? static_cast<uint32_t>(count) : map->_reserved;
+            return true;
+        }
+#endif
+
         // Room for `count` entries in all, so that inserting up to it allocates nothing.
         template <typename K, typename V>
         [[nodiscard]] bool reserve(hash_map_t<K, V> *map, uint32_t count)
         {
+#if PYCO_SCRIPT_MOVED_BELOW
+            if (!_moved(map, count, true))
+            {
+                return false;
+            }
+#endif
             if (count <= hash_map_load_limit(map->_capacity))
             {
                 return true;
@@ -632,6 +732,12 @@ namespace pyco_script
                 *existing = value;
                 return true;
             }
+#if PYCO_SCRIPT_MOVED_BELOW
+            if (!_moved(map, static_cast<uint64_t>(map->count) + 1, false))
+            {
+                return false;
+            }
+#endif
             if (map->count >= hash_map_load_limit(map->_capacity))
             {
                 // The one sizing rule: at the load limit this is twice the capacity, and 0 past the largest.

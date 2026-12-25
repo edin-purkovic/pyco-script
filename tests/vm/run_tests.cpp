@@ -56,6 +56,8 @@ static const test::case_t CASES[] = {
     {"every_row_says_what_it_retains", every_row_says_what_it_retains},
     {"retaining_rows_are_the_irs_copies", retaining_rows_are_the_irs_copies},
     {"an_element_is_written_through_its_reference", an_element_is_written_through_its_reference},
+    {"a_targets_parts_come_before_its_values", a_targets_parts_come_before_its_values},
+    {"a_step_writes_its_optional_where_it_stands", a_step_writes_its_optional_where_it_stands},
     {"a_spent_count_ends_the_run_at_its_walk", a_spent_count_ends_the_run_at_its_walk},
     {"a_deep_comparison_refused_ends_out_of_memory", a_deep_comparison_refused_ends_out_of_memory},
     {"allowed_element_pairs_verify_and_run_alike", allowed_element_pairs_verify_and_run_alike},
@@ -66,6 +68,7 @@ static const test::case_t CASES[] = {
     {"a_return_releases_a_slot_whose_first_word_is_zero", a_return_releases_a_slot_whose_first_word_is_zero},
     {"deep_records_compare_as_the_evaluator_compares_them", deep_records_compare_as_the_evaluator_compares_them},
     {"frames_memory_crosses_chunks_and_comes_back", frames_memory_crosses_chunks_and_comes_back},
+    {"a_frames_memory_is_open_to_its_last_byte", a_frames_memory_is_open_to_its_last_byte},
     {"narrow_fields_load_as_the_evaluator_loads_them", narrow_fields_load_as_the_evaluator_loads_them},
     {"plain_records_compare_every_byte", plain_records_compare_every_byte},
     {"a_record_copied_over_its_arrays_holder_runs_alike", a_record_copied_over_its_arrays_holder_runs_alike},
@@ -101,6 +104,10 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-a-frame") == 0)
+    {
+        return deliberate_past_a_frame();
+    }
     const char *deliberate = "--deliberate-";
     if (argument_count == 2 && strncmp(arguments[1], deliberate, strlen(deliberate)) == 0)
     {

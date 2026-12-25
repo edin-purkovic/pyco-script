@@ -131,7 +131,7 @@ PYCO_SCRIPT_NODE(array_type, "array_type", one)             // `[]` and the elem
 PYCO_SCRIPT_NODE(fixed_array_type, "fixed_array_type", two) // length, element type
 PYCO_SCRIPT_NODE(map_type, "map_type", two)                 // key type, value type
 PYCO_SCRIPT_NODE(optional_type, "optional_type", one)
-PYCO_SCRIPT_NODE(result_type, "result_type", two)       // `T or E` (08): success, error; a signature's several results, `(a, b) or e`, are its success as one results node
+PYCO_SCRIPT_NODE(result_type, "result_type", two)       // `T or E` (08): success, error; a signature's several results, `(a, b) or e`, are its success as one results node; NODE_JOINED
 PYCO_SCRIPT_NODE(function_type, "function_type", list)  // its parameter types, then its results when written; NODE_ASYNC is E2311
 PYCO_SCRIPT_NODE(parameter_type, "parameter_type", one) // a parameter type with a mode: NODE_REFERENCE for `&`, and NODE_MUTABLE too for `&mutable`; without one, the type alone
 PYCO_SCRIPT_NODE(results, "results", list)              // one result type, or several written in parentheses

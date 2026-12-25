@@ -147,6 +147,9 @@ namespace pyco_script
         //   neither on the order files were found in nor on the order stages ran in (plans/003 V13).
         // False when the allocator refuses; the list is then left in emission order, with its warnings.
         [[nodiscard]] bool finish(list_t *list, const source::registry_t *registry, const finish_options_t &options = {});
+        // Every report dropped and the list finished, at any point of it, with no allocation: a refused compile's list
+        // (AQ580), since what was reported before the refusal may be short or may follow from it.
+        void finish_empty(list_t *list);
 
         uint32_t count(const list_t *list);
         diagnostic_t diagnostic(const list_t *list, uint32_t index); // after finish

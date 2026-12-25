@@ -465,3 +465,188 @@ void no_record_holds_a_span(test::context_t *context)
     const _expected_t expected = {.accepted = false, .rule = bytecode::rule_t::record_slot, .function = 0, .row = UINT32_MAX};
     PYCO_SCRIPT_CHECK(context, _held(context, "a span result", functions, 1, &SPAN_MEMORY, expected));
 }
+
+namespace
+{
+    // The records of a made value beside references (AQ624): 0 point {int32, int32}, 1 []point, 2 cell {[]point,
+    // int32}, 3 []cell, 4 [2]cell, 5 span[cell], 6 span[point].
+    constexpr uint32_t PLACE = 0;
+    constexpr uint32_t PLACES = 1;
+    constexpr uint32_t CELL = 2;
+    constexpr uint32_t CELLS = 3;
+    constexpr uint32_t CELL_PAIR = 4;
+    constexpr uint32_t CELL_SPAN = 5;
+    constexpr uint32_t PLACE_SPAN = 6;
+    const uint32_t PLACE_ELEMENT[] = {bytecode::RECORD_BASE + PLACE};
+    const uint32_t CELL_FIELDS[] = {bytecode::RECORD_BASE + PLACES, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t CELL_ELEMENT[] = {bytecode::RECORD_BASE + CELL};
+    const hand_record_t CELL_RECORDS[] = {{{POINT_FIELDS, 2}},
+                                          {{PLACE_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                          {{CELL_FIELDS, 2}},
+                                          {{CELL_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                          {{CELL_ELEMENT, 1}, bytecode::record_kind_t::fixed, 2},
+                                          {{CELL_ELEMENT, 1}, bytecode::record_kind_t::span},
+                                          {{PLACE_ELEMENT, 1}, bytecode::record_kind_t::span}};
+    const hand_memory_t CELL_MEMORY = {{CELL_RECORDS, 7}, {}, {}, {}, {}, {}};
+
+    // The caller's slots: two []cell, a [2]cell, two span[cell] and a span[point]; r0 to r5 name them, r6 is index 0.
+    const bytecode::slot_t CELL_SLOTS[] = {{slot_kind_t::memory, CELLS, 0},      {slot_kind_t::memory, CELLS, 8},      {slot_kind_t::memory, CELL_PAIR, 16},
+                                           {slot_kind_t::memory, CELL_SPAN, 48}, {slot_kind_t::memory, CELL_SPAN, 64}, {slot_kind_t::memory, PLACE_SPAN, 80}};
+    const instruction_t CELL_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0),  _row(opcode_t::zero, 0, 0, 0, CELLS << 8),     _row(opcode_t::address_of, 1, 0, 0, 8),
+                                           _row(opcode_t::zero, 1, 0, 0, CELLS << 8), _row(opcode_t::address_of, 2, 0, 0, 16),       _row(opcode_t::zero, 2, 0, 0, CELL_PAIR << 8),
+                                           _row(opcode_t::address_of, 3, 0, 0, 48), _row(opcode_t::address_of, 4, 0, 0, 64),        _row(opcode_t::address_of, 5, 0, 0, 80),
+                                           _row(opcode_t::load_immediate, 6, INT32, 0, 0)};
+
+    // The callees: one or two reference parameters each, a record and whether it is written.
+    struct _apart_callee_t
+    {
+        const char *name;
+        uint32_t records[2];
+        bool writable[2];
+        uint32_t count;
+    };
+    constexpr uint32_t PLACE_BESIDE = 1; // (&point, &mutable span[cell])
+    constexpr uint32_t CELL_BESIDE = 2;  // (&cell, &mutable span[cell])
+    constexpr uint32_t CELL_READ = 3;    // (&cell, &span[cell])
+    constexpr uint32_t PLACE_READ = 4;   // (&point, &span[cell])
+    constexpr uint32_t OUTER_FIRST = 5;  // (&mutable span[cell], &span[point])
+    constexpr uint32_t INNER_FIRST = 6;  // (&span[point], &mutable span[cell])
+    constexpr uint32_t SPANS_READ = 7;   // (&span[cell], &span[point])
+    constexpr uint32_t ALONE = 8;        // (&mutable span[cell])
+    const _apart_callee_t APART_CALLEES[] = {{"place_beside", {PLACE, CELL_SPAN}, {false, true}, 2},     {"cell_beside", {CELL, CELL_SPAN}, {false, true}, 2},
+                                             {"cell_read", {CELL, CELL_SPAN}, {false, false}, 2},        {"place_read", {PLACE, CELL_SPAN}, {false, false}, 2},
+                                             {"outer_first", {CELL_SPAN, PLACE_SPAN}, {true, false}, 2}, {"inner_first", {PLACE_SPAN, CELL_SPAN}, {false, true}, 2},
+                                             {"spans_read", {CELL_SPAN, PLACE_SPAN}, {false, false}, 2}, {"alone", {CELL_SPAN, 0}, {true, false}, 1}};
+
+    struct _apart_row_t
+    {
+        const char *name;
+        instruction_t code[10];
+        uint32_t count;
+        bool accepted;
+        bytecode::rule_t rule;
+        uint32_t row; // from the prologue's end
+    };
+
+    // The rows most cases share: `xs`, r0's array; its element 0 in r8; the points of that element in r9; their first
+    // in r10.
+    const instruction_t SPAN_OF_XS = _row(opcode_t::span_make_mutable, 3, 0, 0, CELLS << 8);
+    const instruction_t READ_OF_XS = _row(opcode_t::span_make, 3, 0, 0, CELLS << 8);
+    const instruction_t ELEMENT = _row(opcode_t::array_element, 8, 0, 6, CELL << 8);
+    const instruction_t POINTS = _row(opcode_t::address_field, 9, 8, 0, 0);
+    const instruction_t POINT_OF_IT = _row(opcode_t::array_element, 10, 9, 6, PLACE << 8);
+
+    instruction_t _pass(uint8_t place, uint8_t from)
+    {
+        return _row(opcode_t::move, static_cast<uint8_t>(16 + place), from, 0, 0);
+    }
+
+    instruction_t _calls(uint32_t callee)
+    {
+        return _row(opcode_t::call, 16, static_cast<uint8_t>(APART_CALLEES[callee - 1].count), 0, callee);
+    }
+} // namespace
+
+void a_made_span_is_apart_from_every_reference(test::context_t *context)
+{
+    // AQ624: a call that writes through a span of an array may store an element of it whole, and so free what the
+    // element held. So the span's source meets no reference into its array, at any level, that is an argument of the
+    // call or lives past it, and no other made span's source there, whichever is made or passed first.
+    const _apart_row_t ROWS[] = {
+        {"an element beside a writable span of its array", {SPAN_OF_XS, ELEMENT, _pass(0, 8), _pass(1, 3), _calls(CELL_BESIDE), RETURN}, 6, false, bytecode::rule_t::argument_overlap, 4},
+        {"an element of its element's array", {SPAN_OF_XS, ELEMENT, POINTS, POINT_OF_IT, _pass(0, 10), _pass(1, 3), _calls(PLACE_BESIDE), RETURN}, 8, false, bytecode::rule_t::argument_overlap, 6},
+        {"the element bound before the span", {ELEMENT, SPAN_OF_XS, _pass(0, 8), _pass(1, 3), _calls(CELL_BESIDE), RETURN}, 6, false, bytecode::rule_t::element_writable, 1},
+        {"an element beside a part of a writable span",
+         {SPAN_OF_XS, _row(opcode_t::load_immediate, 7, INT64, 0, 0), _row(opcode_t::span_slice_mutable, 4, 3, 0, _BOUNDS(7, 7)), ELEMENT, _pass(0, 8), _pass(1, 4), _calls(CELL_BESIDE), RETURN},
+         8,
+         false,
+         bytecode::rule_t::argument_overlap,
+         6},
+        {"a fixed array's element beside a writable span of it",
+         {_row(opcode_t::span_make_mutable, 3, 2, 0, CELL_PAIR << 8), _row(opcode_t::fixed_element, 8, 2, 6, CELL_PAIR << 8), _pass(0, 8), _pass(1, 3), _calls(CELL_BESIDE), RETURN},
+         6,
+         false,
+         bytecode::rule_t::argument_overlap,
+         4},
+        {"an element read after the call", {SPAN_OF_XS, ELEMENT, _pass(0, 3), _calls(ALONE), _row(opcode_t::load_through, 11, 8, INT32, 8), RETURN}, 6, false, bytecode::rule_t::argument_overlap, 3},
+        {"an element of its element's array read after the call",
+         {SPAN_OF_XS, ELEMENT, POINTS, POINT_OF_IT, _pass(0, 3), _calls(ALONE), _row(opcode_t::load_through, 11, 10, INT32, 0), RETURN},
+         8,
+         false,
+         bytecode::rule_t::argument_overlap,
+         5},
+        {"a read span of the element's array after a writable one of the outer",
+         {SPAN_OF_XS, ELEMENT, POINTS, _row(opcode_t::span_make, 5, 9, 0, PLACES << 8), _pass(0, 3), _pass(1, 5), _calls(OUTER_FIRST), RETURN},
+         8,
+         false,
+         bytecode::rule_t::argument_overlap,
+         6},
+        {"the same two, the inner one passed first",
+         {SPAN_OF_XS, ELEMENT, POINTS, _row(opcode_t::span_make, 5, 9, 0, PLACES << 8), _pass(0, 5), _pass(1, 3), _calls(INNER_FIRST), RETURN},
+         8,
+         false,
+         bytecode::rule_t::argument_overlap,
+         6},
+        {"the inner span made first", {ELEMENT, POINTS, _row(opcode_t::span_make, 5, 9, 0, PLACES << 8), SPAN_OF_XS, RETURN}, 5, false, bytecode::rule_t::element_writable, 3},
+        {"an element bound for writing under a writable span", {SPAN_OF_XS, _row(opcode_t::array_element_mutable, 8, 0, 6, CELL << 8), RETURN}, 3, false, bytecode::rule_t::element_writable, 1},
+        {"a made span's element read by its maker", {SPAN_OF_XS, _row(opcode_t::span_element, 8, 3, 6, CELL_SPAN << 8), _pass(0, 3), _calls(ALONE), RETURN}, 5, false, bytecode::rule_t::span_touched, 1},
+        {"a made span's element bound for writing by its maker", {SPAN_OF_XS, _row(opcode_t::span_element_mutable, 8, 3, 6, CELL_SPAN << 8), _pass(0, 3), _calls(ALONE), RETURN}, 5, false, bytecode::rule_t::span_touched, 1},
+        {"an element beside a read span of its array", {READ_OF_XS, ELEMENT, _pass(0, 8), _pass(1, 3), _calls(CELL_READ), RETURN}, 6, true, {}, 0},
+        {"an element of its element's array beside a read span", {READ_OF_XS, ELEMENT, POINTS, POINT_OF_IT, _pass(0, 10), _pass(1, 3), _calls(PLACE_READ), RETURN}, 8, true, {}, 0},
+        {"a read span beside one of its element's array", {READ_OF_XS, ELEMENT, POINTS, _row(opcode_t::span_make, 5, 9, 0, PLACES << 8), _pass(0, 3), _pass(1, 5), _calls(SPANS_READ), RETURN}, 8, true, {}, 0},
+        {"an element of another array beside a writable span",
+         {SPAN_OF_XS, _row(opcode_t::array_element, 8, 1, 6, CELL << 8), _pass(0, 8), _pass(1, 3), _calls(CELL_BESIDE), RETURN},
+         6,
+         true,
+         {},
+         0},
+        {"a span's slot made again after its call, an element read between",
+         {SPAN_OF_XS, _pass(0, 3), _calls(ALONE), ELEMENT, _row(opcode_t::load_through, 11, 8, INT32, 8), SPAN_OF_XS, _pass(0, 3), _calls(ALONE), RETURN},
+         9,
+         true,
+         {},
+         0},
+    };
+    constexpr uint32_t CALLEES = PYCO_SCRIPT_COUNT_OF(APART_CALLEES);
+    bytecode::parameter_mode_t modes[CALLEES][2] = {};
+    bytecode::slot_t slots[CALLEES][2] = {};
+    hand_function_t functions[CALLEES + 1] = {};
+    for (uint32_t callee = 0; callee < CALLEES; callee++)
+    {
+        const _apart_callee_t &row = APART_CALLEES[callee];
+        for (uint32_t parameter = 0; parameter < row.count; parameter++)
+        {
+            modes[callee][parameter] = row.writable[parameter] ? bytecode::parameter_mode_t::mutable_reference : bytecode::parameter_mode_t::reference;
+            slots[callee][parameter] = {slot_kind_t::parameter, row.records[parameter], parameter};
+        }
+        functions[callee + 1] = _function(row.name, {TWO_ADDRESSES, row.count}, {modes[callee], row.count}, {slots[callee], row.count}, 0, TWO_CODE, 1, 0);
+    }
+    for (const _apart_row_t &row : ROWS)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(CELL_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST; at++)
+        {
+            code[at] = CELL_PROLOGUE[at];
+        }
+        for (uint32_t at = 0; at < row.count; at++)
+        {
+            code[FIRST + at] = row.code[at];
+        }
+        functions[0] = _function("caller", {}, {}, {CELL_SLOTS, PYCO_SCRIPT_COUNT_OF(CELL_SLOTS)}, 96, code, FIRST + row.count, 3);
+        const _expected_t expected = {.accepted = row.accepted, .rule = row.rule, .function = 0, .row = FIRST + row.row};
+        PYCO_SCRIPT_CHECK(context, _held(context, row.name, functions, CALLEES + 1, &CELL_MEMORY, expected));
+    }
+    // A span made again from a span parameter, beside an element of the parameter's.
+    const bytecode::slot_t again_slots[] = {{slot_kind_t::memory, CELL_SPAN, 0}, {slot_kind_t::parameter, CELL_SPAN, 0}};
+    const instruction_t again[] = {_row(opcode_t::address_of, 1, 0, 0, 0),
+                                   _row(opcode_t::load_immediate, 2, INT32, 0, 0),
+                                   _row(opcode_t::span_make_mutable, 1, 0, 0, CELL_SPAN << 8),
+                                   _row(opcode_t::span_element, 3, 0, 2, CELL_SPAN << 8),
+                                   _pass(0, 3),
+                                   _pass(1, 1),
+                                   _calls(CELL_BESIDE),
+                                   RETURN};
+    functions[0] = _function("again", {ONE_ADDRESS, 1}, {MUTABLE_MODE, 1}, {again_slots, 2}, 16, again, PYCO_SCRIPT_COUNT_OF(again), 0);
+    PYCO_SCRIPT_CHECK(context, _held(context, "a span made again beside its parameter's element", functions, CALLEES + 1, &CELL_MEMORY, {.accepted = false, .rule = bytecode::rule_t::argument_overlap, .function = 0, .row = 6}));
+}

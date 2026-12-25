@@ -14,8 +14,9 @@ A diagnostic that names a type where the source wrote one (a parameter's, a fiel
 type, an alias's right side) writes it as written; a type computed for an expression is named by its target, since the
 two are one type. The right side is a type, which is how the definition differs from a constant's; the name is a type's,
 in snake_case. A method is defined on the type itself, never through an alias (E0611). An alias may name an instantiated
-generic type (`int_stack :: stack[int]`), or a function type for the parameters that take one
-([12](12-functions-as-parameters.md#function-types-and-values)); generic aliases are not in this version.
+generic type (`int_stack :: stack[int]`), a container (`counts :: [string: int]`), or a function type for the
+parameters that take one ([12](12-functions-as-parameters.md#function-types-and-values)); generic aliases are not in
+this version.
 
 ```pyco
 comparer :: function(int, int) bool
@@ -38,6 +39,19 @@ main :: function() int {
     return first_by([3, 9, 4], descending)
 }
 # expect: 9
+```
+
+```pyco
+counts :: [string: int]
+
+of_both :: function(first counts, second counts) int {
+    return (first["apples"] ?? 0) + (second["apples"] ?? 0)
+}
+
+main :: function() int {
+    return of_both(["apples": 3], ["apples": 4])
+}
+# expect: 7
 ```
 
 A type definition that depends on itself, directly or through others, is an error (E1601), reported at the first

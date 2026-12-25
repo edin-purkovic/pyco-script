@@ -453,3 +453,45 @@ void a_read_through_an_element_takes_its_part(test::context_t *context)
         core::destroy(&texts[0].bytes);
     }
 }
+
+// A string key of an assignment's map is copied before the value is evaluated only where the value may write what the
+// key was read from (04, 006/05 AQ618): an operator's operands decide it, `??`'s and `if ... then ... else`'s as a
+// sum's.
+void a_maps_key_is_copied_where_the_value_may_write_it(test::context_t *context)
+{
+    struct _key_t
+    {
+        const char *name;
+        const char *value; // the value written at `counts[word]`
+        uint32_t copies;
+    };
+    static const char HEAD[] = "grown :: function(&mutable word string) int {\n    word += \"!\"\n    return 3\n}\n\nmain :: function() int {\n    counts := [\"ab\": 4]\n    given := 2\n"
+                               "    word := \"a\"\n    word += \"b\"\n    counts[word] = ";
+    static const char TAIL[] = "\n    return (counts[\"ab\"] ?? 0) * 100 + (counts[\"ab!\"] ?? 0) * 10 + word.length()\n}\n";
+    static const _key_t KEYS[] = {
+        {"a constant", "1", 0},
+        {"a sum of reads", "given + 1", 0},
+        {"`??` of reads", "(counts[word] ?? 0) + 1", 0},
+        {"`??` of three", "counts[word] ?? counts[\"b\"] ?? given", 0},
+        {"an `if` of reads", "if word == \"ab\" then given else 6", 0},
+        {"`??`, its last operand writing the key", "counts[\"b\"] ?? grown(&mutable word)", 1},
+        {"an `if`, its arm writing the key", "if word == \"ab\" then grown(&mutable word) else 6", 1},
+        {"a sum writing the key", "1 + grown(&mutable word)", 1},
+    };
+    for (const _key_t &key : KEYS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(HEAD)) && core::append(&text, core::text(key.value)) && core::append(&text, core::text(TAIL)) && core::append_byte(&text, '\0'));
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            uint32_t copies = opcodes_in(context, text.bytes.data, level == 1, bytecode::opcode_t::copy);
+            if (copies != key.copies)
+            {
+                printf("%s: %u copies %s, %u expected\n", key.name, copies, level == 1 ? "optimized" : "at O0", key.copies);
+            }
+            PYCO_SCRIPT_CHECK(context, copies == key.copies);
+        }
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, key.name));
+        core::destroy(&text);
+    }
+}

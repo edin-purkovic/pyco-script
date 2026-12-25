@@ -84,6 +84,23 @@ main :: function() ([]int, []int) {
 # expect: [2, 4], [11, 12]
 ```
 
+A deliberate conversion is passed with its type argument, and the parameter's type chooses the rest of its form:
+
+```pyco
+narrow :: function(values []int, convert function(int) ?int8) []?int8 {
+    result := []?int8{}
+    for value in values {
+        result.push(convert(value))
+    }
+    return result
+}
+
+main :: function() []?int8 {
+    return narrow([3, 300], checked_convert[int8])
+}
+# expect: [3, none]
+```
+
 The capture is a copy, so a callee that changes the captured variable afterwards does not change what the inline
 function sees:
 

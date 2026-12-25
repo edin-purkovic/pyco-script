@@ -1140,7 +1140,11 @@ namespace pyco_script
         {
             auto *counter = static_cast<vm::counter_t *>(user_data);
             void *block = core::reallocate(counter->inner, pointer, old_size, new_size, alignment);
-            if (block != nullptr)
+            bool made = block != nullptr;
+#if PYCO_SCRIPT_MOVED_BELOW
+            made = made && new_size != old_size; // else a move of the setting's (core/containers.h), which no run asks for
+#endif
+            if (made)
             {
                 _block_made(counter);
             }
@@ -5166,6 +5170,13 @@ namespace pyco_script
             return (size + 7) & ~uint64_t{7};
         }
 
+        // In a build with the address sanitizer a chunk's bytes are poisoned but those a frame in use holds: its
+        // memory, to its last byte, from its call to its return (AQ586). A frame's room is rounded up to 8 and the
+        // frames stand side by side, so an access past a frame's last slot, or after its return, would not leave the
+        // chunk. A trap leaves its frames open until the next run. Each place is its own `if constexpr`, so no other
+        // build's object has a trace of it.
+        constexpr bool _POISONS_CHUNKS = PYCO_SCRIPT_ADDRESS_SANITIZED != 0;
+
         // Room for a frame's memory of `size` bytes: in the chunk in use, else the next, made when there is none or it
         // is too small, kept once made; in `relocate_at_every_call` a chunk of its own, for a frame with any memory.
         // The frame record keeps where the stack stood, which its return gives back. False when the allocator
@@ -5189,7 +5200,17 @@ namespace pyco_script
             {
                 frame->memory = context->chunks[context->chunk].bytes + context->used;
                 context->used += needed;
+                if constexpr (_POISONS_CHUNKS)
+                {
+                    core::unpoison(frame->memory, size);
+                }
                 return true;
+            }
+            if constexpr (_POISONS_CHUNKS)
+            {
+                bool held = _next_chunk(context, frame, needed);
+                core::unpoison(frame->memory, held ? size : 0);
+                return held;
             }
             return _next_chunk(context, frame, needed);
         }
@@ -5200,6 +5221,10 @@ namespace pyco_script
             uint32_t next = context->chunk_count == 0 ? 0 : context->chunk + 1;
             if (next < context->chunk_count && (context->chunks[next].size < needed || context->relocate_at_every_call))
             {
+                if constexpr (_POISONS_CHUNKS)
+                {
+                    core::unpoison(context->chunks[next].bytes, context->chunks[next].size);
+                }
                 _counted_free(context, context->chunks[next].size, context->chunks[next].bytes, context->chunks[next].size, 8, true);
                 context->chunks[next] = {};
             }
@@ -5227,6 +5252,10 @@ namespace pyco_script
                     return false;
                 }
                 context->chunks[next] = {.bytes = bytes, .size = chunk};
+                if constexpr (_POISONS_CHUNKS)
+                {
+                    core::poison(bytes, chunk);
+                }
             }
             context->chunk_count = next + 1 > context->chunk_count ? next + 1 : context->chunk_count;
             context->chunk = next;
@@ -5241,6 +5270,10 @@ namespace pyco_script
         {
             if (frame->memory != nullptr && context->chunk < context->chunk_count && context->chunks[context->chunk].bytes == frame->memory)
             {
+                if constexpr (_POISONS_CHUNKS)
+                {
+                    core::unpoison(frame->memory, context->chunks[context->chunk].size);
+                }
                 _counted_free(context, context->chunks[context->chunk].size, context->chunks[context->chunk].bytes, context->chunks[context->chunk].size, 8, true);
                 context->chunks[context->chunk] = {};
                 context->chunk_count = context->chunk;
@@ -5249,6 +5282,10 @@ namespace pyco_script
 
         static PYCO_SCRIPT_INLINE void _release_memory(context_t *context, const frame_t *frame)
         {
+            if constexpr (_POISONS_CHUNKS)
+            {
+                core::poison(frame->memory, static_cast<size_t>(context->chunks[context->chunk].bytes + context->used - frame->memory));
+            }
             if (context->relocate_at_every_call) [[unlikely]]
             {
                 _free_relocated(context, frame);
@@ -7576,6 +7613,10 @@ namespace pyco_script
                     return false;
                 }
                 context->chunks[0] = {.bytes = bytes, .size = context->memory_chunk_size};
+                if constexpr (_POISONS_CHUNKS)
+                {
+                    core::poison(bytes, context->memory_chunk_size);
+                }
                 context->chunk_count = 1;
                 context->first_chunks = 1;
             }
@@ -7597,6 +7638,10 @@ namespace pyco_script
             {
                 if (context->chunks[index].bytes != nullptr)
                 {
+                    if constexpr (_POISONS_CHUNKS)
+                    {
+                        core::unpoison(context->chunks[index].bytes, context->chunks[index].size);
+                    }
                     _counted_free(context, context->chunks[index].size, context->chunks[index].bytes, context->chunks[index].size, 8, true);
                     context->chunks[index] = {};
                 }
@@ -7641,6 +7686,10 @@ namespace pyco_script
         {
             for (uint32_t index = 0; index < context->chunk_count; index++)
             {
+                if constexpr (_POISONS_CHUNKS)
+                {
+                    core::unpoison(context->chunks[index].bytes, context->chunks[index].size);
+                }
                 core::free(context->allocator, context->chunks[index].bytes, context->chunks[index].size, 8);
                 context->chunks[index] = {};
             }
@@ -7713,6 +7762,13 @@ namespace pyco_script
             if (context->relocate_at_every_call)
             {
                 _free_chunks(context);
+            }
+            if constexpr (_POISONS_CHUNKS)
+            {
+                for (uint32_t index = 0; index < context->chunk_count; index++) // a trap left its frames open
+                {
+                    core::poison(context->chunks[index].bytes, context->chunks[index].size);
+                }
             }
             context->chunk = 0;
             context->used = 0;

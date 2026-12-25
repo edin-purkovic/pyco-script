@@ -2,7 +2,8 @@
 // runs a small table through pyco_script::test::run with an output that captures the report, then checks the exit code
 // and the lines. `pyco-script-runner-tests --deliberate-failure` runs one failing case for real, `--deliberate-hang`
 // one that never ends under a limit of 1 s, `--deliberate-nested-hang` a run nested in a case whose own case never ends
-// under a limit of 1 s, `--deliberate-slow` one that spins 100 ms of processor time under a limit of 1 s,
+// under a limit of 1 s, `--deliberate-slow` one that works 100 ms and sleeps past a limit of 1 s, `--deliberate-wait`
+// one that only waits, under a limit of 1 s,
 // `--deliberate-hoard` one that allocates without end under a limit of 1 MB, and `--deliberate-seed` one that asks for
 // a fresh seed, which ctest entries check end to end (tests/CMakeLists.txt).
 
@@ -10,10 +11,12 @@
 
 #include <pyco-script/src/internal.h>
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 using namespace pyco_script;
 
@@ -156,6 +159,7 @@ static void _nested_wrong_alignment(test::context_t *context)
 static void _nested_overrun(test::context_t *context)
 {
     uint8_t *block = static_cast<uint8_t *>(core::allocate(context->allocator, 16));
+    core::unpoison(block + 16, 1); // or the address sanitizer stops the write itself (AQ586)
     block[16] = 0;
     core::free(context->allocator, block, 16);
 }
@@ -163,30 +167,30 @@ static void _nested_overrun(test::context_t *context)
 static void _nested_overrun_kept(test::context_t *context)
 {
     uint8_t *block = static_cast<uint8_t *>(core::allocate(context->allocator, 16));
+    core::unpoison(block + 16, 2);
     block[17] = 0;
 }
 
 // ---- the cases ------------------------------------------------------------------------------------------------------
 
-// A case that spins 600 ms of its thread's processor time, past half a limit of 1 s, so the nested run says it is
-// nearing its limit (AQ220); with the limit at 2 s it is not.
-static void _nested_spins_600_ms(test::context_t *context)
+// A case that works 600 ms, past half a limit of 1 s, so the nested run says it is nearing its limit (AQ220); with the
+// limit at 2 s it is not. By the processor's time, which the limit counts, however long a loaded machine takes to give
+// it.
+static void _nested_works_600_ms(test::context_t *context)
 {
-    test::thread_clock_t clock = test::this_thread_clock();
-    uint64_t started = test::thread_nanoseconds(clock);
-    while (test::thread_nanoseconds(clock) - started < 600000000)
+    uint64_t started = test::process_nanoseconds();
+    while (test::process_nanoseconds() - started < 600000000)
     {
     }
-    test::release_thread_clock(clock);
     PYCO_SCRIPT_CHECK(context, true);
 }
 
 static void a_case_past_half_its_limit_is_said_nearing_it(test::context_t *context)
 {
-    static const test::case_t nested[] = {{"quick", _nested_pass}, {"spins", _nested_spins_600_ms}};
+    static const test::case_t nested[] = {{"quick", _nested_pass}, {"slow", _nested_works_600_ms}};
     _capture_t capture = {};
     PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--case-seconds=1", "--case-times"), 0);
-    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: the slowest case spins took 0."));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: the slowest case slow worked 0."));
     PYCO_SCRIPT_CHECK(context, _contains(capture, " s of its 1 s limit (NEARING ITS LIMIT: past half of it)\n"));
     _capture_t roomy = {};
     PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &roomy, "--case-seconds=2", "--case-times"), 0);
@@ -532,7 +536,7 @@ static void case_seconds_and_case_times_are_read(test::context_t *context)
     static const test::case_t nested[] = {{"alpha", _nested_pass}, {"beta", _nested_pass}};
     _capture_t timed = {};
     PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &timed, "--case-seconds=5", "--case-times"), 0);
-    PYCO_SCRIPT_CHECK(context, _contains(timed, "nested: case alpha took ") && _contains(timed, "nested: case beta took "));
+    PYCO_SCRIPT_CHECK(context, _contains(timed, "nested: case alpha took ") && _contains(timed, "nested: case beta took ") && _contains(timed, " s of the processor"));
     _capture_t untimed = {};
     PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &untimed, "--case-seconds=0"), 0);
     PYCO_SCRIPT_CHECK(context, !_contains(untimed, " took "));
@@ -743,6 +747,12 @@ static int32_t _lines_alike(const char *path, const char *line)
     return found;
 }
 
+// A child whose output this process reads: this binary again, or a shell's own words that open no file.
+static FILE *_child_of(const char *command)
+{
+    return popen(command, "r");
+}
+
 static void a_child_adds_to_its_parents_record(test::context_t *context)
 {
     // AQ98: the run's inputs record (test.h's open_input) is named in PYCO_SCRIPT_INPUTS for its children, so a child
@@ -762,18 +772,84 @@ static void a_child_adds_to_its_parents_record(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, _lines_alike(record, parents) >= 1 && before >= 0);
     char command[1024];
     snprintf(command, sizeof(command), "'%.*s' a_directory_is_listed_by_extension_in_order 2>&1", static_cast<int>(length - 7), record);
-    FILE *child = popen(command, "r");
+    FILE *child = _child_of(command);
     PYCO_SCRIPT_REQUIRE(context, child != nullptr);
     char line[1024];
+    char said[4096] = "";
     bool passed = false;
-    while (fgets(line, sizeof(line), child))
+    while (test::read_line(child, line, sizeof(line)))
     {
         passed = passed || (strstr(line, ": 1 cases, ") != nullptr && strstr(line, " 0 failed") != nullptr);
+        strncat(said, line, sizeof(said) - strlen(said) - 1);
     }
-    PYCO_SCRIPT_CHECK(context, pclose(child) == 0 && passed);
+    int ended = pclose(child);
+    if (ended != 0 || !passed)
+    {
+        // The child's own words: a child the system refused or ended says nothing of the record.
+        printf("the child ended %d and said:\n%s", ended, said);
+    }
+    PYCO_SCRIPT_CHECK(context, ended == 0 && passed);
     PYCO_SCRIPT_CHECK(context, _lines_alike(record, parents) >= 1);
     PYCO_SCRIPT_CHECK_EQUAL(context, _lines_alike(record, childs), before + 1);
     PYCO_SCRIPT_CHECK_EQUAL(context, _lines_alike(record, "complete\n"), 0);
+}
+
+// How many signals `_count_signal` took.
+static volatile sig_atomic_t _signals = 0;
+
+static void _count_signal(int)
+{
+    _signals = _signals + 1;
+}
+
+static void a_childs_output_is_read_past_a_signal(test::context_t *context)
+{
+    // AQ550: a debugger's stop interrupts the wait for a child's line, and fgets gives that as the output's end, so
+    // a_child_adds_to_its_parents_record failed now and then under lldb, its child's summary unread. The child here
+    // signals its parent before each line, whose handler lets the wait end early; SIGURG, which lldb passes on without
+    // a stop. A signal that comes while no line is waited for interrupts nothing, so each line gives it another chance.
+    struct sigaction counted = {};
+    struct sigaction before = {};
+    counted.sa_handler = _count_signal;
+    PYCO_SCRIPT_REQUIRE(context, sigaction(SIGURG, &counted, &before) == 0);
+    _signals = 0;
+    char command[256];
+    snprintf(command, sizeof(command), "for at in 1 2 3 4 5 6; do sleep 0.02; kill -URG %d; sleep 0.02; echo line $at; done; printf last", static_cast<int>(getpid()));
+    FILE *child = _child_of(command);
+    PYCO_SCRIPT_REQUIRE(context, child != nullptr);
+    char line[64];
+    char said[256] = "";
+    uint32_t lines = 0;
+    while (test::read_line(child, line, sizeof(line)))
+    {
+        strncat(said, line, sizeof(said) - strlen(said) - 1);
+        lines++;
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, pclose(child), 0);
+    // A sleep's time is slept whole, the signals in between waited past.
+    snprintf(command, sizeof(command), "for at in 1 2 3 4 5; do sleep 0.02; kill -URG %d; done", static_cast<int>(getpid()));
+    child = _child_of(command);
+    PYCO_SCRIPT_REQUIRE(context, child != nullptr);
+    uint64_t started = test::wall_nanoseconds();
+    test::sleep_microseconds(300000);
+    PYCO_SCRIPT_CHECK(context, test::wall_nanoseconds() - started >= 299000000);
+    PYCO_SCRIPT_CHECK_EQUAL(context, pclose(child), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, sigaction(SIGURG, &before, nullptr), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, static_cast<const char *>(said), "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nlast");
+    PYCO_SCRIPT_CHECK_EQUAL(context, lines, 7u);
+    PYCO_SCRIPT_CHECK(context, _signals > 0);
+    // A line longer than the room for it comes in parts, none of it lost.
+    child = _child_of("printf 'abcdefgh\\nij\\n'");
+    PYCO_SCRIPT_REQUIRE(context, child != nullptr);
+    char part[5];
+    const char *PARTS[] = {"abcd", "efgh", "\n", "ij\n"};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PARTS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, test::read_line(child, part, sizeof(part)));
+        PYCO_SCRIPT_CHECK_EQUAL(context, static_cast<const char *>(part), PARTS[index]);
+    }
+    PYCO_SCRIPT_CHECK(context, !test::read_line(child, part, sizeof(part)));
+    PYCO_SCRIPT_CHECK_EQUAL(context, pclose(child), 0);
 }
 
 // ---- the table ------------------------------------------------------------------------------------------------------
@@ -805,6 +881,7 @@ static const test::case_t CASES[] = {
     {"growth_fails_at_the_first_size_past_linear", growth_fails_at_the_first_size_past_linear},
     {"a_directory_is_listed_by_extension_in_order", a_directory_is_listed_by_extension_in_order},
     {"a_child_adds_to_its_parents_record", a_child_adds_to_its_parents_record},
+    {"a_childs_output_is_read_past_a_signal", a_childs_output_is_read_past_a_signal},
 };
 
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.
@@ -842,18 +919,36 @@ static void deliberate_nested_hang(test::context_t *context)
     PYCO_SCRIPT_CHECK_EQUAL(context, test::run(nested, PYCO_SCRIPT_COUNT_OF(nested), 2, limited, description), 0); // never returns
 }
 
-// What `--deliberate-slow` runs, under a limit of 1 s: a case spinning 100 ms of its thread's processor time, which
-// must pass, so the limit is held to its unit, seconds, from outside the run (AQ54: WD2, the limit read as
-// milliseconds, ends it at once). A tenth of the limit, so a loaded machine still runs it inside.
+// What `--deliberate-slow` runs, under a limit of 1 s: a case spinning 100 ms of its thread's processor time and
+// asleep until 1.5 s of the clock have passed, which must pass. So the limit is held to its unit, seconds, from outside
+// the run (AQ54: WD2, the limit read as milliseconds, ends it at once), and to what it counts, the processor's time: a
+// loaded machine keeps a case waiting as the sleep does. A tenth of the limit's work, and under half of what it may
+// wait, so a loaded machine still runs it inside.
 static void deliberate_slow(test::context_t *context)
 {
+    uint64_t began = test::wall_nanoseconds();
     test::thread_clock_t clock = test::this_thread_clock();
     uint64_t started = test::thread_nanoseconds(clock);
     while (test::thread_nanoseconds(clock) - started < 100000000)
     {
     }
     test::release_thread_clock(clock);
+    while (test::wall_nanoseconds() - began < 1500000000)
+    {
+        test::sleep_microseconds(50000);
+    }
     PYCO_SCRIPT_CHECK(context, true);
+}
+
+// What `--deliberate-wait` runs, under a limit of 1 s: a case that waits and never works, as one on a lock no one
+// gives back does, so the wall clock's bound must end it, 4 s in.
+static void deliberate_wait(test::context_t *context)
+{
+    PYCO_SCRIPT_UNUSED(context);
+    for (;;)
+    {
+        test::sleep_microseconds(50000);
+    }
 }
 
 // What `--deliberate-hoard` runs, under a limit of 1 MB: a case allocating 64 KB blocks until one is refused, as a
@@ -915,6 +1010,12 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-slow") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_slow", deliberate_slow}};
+        const char *limited[] = {arguments[0], "--case-seconds=1"};
+        return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 2, limited);
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-wait") == 0)
+    {
+        static const test::case_t deliberate[] = {{"deliberate_wait", deliberate_wait}};
         const char *limited[] = {arguments[0], "--case-seconds=1"};
         return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 2, limited);
     }

@@ -587,6 +587,37 @@ static const _golden_t GOLDENS[] = {
       (arguments 1:11-1:14
         (name b 1:12-1:13)))))
 )dump"},
+    // A result type's range is all of it, the parentheses of a side included, which have no node of their own.
+    {"T :: function((level or problem) or (left or right)) bool", R"dump((module 1:1-1:58
+  (definition 1:1-1:58
+    (name T 1:1-1:2)
+    (function_type 1:6-1:58
+      (result_type 1:15-1:52
+        (result_type 1:16-1:32
+          (name level 1:16-1:21)
+          (name problem 1:25-1:32))
+        (result_type 1:38-1:51
+          (name left 1:38-1:42)
+          (name right 1:46-1:51)))
+      (results 1:54-1:58
+        (name bool 1:54-1:58)))))
+)dump"},
+    {"T :: function([string: (level or problem) or (left or right)]) bool", R"dump((module 1:1-1:68
+  (definition 1:1-1:68
+    (name T 1:1-1:2)
+    (function_type 1:6-1:68
+      (map_type 1:15-1:62
+        (name string 1:16-1:22)
+        (result_type 1:24-1:61
+          (result_type 1:25-1:41
+            (name level 1:25-1:30)
+            (name problem 1:34-1:41))
+          (result_type 1:47-1:60
+            (name left 1:47-1:51)
+            (name right 1:55-1:60))))
+      (results 1:64-1:68
+        (name bool 1:64-1:68)))))
+)dump"},
     // Where a type sits inside an expression, `T or E` is one when only a type could be followed by what follows it
     // (grammar.md "Ambiguities"): a bracket's item after an operand, a map key or value, a definition's right side.
     {"X :: [stack[level or problem]{}, make[level or problem, int](), [level or problem: int]{}, [string: level or problem]{}]", R"dump((module 1:1-1:121
@@ -1622,10 +1653,22 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"X :: if ready then 1", code_t::e0417, 1, 6, "if ready then 1", nullptr, false},
     {"X :: spawn(count = 3)", code_t::e0517, 1, 12, "count = 3", nullptr, false},
     {"X :: g[function() (int)]", code_t::e0523, 1, 19, "(int)", "X :: g[function() int]", true},
+    // Its parentheses go wherever the type is the same without them (AQ533): before an `or`, and round a result alone.
+    {"X :: g[function() (int) or fault]", code_t::e0523, 1, 19, "(int)", "X :: g[function() int or fault]", true},
+    {"X :: g[function() (int or fault)]", code_t::e0523, 1, 19, "(int or fault)", "X :: g[function() int or fault]", true},
     {"X :: a.match", code_t::e0119, 1, 8, "match", nullptr, false},
     // An enum holds a case at least (grammar.md), with or without an underlying type (AQ107).
     {"nothing :: enum { }", code_t::e0121, 1, 19, "}", nullptr, false},
     {"layer :: enum uint8 {}", code_t::e0121, 1, 22, "}", nullptr, false},
+    // Type parameters, a case's payload and a pattern's bindings hold one at least (14, 07), whatever has them, so the
+    // brackets or the parentheses alone are none (AQ599); a comma may still end each.
+    {"grow[] :: struct { value int }", code_t::e0121, 1, 6, "]", nullptr, false},
+    {"grow[] :: enum { empty }", code_t::e0121, 1, 6, "]", nullptr, false},
+    {"grow[].size :: function() int { return 1 }", code_t::e0121, 1, 6, "]", nullptr, false},
+    {"same :: function[](value int) int { return value }", code_t::e0121, 1, 18, "]", nullptr, false},
+    {"shape :: enum { empty, some() }", code_t::e0121, 1, 29, ")", nullptr, false},
+    {"X :: match shape {\n    .empty() => 1\n}", code_t::e0121, 2, 12, ")", nullptr, false},
+    {"X :: shape is .empty()", code_t::e0121, 1, 22, ")", nullptr, false},
     // An interface holds a member at least (13's grammar; 006/02 R9).
     {"shape :: interface { }", code_t::e0121, 1, 22, "}", nullptr, false},
     {"shape :: interface {}", code_t::e0121, 1, 21, "}", nullptr, false},
@@ -2420,6 +2463,24 @@ void parser_refusal_is_reported(test::context_t *context)
                 strcat(text, "    0 => 0\n");
             }
             strcat(text, "    -1 => 1\n    _ => 2\n}\n");
+            clean = _parser_sweep(context, text);
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+    // Chains of 2 to 12 operands, after an even and an odd count of definitions, so across them a chain's last operand
+    // is one that grows what waits: refused, the chain is no node, never one with an operator last (AQ572).
+    for (uint32_t definitions = 0; definitions < 2 && clean; definitions++)
+    {
+        for (uint32_t operands = 2; operands <= 12 && clean; operands++)
+        {
+            char text[1024] = "";
+            strcat(text, definitions ? "A :: 0\n" : "");
+            strcat(text, "X :: f(0, [1, 2], g(3)[4]).h\nY :: 1");
+            for (uint32_t operand = 1; operand < operands; operand++)
+            {
+                strcat(text, " + 1");
+            }
+            strcat(text, "\n");
             clean = _parser_sweep(context, text);
         }
     }

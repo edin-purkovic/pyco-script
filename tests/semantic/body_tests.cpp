@@ -22,6 +22,21 @@ static program_case_t _one(const char *name, const char *text, const char *listi
     return {.name = name, .files = {{"main.pyco", text}}, .count = 1, .listing = listing};
 }
 
+void forms_of_other_languages_note_what_to_write(test::context_t *context)
+{
+    // 006/05 R13: the notes the catalogue promises for E0116, E0314 and E0315, which the tags of the examples and the
+    // syntax suite's codes don't hold.
+    const program_case_t PROGRAMS[] = {
+        _one("a comment inside an interpolation", "main :: function() int {\n    text := \"a {1 # b}\"\n    return text.length()\n}\n",
+             "E0116 main.pyco:2 `{`\n  label main.pyco:2 `#` this `#` starts a comment\n  note A `#` inside an interpolation starts a comment, which runs to the end of the line, so the interpolation is not closed on it.\n"),
+        _one("a power operator", "main :: function() int {\n    return 2 ** 3\n}\n", "E0314 main.pyco:2 `**`\n  note Pyco Script has no power operator: `math.pow(x, y)` raises a float to a power.\n"),
+        _one("a type a module defines", "half :: function(a byte, b rune) int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0315 main.pyco:1 `byte`\n  note `byte` is not built in: a module that wants one defines it, `byte :: uint8`\n"
+             "E0315 main.pyco:1 `rune`\n  note `rune` is not built in: a module that wants one defines it, `rune :: uint32`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
 void bodies_report_each_statements_mistakes(test::context_t *context)
 {
     // 02's, 04's and 05's errors in a body, each at its place (05 R2): declarations and their counts, `_`, typed
@@ -190,7 +205,19 @@ void bodies_resolve_names_in_their_scopes(test::context_t *context)
         _one("once per name of a body", "f :: function() int {\n    return missing + missing\n}\n\ng :: function() int {\n    return missing\n}\n", "E0202 main.pyco:2 `missing`\nE0202 main.pyco:6 `missing`\n"),
         _one("a misplaced function's own scope", "f :: function() {\n    helper :: function(count int) int {\n        return count\n    }\n    count := 1\n}\n", "E0212 main.pyco:2 `helper`\n"),
         // Local constants (02): constant expressions, through 04's checker.
+        _one("a local passed by `&mutable` in one, which runs nothing (AQ600)", "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nmain :: function() int {\n    count := 1\n    SECOND :: bump(&mutable count)\n    return SECOND\n}\n", "E0209 main.pyco:8 `count`\n"),
+        _one("the same in an argument's own call, and beside it (AQ600)", "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nadd_into :: function(amount int, &mutable total int) int {\n    total += amount\n    return total\n}\n\nmain :: function() (int, int) {\n    count := 1\n    SECOND :: add_into(bump(&mutable count), &mutable count)\n    return SECOND, count\n}\n", "E0209 main.pyco:13 `count`\nE0209 main.pyco:13 `count`\n"),
+        _one("the same in a call that takes a value (AQ600)", "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nplain :: function(a int) int {\n    return a\n}\n\nmain :: function() int {\n    count := 1\n    SECOND :: plain(bump(&mutable count))\n    return SECOND\n}\n", "E0209 main.pyco:12 `count`\n"),
         _one("a local in one", "f :: function() int {\n    base := 4\n    LIMIT :: base * 2\n    return LIMIT\n}\n", "E0209 main.pyco:3 `base`\n"),
+        _one("the same in an inline function inside one, its parameter captured beside it (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\nmain :: function() int {\n    count := 1\n    SECOND :: apply(function(a int) int { return a + count })\n    return SECOND\n}\n", "E0209 main.pyco:7 `count`\n"),
+        _one("the same in one no call reaches, dropped (AQ601)", "ignore :: function(f function(int) int) int {\n    return if false then f(1) else 7\n}\n\nmain :: function() int {\n    count := 1\n    SECOND :: ignore(function(a int) int {\n        _ = count\n        return a\n    })\n    return SECOND\n}\n", "E0209 main.pyco:8 `count`\n"),
+        _one("the same through a second inline function, whose own capture is the constant's (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\nmain :: function() int {\n    count := 1\n    SECOND :: apply(function(a int) int {\n        more := a + 4\n        return apply(function(b int) int { return more * a + b + count })\n    })\n    return SECOND\n}\n", "E0209 main.pyco:9 `count`\n"),
+        _one("a parameter, a loop's variables and a binding so (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\nmain :: function() int {\n    return first(2) + second(3)\n}\n\nfirst :: function(count int) int {\n    SECOND :: apply(function(a int) int { return a + count })\n    return SECOND\n}\n\nsecond :: function(count ?int) int {\n    total := 0\n    for value, place in [4, 5] {\n        EACH :: apply(function(a int) int { return a + value * place })\n        total += EACH\n    }\n    if held := count {\n        HELD :: apply(function(a int) int { return a + held })\n        total += HELD\n    }\n    return total\n}\n", "E0209 main.pyco:10 `count`\nE0209 main.pyco:17 `value`\nE0209 main.pyco:17 `place`\nE0209 main.pyco:21 `held`\n"),
+        _one("`this` so, and through a second inline function (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\npoint :: struct { x int }\n\npoint.sum :: function() int {\n    SECOND :: apply(function(a int) int { return a + this.x })\n    THIRD :: apply(function(a int) int { return apply(function(b int) int { return a + b + this.x }) })\n    return SECOND + THIRD\n}\n\nmain :: function() int {\n    return point{ .x = 2 }.sum()\n}\n", "E0209 main.pyco:8 `this`\nE0209 main.pyco:9 `this`\n"),
+        _one("a fixed array's length so (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\nmain :: function() int {\n    count := 1\n    made := [apply(function(a int) int { return a + count })]int{}\n    return made.length()\n}\n", "E0209 main.pyco:7 `count`\n"),
+        _one("an inline function's own constant, of its parameter and of what it captures (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\nmain :: function() int {\n    count := 1\n    return apply(function(a int) int {\n        FIRST :: a + 1\n        SECOND :: count + 1\n        THIRD :: apply(function(b int) int { return b + a + count })\n        return FIRST + SECOND + THIRD\n    })\n}\n", "E0209 main.pyco:8 `a`\nE0209 main.pyco:9 `count`\nE0209 main.pyco:10 `a`\nE0209 main.pyco:10 `count`\n"),
+        _one("a path of one written, no constant and no variable there (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\npoint :: struct { x int }\n\nmain :: function() int {\n    held := point{}\n    SECOND :: apply(function(a int) int {\n        held.x = 3\n        return a\n    })\n    return SECOND + held.x\n}\n", "E1201 main.pyco:10 `held`\n  note an inline function captures a copy of the variable when it is made: assigning it would change the copy, not the variable\nE0209 main.pyco:10 `held`\n"),
+        _one("a constant's inline functions reading their own parameters, locals and constants (AQ601)", "apply :: function(f function(int) int) int {\n    return f(1)\n}\n\nexport main :: function() int {\n    LIMIT :: 4\n    SECOND :: apply(function(a int) int {\n        more := a + LIMIT\n        return apply(function(b int) int { return more * 10 + b + a })\n    })\n    return SECOND\n}\n", ""),
         _one("a parameter in one", "f :: function(count int) int {\n    LIMIT :: count\n    return LIMIT\n}\n", "E0209 main.pyco:2 `count`\n"),
         _one("its type written", "f :: function() int64 {\n    LIMIT :: int64 = 5\n    return LIMIT\n}\n", "E0211 main.pyco:2 `int64 = 5`\n"),
         {.name = "an import's constant in one", .files = {{"main.pyco", "import shapes\nimport shapes { SIDE }\n\nf :: function() int {\n    AREA :: SIDE * shapes.SIDE\n    return AREA\n}\n"}, {"shapes.pyco", "export SIDE :: 3\n"}}, .count = 2, .listing = "W0203 main.pyco:4 `f`\n"},

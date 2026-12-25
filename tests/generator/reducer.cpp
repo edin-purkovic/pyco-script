@@ -3,13 +3,17 @@
 
 #include "generator.h"
 
+#include <time.h>
+
 namespace pyco_script
 {
     namespace generator
     {
+        // Of processor time, which a machine under load stretches far less than the wall's: a reduction bounded by the
+        // wall stopped unfinished beside other runs (006-04-3b's fuzz preset).
         static uint64_t _milliseconds()
         {
-            return test::wall_nanoseconds() / 1000000;
+            return static_cast<uint64_t>(clock()) * 1000 / CLOCKS_PER_SEC;
         }
 
         bool copy(const program_t *program, program_t *copied)

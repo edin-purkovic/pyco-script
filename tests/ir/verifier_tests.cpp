@@ -741,6 +741,48 @@ void references_name_fields_of_leaves(test::context_t *context)
     }
 }
 
+void references_name_elements(test::context_t *context)
+{
+    // AQ589: a fixed array's row has one field for all its elements, and a reference to any but the first was found in
+    // no field, so a constant list of structs past the inline bytes was refused. As built, held: an element's node
+    // between two zero ones. Violated: the node a leaf past its element's first; and that leaf with the type of the
+    // element's own array, which starts at the next one.
+    const char *const TEXT = "set :: struct { depth int, tiles [300]int }\n\nsets :: struct { all [3]set }\n\nSETS :: sets { .all = [set{}, set { .depth = 4 }, set{}] }\n\nmain :: function() int {\n    at := 1\n    return SETS.all[at].depth\n}\n";
+    for (uint32_t trial = 0; trial < 3; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built);
+        ir::program_t *ir = &built.ir;
+        ir::constant_reference_t *held = nullptr;
+        for (uint32_t constant = 0; constant < ir->constants.count; constant++)
+        {
+            const ir::structure_constant_t &node = ir->constants.data[constant];
+            held = node.reference_count == 3 ? &ir->constant_references.data[node.first_reference + 1] : held;
+        }
+        PYCO_SCRIPT_REQUIRE(context, held != nullptr && held->constant != ir::CONSTANT_ZERO && held->leaf == ir::leaf_count(ir, held->type));
+        if (trial == 1)
+        {
+            held->leaf++;
+        }
+        else if (trial == 2)
+        {
+            held->type = ir->fields.data[ir::structure(ir, held->type).first_field + 1];
+            held->constant = ir::CONSTANT_ZERO;
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = ir::verify_program(ir, &message);
+        bool right = trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated;
+        if (!right)
+        {
+            printf("references of elements, trial %u: verified %u, %.*s\n", trial, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
 // ---- an element's pin (plans/005-data 06 R4, R43) ----------------------------------------------------------------
 
 // The element_reference instructions of `function`, in order: the `which`th's index, or UINT32_MAX.

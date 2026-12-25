@@ -1422,6 +1422,162 @@ void generic_instances_scale_linearly(test::context_t *context)
     _scales_linearly(context, "generic instances", _phase_t::check, _write_generic_instances, _instances_compiled, 16384);
 }
 
+// `count` structs, one generic at each: half the instances' defaults a constant's need, half the sweep's at the walk's
+// end, each default its type's and a written one, its generic's. Exported, so none is unused.
+static void _write_instance_defaults(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "export pair[T] :: struct { first T, n int = 4 }\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "export s");
+        _put_number(written, index);
+        _put(written, " :: struct { x int = 1 }\n\n");
+        _put(written, index % 2 == 0 ? "export C" : "export f");
+        _put_number(written, index);
+        _put(written, index % 2 == 0 ? " :: pair[s" : " :: function(given pair[s");
+        _put_number(written, index);
+        _put(written, index % 2 == 0 ? "]{}.first.x\n\n" : "]) int {\n    return given.n\n}\n\n");
+    }
+    _put(written, "main :: function() int {\n    return C0\n}\n");
+    _end_part(written);
+}
+
+// `count` structs, 60 generics each holding the next at its own argument: 60 * `count` instances, each `g0[s<k>]{}`
+// made of the 59 under it, by a constant's need for every other struct.
+static void _write_nested_instance_defaults(_written_t *written, uint32_t count)
+{
+    constexpr uint32_t DEEP = 60;
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t level = 0; level < DEEP; level++)
+    {
+        _put(written, "export g");
+        _put_number(written, level);
+        _put(written, "[T] :: struct { n int = 1, held ");
+        _put(written, level + 1 < DEEP ? "g" : "T");
+        if (level + 1 < DEEP)
+        {
+            _put_number(written, level + 1);
+            _put(written, "[T]");
+        }
+        _put(written, " }\n\n");
+    }
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "export s");
+        _put_number(written, index);
+        _put(written, " :: struct { x int = 1 }\n\n");
+        _put(written, index % 2 == 0 ? "export C" : "export f");
+        _put_number(written, index);
+        _put(written, index % 2 == 0 ? " :: g0[s" : " :: function(given g0[s");
+        _put_number(written, index);
+        _put(written, index % 2 == 0 ? "]{}.held.held.n\n\n" : "]) int {\n    return given.n\n}\n\n");
+    }
+    _put(written, "main :: function() int {\n    return C0\n}\n");
+    _end_part(written);
+}
+
+// A link of a chain of structs, each one's default made of the next's through an instance of a generic, a `@` the
+// next struct's number and a `#` its own.
+struct _link_t
+{
+    const char *name;
+    const char *head; // before the chain: the generic's definition
+    const char *text; // one struct's fields, and what else its link takes
+};
+
+static const _link_t LINKS[] = {
+    {"a literal of the field's own type, held apart", "export g[T] :: struct { held T, m int = 1 }\n\n", "export s# :: struct { a []g[s@] = [g[s@]{}], n int = 3 }\n\n"},
+    {"a literal the default reads through", "export g[T] :: struct { held T, m int = 1 }\n\n", "export s# :: struct { n int = g[s@]{}.held.n }\n\n"},
+    {"a literal of an alias", "export g[T] :: struct { held T, m int = 1 }\n\n", "export s# :: struct { n int = r#{}.held.n }\n\nexport r# :: g[s@]\n\n"},
+    {"a literal of an array's instance", "export g[T] :: struct { held T, m int = 1 }\n\n", "export s# :: struct { n int = g[[]g[s@]]{ .held = [g[s@]{}] }.held[0].held.n }\n\n"},
+    {"a literal of an optional's instance", "export g[T] :: struct { held T, m int = 1 }\n\n", "export s# :: struct { n int = if g[?s@]{ .held = s@{} }.held == none then 4 else s@{}.n }\n\n"},
+    {"an enum's default, its first case's payload", "export e[T] :: enum { some(held T), none_of }\n\n", "export s# :: struct { a []e[s@] = [e[s@]{}], n int = 3 }\n\n"},
+    {"an enum's case", "export e[T] :: enum { none_of = 3, some = 4 }\n\n", "export s# :: struct { n int = int(e[s@].none_of) + s@{}.n - 3 }\n\n"},
+    {"a conversion to an enum's instance (AQ604)", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport s# :: struct { n int = int(e#[int](3)) }\n\n"},
+    {"the same through an alias (AQ604)", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport r# :: e#[int]\n\nexport s# :: struct { n int = int(r#(3)) }\n\n"},
+    {"a deliberate conversion's (AQ604)", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport s# :: struct { n int = if checked_convert[e#[int]](3) == none then 4 else 3 }\n\n"},
+    {"a call whose body makes it", "export g[T] :: struct { held T, m int = 1 }\n\n", "export s# :: struct { n int = read#() }\n\nread# :: function() int {\n    return g[s@]{}.held.n\n}\n\n"},
+};
+
+static void _put_link(_written_t *written, const _link_t &link, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, link.head);
+    _put(written, "export row :: struct { cells [s0{}.n]int }\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        for (const char *at = link.text; *at != '\0'; at++)
+        {
+            const char one[2] = {*at, '\0'};
+            if (*at == '#' || *at == '@')
+            {
+                _put_number(written, index + (*at == '@' ? 1u : 0u));
+            }
+            else
+            {
+                _put(written, one);
+            }
+        }
+    }
+    _put(written, "export s");
+    _put_number(written, count);
+    _put(written, " :: struct { n int = 3 }\n\nmain :: function() int {\n    return row{}.cells.length()\n}\n");
+    _end_part(written);
+}
+
+static void _write_held_chain(_written_t *written, uint32_t count)
+{
+    _put_link(written, LINKS[0], count);
+}
+
+static void _write_read_chain(_written_t *written, uint32_t count)
+{
+    _put_link(written, LINKS[1], count);
+}
+
+// The least depth past which a chain of needs, each a check nested in the one before, meets E9925 whatever its link:
+// the chains here are longer, and compile as the same types written out do.
+void chains_through_instances_compile(test::context_t *context)
+{
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(LINKS); index++)
+    {
+        _written_t written = _written(context->allocator);
+        _put_link(&written, LINKS[index], 60);
+        compiled_program_t compiled = {};
+        bool kept = _files(&written);
+        PYCO_SCRIPT_CHECK(context, kept);
+        if (!kept)
+        {
+            _destroy(&written);
+            continue;
+        }
+        compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
+        bool right = compiled.checked && _instances_compiled(&compiled, 60);
+        if (!right)
+        {
+            printf("a chain of 60: %s\n", LINKS[index].name);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        destroy_program(&compiled);
+        _destroy(&written);
+    }
+}
+
+void instance_defaults_scale_linearly(test::context_t *context)
+{
+    // AQ540: each member of an instance is a node of the module's walk, visited once whoever needs it, and the sweep at
+    // the walk's end passes over each instance once.
+    _scales_linearly(context, "instances' defaults", _phase_t::check, _write_instance_defaults, _instances_compiled, 8192);
+    _scales_linearly(context, "nested instances' defaults", _phase_t::check, _write_nested_instance_defaults, _instances_compiled, 256);
+    // A node that names an instance is gathered twice, never once a link of the chain it stands in.
+    _scales_linearly(context, "a chain of instances' defaults, held apart", _phase_t::check, _write_held_chain, _instances_compiled, 4096);
+    _scales_linearly(context, "a chain of instances' defaults, read through", _phase_t::check, _write_read_chain, _instances_compiled, 4096);
+}
+
 // `count` chains of instances 63 deep, E9923's edge but one: `step0` to `step61` each asking the next at `[]T`,
 // `step62` the last, each chain begun by main at a struct of its own.
 static void _write_instance_chains(_written_t *written, uint32_t count)
@@ -1534,6 +1690,47 @@ static void _write_instance_runs(_written_t *written, uint32_t count)
     _end_part(written);
 }
 
+// `count` structs, each with a length its own function gives, and `count` records after them, all reached by each of
+// those functions' runs through `all`'s fields and each from the one before it (AQ548): the first run types and builds
+// every record, and no later one goes through them again.
+static void _write_reaching_lengths(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "g");
+        _put_number(written, index);
+        _put(written, " :: struct { cells [size");
+        _put_number(written, index);
+        _put(written, "()]int }\n\nsize");
+        _put_number(written, index);
+        _put(written, " :: function() int {\n    return []all{}.length() + 3\n}\n\n");
+    }
+    _put(written, "all :: struct {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    f");
+        _put_number(written, index);
+        _put(written, " []r");
+        _put_number(written, index);
+        _put(written, ",\n");
+    }
+    _put(written, "}\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "r");
+        _put_number(written, index);
+        _put(written, " :: struct { n int, next []r");
+        _put_number(written, index + 1);
+        _put(written, " }\n\n");
+    }
+    _put(written, "r");
+    _put_number(written, count);
+    _put(written, " :: struct { n int }\n\nmain :: function() int {\n    return g0{}.cells.length()\n}\n");
+    _end_part(written);
+}
+
 // Compiled, its compile-time program holding each function once, `per` functions a constant (its own and its made
 // function, or its made function alone and the one shared), its block grown in place but for its layouts anew, which
 // are geometric: at most a few for each doubling.
@@ -1626,6 +1823,13 @@ void constant_runs_scale_linearly(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, instances.right);
     }
+    // AQ548: 4,096 lengths, each one's run reaching the same 4,097 records that stand after them all.
+    _measured_t reaching = {.phase = _phase_t::check, .write = _write_reaching_lengths, .ends_right = _own_runs_grown, .count = 4096, .right = false, .grown = true};
+    const char *reaching_name = "lengths' runs, each reaching every record";
+    if (test::grows_linearly(context, &reaching_name, 1, _measure, &reaching, reaching.count))
+    {
+        PYCO_SCRIPT_CHECK(context, reaching.right);
+    }
     // R20: 4,096 root bodies in a chain, the last one's constant running the first, one cycle walked once a body.
     _measured_t chain = {.phase = _phase_t::check, .write = _write_root_chain, .ends_right = _root_chain_cycle, .count = 4096, .right = false, .grown = false};
     const char *chain_name = "a chain of root bodies, the last one's constant running the first";
@@ -1633,4 +1837,300 @@ void constant_runs_scale_linearly(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, chain.right);
     }
+}
+
+// ---- the layouts asked for before the records are laid out (006/05-1) ----------------------------------------------
+
+// `count` structs, each with an optional of one more and a length that asks for `all`'s layout, a struct of `count`
+// fields: each written `?item` is owed to the end of containment, and each length depends on `all`'s layout by one
+// edge, never on each field of it again.
+static void _write_layouts_asked(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "g");
+        _put_number(written, index);
+        _put(written, " :: struct { held ?item, cells [(if ?all{} == none then 2 else 3)]int }\n\n");
+    }
+    _put(written, "all :: struct {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    f");
+        _put_number(written, index);
+        _put(written, " r");
+        _put_number(written, index);
+        _put(written, ",\n");
+    }
+    _put(written, "}\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "r");
+        _put_number(written, index);
+        _put(written, " :: struct { n int }\n\n");
+    }
+    _put(written, "item :: struct { n int }\n\nmain :: function() int {\n    return g0{}.cells.length()\n}\n");
+    _end_part(written);
+}
+
+// Compiled, its structs' unused names its only reports (W0203).
+static bool _compiles_but_for_warnings(const compiled_program_t *compiled, uint32_t count)
+{
+    bool right = compiled->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&compiled->diagnostics);
+    if (!right)
+    {
+        printf("at %u the program ends %u with %u diagnostics\n", count, static_cast<uint32_t>(compiled->model.status), diagnostics::count(&compiled->diagnostics));
+    }
+    return right;
+}
+
+// `count` structs, each with an instance of its own past 2^31 bytes, whose argument is past it too: the instance is
+// what is reported, and the argument, written inside it, is looked for among all of them.
+static void _write_limits_passed(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "box[T] :: struct { n int, held T }\n\nwide :: struct { cells [1048576]int }\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "g");
+        _put_number(written, index);
+        _put(written, " :: struct { held box[[");
+        _put_number(written, 1024 + index);
+        _put(written, "]wide] }\n\n");
+    }
+    _put(written, "main :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+static bool _limits_passed_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    bool right = compiled->model.status == semantic::status_t::failed && diagnostics::count(&compiled->diagnostics) == (count < FULL ? count : FULL) && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e9915;
+    if (!right)
+    {
+        printf("%u instances past a limit end %u with %u diagnostics\n", count, static_cast<uint32_t>(compiled->model.status), diagnostics::count(&compiled->diagnostics));
+    }
+    return right;
+}
+
+void layouts_asked_for_scale_linearly(test::context_t *context)
+{
+    // 8,192 lengths that ask for the layout of one struct of 8,192 records, beside as many written optionals; then
+    // 8,192 instances past a limit, each with a type inside it that is past it too.
+    _scales_linearly(context, "layouts asked for by lengths", _phase_t::check, _write_layouts_asked, _compiles_but_for_warnings, 8192);
+    _scales_linearly(context, "instances past a limit", _phase_t::check, _write_limits_passed, _limits_passed_end_right, 8192);
+}
+
+// ---- a type's parts, each opened once however many places share it (006/05-1) --------------------------------------
+
+// The steps of a chain of types whose each step holds the one before it twice: a walk that opens a part at each place
+// that holds it opens 4 * `count` of them a chain, so `count` / 16 chains take the square of the text's work.
+static uint32_t _chain_steps(uint32_t count)
+{
+    uint32_t steps = 2;
+    for (uint32_t left = count; left > 1; left /= 2)
+    {
+        steps++;
+    }
+    return steps;
+}
+
+static void _put_step(_written_t *written, const char *letter, uint32_t chain, uint32_t step)
+{
+    _put(written, letter);
+    _put_number(written, chain);
+    _put(written, "_");
+    _put_number(written, step);
+}
+
+// What a step holds twice: the one before it, or for the first an `int`.
+static void _put_step_before(_written_t *written, const char *letter, uint32_t chain, uint32_t step)
+{
+    if (step == 0)
+    {
+        _put(written, "int");
+        return;
+    }
+    _put_step(written, letter, chain, step - 1);
+}
+
+// A struct with a field of the chain's last step, and a constant of it: what the field holds is found, laid out and
+// given its default.
+static void _write_shared_results(_written_t *written, uint32_t count)
+{
+    uint32_t steps = _chain_steps(count);
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "wrong :: struct { n int }\n\n");
+    for (uint32_t chain = 0; chain < count / 16; chain++)
+    {
+        _put(written, "s");
+        _put_number(written, chain);
+        _put(written, " :: struct { n int }\n\n");
+        _put_step(written, "r", chain, 0);
+        _put(written, " :: s");
+        _put_number(written, chain);
+        _put(written, " or wrong\n");
+        for (uint32_t step = 1; step <= steps; step++)
+        {
+            _put_step(written, "r", chain, step);
+            _put(written, " :: ");
+            _put_step(written, "r", chain, step - 1);
+            _put(written, " or ");
+            _put_step(written, "r", chain, step - 1);
+            _put(written, "\n");
+        }
+        _put(written, "\nh");
+        _put_number(written, chain);
+        _put(written, " :: struct { held ");
+        _put_step(written, "r", chain, steps);
+        _put(written, " }\n\nHELD");
+        _put_number(written, chain);
+        _put(written, " :: h");
+        _put_number(written, chain);
+        _put(written, "{}\n\n");
+    }
+    _put(written, "main :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+// An exported constant whose type the results are, an array of the chain's last: its public face is searched for a name
+// its module keeps, and there is none.
+static void _write_shared_faces(_written_t *written, uint32_t count)
+{
+    uint32_t steps = _chain_steps(count);
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t chain = 0; chain < count / 16; chain++)
+    {
+        _put(written, "export s");
+        _put_number(written, chain);
+        _put(written, " :: struct { n int }\n\n");
+        _put_step(written, "r", chain, 0);
+        _put(written, " :: s");
+        _put_number(written, chain);
+        _put(written, " or s");
+        _put_number(written, chain);
+        _put(written, "\n");
+        for (uint32_t step = 1; step <= steps; step++)
+        {
+            _put_step(written, "r", chain, step);
+            _put(written, " :: ");
+            _put_step(written, "r", chain, step - 1);
+            _put(written, " or ");
+            _put_step(written, "r", chain, step - 1);
+            _put(written, "\n");
+        }
+        _put(written, "\nexport HELD");
+        _put_number(written, chain);
+        _put(written, " :: []");
+        _put_step(written, "r", chain, steps);
+        _put(written, "{}\n\n");
+    }
+    _put(written, "export main :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+// Structs and enums that hold the one before twice, the last of each given its default: each one's is asked for, and
+// made, once.
+static void _write_shared_defaults(_written_t *written, uint32_t count)
+{
+    uint32_t steps = _chain_steps(count);
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t chain = 0; chain < count / 16; chain++)
+    {
+        for (uint32_t step = 0; step <= steps; step++)
+        {
+            _put_step(written, "s", chain, step);
+            _put(written, " :: struct { a ");
+            _put_step_before(written, "s", chain, step);
+            _put(written, ", b ");
+            _put_step_before(written, "s", chain, step);
+            _put(written, " }\n");
+            _put_step(written, "e", chain, step);
+            _put(written, " :: enum { one(a ");
+            _put_step_before(written, "e", chain, step);
+            _put(written, ", b ");
+            _put_step_before(written, "e", chain, step);
+            _put(written, "), two }\n");
+        }
+        _put(written, "\nSTRUCT");
+        _put_number(written, chain);
+        _put(written, " :: ");
+        _put_step(written, "s", chain, steps);
+        _put(written, "{}\n\nENUM");
+        _put_number(written, chain);
+        _put(written, " :: ");
+        _put_step(written, "e", chain, steps);
+        _put(written, "{}\n\n");
+    }
+    _put(written, "main :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+// A struct of `count` structs, its default asked for: whether one of them has none is asked of each.
+static void _write_fields_with_defaults(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "all :: struct {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    f");
+        _put_number(written, index);
+        _put(written, " g");
+        _put_number(written, index);
+        _put(written, ",\n");
+    }
+    _put(written, "}\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "g");
+        _put_number(written, index);
+        _put(written, " :: struct { n int }\n\n");
+    }
+    _put(written, "HELD :: all{}\n\nmain :: function() int {\n    return HELD.f0.n\n}\n");
+    _end_part(written);
+}
+
+// `count` aliases, each an optional of the one before, asked for by a body a length reaches: the first past 64 levels
+// is E9918, and none after it is any deeper.
+static void _write_nested_aliases(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    held := a");
+    _put_number(written, count);
+    _put(written, "{}\n    return if held == none then 2 else 3\n}\n\na0 :: ?int\n\n");
+    for (uint32_t index = 1; index <= count; index++)
+    {
+        _put(written, "a");
+        _put_number(written, index);
+        _put(written, " :: ?a");
+        _put_number(written, index - 1);
+        _put(written, "\n\n");
+    }
+    _put(written, "main :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+static bool _one_too_deep(const compiled_program_t *compiled, uint32_t count)
+{
+    bool right = compiled->model.status == semantic::status_t::failed && diagnostics::count(&compiled->diagnostics) == 1 && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e9918;
+    if (!right)
+    {
+        printf("%u nested aliases end %u with %u diagnostics\n", count, static_cast<uint32_t>(compiled->model.status), diagnostics::count(&compiled->diagnostics));
+    }
+    return right;
+}
+
+void shared_parts_scale_linearly(test::context_t *context)
+{
+    _scales_linearly(context, "results held twice a step", _phase_t::check, _write_shared_results, _compiles_but_for_warnings, 8192);
+    _scales_linearly(context, "a public face's parts held twice a step", _phase_t::check, _write_shared_faces, _compiles_but_for_warnings, 8192);
+    _scales_linearly(context, "defaults held twice a step", _phase_t::check, _write_shared_defaults, _compiles_but_for_warnings, 8192);
+    _scales_linearly(context, "aliases of optionals past the depth", _phase_t::check, _write_nested_aliases, _one_too_deep, 100000);
+    _scales_linearly(context, "fields that each have a default", _phase_t::check, _write_fields_with_defaults, _compiles_but_for_warnings, 32768);
 }

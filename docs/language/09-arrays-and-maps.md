@@ -105,8 +105,8 @@ main :: function() int {
   value`** inserts the key, or replaces its value. Because the read is an optional, a compound assignment to a map
   element (`scores["ana"] += 1`) is an error (E0905) whose fix writes `scores["ana"] = (scores["ana"] ?? 0) + 1`.
   So is a write through a map's element, which would change a copy: a field (`spots["a"].x = 1`), an element
-  (`lists["a"][0] = 2`), a writing method (`lists["a"].push(2)`) or a `&mutable` argument (`grow(&mutable
-  lists["a"])`). The error's note writes the change in place, with the binding below.
+  (`lists["a"][0] = 2`), a writing method (`lists["a"].push(2)`, `spots["a"]?.move()`) or a `&mutable` argument
+  (`grow(&mutable lists["a"])`). The error's note writes the change in place, with the binding below.
 - **`if &value := scores[key] { ... } else { ... }`** and **`if &mutable value := scores[key] { ... } else
   { ... }`** bind one key's value where the map holds it: one lookup, and no copy. The first block runs when the key
   is present, and `value` is the value itself: read-only after `&` (assigning it is an error, E0408), and written

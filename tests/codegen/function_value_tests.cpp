@@ -500,7 +500,8 @@ void function_values_from_source_run_alike(test::context_t *context)
     // O0 and optimized: a struct passed by value through a call through a value, which codegen emits as a call's
     // copy (AQ390: its check took only `call` for a call); an inline function's captures of a struct and a string,
     // nested, and `this`; `sort_by` on a dynamic and a fixed array, by value and by `&`, with string keys; a built-in
-    // made in two forms; and a function value passed on.
+    // made in two forms; a function value passed on; and a declaration of what a call through a value gives, a struct,
+    // a result and a vector, the value read before the declaration's slot is taken (AQ545).
     static const char *const PROGRAMS[] = {
         "point :: struct { x int, name string }\n\napply :: function(spot point, read function(point) int) int {\n    return read(spot)\n}\n\n"
         "measure :: function(spot point) int {\n    return spot.x + spot.name.length()\n}\n\nmain :: function() int {\n    return apply(point { .x = 2, .name = \"abc\" }, measure)\n}\n",
@@ -514,6 +515,12 @@ void function_values_from_source_run_alike(test::context_t *context)
         "import math\n\nboth :: function(a float, b float64, f function(float) float, g function(float64) float64) float64 {\n    return float64(f(a)) + g(b)\n}\n\n"
         "pass_on :: function(value float, f function(float) float) float {\n    return apply(value, f)\n}\n\napply :: function(value float, f function(float) float) float {\n    return f(value)\n}\n\n"
         "main :: function() float64 {\n    return both(4.0, 9.0, math.sqrt, math.sqrt) + float64(pass_on(16.0, math.sqrt))\n}\n",
+        "size :: struct { width int, height int, depth int }\n\nfault :: enum { worse, bad(code int) }\n\nholds :: function(make function(int) size, other function(int) (int, size) or fault) int {\n    made := make(3)\n"
+        "    outcome := other(made.width)\n    failed := other(9)\n    given := match outcome {\n        .ok(count, value) => count * 100 + value.depth\n        .failed(_) => 0\n    }\n"
+        "    bonus := if failed is .failed(_) then 1000000 else 0\n    return given * 10 + made.height + bonus\n}\n\nmaker :: function(n int) size {\n    return size{ .width = n, .height = n + 1, .depth = n + 2 }\n}\n\n"
+        "outer :: function(n int) (int, size) or fault {\n    if n > 5 {\n        fail fault.bad(n)\n    }\n    return n, maker(n * 2)\n}\n\nmain :: function() int {\n    return holds(maker, outer)\n}\n",
+        "turned :: function(v vec3, turn function(vec3) vec3) float {\n    w := turn(v)\n    return w.x * 100.0 + w.y * 10.0 + w.z\n}\n\nmain :: function() float {\n    s := 2.0\n"
+        "    return turned(vec3(1.0, s, 3.0), function(v vec3) vec3 { return vec3(v.z, v.x * s, v.y) })\n}\n",
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {

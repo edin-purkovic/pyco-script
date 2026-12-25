@@ -128,6 +128,21 @@ void results_are_types_of_their_own(test::context_t *context)
              "E0301 main.pyco:6 `first == second`\n  label main.pyco:6 `first` this is `[](int or (int or fault))`\n  label main.pyco:6 `second` this is `[]((int or int) or fault)`\n"),
         _one("an array of optional results and of results of an optional, named (AQ536)", "fault :: enum { worse, bad(code int) }\n\nmain :: function() bool {\n    first := []?(int or fault){}\n    second := [](?int or fault){}\n    return first == second\n}\n",
              "E0301 main.pyco:6 `first == second`\n  label main.pyco:6 `first` this is `[]?(int or fault)`\n  label main.pyco:6 `second` this is `[](?int or fault)`\n"),
+        // `a or b` where a type or a value could stand is the operator other languages write when a side names a value:
+        // E0313 at the word, and an undeclared name's own error beside it (AQ539).
+        _one("two values joined by `or` in an index", "main :: function() int {\n    items := [1, 2]\n    ready := 0\n    done := 1\n    return items[ready or done]\n}\n", "E0313 main.pyco:5 `or`\n"),
+        _one("the same in a definition, its uses quiet", "READY :: true\n\nDONE :: false\n\nLIMIT :: READY or DONE\n\nNEXT :: LIMIT\n\nmain :: function() int {\n    return if LIMIT && NEXT then 1 else 0\n}\n", "E0313 main.pyco:5 `or`\n"),
+        _one("a type and a value joined in a definition", "fault :: enum { worse, bad(code int) }\n\nlevel :: int\n\nDONE :: false\n\nLIMIT :: level or DONE\n\nother :: DONE or level\n\nmain :: function() int {\n    return 1\n}\n", "E0313 main.pyco:7 `or`\nE0206 main.pyco:9 `other`\nE0313 main.pyco:9 `or`\n"),
+        _one("a type and a value joined in an index", "main :: function() int {\n    items := [1, 2]\n    done := 1\n    return items[int or done]\n}\n", "E0313 main.pyco:4 `or`\n"),
+        _one("a value and an undeclared name joined", "main :: function() int {\n    items := [1, 2]\n    done := 1\n    return items[done or missing]\n}\n", "E0313 main.pyco:4 `or`\nE0202 main.pyco:4 `missing`\n"),
+        _one("a type and an undeclared name joined", "main :: function() int {\n    items := [1, 2]\n    return items[int or missing]\n}\n", "E0315 main.pyco:3 `missing`\n"),
+        _one("two fields joined in an index", "spot :: struct { ready int, done int }\n\nmain :: function() int {\n    items := [1, 2]\n    at := spot{}\n    return items[at.ready or at.done]\n}\n", "E0313 main.pyco:6 `or`\n"),
+        _one("two values joined in a map's entry", "main :: function() int {\n    count := 1\n    ready := true\n    done := false\n    held := [count: ready or done]\n    return held.length()\n}\n", "E0313 main.pyco:5 `or`\n"),
+        _one("two values joined in a map's entry, in a header", "main :: function() int {\n    count := 1\n    ready := true\n    done := false\n    total := 0\n    for key, _ in [count: ready or done] {\n        total += key\n    }\n    return total\n}\n", "E0313 main.pyco:6 `or`\n"),
+        _one("a map of an enum's cases, a definition whose sides are values", "phase :: enum { waiting, running, done }\n\nNEXT :: [phase.waiting: phase.running]\n\nmain :: function() int {\n    return if (NEXT[phase.waiting] ?? phase.done) == phase.running then NEXT.length() else 0\n}\n", ""),
+        _one("two values joined in a map's key", "main :: function() int {\n    ready := true\n    done := false\n    held := [ready or done: 1]\n    return held.length()\n}\n", "E0313 main.pyco:4 `or`\n"),
+        _one("two values joined as a type argument", "pair[T] :: struct { first T }\n\nREADY :: true\n\nDONE :: false\n\nHELD :: pair[READY or DONE]{}\n\nmain :: function() int {\n    return 1\n}\n", "E0313 main.pyco:7 `or`\n"),
+        _one("two values joined in a local definition", "main :: function() int {\n    READY :: true\n    DONE :: false\n    LIMIT :: READY or DONE\n    return if LIMIT then 1 else 0\n}\n", "E0313 main.pyco:4 `or`\n"),
         // A result's type where a value goes, and a map's before a header's brace, ended the compile with nothing
         // reported (AQ538).
         _one("a result's type as an index", "fault :: enum { worse, bad(code int) }\n\nmain :: function() int {\n    items := [1, 2]\n    return items[int or fault]\n}\n", "E0607 main.pyco:5 `int or fault`\n"),
@@ -194,6 +209,51 @@ void results_give_their_values(test::context_t *context)
         _one("a case of too few bindings", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    return match split(1) {\n        .ok(tens) => tens\n        .failed(_) => 0\n    }\n}\n", "E0705 main.pyco:12 `.ok(tens)`\n"),
         _one("alternatives of both cases", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    return match parse(1) {\n        .ok(_) | .failed(_) => 1\n    }\n}\n", ""),
         _one("is on a result", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    r := parse(1)\n    if r is .failed(error) {\n        return if error == problem.bad then 1 else 2\n    }\n    return 0\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_none_in_a_place_in_error_is_quiet(test::context_t *context)
+{
+    // AQ570 (08): `none` in a place whose type is itself in error says nothing of its own; one no type is given to, in
+    // a place that has none, is E0801 still.
+    const program_case_t PROGRAMS[] = {
+        _one("a result", "take :: function(given int) missing {\n    return none\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("an optional of one", "take :: function(given int) ?missing {\n    return none\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("a result type's success", "take :: function(given int) missing or int {\n    return none\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("one of several results", "take :: function(given int) (missing, int) {\n    return none, given\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("each arm of an `if` expression", "take :: function(given int) missing {\n    return if given == 1 then none else none\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("each arm of a `match`", "take :: function(given int) missing {\n    return match given {\n        1 => none\n        _ => none\n    }\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("a field", "box :: struct { held missing }\n\nmore :: function() int {\n    held := box { .held = none }\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("a constant's field", "HELD :: box { .held = none }\n\nbox :: struct { held missing }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:3 `missing`\n"),
+        _one("an array's elements", "box :: struct { held []missing }\n\nmore :: function() int {\n    held := box { .held = [none, none] }\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("a map's value", "box :: struct { held [int: missing] }\n\nmore :: function() int {\n    held := box { .held = [1: none] }\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("an argument", "take :: function(given missing) int {\n    return 1\n}\n\nmore :: function() int {\n    return take(none)\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("a local of one", "take :: function(given missing) int {\n    held := given\n    held = none\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("beside an arm in error", "take :: function(given int) int {\n    held := if given == 1 then absent else none\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0202 main.pyco:2 `absent`\n"),
+        _one("beside a match's arm in error", "take :: function(given int) int {\n    held := match given {\n        1 => absent\n        _ => none\n    }\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0202 main.pyco:3 `absent`\n"),
+        _one("a place that has its type, the parameter alone in error", "take :: function(given missing) ?int {\n    return none\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0315 main.pyco:1 `missing`\n"),
+        _one("arms that give no type, though nothing is in error", "take :: function(given int) int {\n    held := if given == 1 then none else none\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0801 main.pyco:2 `none`\nE0801 main.pyco:2 `none`\n"),
+        _one("a condition in error, which says nothing of the arms", "take :: function(given int) int {\n    held := if absent then none else none\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0202 main.pyco:2 `absent`\nE0801 main.pyco:2 `none`\nE0801 main.pyco:2 `none`\n"),
+        _one("a return of too few", "take :: function(given int) (int, int) {\n    return none\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0801 main.pyco:2 `none`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

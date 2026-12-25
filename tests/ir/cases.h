@@ -66,6 +66,7 @@ void a_transcendental_takes_the_float_types(pyco_script::test::context_t *contex
 void a_refusal_is_no_violation(pyco_script::test::context_t *context);
 void constants_hold_their_leaves_exactly(pyco_script::test::context_t *context);
 void references_name_fields_of_leaves(pyco_script::test::context_t *context);
+void references_name_elements(pyco_script::test::context_t *context);
 void the_verifier_judges_dominance_on_random_graphs(pyco_script::test::context_t *context);
 void the_verifier_holds_an_elements_pin(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_record_from_its_arrays_holder(pyco_script::test::context_t *context);

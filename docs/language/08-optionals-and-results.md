@@ -331,6 +331,35 @@ main :: function() int {
 # expect: 2
 ```
 
+The optional may stand anywhere a variable's path reaches, a field or an element, and hold an interface value:
+
+```pyco
+meter :: interface {
+    advance :: mutable function() int,
+}
+
+counter :: struct { value int }
+
+counter.advance :: mutable function() int {
+    this.value += 1
+    return this.value
+}
+
+panel :: struct { main ?meter, spares []?counter = [none, counter { .value = 5 }] }
+
+main :: function() (?int, ?int, []?counter, int) {
+    panels := [panel{}, panel{}]
+    panels[1].main = counter{}
+    kept := panels[1].spares
+    first := panels[1].main?.advance()
+    second := panels[1].main?.advance()
+    _ = panels[1].spares[0]?.advance()
+    _ = panels[1].spares[1]?.advance()
+    return first, second, panels[1].spares, kept[1]?.value ?? 0
+}
+# expect: 1, 2, [none, counter { .value = 6 }], 5
+```
+
 ```pyco
 main :: function() int {
     empty := ?int{}

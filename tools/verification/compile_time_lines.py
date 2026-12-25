@@ -75,6 +75,9 @@ KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R
                 'run': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
 # R30's counting allocator, a compile-time block of these functions alone.
 COUNTING = {'_owe', '_block_made', '_counting_allocate', '_counting_reallocate', '_counting_free'}
+# The one directive its block may hold, and its end (AQ596): moving storage (core/containers.h) asks again for the size a
+# block has, and that move is none of the run's.
+COUNTING_DIRECTIVES = ['#if PYCO_SCRIPT_MOVED_BELOW', '#endif']
 # The writes to the count's members R30 allows, each (member, routine) once.
 MEMBER_WRITES = {('owed', '_owe'), ('owed', '_charge_owed'), ('owed', 'run'), ('inner', 'run'), ('counting', 'run')}
 MEMBER_WRITE = re.compile(r'(?:->|\.)\s*(owed|inner|counting)\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?:\+\+|--)\s*[\w>.\-]*?(?:->|\.)(owed|inner|counting)\b')
@@ -405,7 +408,7 @@ class _Reader:
         if text and HELPER.match('        ' + text[0]):
             return 'helpers'
         heads = {m.group(1) for m in (FUNCTION.match('        ' + b) for b in text if b.startswith('static ')) if m}
-        if heads == COUNTING and all(not b.startswith('#') for b in text):
+        if heads == COUNTING and [b for b in text if b.startswith('#')] in ([], COUNTING_DIRECTIVES):
             return 'counting allocator'
         return 'statements' if text else None
 
@@ -625,6 +628,9 @@ def self_test(tree=None):
         plant('core::allocate(context->run_allocator, sizeof(bytecode::array_header_t), 8)', 'core::allocate(context->allocator, sizeof(bytecode::array_header_t), 8)',
               'an allocation from the context\'s own storage outside its routines', 'which the counting allocator does not see')
         plant('        static void _counting_free(', '        static void _counting_extra() {}\n\n        static void _counting_free(', 'another function in the counting allocator\'s block', 'which R25 does not name')
+        moved = '#if PYCO_SCRIPT_MOVED_BELOW\n            made = made && new_size != old_size;'
+        plant(moved, moved.replace('PYCO_SCRIPT_MOVED_BELOW', 'PYCO_SCRIPT_COVERAGE'), 'another name\'s #if in the counting allocator\'s block', 'which R25 does not name')
+        plant(moved, moved.replace('\n', '\n            made = made && true;\n#else\n'), 'an #else in the counting allocator\'s block', 'which R25 does not name')
         # a heap allocation in a file vm.cpp hands the run's allocator to: a copy of the library's sources, the text
         # writer planted, and the control unplanted
         src = os.path.join(tree, 'pyco-script', 'src')

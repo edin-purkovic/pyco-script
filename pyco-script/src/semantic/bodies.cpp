@@ -389,7 +389,7 @@ namespace pyco_script
 
         // E0205's fix (02): `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value
         // an untyped constant, `x := value` when it already is a `T`, both machine, and `x := T(value)` by hand
-        // otherwise.
+        // otherwise. None that would write a result's type.
         static void _typed_declaration_fix(_checker_t *checker, const _context_t &context, uint32_t node, type_t type, _operand_t value, bool untyped)
         {
             uint32_t name_node = syntax::child(context.tree, node, 0);
@@ -411,6 +411,10 @@ namespace pyco_script
                 }
                 diagnostics::note(checker->diagnostics, core::view(note));
                 return;
+            }
+            if (!already && _written_as_type_alone(checker, context, type_node))
+            {
+                return; // no `T{}` or `T(value)` to offer
             }
             bool certain = !valued || already || (is_scalar(&checker->model->types, operand_representation(&checker->model->types, type)) && untyped);
             core::string_builder_t *replacement = _scratch(checker);
@@ -484,6 +488,7 @@ namespace pyco_script
                 {
                     return;
                 }
+                _signed_apart(checker, function);
                 core::array_t<symbol_t> parameters = {.allocator = checker->allocator};
                 core::array_t<type_t> types = {.allocator = checker->allocator};
                 core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
@@ -999,7 +1004,7 @@ namespace pyco_script
                 {
                     uint32_t value = syntax::child(context.tree, values, index);
                     type_t wanted = index < target_count && count == target_count ? core::at(&types, index) : TYPE_NONE;
-                    _operand_t operand = _expression(checker, context, value, same(wanted, TYPE_ERROR) ? TYPE_NONE : wanted);
+                    _operand_t operand = _expression(checker, context, value, wanted);
                     // A span assigned whole, `values = other`, would keep it (11): E1103 at the value.
                     if (_escapes(checker, context, value, &operand, "stored in a variable"))
                     {
@@ -1053,6 +1058,10 @@ namespace pyco_script
             source::range_t range = _range(context, node);
             diagnostics::report(checker->diagnostics, code_t::e0905, range);
             const type_table_t *types = &checker->model->types;
+            if (is_result(types, type))
+            {
+                return; // no expression writes a result's default (grammar.md), and it has no operator to read it for
+            }
             type_t held = operand_representation(types, type);
             core::string_builder_t *written = _scratch(checker);
             core::string_view_t place = _text(checker, _range(context, target));
@@ -1455,7 +1464,7 @@ namespace pyco_script
                 }
                 symbol_t field = sound ? symbol_t{_row(checker, found).first_field + index} : symbol_t{0};
                 type_t of_result = found._value == 0 ? _result_field(checker, context, pattern, index) : TYPE_NONE; // R3
-                type_t type = !same(of_result, TYPE_NONE) ? of_result : (sound ? _row(checker, field).type : TYPE_ERROR);
+                type_t type = !same(of_result, TYPE_NONE) ? of_result : (sound ? _field_type_walked(checker, field) : TYPE_ERROR);
                 bool part = binder.constant && binder.taken == pattern && !same(type, TYPE_ERROR);
                 symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = type, .value = part ? _bound_part(checker, binder.subject, index) : value_t{0}});
                 row.target = field;
@@ -2216,12 +2225,13 @@ namespace pyco_script
             target->left = target->left || _kind(context, node) == syntax::node_kind_t::break_statement;
         }
 
-        // Each value of a `return` that can't be one, checked for its own errors.
-        static void _unwanted(_checker_t *checker, const _context_t &context, uint32_t node)
+        // Each value of a `return` that can't be one, checked for its own errors; `expected` is TYPE_ERROR where the
+        // function's result is in error, so that a `none` is not blamed for having no type (AQ570), else TYPE_NONE.
+        static void _unwanted(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             for (uint32_t index = 0; index < syntax::child_count(context.tree, node); index++)
             {
-                _results_or_value(checker, context, syntax::child(context.tree, node, index), TYPE_NONE);
+                _results_or_value(checker, context, syntax::child(context.tree, node, index), expected);
             }
         }
 
@@ -2238,14 +2248,14 @@ namespace pyco_script
             if (context.body->defers > 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0416, keyword, _text(checker, keyword));
-                _unwanted(checker, context, node);
+                _unwanted(checker, context, node, TYPE_NONE);
                 return;
             }
             type_t signature = _row(checker, context.body->function).type;
             uint32_t count = syntax::child_count(context.tree, node);
             if (same(signature, TYPE_ERROR))
             {
-                _unwanted(checker, context, node);
+                _unwanted(checker, context, node, TYPE_ERROR);
                 return;
             }
             type_t result = result_type(types, signature);
@@ -2266,12 +2276,12 @@ namespace pyco_script
             }
             if (same(result, TYPE_ERROR))
             {
-                _unwanted(checker, context, node);
+                _unwanted(checker, context, node, TYPE_ERROR);
                 return;
             }
             if (wanted == 0)
             {
-                _unwanted(checker, context, node);
+                _unwanted(checker, context, node, TYPE_NONE);
                 diagnostics::report(checker->diagnostics, code_t::e0503, _span(_range(context, syntax::child(context.tree, node, 0)), _range(context, syntax::child(context.tree, node, count - 1))));
                 return;
             }
@@ -2298,7 +2308,7 @@ namespace pyco_script
             }
             if (count != wanted)
             {
-                _unwanted(checker, context, node);
+                _unwanted(checker, context, node, TYPE_NONE);
                 diagnostics::report(checker->diagnostics, code_t::e0504, _range(context, node));
                 return;
             }
@@ -2504,6 +2514,7 @@ namespace pyco_script
                 *made = {.function = {0},
                          .depth = depth,
                          .parent = nullptr,
+                         .in_constant = false,
                          .names = {.allocator = allocator, .seed = seed},
                          .declared = {.allocator = allocator},
                          .blocks = {.allocator = allocator},
@@ -2548,6 +2559,7 @@ namespace pyco_script
             body->path_checked = 0;
             body->function = function;
             body->parent = parent;
+            body->in_constant = false;
             return body;
         }
 
@@ -2626,6 +2638,7 @@ namespace pyco_script
             {
                 return;
             }
+            body->in_constant = context.requires_constant;
             for (uint32_t index = 0; index < parameters.count; index++)
             {
                 symbol_t parameter = parameters.data[index];
@@ -2805,7 +2818,10 @@ namespace pyco_script
             core::clear(&checker->bound);
             for (uint32_t place = 0; place < kept->bound.count; place++)
             {
-                PYCO_SCRIPT_UNUSED(core::push(&checker->bound, kept->bound.data[place])); // within the capacity it had
+                if (!core::push(&checker->bound, kept->bound.data[place]))
+                {
+                    _refused(checker); // within the room it had, so only a build that moves storage can be refused here
+                }
             }
             core::destroy(&kept->bound);
         }
@@ -2916,7 +2932,9 @@ namespace pyco_script
             checker->instance_limited = false;
             checker->instance_table = table;
             diagnostics::list_t reports = {.allocator = checker->allocator};
-            checker->reported = checker->diagnostics;
+            // The user's list stays the user's in an instance another's check needed, whose own list hides its reports.
+            diagnostics::list_t *shown = checker->diagnostics;
+            checker->reported = outer.reported != nullptr ? outer.reported : shown;
             checker->diagnostics = &reports;
             core::array_t<symbol_t> parameters = {.allocator = checker->allocator};
             core::array_t<type_t> types = {.allocator = checker->allocator};
@@ -2943,7 +2961,7 @@ namespace pyco_script
             {
                 _refused(checker);
             }
-            checker->diagnostics = checker->reported;
+            checker->diagnostics = shown;
             diagnostics::destroy(&reports);
             _instance_state_given_back(checker, &outer);
         }

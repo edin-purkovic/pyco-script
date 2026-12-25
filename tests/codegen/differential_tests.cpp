@@ -843,6 +843,8 @@ void results_run_alike_on_bytecode(test::context_t *context)
     }
 }
 
+#define PYCO_SCRIPT_WIDE_LIST "set :: struct { depth int, tiles [20][16]int }\n\nsets_of :: function() [4]set {\n    made := [4]set{}\n    made[1].depth = 4\n    made[1].tiles[19][15] = 7\n    made[3].tiles[0][2] = 2\n    return made\n}\n\nSETS :: sets_of()\n\n"
+
 void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
 {
     // plans/005-data 06-2b on bytecode three ways at O0 and optimized: a fixed array in place in its slot or its
@@ -873,6 +875,8 @@ void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
         // R35's lowering: a repeated element past the inline bytes filled in place, a scalar's and a record's, in a
         // local and in a struct's default, and an all-zero one past them a zero run of its constant.
         {"a repeated record filled", "tile :: struct { kind int = 1, height int = 2 }\n\nmain :: function() (int, int) {\n    grid := [4096]tile{}\n    at := 4095\n    return grid[at].height, grid[7].kind\n}\n"},
+        // Its function has no operand anywhere, whose first a selection read before its form (AQ591).
+        {"a repeated record filled in a function of nothing else", "tile :: struct { kind int = 1 }\n\ngrid_of :: function() [302]tile {\n    return [302]tile{}\n}\n\nmain :: function() (int, [302]tile) {\n    return grid_of()[5].kind, grid_of()\n}\n"},
         {"a repeated scalar filled", "color :: enum { red = 3, green }\n\nmain :: function() (int, int) {\n    grid := [2048]color{}\n    grid[5] = color.green\n    return int(grid[100]), int(grid[5])\n}\n"},
         {"a struct holding one filled", "tile :: struct { kind int = 1 }\n\nworld :: struct { cells [4096]tile, n int = 3 }\n\nmain :: function() (int, bool) {\n    w := world{}\n    other := w\n    other.n = 4\n    return w.n + w.cells[4000].kind, w == other\n}\n"},
         {"a zero one past the inline bytes", "world :: struct { cells [4096]int, n int = 3, name string = \"w\" }\n\nmain :: function() (int, string, bool) {\n    w := world{}\n    w.cells[9] = 5\n    return w.n + w.cells[9] + w.cells[10], w.name, w == world{}\n}\n"},
@@ -903,6 +907,26 @@ void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+    // A constant list whose elements are past the inline bytes, each a node of its own or a zero run (005/06 R36),
+    // read by a run-time index (AQ589: refused by the IR's verifier unless every element was zero).
+    static const program_row_t WIDE[] = {
+        {"a wide list, its elements' fields", PYCO_SCRIPT_WIDE_LIST "main :: function() (int, int) {\n    total := 0\n    for at in 0 ..< 4 {\n        total = total * 10 + SETS[at].depth + SETS[at].tiles[19][15]\n    }\n    return total, SETS[3].tiles[0][2]\n}\n"},
+        {"a wide list, its elements whole", PYCO_SCRIPT_WIDE_LIST "main :: function() (set, bool, bool) {\n    at := 1\n    one := SETS[at]\n    one.tiles[0][0] = 5\n    return one, SETS[at] == SETS[at + 2], SETS[at - 1] == SETS[at + 1]\n}\n"},
+        {"a wide list, looped over", PYCO_SCRIPT_WIDE_LIST "main :: function() int {\n    total := 0\n    for &one in SETS {\n        total = total * 3 + one.depth + one.tiles[19][15] + one.tiles[0][2]\n    }\n    return total\n}\n"},
+        {"a wide list, copied and changed", PYCO_SCRIPT_WIDE_LIST "main :: function() ([4]set, int) {\n    mine := SETS\n    at := 2\n    mine[at].depth = 9\n    return mine, SETS[at].depth\n}\n"},
+        {"a wide list made of another's elements", PYCO_SCRIPT_WIDE_LIST "again_of :: function() [3]set {\n    return [SETS[1], SETS[0], SETS[1]]\n}\n\nAGAIN :: again_of()\n\nONE :: SETS[1]\n\nmain :: function() (int, int, set) {\n    at := 2\n    return AGAIN[at].depth, AGAIN[at - 1].depth, ONE\n}\n"},
+        {"a wide list in a struct, written out", "set :: struct { depth int, tiles [300]int }\n\nworld :: struct { name string, all [3]set, n int }\n\nWORLD :: world { .name = \"w\", .all = [set{}, set { .depth = 4 }, set { .depth = 5 }], .n = 6 }\n\nmain :: function() (int, int, string) {\n    at := 2\n    return WORLD.all[at].depth * 10 + WORLD.all[at - 1].depth, WORLD.n, WORLD.name\n}\n"},
+        {"a wide list of what holds strings", "named :: struct { name string, tiles [300]int, notes []int }\n\nnamed_of :: function() [3]named {\n    made := [3]named{}\n    made[2].name = \"two\"\n    made[2].notes = [1, 2]\n    made[0].tiles[4] = 8\n    return made\n}\n\nNAMED :: named_of()\n\nmain :: function() (string, []int, int) {\n    at := 2\n    return NAMED[at].name + NAMED[at - 1].name, NAMED[at].notes, NAMED[at - 2].tiles[4]\n}\n"},
+        {"a wide list of wide lists", "row :: struct { cells [300]int }\n\ngrid_of :: function() [2][3]row {\n    made := [2][3]row{}\n    made[1][2].cells[299] = 3\n    made[0][1].cells[0] = 2\n    return made\n}\n\nGRID :: grid_of()\n\nmain :: function() (int, int, int) {\n    at := 1\n    return GRID[at][at + 1].cells[299], GRID[at - 1][at].cells[0], GRID[at][at].cells[7]\n}\n"},
+        // On both sides of the inline bytes: 256 ints lie in the list, 257 stand apart.
+        {"a list of structs of 1,024 bytes", "row :: struct { cells [256]int }\n\nrows_of :: function() [3]row {\n    made := [3]row{}\n    made[1].cells[255] = 3\n    made[2].cells[0] = 2\n    return made\n}\n\nROWS :: rows_of()\n\nmain :: function() (int, int, int, bool) {\n    at := 1\n    return ROWS[at].cells[255], ROWS[at + 1].cells[0], ROWS[at - 1].cells[0], ROWS[at] == ROWS[at + 1]\n}\n"},
+        {"a list of structs of 1,028 bytes", "row :: struct { cells [257]int }\n\nrows_of :: function() [3]row {\n    made := [3]row{}\n    made[1].cells[256] = 3\n    made[2].cells[0] = 2\n    return made\n}\n\nROWS :: rows_of()\n\nmain :: function() (int, int, int, bool) {\n    at := 1\n    return ROWS[at].cells[256], ROWS[at + 1].cells[0], ROWS[at - 1].cells[0], ROWS[at] == ROWS[at + 1]\n}\n"},
+        {"a wide list in an optional and an enum", "row :: struct { cells [300]int }\n\nheld :: enum { none_of, some(rows [2]row, n int) }\n\nheld_of :: function() held {\n    made := [2]row{}\n    made[1].cells[3] = 6\n    return held.some(made, 2)\n}\n\nHELD :: held_of()\n\nmaybe_of :: function(yes bool) ?[2]row {\n    made := [2]row{}\n    made[1].cells[1] = 5\n    if yes {\n        return made\n    }\n    return none\n}\n\nMAYBE :: maybe_of(true)\n\nNOT :: maybe_of(false)\n\nmain :: function() (int, int, bool) {\n    at := 1\n    found := match HELD {\n        .none_of => -1\n        .some(rows, n) => rows[at].cells[3] + n\n    }\n    rows := MAYBE ?? [2]row{}\n    return found, rows[at].cells[1], NOT == none\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(WIDE); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, WIDE[index].text, WIDE[index].name));
     }
     // `fixed_fill`'s scalar source (005/07-1): a listed fixed array of one scalar constant past the inline bytes filled
     // from it once, and the IR suite's other shapes, listed as before.

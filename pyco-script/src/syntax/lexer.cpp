@@ -49,6 +49,7 @@ namespace pyco_script
             core::destroy(&tokens->floats);
             core::destroy(&tokens->strings);
             core::destroy(&tokens->documentation);
+            core::destroy(&tokens->errors);
             core::destroy(&tokens->_text);
             *tokens = {.allocator = tokens->allocator};
         }
@@ -89,6 +90,7 @@ namespace pyco_script
             bool comment_run;      // the lines just read were comment lines, documentation for what follows
             uint32_t run_start;    // the first comment line's `#`
             uint32_t run_end;      // the end of the last comment line
+            uint32_t errors;       // the errors reported when the last token was made
             bool refused;          // an allocator refused: the tokens are incomplete
             core::array_t<_frame_t> frames;
             core::string_builder_t decoded; // the current string part's text, as it decodes
@@ -181,11 +183,13 @@ namespace pyco_script
                 .length = end - start,
                 .payload = payload,
             };
-            if (!core::push(&lexer->tokens->tokens, token))
+            uint32_t errors = diagnostics::errors_reported(lexer->diagnostics);
+            if ((errors != lexer->errors && !core::push(&lexer->tokens->errors, lexer->tokens->tokens.count)) || !core::push(&lexer->tokens->tokens, token))
             {
                 lexer->refused = true;
                 return;
             }
+            lexer->errors = errors;
             lexer->line_break = false;
             lexer->blank_line = false;
             lexer->line_has_content = true;
@@ -1302,6 +1306,7 @@ namespace pyco_script
             tokens->floats.allocator = tokens->allocator;
             tokens->strings.allocator = tokens->allocator;
             tokens->documentation.allocator = tokens->allocator;
+            tokens->errors.allocator = tokens->allocator;
             tokens->_text.parent = tokens->_text.parent ? tokens->_text.parent : tokens->allocator;
             const source::file_t &source = source::file(registry, file);
             _lexer_t lexer = {
@@ -1317,6 +1322,7 @@ namespace pyco_script
                 .comment_run = false,
                 .run_start = 0,
                 .run_end = 0,
+                .errors = diagnostics::errors_reported(diagnostics),
                 .refused = false,
                 .frames = {.allocator = tokens->allocator},
                 .decoded = {.bytes = {.allocator = tokens->allocator}},

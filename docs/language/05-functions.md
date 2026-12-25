@@ -23,10 +23,11 @@ the module, before or after it.
   languages, is an error (E0519) whose fix removes the colon.
 - **Results** follow the parameter list: one type, or several in parentheses ([multiple results](#multiple-results)).
   A function with no result type returns nothing. A single result type in parentheses, `function() (int)`, is a second
-  spelling of `function() int` and is an error (E0523) whose fix removes the parentheses. `->` before the result type
-  is an error (E0518) whose fix removes it. A function that may fail returns a result, `level or load_error`, and with
-  several values `(layout, int) or parse_error`, where `or` belongs to the results
-  ([08](08-optionals-and-results.md#results)).
+  spelling of `function() int` and is an error (E0523) whose fix removes the parentheses. A result that another `or`
+  follows keeps them, `(int or missing) or fault`, since without them it would be another type (*pending user review,
+  AQ533*). `->` before the result type is an error (E0518) whose fix removes it. A function that may fail returns a
+  result, `level or load_error`, and with several values `(layout, int) or parse_error`, where `or` belongs to the
+  results ([08](08-optionals-and-results.md#results)).
 - `fn`, `func`, `fun` and `def` in the place of `function` are an error (E0520) with a fix to `function`.
 - **`async` before `function`** makes the function a coroutine, which can wait and is called with `await` or `async`
   ([23](23-coroutines.md#async-functions)).
@@ -85,6 +86,31 @@ half :: function(value int) (int) {   # expect error E0523 at "(int)"
 main :: function() int {
     return half(4)
 }
+```
+
+```pyco
+absent :: enum { gone }
+
+broken :: enum { worn(cost int) }
+
+stock :: function(place int) int or absent {
+    if place > 2 {
+        fail absent.gone
+    }
+    return place * 10
+}
+
+look :: function(place int) (int or absent) or broken {
+    if place < 0 {
+        fail broken.worn(place)
+    }
+    return stock(place)
+}
+
+main :: function() ((int or absent) or broken, (int or absent) or broken, (int or absent) or broken) {
+    return look(1), look(3), look(-1)
+}
+# expect: ok(ok(10)), ok(failed(absent.gone)), failed(broken.worn(-1))
 ```
 
 ```pyco

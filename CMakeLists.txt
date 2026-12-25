@@ -41,14 +41,17 @@ else()
     option(PYCO_SCRIPT_ASSERTS "Compile PYCO_SCRIPT_ASSERT's checks in (they always type-check)" ${PYCO_SCRIPT_ASSERTS_DEFAULT})
 endif()
 option(PYCO_SCRIPT_SANITIZE "Build with the address and undefined-behavior sanitizers, at -O1 (the sanitize preset)" OFF)
+# Below this many elements the containers' storage moves at each growth of its count, so a reference held across one is
+# the address sanitizer's on every program that takes that path (AQ561): the sanitize preset's setting, 0 elsewhere.
+set(PYCO_SCRIPT_MOVED_BELOW 0 CACHE STRING "Move an array's or a hash map's storage at each growth while it has room for fewer elements than this (the sanitize preset; 0 = when full)")
 option(PYCO_SCRIPT_VM_SWITCH_DISPATCH "Dispatch the VM by a switch, not computed goto (the debug-switch preset; always on MSVC)" OFF)
 option(PYCO_SCRIPT_COVERAGE "Instrument the library for coverage and count the VM's dispatches by code (the coverage preset)" OFF)
 option(PYCO_SCRIPT_FUZZ "Instrument the library's modules for the fuzzer of Pyco Script's own: 8-bit counters, the PC table and compares (the fuzz preset)" OFF)
-# A test case's wall-clock limit in seconds when `--case-seconds=N` is not given: the preset's, compiled into the test
-# runner by tests/CMakeLists.txt and benchmarks/CMakeLists.txt (a test's setting, never on the library's compile line:
-# AQ225), at least twice its slowest case alone on that preset (docs/claude/verification.md, "The case limit by
-# preset"; AQ220). The presets set it; 60 is dev's and release's.
-set(PYCO_SCRIPT_CASE_SECONDS 60 CACHE STRING "A test case's wall-clock limit in seconds without --case-seconds=N: the preset's, at least twice its slowest case alone (docs/claude/verification.md)")
+# A test case's limit in seconds of the processor's time when `--case-seconds=N` is not given: the preset's, compiled
+# into the test runner by tests/CMakeLists.txt and benchmarks/CMakeLists.txt (a test's setting, never on the library's
+# compile line: AQ225), at least twice its slowest case's on that preset (docs/claude/verification.md, "The case limit
+# by preset"; AQ220). The presets set it; 60 is dev's and release's.
+set(PYCO_SCRIPT_CASE_SECONDS 60 CACHE STRING "A test case's limit in seconds of processor time without --case-seconds=N: the preset's, at least twice its slowest case's (docs/claude/verification.md)")
 set(PYCO_SCRIPT_CONFIG_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/pyco-script/config" CACHE PATH
     "The directory holding pyco_script_config.h: point it at a copy of your own to change Pyco Script's constants")
 
@@ -424,13 +427,14 @@ if(PYCO_SCRIPT_BUILD_TESTS)
     # lldb, which every run of a test binary goes under (CLAUDE.md, AQ118), where macOS has it; elsewhere the runs are
     # plain and the entries that need a debugger are done by hand (docs/claude/verification.md). An entry that runs a
     # target of ours, a suite or a benchmark, runs it through the launcher, set before the targets are made, since it
-    # initializes their TEST_LAUNCHER; its seconds are twice the preset's case limit and 40 more, 280 at least (AQ220),
-    # under the presets' ctest limits (300; fuzz's 600), so a hang is the launcher's to end and to clean up after. An
-    # entry run by a script passes lldb to the script (tests/CMakeLists.txt).
+    # initializes their TEST_LAUNCHER; its seconds, of the wall clock, are the four times its limit that a case which
+    # only waits has (tests/test/test.cpp) and 40 more, 280 at least (AQ220), a minute under the presets' ctest limits,
+    # so a hang is the case's own watchdog's to end, then the launcher's, which cleans up after it. An entry run by a
+    # script passes lldb to the script (tests/CMakeLists.txt).
     if(APPLE)
         find_program(PYCO_SCRIPT_LLDB lldb)
     endif()
-    math(EXPR PYCO_SCRIPT_SUITE_SECONDS "2 * ${PYCO_SCRIPT_CASE_SECONDS} + 40")
+    math(EXPR PYCO_SCRIPT_SUITE_SECONDS "4 * ${PYCO_SCRIPT_CASE_SECONDS} + 40")
     if(PYCO_SCRIPT_SUITE_SECONDS LESS 280)
         set(PYCO_SCRIPT_SUITE_SECONDS 280)
     endif()

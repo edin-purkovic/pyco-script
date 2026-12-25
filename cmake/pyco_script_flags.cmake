@@ -7,6 +7,8 @@
 #   PYCO_SCRIPT_ASSERTS       0 or 1, the build's assert setting, which PYCO_SCRIPT_ASSERT (pyco-script/src/internal.h)
 #   compiles against; on a multi-configuration generator with the option unset, each configuration's (AQ509).
 #
+# PYCO_SCRIPT_MOVED_BELOW, the sanitize preset's: the containers' storage moves at each growth while it has room for
+# fewer elements than that (core/containers.h), 0 elsewhere.
 # And PYCO_SCRIPT_COVERAGE, 0 or 1: the coverage preset's VM counts its dispatches by code and the test runner writes
 # them out (plans/003 10 R5); every program it links takes the profile runtime, which the library's instrumented modules
 # need.
@@ -51,6 +53,7 @@ function(pyco_script_configure_target target)
     else()
         target_compile_definitions(${target} PRIVATE PYCO_SCRIPT_ASSERTS=$<BOOL:${PYCO_SCRIPT_ASSERTS}>)
     endif()
+    target_compile_definitions(${target} PRIVATE PYCO_SCRIPT_MOVED_BELOW=${PYCO_SCRIPT_MOVED_BELOW})
     target_compile_definitions(${target} PRIVATE PYCO_SCRIPT_COVERAGE=$<BOOL:${PYCO_SCRIPT_COVERAGE}>)
     if(PYCO_SCRIPT_COVERAGE)
         target_link_options(${target} PRIVATE -fprofile-instr-generate)

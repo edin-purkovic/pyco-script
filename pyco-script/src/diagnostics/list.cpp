@@ -447,6 +447,12 @@ namespace pyco_script
             return sorted && mapped;
         }
 
+        void finish_empty(list_t *list)
+        {
+            destroy(list);
+            list->_finished = true;
+        }
+
         uint32_t count(const list_t *list)
         {
             return list->_entries.count;

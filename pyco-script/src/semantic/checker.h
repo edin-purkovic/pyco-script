@@ -99,6 +99,8 @@ namespace pyco_script
             // over its recorded edges, once, as a run's closure asks (R2, R14), and the flag clears; phase 13 keeps
             // its own order for the bodies it opens.
             bool closure_open;
+            // Its syntax names a generic type's instance (AQ540): gathered again before its check, by types, once.
+            bool names_instance;
         };
 
         struct _module_scope_t
@@ -200,6 +202,9 @@ namespace pyco_script
             // The body around this one when this is an inline function's (12, plans/006-abstraction 01 R8), whose
             // names a lookup reaches past its own, each a capture; null for a function's own body.
             _body_t *parent;
+            // Whether this inline function is written in a constant's expression, where what a lookup reaches past its
+            // names is declared outside that constant (18, AQ601).
+            bool in_constant;
             core::hash_map_t<core::name_t, symbol_t> names;
             core::array_t<symbol_t> declared;
             core::array_t<_block_t> blocks;
@@ -302,6 +307,15 @@ namespace pyco_script
             _body_t *body;
         };
 
+        // How far a record's layout is, asked for by need or made by containment.
+        enum class _laid_t : uint8_t
+        {
+            none,
+            started, // asked for again meanwhile, the record holds itself
+            done,    // of no bytes when it holds an error or itself
+            limited, // an instance past E9918 or E9915, said once
+        };
+
         struct _instance_t
         {
             symbol_t generic;
@@ -310,6 +324,18 @@ namespace pyco_script
             uint32_t depth;
             source::range_t asked; // the call or type that asked for it, where a limit it alone passes is reported (AQ453)
             source::range_t origin;
+            bool limited; // a type written in it, judged once the records were laid out, was reported past a limit
+        };
+
+        // A written `?T`, `[N]T` or result met before the records are laid out, whose size and depth nobody can know
+        // yet: held to E9918 and E9915 once they are, or at the end of its constant's check when a run is owed for it.
+        // What wrote it, and the instance it was written in by its place in `instances` plus 1, 0 for none.
+        struct _limit_owed_t
+        {
+            type_t type;
+            source::range_t range;
+            symbol_t owner;
+            uint32_t instance;
         };
 
         // The state an instance's check sets (03 R3, AQ453), kept by a check that may interrupt another's.
@@ -323,6 +349,23 @@ namespace pyco_script
             bool limited;
             file_model_t *table;
             diagnostics::list_t *reported;
+        };
+
+        // What a type instance's types are resolved in (R3): its generic's parameters bound to its arguments, its
+        // reports hidden (a fault unless a limit's), itself as deep as it was asked for, its fields' nodes in their
+        // file's table; each kept here for `_leave_type_instance`.
+        struct _instance_scope_t
+        {
+            symbol_t binding;
+            core::array_t<type_t> bound;
+            diagnostics::list_t *diagnostics;
+            diagnostics::list_t *reported;
+            diagnostics::list_t hidden;
+            uint32_t depth;
+            uint32_t index;
+            source::range_t origin;
+            bool limited;
+            file_model_t *table;
         };
 
         struct _checker_t
@@ -387,6 +430,7 @@ namespace pyco_script
             bool run_owed;
             uint32_t run_file;
             source::range_t run_range;
+            uint32_t runs_asked; // the calls met so far, so an expression knows whether one stands in it (AQ613)
             // A module constant's own expression is being checked, the one place 04-1 runs (its other places, a
             // default, a case's value, a local constant and a length, are 04-2's): elsewhere a call is `unsupported`.
             bool run_capable;
@@ -406,9 +450,9 @@ namespace pyco_script
             // symbol, 0 for none), so a run finds a function's own without a pass over every symbol.
             core::hash_map_t<uint32_t, uint32_t> inline_first;
             core::hash_map_t<uint32_t, uint32_t> inline_next;
-            // What each definition's code makes that a run of it sends (`_owned`): the conversions' pairs and the
-            // built-in values, a chain of (item, next) in `owned_items` for each owner and kind, its head in
-            // `owned_first` (1 plus a place, 0 for none), each item once an owner (`owned_seen`).
+            // What each definition's code makes that a run of it sends (`_owned`): the conversions' pairs, the built-in
+            // values and the optionals its steps take apart, a chain of (item, next) in `owned_items` for each owner
+            // and kind, its head in `owned_first` (1 plus a place, 0 for none), each item once an owner (`owned_seen`).
             core::hash_map_t<uint64_t, uint32_t> owned_first;
             core::array_t<uint32_t> owned_items;
             core::hash_map_t<uint64_t, bool> owned_seen;
@@ -454,7 +498,7 @@ namespace pyco_script
             core::hash_map_t<uint64_t, uint32_t> instance_by_hash; // its hash to the last instance with it, plus 1
             core::array_t<uint32_t> instance_same_hash;            // each instance's previous with its hash, plus 1
             core::hash_map_t<uint32_t, uint32_t> instance_places;  // a type instance's symbol to its place in `instances`, plus 1
-            core::array_t<uint8_t> instance_laid;                  // by symbol: a type instance laid out (2), being laid out (1)
+            core::array_t<_laid_t> laid;                    // by symbol, a record's: how far its layout is
             // The type instances whose completion is owed (plans/006-abstraction 04 AQ472): each a place in
             // `instances`, drained in post-order by the outermost `_type_instance`, so a chain of them costs no stack;
             // each place's state in `instance_completed` (`_completion_t`), and how many drains are open.
@@ -465,12 +509,17 @@ namespace pyco_script
             // not made at once (AQ472). Any other check makes the instance it asks for complete before reading it.
             bool deferring_instances;
             bool instances_laid_out;                               // containment has laid out the records, so an instance is laid out as it is made (AQ468)
-            bool cases_resolved;                                   // every declared enum's cases have their values, so none is asked for by need (AQ521)
+            // The module's walk is done: every enum's cases and every instance's defaults have their values, so none is
+            // asked for by need (AQ521), and an instance made after makes its own at its completion (AQ540).
+            bool cases_resolved;
             // Before containment's end, a check other than a type node's lays a record out by need (006/04 R17): each
             // field typed through the walk, so the type nodes it reaches are the checking node's edges; `checking_type`
             // while a type node is checked, whose field or alias containment judges at its own end, as before.
             bool checking_type;
             uint32_t laying_depth; // the by-need layouts open, bounded past E9918's depth
+            uint32_t measuring_depth; // the records open by the types alone, bounded by it (AQ583)
+            core::array_t<_limit_owed_t> limits_owed;      // the written types to judge once the records are laid out
+            core::array_t<source::range_t> limits_passed;  // where an instance past a limit was reported, asked for there
             uint64_t instance_bytes;                               // E9924's charge so far
             uint64_t instance_budget;                              // E9924's bound for this program
             uint32_t instance_depth;
@@ -506,8 +555,16 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> last_method; // a type's symbol to its last method's, for E0604's nearest member
             core::hash_map_t<uint32_t, uint32_t> earlier_method; // a method's symbol to its type's method before it
             core::hash_map_t<uint32_t, uint32_t> zero_values;    // a type to its zero value, once (AQ181)
+            core::hash_map_t<uint32_t, uint32_t> default_values; // a type to its default, a struct's kept in its row
+            core::hash_map_t<uint32_t, bytecode::layout_t> type_layouts; // an optional's, a result's or a fixed array's, once
+            core::hash_map_t<uint32_t, bytecode::layout_t> measured;     // a record's by the types alone, within the limits (AQ583)
+            core::array_t<symbol_t> private_names; // by type, the first name in it its module does not export, or none
+            core::hash_map_t<uint64_t, bool> cycles_met;         // each E0210's place in the program: a copy's cycle stands at its generic's
             core::array_t<symbol_t> definitions_path;            // the aliases and distinct types being resolved, outermost first
             symbol_t gathered_enumeration;                       // the enum whose case's value the constants' walk is gathering
+            bool instance_met;                                   // the gathering met a generic type's instance's name
+            bool types_resolved;                                 // the module's types and signatures are: no reach is asked for (AQ548)
+            bool gathering_by_type;                              // a node gathered again, its instances known by their types (AQ540)
             // Each record's layout by its symbol, once containment has laid them out, so a written optional type is
             // held to E9918 and E9915 (005/04 R17); empty before.
             core::array_t<bytecode::layout_t> layouts;
@@ -668,10 +725,16 @@ namespace pyco_script
         type_t _definition_type_walked(_checker_t *checker, symbol_t definition);
         // A field's type, a struct's or a payload's, through the walk (R34).
         type_t _field_type_walked(_checker_t *checker, symbol_t field);
-        // A type node of the walk (R34): a symbol's, with this bit set; the value nodes are the symbols themselves.
+        // A type node of the walk (R34): a symbol's, with this bit set; the value nodes are the symbols themselves. A
+        // struct's or an enum's symbol has no written type, so with this bit it is the record's layout: every field and
+        // payload of it typed, and the layout of each record they hold by value. A length asks for it, being checked
+        // while the module's types are still being resolved.
         constexpr uint32_t _TYPE_NODE = 1u << 31;
         // A function's signature as a node of the walk (006/04 R1): made once, by need, after the constants its
-        // parameters' and results' types name.
+        // parameters' and results' types name. A struct, an enum and an interface have none, so with this bit each is
+        // the record's reach (AQ548): every field, payload and member of it, and of each record they reach through any
+        // type, an array's element's too, typed. A run at compile time is sent every record its code reaches, whole, so
+        // what is run depends on each one's reach while the module's types are still being resolved.
         constexpr uint32_t _SIGNATURE_NODE = 1u << 30;
         // A function's body as a node of the walk (006/04 R1, R14): checked once, by need, its edges what its check
         // resolved. Both bits, so a node's kind is its top two bits and every symbol's id stays below 2^30, as the
@@ -682,6 +745,10 @@ namespace pyco_script
         _body_t *_body_at(_checker_t *checker, uint32_t depth, symbol_t function, _body_t *parent);
         // An interface member's signature (13, plans/006-abstraction 02 R8), made once, as its signature node's check.
         void _member_signature(_checker_t *checker, symbol_t member, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes);
+        // A function made while another is checked, whose signature its maker makes, never the walk or the module's
+        // pass over its signatures (AQ547: a pass that met one made it twice, its parameters declared twice): an
+        // instance's, by its own check, and an inline function's and a misplaced one's, where they stand.
+        void _signed_apart(_checker_t *checker, symbol_t function);
         // A function's, a method's or an interface member's signature, made by need where a check reads it (006/04
         // R15, R17): resolved nested when no walk has made it. False while it is not made, its node in the cycle of
         // the node being checked, where its reader is quietly in error.
@@ -692,10 +759,22 @@ namespace pyco_script
         // The instance state kept, `kept->bound` a copy; false when it could not be. And given back, `kept` destroyed.
         bool _instance_state_kept(_checker_t *checker, _instance_state_t *kept);
         void _instance_state_given_back(_checker_t *checker, _instance_state_t *kept);
-        // A type instance's completion (AQ472): its fields typed in its scope, then its defaults and its layout, made
-        // first by need where a reader asks for them during another's (a drain of its own). False when it is being
-        // typed further down the stack, the cycle's (AQ473), and its reader is quietly in error.
+        // A type instance's completion (AQ472): its fields typed in its scope, then its layout, made first by need
+        // where a reader asks for them during another's (a drain of its own); its defaults are the module's walk's, by
+        // their own need (AQ540). False when it is being typed further down the stack, the cycle's (AQ473), and its
+        // reader is quietly in error.
         bool _instance_completed(_checker_t *checker, symbol_t instance);
+        // The scope of a type instance entered, its generic's parameters bound, for a type node of one of its members a
+        // walk visits from anywhere: from another's code, a body's instance's check or outside any (a member is typed
+        // in the scope it is a member's of, whoever needs it first). False when the check is in it already, as its
+        // completion's is, or `instance` is none, a generic's own among them; left with `_leave_type_instance`.
+        bool _type_instance_entered(_checker_t *checker, symbol_t instance, _instance_scope_t *scope);
+        void _leave_type_instance(_checker_t *checker, _instance_scope_t *scope);
+        // The members' types of every type instance named by then, at the end of the fields' phase.
+        void _instances_typed(_checker_t *checker);
+        // Every type instance's defaults and cases' values made, at the module's walk's end, as the declared types' are
+        // (AQ540): those nothing needed by then.
+        void _instances_defaulted(_checker_t *checker);
         // Every type instance a type reaches completed by need, through its fields, payloads and operands (AQ472's
         // condition a, AQ475): what a constraint, a default or a layout reads of it is made before it is read. False
         // when one is in a cycle, its own fields being typed beneath (AQ473's E0210 the report), or when refused.
@@ -757,10 +836,25 @@ namespace pyco_script
         // `scores[key].push(1)`, `&mutable scores[key]`), its note writing the fix: the value read out, changed and
         // assigned back.
         void _written_through_map(_checker_t *checker, source::range_t range);
-        // A written optional, result or fixed array type held to E9918 and E9915 once containment has laid the records
-        // out (005/04 R17, 06 R2), reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a
-        // field's is the struct's.
+        // A written optional, result or fixed array type held to E9918 and E9915 (005/04 R17, 06 R2), reported at
+        // `range`: TYPE_ERROR then, else the type itself. Before containment has laid the records out, one a body or a
+        // signature writes is judged by need, and any other is owed (`_limit_owed_t`): asking for its layout there
+        // would make writing `?T` depend on `T`'s size, a cycle where nothing holds one by value.
         type_t _held_optional(_checker_t *checker, type_t optional, source::range_t range);
+        // The types owed from `first` on judged, `owner`'s alone when it is one, each once; an instance past a limit
+        // they are written in was reported from `first_passed` of `limits_passed` on. False when one is past a limit,
+        // which is reported.
+        bool _limits_judged(_checker_t *checker, uint32_t first, uint32_t first_passed, symbol_t owner);
+        // Whether an optional type is within those limits, with nothing said; false for TYPE_ERROR. Before containment
+        // each written one is owed, so none is past them yet.
+        bool _optional_fits(_checker_t *checker, type_t optional);
+        // Whether a field is in error by its type, or by being declared twice, whatever its default. One in error by
+        // its default alone keeps its type, so what holds it, lays it out or reads it asks this and never the flag:
+        // whether the default was judged by then turns on the order (AQ584).
+        bool _field_in_error(const symbol_row_t &field);
+        // Whether a value of a type a run reaches can be laid out, every part of it typed (AQ583): false for one past
+        // E9918 or E9915, or that holds one. That is said where it stands, so the run isn't made and says nothing.
+        bool _lays_out(_checker_t *checker, type_t type);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
@@ -777,11 +871,13 @@ namespace pyco_script
         // A node's value converted to an interface (02 R19), `held` its own type, and the pair's methods kept once.
         void _record_conversion(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t held, type_t interface);
         // What a definition's code makes that a run sends with it (04 R3 (b)): a conversion's pair, by its index in the
-        // model's `conversions`, or a built-in value, by its index in the model's `built_in_values`.
+        // model's `conversions`; a built-in value, by its index in the model's `built_in_values`; or the optional a
+        // `?.` takes apart, by its type: `names["a"]?.length()`'s `?string`, which no node records (AQ608).
         enum class _owned_t : uint32_t
         {
             conversion = 0,
             built_in_value = 1,
+            stepped = 2,
         };
         void _owned(_checker_t *checker, symbol_t owner, _owned_t kind, uint32_t item);
         // What a value where an interface is expected became (13, plans/006-abstraction 02 R19).
@@ -871,16 +967,21 @@ namespace pyco_script
         void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes);
         // Whether `name :: right` names a type, which makes it an alias (02 R8), every module-level one classified.
         bool _denotes_type(_checker_t *checker, const _context_t &context, uint32_t right);
+        // Whether what a side of an `or` starts with is declared: its name, or the export a qualified name reaches.
+        bool _side_declared(_checker_t *checker, const _context_t &context, uint32_t side);
+        // Whether a result type read where an expression stands (NODE_JOINED) has a side that names a value, so its
+        // `or` is the operator other languages write (E0313, AQ539). Asked once every definition is classified.
+        bool _joins_values(_checker_t *checker, const _context_t &context, uint32_t node);
         // The type of a call that returns nothing: no results.
         type_t _no_results(_checker_t *checker);
         // A type's member of `name`, a field or a method, or 0: one lookup (005/01 R1, 02 R1).
         symbol_t _member(const _checker_t *checker, symbol_t type, core::name_t name);
         // A struct's field of `name`, or 0: one lookup (005/01 R1).
-        symbol_t _field(const _checker_t *checker, symbol_t structure, core::name_t name);
+        symbol_t _field(_checker_t *checker, symbol_t structure, core::name_t name);
         // The member a value of `type` has under `name` (06, 16): a method of its own type, a struct's or a distinct
         // type's, else a field of its representation's struct, so a distinct struct has its base's fields and only its
         // own methods (005/02 R4); 0 for any other type.
-        symbol_t _type_member(const _checker_t *checker, type_t type, core::name_t name);
+        symbol_t _type_member(_checker_t *checker, type_t type, core::name_t name);
         // The struct a struct type's symbol is.
         symbol_t _structure_of(const _checker_t *checker, type_t type);
         // E0604 at `range` for `name`, which `type` does not have, with a note naming its nearest member, if any.
@@ -937,6 +1038,10 @@ namespace pyco_script
         // A constant definition's type and value, `NAME :: value` or E0211's `NAME :: T = value`, at the module level
         // or in a body; the error type when its expression is in error or not constant (E0209).
         _operand_t _constant_value(_checker_t *checker, const _context_t &context, uint32_t definition);
+        // A fixed array's length's type and value (09), a constant expression in its type's context. In a generic one
+        // that names a type parameter is E0209 with U5's note, whether or not it calls, its value differing by
+        // instance (006/04 U5, AQ542).
+        _operand_t _length_operand(_checker_t *checker, const _context_t &context, uint32_t node);
         // Gives every untyped float constant that nothing uses its default type, which stands in for a use (C4).
         void _finish_untyped_floats(_checker_t *checker);
         // E0703 at each case of an enum whose value an earlier case has (07), every case resolved.
@@ -947,6 +1052,9 @@ namespace pyco_script
         // holds one by value, through a field without a default of its own, a fixed array's element, an enum's first
         // case's payload, a result's success values or a distinct type's base (constants.cpp).
         bool _lacks_default(_checker_t *checker, type_t type);
+        // Whether a type node is `T or E`, which no expression writes, so E0205's and E0211's fixes can't use it; its
+        // note then stands in the fix's place.
+        bool _written_as_type_alone(_checker_t *checker, const _context_t &context, uint32_t type_node);
         // E0615 at `range`, where a default of `type` is needed and it has none, labelled so, its note naming the
         // place that holds the interface; with `fields`, a literal's left out, a note for each that has none. True
         // when reported.
@@ -956,6 +1064,8 @@ namespace pyco_script
         // expression depends on it. False when it is still being visited, in the cycle of the node being checked, or
         // a resolution refused: read quietly as not known, its E0210 reported at the cycle's end.
         bool _field_needed(_checker_t *checker, symbol_t field);
+        // One past an enum's last payload field, the last symbol of its own.
+        uint32_t _payload_end(_checker_t *checker, symbol_t enumeration);
         // What `_default_value` of `type` reads, resolved by need the same way (constants.cpp): a struct's every
         // field, through fixed arrays and a result's success values, or an enum's cases by the enum.
         bool _default_needed(_checker_t *checker, type_t type);
@@ -1082,15 +1192,22 @@ namespace pyco_script
         bool _substitute(_checker_t *checker, symbol_t generic, core::view_t<const type_t> bound, type_t type, type_t *out);
         // How an argument's type met its parameter's (R5): nothing new, a parameter bound now, or one bound before to
         // another type (E1402's), `*place` naming the parameter.
-        enum class _matched_t : uint8_t
+        // A call's type parameters as its arguments bind them (14, R5): each one's type, TYPE_NONE before, and the node
+        // it came from, where its constraint's E1403 is.
+        struct _inference_t
         {
-            matched,
-            bound,
-            disagrees,
+            symbol_t generic;
+            type_t *bound;
+            uint32_t *origins;
+            uint32_t count;
+            uint32_t argument; // the argument being matched
+            // Where a match disagreed (E1402): the parameter, by its place, and the other type it has there.
+            uint32_t place;
+            type_t here;
         };
-        // An argument's type matched against its parameter's, structurally and exactly (14, R5): a parameter binds,
-        // each operand of a shape its own, and nothing converts or wraps.
-        _matched_t _match(_checker_t *checker, symbol_t generic, type_t pattern, type_t actual, type_t *bound, uint32_t count, uint32_t *place);
+        // An argument's type matched against its parameter's, structurally and exactly (14, R5): each parameter in it
+        // binds, each operand of a shape its own, and nothing converts or wraps. False at the first that disagrees.
+        bool _match(_checker_t *checker, _inference_t *inference, type_t pattern, type_t actual);
         // The instance of `generic` at `arguments` (03 R3, R12): the one the program has, or a new one, its function's
         // row made and queued to be checked; `asked` the call that asked, through its arguments, or a value's name
         // through its type arguments. Either way a use of it by the definition being checked, so what the instance
@@ -1103,10 +1220,12 @@ namespace pyco_script
         bool _own_instance(_checker_t *checker, symbol_t generic, core::view_t<const type_t> parameters, symbol_t *instance);
         // The type of a generic struct's or enum's instance at `arguments` (03 R8): the program's, or a new one, its
         // rows copied from the own instance's and its fields' types resolved from the definition with the parameters
-        // bound, their reports hidden as an instance's are (R3), then its defaults; `asked` the type or the call that
-        // asked, where R12's limits are reported. False, the type in error, past them, for a generic in error, or when
-        // the allocator refused.
+        // bound, their reports hidden as an instance's are (R3); `asked` the type or the call that asked, where R12's
+        // limits are reported. False, the type in error, past them, for a generic in error, or when the allocator
+        // refused.
         bool _type_instance(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, type_t *type);
+        // Whether the program has that instance already.
+        bool _type_instance_made(_checker_t *checker, symbol_t generic, core::view_t<const type_t> arguments);
         // A type instance laid out, E9918 and E9915 where it was asked for, once containment has laid out the records
         // (AQ468); before, containment lays out every instance made so far.
         void _lay_out_instance(_checker_t *checker, symbol_t instance);

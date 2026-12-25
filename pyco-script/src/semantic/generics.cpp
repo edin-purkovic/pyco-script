@@ -272,24 +272,25 @@ namespace pyco_script
             }
         }
 
-        _matched_t _match(_checker_t *checker, symbol_t generic, type_t pattern, type_t actual, type_t *bound, uint32_t count, uint32_t *place)
+        bool _match(_checker_t *checker, _inference_t *inference, type_t pattern, type_t actual)
         {
             const type_table_t *types = &checker->model->types;
             if (!mentions_parameter(types, pattern) || same(actual, TYPE_ERROR))
             {
-                return _matched_t::matched;
+                return true;
             }
-            uint32_t at = _parameter_place(checker, generic, pattern);
-            if (at != UINT32_MAX && at < count)
+            uint32_t at = _parameter_place(checker, inference->generic, pattern);
+            if (at != UINT32_MAX && at < inference->count)
             {
-                if (same(bound[at], TYPE_NONE))
+                if (same(inference->bound[at], TYPE_NONE))
                 {
-                    bound[at] = actual;
-                    *place = at;
-                    return _matched_t::bound;
+                    inference->bound[at] = actual;
+                    inference->origins[at] = inference->argument;
+                    return true;
                 }
-                *place = at;
-                return same(bound[at], actual) ? _matched_t::matched : _matched_t::disagrees;
+                inference->place = at;
+                inference->here = actual;
+                return same(inference->bound[at], actual);
             }
             // By shape, each operand against its own: no conversion and no wrap (14, R5); a shape that differs binds
             // nothing here, and the argument's own check against the signature, once bound, reports it.
@@ -297,30 +298,27 @@ namespace pyco_script
             bool span_given = kind == type_kind_t::span && (is_array(types, actual) || is_fixed(types, actual) || is_span(types, actual));
             if (kind != kind_of(types, actual) && !span_given)
             {
-                return _matched_t::matched;
+                return true;
             }
-            _matched_t first = _matched_t::matched;
-            _matched_t second = _matched_t::matched;
-            uint32_t ignored = 0;
             switch (kind)
             {
             case type_kind_t::optional:
-                return _match(checker, generic, optional_value(types, pattern), optional_value(types, actual), bound, count, place);
+                return _match(checker, inference, optional_value(types, pattern), optional_value(types, actual));
             case type_kind_t::array:
-                return _match(checker, generic, array_element(types, pattern), array_element(types, actual), bound, count, place);
+                return _match(checker, inference, array_element(types, pattern), array_element(types, actual));
             case type_kind_t::fixed:
-                return fixed_length(types, pattern) != fixed_length(types, actual) ? _matched_t::matched : _match(checker, generic, fixed_element(types, pattern), fixed_element(types, actual), bound, count, place);
+                return fixed_length(types, pattern) != fixed_length(types, actual) || _match(checker, inference, fixed_element(types, pattern), fixed_element(types, actual));
             case type_kind_t::span:
             {
                 type_t element = is_array(types, actual) ? array_element(types, actual) : is_fixed(types, actual) ? fixed_element(types, actual) : span_element(types, actual);
-                return _match(checker, generic, span_element(types, pattern), element, bound, count, place);
+                return _match(checker, inference, span_element(types, pattern), element);
             }
             case type_kind_t::result:
-                first = _match(checker, generic, result_success(types, pattern), result_success(types, actual), bound, count, place);
-                return first == _matched_t::disagrees ? first : (second = _match(checker, generic, result_error(types, pattern), result_error(types, actual), bound, count, first == _matched_t::bound ? &ignored : place)) == _matched_t::matched ? first : second;
+                return _match(checker, inference, result_success(types, pattern), result_success(types, actual)) &&
+                       _match(checker, inference, result_error(types, pattern), result_error(types, actual));
             case type_kind_t::map:
-                first = _match(checker, generic, map_key(types, pattern), map_key(types, actual), bound, count, place);
-                return first == _matched_t::disagrees ? first : (second = _match(checker, generic, map_value(types, pattern), map_value(types, actual), bound, count, first == _matched_t::bound ? &ignored : place)) == _matched_t::matched ? first : second;
+                return _match(checker, inference, map_key(types, pattern), map_key(types, actual)) &&
+                       _match(checker, inference, map_value(types, pattern), map_value(types, actual));
             case type_kind_t::structure:
             case type_kind_t::enumeration:
             {
@@ -329,36 +327,38 @@ namespace pyco_script
                 symbol_t given = {kind == type_kind_t::structure ? structure_symbol(types, actual) : enumeration_symbol(types, actual)};
                 core::view_t<const type_t> patterns = _instance_arguments(checker, wanted);
                 core::view_t<const type_t> actuals = _instance_arguments(checker, given);
-                if (patterns.count == 0 || patterns.count != actuals.count || _row(checker, wanted).target._value != _row(checker, given).target._value)
+                bool agrees = true;
+                bool one_generic = patterns.count == actuals.count && _row(checker, wanted).target._value == _row(checker, given).target._value;
+                for (uint32_t index = 0; index < patterns.count && one_generic && agrees; index++)
                 {
-                    return _matched_t::matched;
+                    agrees = _match(checker, inference, patterns.data[index], actuals.data[index]);
                 }
-                _matched_t made = _matched_t::matched;
-                for (uint32_t index = 0; index < patterns.count && made != _matched_t::disagrees; index++)
+                return agrees;
+            }
+            case type_kind_t::results:
+            {
+                // Several results, a function value's or a result's success values, each against its own.
+                bool agrees = true;
+                bool as_many = result_count(types, pattern) == result_count(types, actual);
+                for (uint32_t index = 0; index < result_count(types, pattern) && as_many && agrees; index++)
                 {
-                    _matched_t one = _match(checker, generic, patterns.data[index], actuals.data[index], bound, count, made == _matched_t::bound ? &ignored : place);
-                    made = one == _matched_t::matched ? made : one;
+                    agrees = _match(checker, inference, result_at(types, pattern, index), result_at(types, actual, index));
                 }
-                return made;
+                return agrees;
             }
             case type_kind_t::signature:
             {
-                if (parameter_count(types, pattern) != parameter_count(types, actual))
+                // Each parameter against its own, then the results.
+                bool agrees = true;
+                bool as_many = parameter_count(types, pattern) == parameter_count(types, actual);
+                for (uint32_t index = 0; index < parameter_count(types, pattern) && as_many && agrees; index++)
                 {
-                    return _matched_t::matched;
+                    agrees = _match(checker, inference, parameter_type(types, pattern, index), parameter_type(types, actual, index));
                 }
-                _matched_t made = _matched_t::matched;
-                for (uint32_t index = 0; index <= parameter_count(types, pattern) && made != _matched_t::disagrees; index++)
-                {
-                    bool result = index == parameter_count(types, pattern);
-                    _matched_t one = _match(checker, generic, result ? result_type(types, pattern) : parameter_type(types, pattern, index), result ? result_type(types, actual) : parameter_type(types, actual, index), bound, count,
-                                            made == _matched_t::bound ? &ignored : place);
-                    made = one == _matched_t::matched ? made : one;
-                }
-                return made;
+                return agrees && (!as_many || _match(checker, inference, result_type(types, pattern), result_type(types, actual)));
             }
             default:
-                return _matched_t::matched;
+                return true;
             }
         }
 
@@ -524,7 +524,8 @@ namespace pyco_script
             {
                 kept = core::push(&checker->instance_arguments, arguments.data[index]);
             }
-            kept = kept && core::push(&checker->instances, _instance_t{.generic = generic, .function = made, .first_argument = first, .depth = depth, .asked = asked, .origin = origin}) &&
+            kept = kept && core::reserve_each(uint64_t{checker->instances.count} + 1, &checker->instances, &checker->instance_same_hash); // read by one index (AQ576)
+            kept = kept && core::push(&checker->instances, _instance_t{.generic = generic, .function = made, .first_argument = first, .depth = depth, .asked = asked, .origin = origin, .limited = false}) &&
                    core::push(&checker->instance_same_hash, last) && core::insert(&checker->instance_by_hash, hash, checker->instances.count);
             if (!kept)
             {
@@ -588,6 +589,7 @@ namespace pyco_script
                 }
             }
             core::at(&checker->declared, made._value).state = _resolution_state_t::resolved;
+            _signed_apart(checker, made);
             if (!_instance_recorded(checker, generic, made, arguments, depth, asked, origin, hash, last))
             {
                 return false;
@@ -702,7 +704,7 @@ namespace pyco_script
         {
             const symbol_row_t row = _row(checker, from);
             symbol_t made = _add_symbol(checker, {.kind = row.kind, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = TYPE_ERROR,
-                                                  .flags = row.flags & SYMBOL_ERRONEOUS, .target = owner});
+                                                  .flags = row.flags & (SYMBOL_ERRONEOUS | SYMBOL_DEFAULT_ERRONEOUS), .target = owner});
             bool named = record._value != 0 && _member(checker, row.target, row.name)._value == from._value;
             if (made._value != 0 && named && !core::insert(&checker->members, _member_key(record, row.name), made))
             {
@@ -711,23 +713,6 @@ namespace pyco_script
             }
             return made;
         }
-
-        // What a type instance's types and defaults are resolved in (R3): its generic's parameters bound to its
-        // arguments, its reports hidden (a fault unless a limit's), itself as deep as it was asked for, its fields'
-        // nodes in their file's table; each saved for `_leave_type_instance`.
-        struct _instance_scope_t
-        {
-            symbol_t binding;
-            core::array_t<type_t> bound;
-            diagnostics::list_t *diagnostics;
-            diagnostics::list_t *reported;
-            diagnostics::list_t hidden;
-            uint32_t depth;
-            uint32_t index;
-            source::range_t origin;
-            bool limited;
-            file_model_t *table;
-        };
 
         static bool _enter_type_instance(_checker_t *checker, uint32_t place, _instance_scope_t *scope)
         {
@@ -763,7 +748,7 @@ namespace pyco_script
             return true;
         }
 
-        static void _leave_type_instance(_checker_t *checker, _instance_scope_t *scope)
+        void _leave_type_instance(_checker_t *checker, _instance_scope_t *scope)
         {
             checker->instance_failed = checker->instance_failed || (!checker->instance_limited && diagnostics::has_errors(&scope->hidden));
             if (diagnostics::out_of_memory(&scope->hidden))
@@ -790,72 +775,40 @@ namespace pyco_script
             core::destroy(&scope->bound);
         }
 
-        // An instance's member `made` takes its own instance's `own`'s value as resolved, its being in error with it.
-        // The own one is the definition's, resolved where its reports are the user's (R3): outside every instance's
-        // scope, though this instance was asked for in one. A payload enum's case is no copy: its value is made for the
-        // instance's own case (`_payload_case_value`), the generic's being of the generic's type where it has no
-        // payload (AQ519). Any other value copied is of a type no parameter is in, a written default naming none (U5).
-        static void _copied_value(_checker_t *checker, symbol_t own, symbol_t made)
+        bool _type_instance_entered(_checker_t *checker, symbol_t instance, _instance_scope_t *scope)
         {
-            diagnostics::list_t *diagnostics = checker->diagnostics;
-            symbol_t binding = checker->binding;
-            file_model_t *table = checker->instance_table;
-            checker->diagnostics = checker->reported ? checker->reported : diagnostics;
-            checker->binding = {0};
-            checker->instance_table = nullptr;
-            _resolve_constant(checker, own);
-            checker->diagnostics = diagnostics;
-            checker->binding = binding;
-            checker->instance_table = table;
-            const symbol_row_t given = _row(checker, own);
-            value_t value = given.value;
-            // A case's row has no type: its enum's is its target's.
-            if (value._value != 0 && given.kind == symbol_kind_t::enum_case && has_payloads(&checker->model->types, _row(checker, given.target).type))
+            const uint32_t *found = core::find(&checker->instance_places, instance._value);
+            if (found == nullptr)
             {
-                value = _payload_case_value(checker, made);
+                return false;
             }
-            else
-            {
-                PYCO_SCRIPT_ASSERT(value._value == 0 || !mentions_parameter(&checker->model->types, _constant(checker, value).type), "a value copied as it is names no parameter's type");
-            }
-            symbol_row_t &row = _row(checker, made);
-            row.value = value;
-            row.flags |= given.flags & SYMBOL_ERRONEOUS;
-            core::at(&checker->declared, made._value).state = _resolution_state_t::resolved;
+            uint32_t place = *found - 1;
+            bool inside = checker->binding._value != 0 && checker->instance_index == place && checker->instance_table == nullptr;
+            return !inside && _enter_type_instance(checker, place, scope);
         }
 
-        // A type instance's defaults and an enum's cases' values (06, 07, 03 R8), outside its scope. A default written
-        // in the definition, and a case's value, are no parameter's (R3), so they are the own instance's, resolved and
-        // reported there, once: each is copied. A field without one takes its type's default, its type resolved.
+        // A type instance's defaults and an enum's cases' values (06, 07, 03 R8), each a node of the walk as a declared
+        // type's is, and in its order. Whatever needs one while the module's walk runs has it by need, so an instance
+        // only named makes none, and no default is in a cycle the type written out would not be in (AQ540).
         static void _instance_defaults(_checker_t *checker, symbol_t made)
         {
-            const symbol_row_t row = _row(checker, made);
-            const symbol_row_t &generic = _row(checker, row.target);
-            symbol_t own = {generic.first_field + generic.field_count};
-            bool enumeration = row.kind == symbol_kind_t::enumeration;
-            uint32_t groups = enumeration ? row.field_count : 1;
-            for (uint32_t group = 0; group < groups && !checker->refused; group++)
+            uint32_t last = _row(checker, made).kind == symbol_kind_t::enumeration ? _payload_end(checker, made) : made._value + 1 + _row(checker, made).field_count;
+            for (uint32_t member = made._value + 1; member < last && !checker->refused; member++)
             {
-                const symbol_row_t holder = enumeration ? _row(checker, {made._value + 1 + group}) : row;
-                const symbol_row_t own_holder = enumeration ? _row(checker, {own._value + 1 + group}) : _row(checker, own);
-                uint32_t first = enumeration ? holder.first_field : made._value + 1;
-                uint32_t own_first = enumeration ? own_holder.first_field : own._value + 1;
-                for (uint32_t index = 0; index < holder.field_count && !checker->refused; index++)
+                _resolve_constant(checker, {member});
+            }
+        }
+
+        void _instances_defaulted(_checker_t *checker)
+        {
+            // One asked for by another's default is made after it, and met here in its turn.
+            for (uint32_t place = 0; place < checker->instances.count && !checker->refused; place++)
+            {
+                symbol_t made = checker->instances.data[place].function;
+                symbol_kind_t kind = _row(checker, made).kind;
+                if ((kind == symbol_kind_t::structure || kind == symbol_kind_t::enumeration) && _instance_completed(checker, made))
                 {
-                    symbol_t field = {first + index};
-                    symbol_t own_field = {own_first + index};
-                    if (_default_node(checker, own_field) != 0)
-                    {
-                        _copied_value(checker, own_field, field);
-                    }
-                    else
-                    {
-                        _resolve_constant(checker, field);
-                    }
-                }
-                if (enumeration && !checker->refused)
-                {
-                    _copied_value(checker, {own._value + 1 + group}, {made._value + 1 + group});
+                    _instance_defaults(checker, made);
                 }
             }
         }
@@ -863,11 +816,11 @@ namespace pyco_script
         // A type instance's completion's states (AQ472), by its place in `instances`.
         constexpr uint8_t _PENDING = 0;
         constexpr uint8_t _TYPING = 1; // its fields being typed, in its scope
-        constexpr uint8_t _TYPED = 2;  // its fields typed: its defaults and layout once what they asked for is complete
+        constexpr uint8_t _TYPED = 2;  // its fields typed: its layout once what they asked for is complete
         constexpr uint8_t _COMPLETE = 3;
         constexpr uint8_t _WAITING = 4; // typed, what its fields reach pushed above it once (AQ475), made next it is met
-        // Its defaults and layout being made, at its drain's top: complete to every reader, its own layout's first
-        // (`_instance_layout` keeps its own state for a record that holds itself).
+        // Its layout being made, and after the module's walk its defaults, at its drain's top: complete to every
+        // reader, its own layout's first (`_instance_layout` keeps its own state for a record that holds itself).
         constexpr uint8_t _FINISHING = 5;
 
         // A new instance's completion pushed, its state pending.
@@ -877,7 +830,7 @@ namespace pyco_script
             // time, quadratic where the allocator moves the block, as sanitize's does).
             uint32_t count = checker->instance_completed.count;
             if ((count <= place && (!core::reserve_grown(&checker->instance_completed, uint64_t{place} + 1) || !core::resize(&checker->instance_completed, place + 1))) ||
-                !core::push(&checker->instance_completions, place))
+                (checker->instances_laid_out && !core::push(&checker->instance_completions, place)))
             {
                 _refused(checker);
                 return false;
@@ -924,8 +877,8 @@ namespace pyco_script
         // The instances `made`'s fields reach by value, through structs, payloads, optionals and fixed arrays (never an
         // array's or a map's element, a word in it), not yet complete, each pushed above it on the drain's stack
         // (AQ475): an instance asked for as a type argument is made before the instance that takes it, and so stands
-        // below it, where its defaults and layout, which `made`'s read, would wait. One whose fields are being typed
-        // is the cycle's (AQ473), passed. Whether any was pushed; false when refused, too.
+        // below it, where its layout, which `made`'s reads, would wait. One whose fields are being typed is the
+        // cycle's (AQ473), passed. Whether any was pushed; false when refused, too.
         static bool _reached_pushed(_checker_t *checker, symbol_t made)
         {
             const type_table_t *types = &checker->model->types;
@@ -942,6 +895,10 @@ namespace pyco_script
                     continue;
                 }
                 kept = core::insert(&met, at._value, true);
+                if (!kept)
+                {
+                    break;
+                }
                 const type_row_t &type_row = core::at(&types->rows, at._value);
                 const uint32_t *operands = types->operands.data + type_row.first;
                 if (type_row.kind == type_kind_t::structure || type_row.kind == type_kind_t::enumeration)
@@ -996,8 +953,9 @@ namespace pyco_script
 
         // The completions above `floor` made, in post-order, on this stack rather than the compiler's (AQ472, K3): the
         // top's fields typed, which may push more above it; then, with what its fields reach by value complete (pushed
-        // above it first when one stands below, AQ475), its defaults, the definition's and its types', and its layout.
-        // A place met complete, pushed twice by a need, is passed.
+        // above it first when one stands below, AQ475), its layout. A place met complete, pushed twice by a need, is
+        // passed. Its defaults are the module's walk's while it runs (AQ540); after it, every value they are made of
+        // is known, and they are made here.
         static void _drain_completions(_checker_t *checker, uint32_t floor)
         {
             checker->instance_draining++;
@@ -1021,8 +979,8 @@ namespace pyco_script
                     symbol_t made = checker->instances.data[place].function;
                     if (state == _TYPED)
                     {
-                        // What its defaults and layout read, made first, once: met again, it is made whatever came back
-                        // (a cycle by value is containment's error).
+                        // What its layout reads, made first, once: met again, it is made whatever came back (a cycle by
+                        // value is containment's error).
                         checker->instance_completed.data[place] = _WAITING;
                         if (_reached_pushed(checker, made))
                         {
@@ -1030,13 +988,34 @@ namespace pyco_script
                         }
                     }
                     checker->instance_completed.data[place] = _FINISHING;
-                    _instance_defaults(checker, made);
+                    if (checker->cases_resolved)
+                    {
+                        _instance_defaults(checker, made);
+                    }
                     _lay_out_instance(checker, made);
                     checker->instance_completed.data[place] = _COMPLETE;
                     checker->instance_completions.count--;
                 }
             }
             checker->instance_draining--;
+        }
+
+        void _instances_typed(_checker_t *checker)
+        {
+            // One a field of another names is made after it, and met here in its turn.
+            for (uint32_t place = 0; place < checker->instance_completed.count && !checker->refused; place++)
+            {
+                if (checker->instance_completed.data[place] == _PENDING)
+                {
+                    PYCO_SCRIPT_UNUSED(_instance_completed(checker, checker->instances.data[place].function));
+                }
+            }
+        }
+
+        bool _type_instance_made(_checker_t *checker, symbol_t generic, core::view_t<const type_t> arguments)
+        {
+            uint32_t last = 0;
+            return _instance_found(checker, generic, arguments, _instance_hash(generic, arguments), &last) != 0;
         }
 
         bool _type_instance(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, type_t *type)
@@ -1105,13 +1084,17 @@ namespace pyco_script
             }
             uint32_t place = checker->instances.count - 1;
             type_t made_type = own_row.kind == symbol_kind_t::enumeration ? _enumeration_type(checker, made) : _row(checker, made).type;
-            // Its completion owed (AQ472): made now when no drain is open, else by the open one, in post-order, so the
-            // instances its fields ask for are complete before its defaults and layout, and no chain of them nests.
+            // Its completion owed (AQ472). Before the records are laid out it is only named, as a struct written out
+            // is: its members' types are nodes of the walk like any struct's, each resolved by whoever reads it, and
+            // all of them at the end of the fields' phase (`_instances_typed`). Completed where it was named, a length
+            // in a field of it that read what named it was a cycle, which the type written out is none of (AQ540).
+            // After, it is made now when no drain is open, else by the open one, in post-order, so the instances its
+            // fields ask for are complete before its layout, and no chain of them nests.
             if (!_completion_owed(checker, place))
             {
                 return false;
             }
-            if (checker->instance_draining == 0 || !checker->deferring_instances)
+            if (checker->instances_laid_out && (checker->instance_draining == 0 || !checker->deferring_instances))
             {
                 // Made now, its chain on the drain's stack: no drain open, or a reader outside an instance's field's
                 // type, which reads what it asked for at once (condition a).
@@ -1135,6 +1118,14 @@ namespace pyco_script
             if (state == _COMPLETE || state == _FINISHING)
             {
                 return true;
+            }
+            if (!checker->instances_laid_out)
+            {
+                // Its members' types, all there is of it yet, each a node of the walk: one still being visited is in
+                // the cycle of whoever asks, which that node's edge makes, as a struct's written out is.
+                _type_instance_fields(checker, place);
+                checker->instance_completed.data[place] = _COMPLETE;
+                return !checker->refused;
             }
             if (state == _TYPING || state == _WAITING)
             {
@@ -1166,7 +1157,11 @@ namespace pyco_script
                     continue;
                 }
                 kept = core::insert(&met, at._value, true);
-                const type_row_t &row = core::at(&types->rows, at._value);
+                if (!kept)
+                {
+                    break;
+                }
+                const type_row_t row = core::at(&types->rows, at._value); // copied: completing an instance interns types
                 const uint32_t *operands = types->operands.data + row.first;
                 if (row.kind == type_kind_t::structure || row.kind == type_kind_t::enumeration)
                 {
@@ -1266,6 +1261,10 @@ namespace pyco_script
             }
             diagnostics::note(list, core::view(note));
             checker->instance_limited = checker->reported != nullptr || checker->instance_limited;
+            if (!core::push(&checker->limits_passed, made.asked))
+            {
+                _refused(checker);
+            }
         }
 
         void _limit_passed(_checker_t *checker, code_t code, source::range_t range, core::string_view_t argument, core::string_view_t what)

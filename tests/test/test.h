@@ -20,11 +20,12 @@
 // 0 when every case passed, 1 when one failed, and 2 for a usage error, a filter that matches no case included, so a
 // misspelt name never passes.
 //
-// Each case has `--case-seconds=N` of wall-clock time, CASE_SECONDS unless given, and 0 is no limit. A case past it
-// can't be stopped inside its own process, so a watchdog thread writes `FAIL <case>: past its N s limit` and ends the
-// process at once with exit code 1, the cases after it not run. It never calls abort(), which writes a crash report
-// outside a debugger. `--case-times` prints each case's wall-clock time after it, and the most it held at once of its
-// allocator, from which the limits are chosen.
+// Each case has `--case-seconds=N` of the processor's time, CASE_SECONDS unless given, and 0 is no limit; a case that
+// waits and does not work has four times as long of the wall clock. A case past it can't be stopped inside its own
+// process, so a watchdog thread writes `FAIL <case>: past its N s limit` and ends the process at once with exit code 1,
+// the cases after it not run. It never calls abort(), which writes a crash report outside a debugger. `--case-times`
+// prints each case's wall-clock time after it, the most it held at once of its allocator, and the processor time it
+// took, which the limits are chosen from.
 //
 // Each case may hold `--case-bytes=N` of its allocator at once, CASE_BYTES unless given, and 0 is no limit. An
 // allocation past it returns 0, as one the system refused, so a runaway ends at its case's budget and never takes the
@@ -136,7 +137,12 @@ namespace pyco_script
         // first, and what it wrote over is what it used, the thread's own start included. The stack grows downward, as
         // on every platform Pyco Script runs on. 0 when no thread or stack could be had.
         size_t stack_used(thread_function_t function, void *argument, size_t size);
-        void sleep_microseconds(uint32_t microseconds); // at least that long; on Windows, to the millisecond above
+        // At least that long, a signal in between or not (AQ550); on Windows, to the millisecond above.
+        void sleep_microseconds(uint32_t microseconds);
+        // The next line of a child's output (`popen`), with its newline when it has one and `size` leaves room, as
+        // fgets reads it; false at the output's end. A signal that interrupts the wait for it, as each stop of a
+        // debugger's does, is waited past: fgets alone gives that as the end, so the child's line is lost (AQ550).
+        [[nodiscard]] bool read_line(FILE *child, char *line, uint32_t size);
         // Clocks, POSIX's or Win32's (unbuilt here, by hand), in nanoseconds from an origin of each clock's own, so
         // only the difference of two readings means anything (plans/003 11 R4): the wall clock, monotonic and not
         // stopped or slewed by the system's time (CLOCK_UPTIME_RAW on macOS, CLOCK_MONOTONIC elsewhere, the
@@ -159,6 +165,13 @@ namespace pyco_script
         // process between performance and efficiency cores, and a time taken on each compares with nothing (003-06-2's
         // false failure). Nothing elsewhere.
         void prefer_performance_cores();
+
+        // How many of `size` bytes at `memory`, from the first on, may be accessed before one the address sanitizer
+        // stops at (core::poison, AQ586). In a build without it nothing is poisoned, and it is `expected`, so a case
+        // that holds a block to its last byte runs on every preset and judges on the sanitizer's.
+        size_t open_bytes(const void *memory, size_t size, size_t expected);
+        // Whether an access of any of `size` bytes at `memory` stops there; true in a build without the sanitizer.
+        bool closed(const void *memory, size_t size);
 
         // The files of `directory` whose names end in `extension` (".block", ".pyco"), so a README.md is never one, in
         // the byte order of their names, the same on every filesystem: a corpus is read so at run time (pyco-62's
@@ -193,8 +206,8 @@ namespace pyco_script
             bool growth; // a long-input case, timing a phase at growing sizes: `--without-growth` leaves it out
         };
 
-        // A case's wall-clock limit when `--case-seconds=N` is not given: the preset's, compiled in by CMake
-        // (PYCO_SCRIPT_CASE_SECONDS, CMakePresets.json), at least twice the slowest case alone on that preset, as
+        // A case's limit when `--case-seconds=N` is not given: the preset's, compiled in by CMake
+        // (PYCO_SCRIPT_CASE_SECONDS, CMakePresets.json), at least twice the slowest case's processor time on it, as
         // docs/claude/verification.md sizes it (AQ220; from 003-09-2 one 60 served every preset, three times the
         // slowest case then, until two fuzz-preset cases passed it at 005-06-3d).
 #ifndef PYCO_SCRIPT_CASE_SECONDS

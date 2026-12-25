@@ -86,6 +86,8 @@ void every_row_says_what_pays_its_work(pyco_script::test::context_t *context);
 void every_row_says_what_it_retains(pyco_script::test::context_t *context);
 void retaining_rows_are_the_irs_copies(pyco_script::test::context_t *context);
 void an_element_is_written_through_its_reference(pyco_script::test::context_t *context);
+void a_targets_parts_come_before_its_values(pyco_script::test::context_t *context);
+void a_step_writes_its_optional_where_it_stands(pyco_script::test::context_t *context);
 void a_spent_count_ends_the_run_at_its_walk(pyco_script::test::context_t *context);
 void a_deep_comparison_refused_ends_out_of_memory(pyco_script::test::context_t *context);
 // R43: every pair of references 09 and 11 allow, through a local, a field and a `&mutable` parameter, verified and run
@@ -98,6 +100,7 @@ void a_constants_cell_is_read_in_place(pyco_script::test::context_t *context);
 void a_return_releases_a_slot_whose_first_word_is_zero(pyco_script::test::context_t *context);
 void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::context_t *context);
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
+void a_frames_memory_is_open_to_its_last_byte(pyco_script::test::context_t *context);
 void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);
 void plain_records_compare_every_byte(pyco_script::test::context_t *context);
 void a_record_copied_over_its_arrays_holder_runs_alike(pyco_script::test::context_t *context);
@@ -148,3 +151,5 @@ void a_float64_past_float32s_range_narrows_to_an_infinity(pyco_script::test::con
 // `unknown-code`, `unknown-extended-code`, `noncanonical-immediate` or `noncanonical-result`. Returns only in a build
 // with asserts off, 1, or 2 when `what` names none.
 int deliberate_vm_assert(const char *what);
+// What `--deliberate-past-a-frame` runs (AQ586, memory_tests.cpp): a frame's memory read one byte past its last slot.
+int deliberate_past_a_frame();

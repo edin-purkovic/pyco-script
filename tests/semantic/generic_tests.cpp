@@ -107,6 +107,20 @@ void type_arguments_are_inferred_or_written(test::context_t *context)
     const program_case_t PROGRAMS[] = {
         _one("inferred", inferred, ""),
         _one("two types", disagree, "E1402 main.pyco:8 `ratio`\n  note inferred as `int` before, and as `float` here\n"),
+        // Several results, each against its own (14: matched exactly): a function value's, and a result's successes.
+        _one("from a function value's several results",
+             "apply :: function[T](make function(int) (T, bool)) T {\n    value, _ := make(3)\n    return value\n}\n\npair :: function(n int) (string, bool) {\n    return \"a\", n > 2\n}\n\nmain :: function() string {\n    return apply(pair)\n}\n", ""),
+        _one("from a result's several success values",
+             "fault :: enum { worse, bad(code int) }\n\nholds :: function[T](make function(int) (T, int) or fault) bool {\n    made := make(3)\n    return made is .ok(_, _)\n}\n\nboth :: function(n int) (string, int) or fault {\n    if n > 5 {\n        fail fault.worse\n    }\n    return \"a\", n\n}\n\nmain :: function() bool {\n    return holds(both)\n}\n", ""),
+        _one("two types among several results",
+             "apply :: function[T](make function(int) (T, T)) T {\n    value, _ := make(3)\n    return value\n}\n\npair :: function(n int) (string, bool) {\n    return \"a\", n > 2\n}\n\nmain :: function() string {\n    return apply(pair)\n}\n",
+             "E1402 main.pyco:11 `pair`\n  note inferred as `string` before, and as `bool` here\n"),
+        _one("two types for the second parameter, after the first in the same argument (AQ546)",
+             "apply :: function[S, T](make function(S, T, T) int) int {\n    return 1\n}\n\nsum :: function(a string, b int, c bool) int {\n    return b\n}\n\nmain :: function() int {\n    return apply(sum)\n}\n",
+             "E1402 main.pyco:10 `sum`\n  note inferred as `int` before, and as `bool` here\n"),
+        _one("a constraint unmet by the second parameter an argument binds (AQ546)",
+             "total :: function[K: hashable, V: numeric](given [K: V]) int {\n    return given.length()\n}\n\nmain :: function() int {\n    names := [1: \"a\"]\n    return total(names)\n}\n",
+             "E1403 main.pyco:7 `names`\n  note `string` is not `numeric`, which `V` asks for\n"),
         _one("a constraint unmet", unmet, "E1403 main.pyco:8 `point{}`\n  note `point` is not `ordered`, which `T` asks for\n"),
         _one("written", written, ""),
         _one("too many written", too_many, "E1405 main.pyco:6 `largest[int, int]`\n"),
@@ -376,6 +390,7 @@ void generic_types_are_held_by_value(test::context_t *context)
         _one("a struct through an enum's instance", "maybe[T] :: enum { some(value T), nothing }\n\nnode :: struct { next maybe[node] }\n\nmain :: function() int {\n    return 0\n}\n",
              "E0603 main.pyco:3 `maybe[node]`\n"),
         _one("a generic holding itself", "bad[T] :: struct { value T, inner bad[T] }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `bad[T]`\n"),
+        _one("the same with no parameter in its brackets, their error alone (AQ599)", "grow[] :: struct { value T, inner grow[[]T] }\n\nmain :: function() int {\n    return 0\n}\n", "E0121 main.pyco:1 `]`\n"),
         _one("a generic holding itself at a larger type", "grow[T] :: struct { value T, inner grow[[]T] }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `grow[[]T]`\n"),
         // R12: through a dynamic array a type may ask for itself at an ever larger type, each instance finite, until
         // E9923 at the type that asked.
@@ -404,6 +419,338 @@ void generic_types_are_held_by_value(test::context_t *context)
         _one("a default in error, of an instance a struct holds", "box[T] :: struct { value T, tag int = \"x\" }\n\nholder :: struct { b box[int] }\n\nmain :: function() int {\n    return holder{}.b.tag\n}\n",
              "E0316 main.pyco:1 `\"x\"`\n"),
         _one("an instance's default in a length", "box[T] :: struct { value T, tag int = 2 }\n\nholder :: struct { cells [N]int }\n\nN :: box[int]{}.tag\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void an_instances_defaults_are_made_by_need(test::context_t *context)
+{
+    // AQ540: an instance's defaults and cases are nodes of the walk, as a declared type's are, so a cycle through one
+    // is E0210 where the type written out has it, and there alone.
+    const program_case_t PROGRAMS[] = {
+        _one("a true cycle through an instance's default (AQ540)", "pair[T] :: struct { first T, n int = 4 }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := pair[size]{}\n    return made.n\n}\n\nmain :: function() int {\n    return size{}.width\n}\n",
+             "E0210 main.pyco:1 `first`\n  label main.pyco:3 `width` in the cycle\n  label main.pyco:5 `count` in the cycle\n"),
+        _one("the same written out (AQ540)", "pair :: struct { first size, n int = 4 }\n\nsize :: struct { width int = count(), height int }\n\ncount :: function() int {\n    made := pair{}\n    return made.n\n}\n\nmain :: function() int {\n    return size{}.width\n}\n",
+             "E0210 main.pyco:1 `first`\n  label main.pyco:3 `width` in the cycle\n  label main.pyco:5 `count` in the cycle\n"),
+        _one("through three instances (AQ540)", "outer[T] :: struct { held middle[T], n int = 5 }\n\nmiddle[T] :: struct { inner leaf[T] }\n\nleaf[T] :: struct { value T }\n\nsize :: struct { width int = one(), height int }\n\none :: function() int {\n    made := outer[size]{}\n    return made.n\n}\n\nmain :: function() int {\n    return size{}.width\n}\n",
+             "E0210 main.pyco:1 `held`\n  label main.pyco:3 `inner` in the cycle\n  label main.pyco:5 `value` in the cycle\n  label main.pyco:7 `width` in the cycle\n  label main.pyco:9 `one` in the cycle\n"),
+        _one("the same written out (AQ540)", "outer :: struct { held middle, n int = 5 }\n\nmiddle :: struct { inner leaf }\n\nleaf :: struct { value size }\n\nsize :: struct { width int = one(), height int }\n\none :: function() int {\n    made := outer{}\n    return made.n\n}\n\nmain :: function() int {\n    return size{}.width\n}\n",
+             "E0210 main.pyco:1 `held`\n  label main.pyco:3 `inner` in the cycle\n  label main.pyco:5 `value` in the cycle\n  label main.pyco:7 `width` in the cycle\n  label main.pyco:9 `one` in the cycle\n"),
+        _one("met first inside a generic function's instance (AQ540)", "holder[T] :: struct { first T, n int = 9 }\n\nmake :: function[T: defaulted](given int) int {\n    made := holder[T]{}\n    return made.n\n}\n\nsize :: struct { width int, height int = make[size](3) }\n\nX :: make[size](1)\n\nmain :: function() int {\n    return X\n}\n",
+             "E0210 main.pyco:1 `first`\n  label main.pyco:3 `make` in the cycle\n  label main.pyco:8 `height` in the cycle\n"),
+        _one("a written default in error, needed first inside one (AQ540)", "holder[T] :: struct { first T, n int = \"x\" }\n\nmake :: function[T](given T) int {\n    made := holder[T]{ .first = given }\n    return made.n\n}\n\nX :: make(true) + make(2.0)\n\nmain :: function() int {\n    return X\n}\n",
+             "E0316 main.pyco:1 `\"x\"`\n"),
+        _one("an instance's default through a plain struct a length needs (AQ540)", "row :: struct { cells [N]int }\n\nN :: COUNT.n + COUNT.held.tag\n\nCOUNT :: whole{}\n\nwhole :: struct { held box[size], n int = 4 }\n\nbox[T] :: struct { value T, tag int = 2 }\n\nsize :: struct { width int = 2, height int }\n\nmain :: function() int {\n    return row{}.cells.length()\n}\n",
+             ""),
+        _one("a written default in error, needed first through a type parameter by two instances (AQ540)", "make :: function[T: defaulted]() T {\n    return T{}\n}\n\nX :: make[holder[int]]().n + make[holder[string]]().n\n\nholder[T] :: struct { first T, n int = \"x\" }\n\nmain :: function() int {\n    return X\n}\n",
+             "E0316 main.pyco:7 `\"x\"`\n"),
+        _one("an instance's default in a field's length, its generic below it (AQ540)", "row :: struct { cells [pair[size]{}.n]int }\n\npair[T] :: struct { first T, n int = 4 }\n\nsize :: struct { width int = 2, height int }\n\nmain :: function() int {\n    return row{}.cells.length()\n}\n",
+             ""),
+        _one("a length needing the default of the instance that holds it (AQ540)", "grid[T: defaulted] :: struct { cells [grid[T]{}.n]T, n int = 3 }\n\nmain :: function() int {\n    return grid[int]{}.n\n}\n",
+             "E0210 main.pyco:1 `cells`\n"),
+        _one("the same written out (AQ540)", "grid :: struct { cells [grid{}.n]int, n int = 3 }\n\nmain :: function() int {\n    return grid{}.n\n}\n",
+             "E0210 main.pyco:1 `cells`\n"),
+        _one("an instance of an interface, its default needed once (AQ540)", "shape :: interface { area :: function() int }\n\nsquare :: struct { side int }\n\nsquare.area :: function() int {\n    return this.side * this.side\n}\n\npair[T] :: struct { first T, n int = 4 }\n\nmain :: function() int {\n    given := pair[shape]{ .first = square{ .side = 3 } }\n    bare := pair[shape]{}\n    return given.n + bare.n\n}\n",
+             "E0615 main.pyco:13 `pair[shape]{}`\n  label main.pyco:13 `pair[shape]{}` a default value is needed here\n"
+             "  note `pair[shape].first` is `shape`, an interface, which has no default value\n"),
+        _one("a written default needing itself through two of its instances (AQ540)", "pair[T] :: struct { first T, n int = count() }\n\ncount :: function() int {\n    made := pair[int]{}\n    other := pair[string]{}\n    return made.n + other.n\n}\n\nmain :: function() int {\n    return pair[int]{}.n\n}\n",
+             "E0210 main.pyco:1 `n`\n  label main.pyco:3 `count` in the cycle\n"),
+        _one("the same written out (AQ540)", "pair :: struct { first int, n int = count() }\n\ncount :: function() int {\n    made := pair{}\n    return made.n\n}\n\nmain :: function() int {\n    return pair{}.n\n}\n",
+             "E0210 main.pyco:1 `n`\n  label main.pyco:3 `count` in the cycle\n"),
+        _one("a cycle while a call taking an instance's optional is checked, `none` its own type still (AQ540)", "count :: function() int {\n    return kept(none, 6) + pair[size]{}.n\n}\n\nkept :: function(given ?pair[size], other int) int {\n    return if given == none then other else 5\n}\n\npair[T] :: struct { first T, n int = 4 }\n\nsize :: struct { width int = count(), height int }\n\nmain :: function() int {\n    return size{}.width\n}\n",
+             "E0210 main.pyco:9 `first`\n  label main.pyco:1 `count` in the cycle\n  label main.pyco:11 `width` in the cycle\n"),
+        _one("an enum's instance only named, its cases read by a match (AQ540)", "level[T] :: enum { low = 3, high = 9 }\n\nrank :: function(given level[int]) int {\n    return match given {\n        .low => 1\n        .high => 2\n    }\n}\n\nmain :: function() int {\n    return rank(level[int].low)\n}\n",
+             ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void what_a_length_makes_is_judged_once(test::context_t *context)
+{
+    // AQ547: an alias's or a distinct type's length is worked out before the module's functions are signed and its
+    // enums and exports are judged, and a function or an instance its run asks for is made then: none of them is
+    // signed again, its parameters declared twice, and none judged beside its generic.
+    const program_case_t PROGRAMS[] = {
+        _one("an inline function in an alias's length (AQ547)", "twice :: function(f function(int) int) int {\n    return f(f(1))\n}\n\nrow :: [twice(function(x int) int { return x + 1 })]int\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             ""),
+        _one("a generic function's instance in an alias's length (AQ547)", "same :: function[T](held T) T {\n    return held\n}\n\nrow :: [same(3)]int\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             ""),
+        _one("one named as a value in it (AQ547)", "same :: function[T](held T) T {\n    return held\n}\n\ntwice :: function(f function(int) int) int {\n    return f(f(1))\n}\n\nrow :: [twice(same[int])]int\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             ""),
+        _one("a generic function given an inline one (AQ547)", "apply :: function[T](f function(T) T, first T) T {\n    return f(f(first))\n}\n\nrow :: [apply(function(x int) int { return x + 1 }, 1)]int\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             ""),
+        _one("a generic type's method (AQ547)", "pair[T] :: struct { held T }\n\npair[T].count :: function(more int) int {\n    return 3 + more\n}\n\nrow :: [pair[int]{}.count(1)]int\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             ""),
+        _one("a distinct type's length (AQ547)", "way :: distinct [twice(function(x int) int { return x + 1 })]int\n\ntwice :: function(f function(int) int) int {\n    return f(f(1))\n}\n\nmain :: function() int {\n    held := way{}\n    return if held == way{} then 3 else 4\n}\n",
+             ""),
+        _one("a function in no place of its own, reached by the length's run (AQ547)", "row :: [count(1)]int\n\ncount :: function(more int) int {\n    inner :: function(x int) int {\n        return x\n    }\n    return inner(2) + more\n}\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             "E0212 main.pyco:4 `inner`\n"),
+        _one("a function's name for a length, given its type (AQ547)", "same :: function[T](held T) T {\n    return held\n}\n\nrow :: [same[int]]int\n\nmain :: function() int {\n    return same(1)\n}\n",
+             "E0913 main.pyco:5 `same[int]`\n"),
+        _one("a generic enum's repeated value, at its generic alone (AQ547)", "code[T] :: enum { first = 1, second = 1 }\n\nrow :: [value(code[int].first)]int\n\nvalue :: function(given code[int]) int {\n    return 3\n}\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             "E0703 main.pyco:1 `1`\n  label main.pyco:1 `first` this case has the value first\n"),
+        _one("a private type an exported generic returns, at its generic alone (AQ547)", "hidden :: struct { n int }\n\nexport seen :: function[T](given T) hidden {\n    return hidden{ .n = 3 }\n}\n\nrow :: [seen(1).n]int\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             "E1709 main.pyco:3 `hidden`\n"),
+        _one("a private type in an exported generic's field, at its generic alone (AQ547)", "hidden :: struct { n int }\n\nexport box[T] :: struct { held T, inside hidden }\n\nrow :: [box[int]{ .inside = hidden{ .n = 4 } }.inside.n]int\n\nmain :: function() int {\n    held := row{}\n    return held.length()\n}\n",
+             "E1709 main.pyco:3 `hidden`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void an_instance_asks_for_its_arguments_layout_by_need(test::context_t *context)
+{
+    // AQ549 (06, 14): a generic type's argument is no value of its own, so an instance needs its argument's layout only
+    // where it holds one by value: a type may stand in an instance its own length reads, as in that instance written
+    // out, and a cycle through what the instance holds is one still. The same of a case the instance is written before
+    // (AQ575), whose brackets hold types and no values.
+    const program_case_t PROGRAMS[] = {
+        _one("an instance held apart, in the length its argument stands in (AQ549)", "box[T] :: struct { row []T, n int = 3 }\n\ngrid :: struct { cells [box[grid]{}.n]int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("an array of instances there, no value of one made (AQ549)", "box[T] :: struct { held T }\n\ngrid :: struct { cells [[]box[grid]{}.length() + 3]int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("the same, by a default the length reads (AQ549)", "box[T] :: struct { held T }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = []box[grid]{}.length() + 3 }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("the same, through an alias (AQ549)", "box[T] :: struct { row []T, n int = 3 }\n\ngrids :: box[grid]\n\ngrid :: struct { cells [grids{}.n]int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("an instance at an enum, in a value of its cases (AQ549)", "box[T] :: struct { row []T, n int = 3 }\n\nway :: enum { low = box[way]{}.n, high = 9 }\n\nmain :: function() int {\n    return int(way.low)\n}\n",
+             ""),
+        _one("a case of an instance whose argument holds an instance apart (AQ575)", "box[T] :: struct { held T, n int = 3 }\n\nrow[T] :: struct { items []T, n int = 3 }\n\nstate[T] :: enum { ready, some(held T) }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = (if state[row[box[grid]]].ready == state[row[box[grid]]].ready then 2 else 3) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n", ""),
+        _one("the same at an array and a map (AQ575)", "box[T] :: struct { held T, n int = 3 }\n\nstate[T] :: enum { ready, some(held T) }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = (if state[[]box[grid]].ready is .ready && state[[string: box[grid]]].ready is .ready then 2 else 3) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n", ""),
+        _one("the same at a fixed array, an optional and a result (AQ575)", "box[T] :: struct { held T, n int = 3 }\n\nrow[T] :: struct { items []T, n int = 3 }\n\nstate[T] :: enum { ready, some(held T) }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = (if state[[2]row[box[grid]]].ready is .ready && state[?row[box[grid]]].ready is .ready && state[int or row[box[grid]]].ready is .ready then 2 else 3) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n", ""),
+        _one("the same with a payload, and an instance of the enum in itself (AQ575)", "box[T] :: struct { held T, n int = 3 }\n\nrow[T] :: struct { items []T, n int = 3 }\n\nstate[T] :: enum { ready, some(held T) }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = (if state[state[row[box[grid]]]].some(state[row[box[grid]]].ready) is .ready then 2 else 3) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n", ""),
+        _one("a case of an instance that holds it by value, a cycle still (AQ575)", "box[T] :: struct { held T, n int = 3 }\n\nrow[T] :: struct { items []T, n int = 3 }\n\nstate[T] :: enum { ready, some(held T) }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = (if state[box[grid]].ready is .ready then 2 else 3) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n", "E0210 main.pyco:7 `cells`\n  label main.pyco:9 `n` in the cycle\n"),
+        _one("an optional in an instance's length, its value's size owed as everywhere (AQ578)", "outer :: struct { cells [held{}.n + 1]int }\n\nrow[T] :: struct { n int = 2, cells [[]box[?inner]{}.length() + 3]int }\n\ninner :: struct { cells [box[outer]{}.n]int }\n\nheld :: row[int]\n\nbox[T] :: struct { given T, n int = 4 }\n\nmain :: function() int {\n    return outer{}.cells.length() + inner{}.cells.length()\n}\n",
+             ""),
+        _one("the same in an instance's default (AQ578)", "outer :: struct { cells [held{}.n + 1]int }\n\nrow[T] :: struct { n int = []box[?inner]{}.length() + 2 }\n\ninner :: struct { cells [box[outer]{}.n]int }\n\nheld :: row[int]\n\nbox[T] :: struct { given T, n int = 4 }\n\nmain :: function() int {\n    return outer{}.cells.length() + inner{}.cells.length()\n}\n",
+             ""),
+        _one("an instance that holds it, a cycle still (AQ549)", "box[T] :: struct { held T, n int = 3 }\n\ngrid :: struct { cells [box[grid]{}.n]int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             "E0210 main.pyco:1 `held`\n  label main.pyco:3 `cells` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void an_instance_in_error_ends_as_what_it_is_written_from(test::context_t *context)
+{
+    // An instance of a generic in a cycle, met before the cycle is reported or after it. One made after it takes its
+    // field's marks whole, a field in error by its default alone still typed, so a run past a limit that only names the
+    // instance's type is said (AQ579). A call of a function's instance already in error is quiet in error, as a plain
+    // function's is: gone on with, its run was built from that instance and broke (AQ577), which the model says
+    // whatever is reported beside it.
+    const program_case_t PROGRAMS[] = {
+        _one("a run that names an instance's type, its default in a cycle (AQ579)", "row[T] :: struct { m int = count() }\n\ncount :: function() int {\n    return [row[int]{}].length()\n}\n\nagain :: function(given int) int {\n    return again([]row[string]{}.length())\n}\n\nN :: again(1)\n\nmain :: function() int {\n    return N\n}\n",
+             "E0210 main.pyco:1 `m`\n  label main.pyco:3 `count` in the cycle\nE9903 main.pyco:11 `again(1)`\n"),
+        _one("the same written out (AQ579)", "row :: struct { m int = count() }\n\nother :: struct { m int = count() }\n\ncount :: function() int {\n    return [row{}].length()\n}\n\nagain :: function(given int) int {\n    return again([]other{}.length())\n}\n\nN :: again(1)\n\nmain :: function() int {\n    return N\n}\n",
+             "E0210 main.pyco:1 `m`\n  label main.pyco:5 `count` in the cycle\nE9903 main.pyco:13 `again(1)`\n"),
+        _one("a call of an instance in a reported cycle (AQ577)", "fb :: function[T: defaulted](given T) int {\n    return [given].length()\n}\n\nc2 :: function() int {\n    return fb[s3](fa[s3]())\n}\n\ngc[T] :: struct { inner ga[T] }\n\ns3 :: struct { n int = c2(), f []gb[?s3] }\n\nfa :: function[T: defaulted]() T {\n    return T{}\n}\n\ngb[T] :: struct { row []T }\n\ns2 :: struct { n int = fb[s3](fa[s3]()), f ea[s3] }\n\nea[T] :: enum { none_of }\n\nga[T] :: struct { held T }\n\nmain :: function() int {\n    return [gc[[]s3]{}].length() + s2{}.n\n}\n",
+             "E0210 main.pyco:11 `n`\n  label main.pyco:5 `c2` in the cycle\n  label main.pyco:13 `fa` in the cycle\n"),
+        _one("the same written out (AQ577)", "fb :: function(given s3) int {\n    return [given].length()\n}\n\nc2 :: function() int {\n    return fb(fa())\n}\n\ngc :: struct { inner ga }\n\ns3 :: struct { n int = c2(), f []gb }\n\nfa :: function() s3 {\n    return s3{}\n}\n\ngb :: struct { row []?s3 }\n\ns2 :: struct { n int = fb(fa()), f ea }\n\nea :: enum { none_of }\n\nga :: struct { held []s3 }\n\nmain :: function() int {\n    return [gc{}].length() + s2{}.n\n}\n",
+             "E0210 main.pyco:11 `n`\n  label main.pyco:5 `c2` in the cycle\n  label main.pyco:13 `fa` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void what_a_length_asks_of_a_type_is_by_need(test::context_t *context)
+{
+    // AQ551 to AQ560 (06, 09, 14): before the records are laid out a type is asked for what a length reads of it and no
+    // more. A written optional asks nothing of its value, and is held to its limits once they are; an instance is only
+    // named, its members typed by whoever reads them; a cycle through a layout is E0210 though it names no value, and
+    // one among an instance's copies is reported once; and each report is the user's, whichever instance's check met
+    // it first.
+    const program_case_t PROGRAMS[] = {
+        _one("an optional of a type declared later, an instance's argument in a length (AQ551)", "holds[T] :: struct { inner box[T], n int = 3 }\n\ngrid :: struct { cells [holds[?item]{}.n]int }\n\nbox[T] :: struct { held T }\n\nitem :: struct { n int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("an array of optionals of the struct its length stands in (AQ551)", "grid :: struct { cells [N]int }\n\nN :: []?grid{}.length() + 3\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("the same, held apart in an instance (AQ551)", "grid :: struct { cells [N]int }\n\nN :: if ?rows[?grid]{} == none then 2 else 3\n\nrows[T] :: struct { all []T }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("a fixed array past 2^31 bytes in an array, a field's (AQ552)", "half :: struct { cells [300000000]int }\n\nholder :: struct { rows [][2]half }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `[2]half`\n"),
+        _one("the same in an alias", "half :: struct { cells [300000000]int }\n\npairs :: [][2]half\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `[2]half`\n"),
+        _one("the same in a constant that folds", "half :: struct { cells [300000000]int }\n\nN :: [][2]half{}.length()\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `[2]half`\n"),
+        _one("the same in a constant that runs", "half :: struct { cells [300000000]int }\n\nN :: count([][2]half{})\n\ncount :: function(rows [][2]half) int {\n    return rows.length()\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `[2]half`\nE9915 main.pyco:5 `[2]half`\n"),
+        _one("the same as an instance's argument, reported at the instance alone", "box[T] :: struct { held T }\n\nholder :: struct { rows []box[[2]half] }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `box[[2]half]`\n  note the instance `box[[2]half]` reaches 2^31 bytes\n"),
+        _one("a map of one inside another instance's argument", "rows[T] :: struct { all []T }\n\nholder :: struct { inside rows[[int: [2]half]] }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `[2]half`\n"),
+        _one("a field of an instance past it at its argument alone", "twice[T] :: struct { all [][2]T }\n\nsmall :: struct { inside twice[int] }\n\nholder :: struct { inside twice[half] }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:5 `twice[half]`\n  note in its instance `twice[half]`, `[2]half` reaches 2^31 bytes\n"),
+        _one("a length that asks for the layout it stands in (AQ553)", "grid :: struct { cells [(if ?grid{} == none then 2 else 3)]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `cells`\n"),
+        _one("the same through an instance that holds it", "grid :: struct { cells [(if ?box[grid]{} == none then 2 else 3)]int }\n\nbox[T] :: struct { inside held[T] }\n\nheld[T] :: struct { value T }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `cells`\n"),
+        _one("the same through an alias of an array", "row :: [(if ?box{} == none then 2 else 3)]int\n\nbox :: struct { inside row }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `row`\n  label main.pyco:3 `inside` in the cycle\n"),
+        _one("the same through two structs, one in an optional", "grid :: struct { cells [(if ?outer{} == none then 2 else 3)]int }\n\nmiddle :: struct { held grid }\n\nouter :: struct { inside ?middle }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `cells`\n"),
+        _one("a layout that holds it apart, no cycle", "grid :: struct { cells [(if ?rows{} == none then 2 else 3)]int }\n\nrows :: struct { all []grid }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("a cycle through an instance's layout, none at its generic (AQ554)", "box[T] :: struct { cells [(if ?box[int]{} == none then 2 else 3)]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `cells`\n"),
+        _one("the same, met by two instances, once", "box[T] :: struct { cells [box[int]{}.n]int, n int = 3 }\n\nmain :: function() int {\n    return box[int]{}.cells.length() + box[bool]{}.cells.length()\n}\n",
+             "E0210 main.pyco:1 `cells`\n"),
+        _one("a cycle the generic has too, once", "box[T] :: struct { n int = box[int]{}.n }\n\nmain :: function() int {\n    return box[int]{}.n + box[bool]{}.n\n}\n",
+             "E0210 main.pyco:1 `n`\n"),
+        _one("two such cycles, one of a struct, one of an instance", "grid :: struct { cells [(if ?grid{} == none then 2 else 3)]int }\n\nbox[T] :: struct { cells [(if ?box[int]{} == none then 2 else 3)]int }\n\nmain :: function() int {\n    return grid{}.cells.length() + box[bool]{}.cells.length()\n}\n",
+             "E0210 main.pyco:1 `cells`\nE0210 main.pyco:3 `cells`\n"),
+        _one("an alias of an instance whose length stands further down (AQ555, AQ558)", "row :: box[size]\n\nstep :: struct { n int = 3 }\n\nbox[T] :: struct { n int, cells [step{}.n]int }\n\nsize :: struct { n int }\n\nmain :: function() int {\n    return row{}.cells.length()\n}\n",
+             ""),
+        _one("an alias of one that names it back, no alias cycle (AQ555)", "row :: outer[int]\n\nbox[T] :: struct { all []T, back []row }\n\nouter[T] :: struct { inner box[T], n int = 3 }\n\nmain :: function() int {\n    return row{}.n\n}\n",
+             ""),
+        _one("a length's cycle through an alias of an instance", "row :: outer[int]\n\nbox[T] :: struct { cells [step{}.n]int }\n\nouter[T] :: struct { inner box[T] }\n\nstep :: struct { held row, n int = 3 }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `inner` in the cycle\n  label main.pyco:7 `held` in the cycle\n"),
+        _one("the same, written out", "row :: outer_int\n\nbox_int :: struct { cells [step{}.n]int }\n\nouter_int :: struct { inner box_int }\n\nstep :: struct { held row, n int = 3 }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `inner` in the cycle\n  label main.pyco:7 `held` in the cycle\n"),
+        _one("a cycle met first inside an instance another's check needed (AQ556)", "grid :: struct { cells [made[first]().n]int }\n\nfirst :: struct { n int = made[second]().n }\n\nsecond :: struct { n int = second{}.n }\n\nmade :: function[T: defaulted]() T {\n    return T{}\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:5 `n`\n"),
+        _one("an optional's `none` compared in an instance's body, its record declared later (AQ557)", "grid :: struct { cells [empty[item]()]int }\n\nempty :: function[T: defaulted]() int {\n    return if ?T{} == none then 2 else 3\n}\n\nitem :: struct { n int, more note }\n\nnote :: struct { at float }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("a method's length read of an instance's own fields, declared after it (AQ557)", "grid :: struct { cells [table[step]{}.many()]int }\n\ntable[T] :: struct { m int = 3, held []T }\n\ntable[T].many :: function() int {\n    return this.m\n}\n\nstep :: struct { n int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("a field read of what an instance's body made", "grid :: struct { cells [made[item]().more.n]int }\n\nmade :: function[T: defaulted]() T {\n    return T{}\n}\n\nitem :: struct { more note }\n\nnote :: struct { n int = 3 }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             ""),
+        _one("a default given a type whose length it is in, the cycle alone (AQ559)", "record :: struct { n [record{}.n.length()]int = [1] }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `n`\n  label main.pyco:1 `record{}.n.length()` in the cycle\n"),
+        _one("the same through a constant", "N :: record{}.n.length()\n\nrecord :: struct { n [N]int = [1] }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `N`\n  label main.pyco:3 `n` in the cycle\n"),
+        _one("a length read from another field's default, the default sound", "record :: struct { n [record{}.m]int = [1], m int = 1 }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `n`\n"),
+        _one("a field in error by its default, its struct's array still a value (AQ560)", "one :: struct { n int = two{}.n }\n\ntwo :: struct { n int = one{}.n }\n\ndeep :: function() int {\n    return deep()\n}\n\nlast :: struct { n int = count([]one{}) }\n\ncount :: function(given []one) int {\n    return deep()\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `n`\n  label main.pyco:3 `n` in the cycle\nE9903 main.pyco:9 `count([]one{})`\n"),
+        _one("a case that names another of its generic's, of an instance", "level[T] :: enum { low = int(level[int].high) + 1, high = 4 }\n\nmain :: function() int {\n    return int(level[int].low)\n}\n",
+             ""),
+        _one("a case that names itself so", "level[T] :: enum { low = int(level[int].low), high = 4 }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0210 main.pyco:1 `low`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_type_past_its_limits_is_reported_once(test::context_t *context)
+{
+    // AQ564, AQ569 (06, 09, 14): a type past 64 levels (E9918) or 2^31 bytes (E9915) is reported where it stands, once:
+    // a type made of it, a name of it, and a struct that holds it say nothing of their own.
+    const program_case_t PROGRAMS[] = {
+        _one("results each of the one before twice, the first past 64 levels alone (AQ564)", "fault :: struct { code int }\n\nr0 :: ???????????????????????????????int or fault\n\nr1 :: r0 or r0\n\nr2 :: r1 or r1\n\nr3 :: r2 or r2\n\ntake :: function(given r3) (r3, r2) or fault {\n    fail fault{}\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:5 `r0 or r0`\n"),
+        _one("aliases of optionals, past it the same", "a :: ???????????????????????????????int\n\nb :: ?a\n\nc :: ?b\n\nd :: ?c\n\ne :: []d\n\nf :: [2]d\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:5 `?b`\n"),
+        _one("the levels a record's, whose fields alone count them", "record :: struct { held ???????????????????????????????int }\n\na :: ?record\n\nb :: ?a\n\nc :: [2]b\n\nd :: []c\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:3 `?record`\n"),
+        _one("written in one type", "a :: ?????????????????????????????????int\n\nb :: []a\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:1 `?????????????????????????????????int`\n"),
+        _one("a parameter's, a result's and a local's", "a :: ????????????????????????????????int\n\ntake :: function(given ?a) ?a {\n    held := ?a{}\n    return none\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:3 `?a`\nE9918 main.pyco:3 `?a`\nE9918 main.pyco:4 `?a`\n"),
+        _one("a field's, at its struct alone", "record :: struct { held ???????????????????????????????int }\n\nmiddle :: struct { held ?record, more ??record }\n\nouter :: struct { held middle }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:3 `middle`\n"),
+        _one("a size past 2^31 bytes, what holds it reported at none", "half :: struct { cells [300000000]int }\n\na :: [2]half\n\nb :: [2]a\n\nc :: ?b\n\nd :: a or half\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `[2]half`\n"),
+        _one("an optional in a generic, past it at the argument that makes it so", "box[T] :: struct { held ?T }\n\na :: ???????????????????????????????int\n\nholder :: struct { held box[a] }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:5 `box[a]`\n  note the instance `box[???????????????????????????????int]` nests more than 64 deep\n"),
+        _one("the same, held by the struct that asks for it and by another, at the instance alone (AQ569)", "box[T] :: struct { held ?T }\n\na :: ???????????????????????????????int\n\nholder :: struct { n int, held box[a] }\n\nouter :: struct { held ?holder }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:5 `box[a]`\n  note the instance `box[???????????????????????????????int]` nests more than 64 deep\n"),
+        _one("an alias past it that a struct holds, at the alias alone (AQ569)", "a :: ?????????????????????????????????int\n\nholder :: struct { held a }\n\nrecord :: struct { held ???????????????????????????????int }\n\nb :: ?record\n\nother :: struct { held b }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:1 `?????????????????????????????????int`\nE9918 main.pyco:7 `?record`\n"),
+        _one("a distinct type past it, the same (AQ569)", "a :: distinct ?????????????????????????????????int\n\nholder :: struct { held a }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:1 `?????????????????????????????????int`\n"),
+        _one("an alias within it that a struct takes past it, at the struct (AQ569)", "a :: ????????????????????????????????int\n\nholder :: struct { held a }\n\nouter :: struct { held holder }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9918 main.pyco:3 `holder`\n"),
+        _one("instances past a limit, met in another order than they stand in (AQ552)", "box[T] :: struct { n int, held T }\n\nfirst :: struct { cells [second{}.n]int, held box[[2]half] }\n\nsecond :: struct { n int = 3, held box[[3]half] }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:3 `box[[2]half]`\n  note the instance `box[[2]half]` reaches 2^31 bytes\nE9915 main.pyco:5 `box[[3]half]`\n  note the instance `box[[3]half]` reaches 2^31 bytes\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_field_in_error_by_its_default_keeps_its_type(test::context_t *context)
+{
+    // AQ584 (06): a field whose default alone is in error was taken as one with no type wherever its default had been
+    // judged by then, so its record had no size and its reads no type. Each says the same with nothing asking for the
+    // default early and with a length asking for it.
+    const program_case_t PROGRAMS[] = {
+        _one("its record past 2^31 bytes", "pair :: struct { k int = missing, more [1200000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:1 `pair`\nE0202 main.pyco:1 `missing`\n"),
+        _one("the same, a length asking for the default (AQ584)", "pair :: struct { k int = missing, more [1200000000]int }\n\ngrid :: struct { cells [pair{}.k]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:1 `pair`\nE0202 main.pyco:1 `missing`\n"),
+        _one("its holder past them (AQ584)", "pair :: struct { k int = missing, more [100]int }\n\ngrid :: struct { cells [pair{}.k]int }\n\nholder :: struct { held pair, big [1200000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0202 main.pyco:1 `missing`\nE9915 main.pyco:5 `holder`\n"),
+        _one("its holder past them, what it holds declared after (AQ584)", "holder :: struct { k int = 1, held rest = missing, big [1200000000]int }\n\ngrid :: struct { cells [holder{}.k]int }\n\nrest :: struct { n int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:1 `holder`\nE0202 main.pyco:1 `missing`\n"),
+        _one("the same through an instance (AQ584)", "holder :: struct { held box[int], big [1200000000]int }\n\nbox[T] :: struct { k int = 1, more T, held rest = missing }\n\ngrid :: struct { cells [box[int]{}.k]int }\n\nrest :: struct { n int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:1 `holder`\nE0202 main.pyco:3 `missing`\n"),
+        _one("its read of another type (AQ584)", "pair :: struct { k int = missing }\n\ngrid :: struct { cells [pair{}.k]int }\n\ntaken :: function(given pair) string {\n    return given.k\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0202 main.pyco:1 `missing`\nE0316 main.pyco:6 `given.k`\n"),
+        _one("in a record that holds itself, its defaults quiet", "pair :: struct { k int = missing, held rest }\n\nrest :: struct { back ?pair, n int = pair{}.k }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0603 main.pyco:1 `rest`\n  label main.pyco:3 `?pair` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void an_instance_laid_out_early_counts_in_its_holder(test::context_t *context)
+{
+    // AQ582 (06, 14): a length's run is checked before the records are laid out, and an instance its body names in an
+    // optional is laid out then. Its layout stayed in the array containment replaces, so a record holding it had none
+    // and was past 2^31 bytes with nothing reported. One laid out as none then, 66 records down, is laid out again.
+    static char chain[4096];
+    size_t at = static_cast<size_t>(snprintf(chain, sizeof chain, "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []?r71{}.length() + 3\n}\n\nbox[T] :: struct { rows [3]T }\n\nholder :: struct { b box[r4], big [1200000000]int }\n\n"
+                                                              "main :: function() int {\n    return grid{}.cells.length()\n}\n\nr1 :: struct { held int }\n\nr6 :: struct { held box[r4] }\n"));
+    for (uint32_t record = 2; record <= 71 && at < sizeof chain; record++)
+    {
+        if (record != 5 && record != 6)
+        {
+            at += static_cast<size_t>(snprintf(chain + at, sizeof chain - at, "\nr%u :: struct { held r%u }\n", record, record - 1));
+        }
+    }
+    const program_case_t PROGRAMS[] = {
+        _one("a holder past 2^31 bytes with it (AQ582)", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []?box[int]{}.length() + 3\n}\n\nbox[T] :: struct { rows [3]T }\n\nholder :: struct { b box[int], big [1200000000]int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             "E9915 main.pyco:9 `holder`\n"),
+        _one("the same in an enum's payload (AQ582)", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []?box[int]{}.length() + 3\n}\n\nbox[T] :: struct { rows [3]T }\n\nholder :: enum { none_of, some(b box[int], big [1200000000]int) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             "E9915 main.pyco:9 `holder`\n"),
+        _one("the instance past them itself, said once", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []?box[int]{}.length() + 3\n}\n\nbox[T] :: struct { big [700000000]T }\n\nholder :: struct { b box[int] }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
+             "E9915 main.pyco:4 `box[int]`\n  note the instance `box[int]` reaches 2^31 bytes\n"),
+        _one("laid out as none for a record met too deep, then again (AQ582)", chain, "E9915 main.pyco:9 `holder`\nE9918 main.pyco:139 `r64`\n"),
+        _one("a holder within them", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []?box[int]{}.length() + 3\n}\n\nbox[T] :: struct { rows [3]T }\n\nholder :: struct { b box[int], n int }\n\nmain :: function() int {\n    return grid{}.cells.length() + holder{}.b.rows[0]\n}\n",
+             ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_length_in_a_generic_names_no_type_parameter(test::context_t *context)
+{
+    // AQ542 (14, 006/04 U5): a length without a call was folded where it stands, and one a type parameter leaves open
+    // came back with no value and nothing reported, so the compile ended faulted.
+    const program_case_t PROGRAMS[] = {
+        _one("an instance's default at the parameter (AQ542)", "grid[T: defaulted] :: struct { cells [pair[T]{}.n]int }\n\npair[T] :: struct { first T, n int = 3 }\n\nmain :: function() int {\n    return grid[int]{}.cells.length()\n}\n",
+             "E0209 main.pyco:1 `pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("in a generic nothing asks for (AQ542)", "grid[T: defaulted] :: struct { cells [pair[T]{}.n]int }\n\npair[T] :: struct { first T, n int = 3 }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0209 main.pyco:1 `pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("in a function's body (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\ncells :: function[T: defaulted](given T) int {\n    made := [pair[T]{}.n]int{}\n    return made.length()\n}\n\nmain :: function() int {\n    return cells(1)\n}\n",
+             "E0209 main.pyco:4 `pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("no field of the parameter's type, so one value for all (AQ542)", "pair[T] :: struct { n int = 3, m int }\n\ngrid[T] :: struct { cells [pair[T]{}.n]int }\n\nmain :: function() int {\n    return grid[int]{}.cells.length()\n}\n",
+             "E0209 main.pyco:3 `pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("a literal's own value (AQ542)", "pair[T] :: struct { n int = 3, m int }\n\ngrid[T] :: struct { cells [pair[T]{ .n = 4 }.n]int }\n\nmain :: function() int {\n    return grid[int]{}.cells.length()\n}\n",
+             "E0209 main.pyco:3 `pair[T]{ .n = 4 }.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("a case of an enum's instance at the parameter (AQ542)",
+             "way[T] :: enum { none_of, some(held T) }\n\ngrid[T: defaulted] :: struct { cells [way[T].none_of]int, n int }\n\nmain :: function() int {\n    return grid[int]{}.n\n}\n",
+             "E0209 main.pyco:3 `way[T].none_of`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("a limit of the parameter (AQ542)", "grid[T: integer] :: struct { cells [T.MAXIMUM]int }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0209 main.pyco:1 `T.MAXIMUM`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("in a function's signature (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\nmany :: function[T: defaulted](given [pair[T]{}.n]int) int {\n    return given.length()\n}\n\nmain :: function() int {\n    return many[int]([1, 2, 3])\n}\n",
+             "E0209 main.pyco:3 `pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("in a default's expression, once (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\ngrid[T: defaulted] :: struct { count int = [pair[T]{}.n]int{}.length() }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0209 main.pyco:3 `pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("in a constant's, once (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\nmany :: function[T: defaulted](given T) int {\n    COUNT :: [pair[T]{}.n]int{}.length()\n    return COUNT\n}\n\nmain :: function() int {\n    return many(1)\n}\n",
+             "E0209 main.pyco:4 `pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("in another length's, once (AQ542)", "pair[T] :: struct { first T, cells [2]int }\n\ngrid[T: defaulted] :: struct { cells [[pair[T]{}.cells[0]]int{}.length()]int }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0209 main.pyco:3 `pair[T]{}.cells[0]`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("two lengths, each its first parameter (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\ngrid[T: defaulted, S: defaulted] :: struct { cells [pair[T]{}.n + pair[S]{}.n]int, more [pair[S]{}.n]T }\n\nmain :: function() int {\n    return grid[int, string]{}.cells.length()\n}\n",
+             "E0209 main.pyco:3 `pair[T]{}.n + pair[S]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\nE0209 main.pyco:3 `pair[S]{}.n`\n  note it names the type parameter `S`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("behind an optional, an array and a fixed array (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\ngrid[T: defaulted] :: struct { cells [pair[?T]{}.n]int, more [pair[[]T]{}.n]int, rest [pair[[2]T]{}.n]int }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0209 main.pyco:3 `pair[?T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\nE0209 main.pyco:3 `pair[[]T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\nE0209 main.pyco:3 `pair[[2]T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("a default naming it after a length that names none (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\ngrid[T: defaulted] :: struct { count int = [2]int{}.length() + pair[T]{}.n }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0209 main.pyco:3 `[2]int{}.length() + pair[T]{}.n`\n  note it names the type parameter `T`, so its value would differ by instance: a default in a generic names none\n"),
+        _one("an argument that names none, in a generic (AQ542)", "pair[T] :: struct { first T, n int = 3 }\n\ngrid[T] :: struct { cells [pair[int]{}.n]T, more [pair[string]{}.n + 1]T }\n\nmain :: function() int {\n    return grid[int]{}.cells.length() + grid[string]{}.more.length()\n}\n",
+             ""),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

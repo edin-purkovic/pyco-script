@@ -63,7 +63,9 @@ JUDGING = {"reversions.py": ("suite", "suite_arguments", "row_running", "fuzz", 
 # The module-level names the judging code reaches that shape no result, each with its reason. The self-test holds that
 # every name it reaches is in one list or the other, so a helper `suite` comes to call is classified before it carries.
 NOT_JUDGING = {"reversions.py": {"record_times": "writes the case-times file alone", "TIMES": "the case-times file", "who": "a log line's worker tag",
-                                 "mode": "which process this is", "work": "the worker's tree, set per worker"},
+                                 "mode": "which process this is", "work": "the worker's tree, set per worker",
+                                 "subprocess": "launches a suite, with longer hang guards under load: only a limit's result hangs on them, a load mark",
+                                 "_GuardedLaunch": "that launch", "guarded_launch": "that launch's command", "_SUITE_LAUNCH": "how it knows a suite's", "GUARD_LOAD": "the load it begins at"},
                "carry.py": {}}
 # Judged code moved into a function of its own since an older harness (AQ79): the name, and where its body was, a
 # function and the one lambda in it, so a restamp compares the body where it now is with where it was.

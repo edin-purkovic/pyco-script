@@ -84,7 +84,14 @@ void the_oracle_reports_each_fault(pyco_script::test::context_t *context);
 void the_generics_part_draws_every_kind(pyco_script::test::context_t *context);
 void a_refused_message_copy_ends_as_its_trap(pyco_script::test::context_t *context);
 void a_hosted_run_is_held_to_the_oracle(pyco_script::test::context_t *context);
+void a_drawn_constant_is_compared_bit_for_bit(pyco_script::test::context_t *context);
+void the_drawn_work_ends_far_under_the_limit(pyco_script::test::context_t *context);
 void the_drawn_seeds_write_every_production(pyco_script::test::context_t *context);
 void the_census_holds_over_drawn_seeds(pyco_script::test::context_t *context);
 void the_programs_written_as_a_chapter(pyco_script::test::context_t *context);
 void an_identity_assertion_reads_its_value_once(pyco_script::test::context_t *context);
+
+// twin_tests.cpp: how two forms of a program end, a program with generics and its twin, and a program in other orders.
+void a_program_with_generics_ends_as_its_twin(pyco_script::test::context_t *context);
+void a_program_ends_alike_in_any_order(pyco_script::test::context_t *context);
+void a_pairs_difference_is_seen(pyco_script::test::context_t *context);

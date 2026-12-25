@@ -756,6 +756,19 @@ void limits_change_between_entries(test::context_t *context)
     _close(&calls);
 }
 
+// Whether a refused compile lists nothing (AQ580): no diagnostic, an empty text, and the JSON's empty list. What was
+// reported before the refusal may be short or follow from it.
+static bool _lists_nothing(compiler_t *compiler)
+{
+    bool nothing = diagnostic_count(compiler) == 0 && diagnostic(compiler, 0).code.length == 0 && diagnostics_text(compiler).length == 0 &&
+                   same_text(diagnostics_json(compiler), "{\n  \"version\": 1,\n  \"diagnostics\": []\n}\n");
+    if (!nothing)
+    {
+        printf("a refused compile lists %u diagnostics\n", diagnostic_count(compiler));
+    }
+    return nothing;
+}
+
 void a_refusal_anywhere_in_the_api_ends_clean(test::context_t *context)
 {
     // R2's sweep across the API: each allocation of a compiler's, a compile's, a context's and a call's refused in
@@ -793,7 +806,7 @@ void a_refusal_anywhere_in_the_api_ends_clean(test::context_t *context)
         if (reached)
         {
             bool trapped = status == call_status_t::trapped && trap(machine).kind == trap_kind_t::out_of_memory;
-            clean = !compiler || compiled == compiled_t::refused || (program && !machine) || trapped;
+            clean = !compiler || (compiled == compiled_t::refused && _lists_nothing(compiler)) || (program && !machine) || trapped;
         }
         else
         {
@@ -867,7 +880,7 @@ void a_refused_listing_ends_the_compile_refused_whatever_the_host_answers(test::
         compiled_t compiled = compiler ? compile(compiler, options, &program) : compiled_t::none;
         bool reached = refused > 0 && refused <= core::allocation_count(&tracking);
         tracking.fail_at = 0;
-        clean = reached ? !compiler || compiled == compiled_t::refused : compiled == compiled_t::compiled;
+        clean = reached ? !compiler || (compiled == compiled_t::refused && _lists_nothing(compiler)) : compiled == compiled_t::compiled;
         if (!clean)
         {
             printf("refusing allocation %llu of a careless host's compile: compiled %u\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(compiled));
@@ -891,15 +904,24 @@ void a_refusal_anywhere_in_a_failing_compile_ends_clean(test::context_t *context
     // leaked. One reaches E0206's rename, whose refused text was once taken for a name no rename fixes; one makes 24
     // untyped floats and casts the last 8 with bit_cast, so the details' growth past 16, refused once its constants'
     // succeeded, was once followed by a read past the details; one reports E0505, which, refused, was once lost with
-    // the compile built on.
-    static const char *const FAILING[] = {
-        "max_health :: 100\n\nmain :: function() int {\n    return max_health\n}\n",
-        "F0 :: 0.5\nF1 :: 1.5\nF2 :: 2.5\nF3 :: 3.5\nF4 :: 4.5\nF5 :: 5.5\nF6 :: 6.5\nF7 :: 7.5\nF8 :: 8.5\nF9 :: 9.5\nF10 :: 10.5\nF11 :: 11.5\nF12 :: 12.5\nF13 :: 13.5\nF14 :: 14.5\nF15 :: 15.5\nF16 :: 16.5\nF17 :: 17.5\nF18 :: 18.5\nF19 :: 19.5\nF20 :: 20.5\nF21 :: 21.5\nF22 :: 22.5\nF23 :: 23.5\nB16 :: bit_cast[int64](F16)\nB17 :: bit_cast[int64](F17)\nB18 :: bit_cast[int64](F18)\nB19 :: bit_cast[int64](F19)\nB20 :: bit_cast[int64](F20)\nB21 :: bit_cast[int64](F21)\nB22 :: bit_cast[int64](F22)\nB23 :: bit_cast[int64](F23)\n\nmain :: function() int64 {\n    return B23\n}\n",
-        "main :: function() int {\n    return int()\n}\n",
+    // the compile built on; one is the parser's, its first error with a fix (AQ580: a refusal after it left the list
+    // unfinished, and reading the fix's edits read null); and one compiles with a warning, listed before the program is
+    // made.
+    static const struct
+    {
+        const char *text;
+        compiled_t whole;
+    } PROGRAMS[] = {
+        {"max_health :: 100\n\nmain :: function() int {\n    return max_health\n}\n", compiled_t::failed},
+        {"F0 :: 0.5\nF1 :: 1.5\nF2 :: 2.5\nF3 :: 3.5\nF4 :: 4.5\nF5 :: 5.5\nF6 :: 6.5\nF7 :: 7.5\nF8 :: 8.5\nF9 :: 9.5\nF10 :: 10.5\nF11 :: 11.5\nF12 :: 12.5\nF13 :: 13.5\nF14 :: 14.5\nF15 :: 15.5\nF16 :: 16.5\nF17 :: 17.5\nF18 :: 18.5\nF19 :: 19.5\nF20 :: 20.5\nF21 :: 21.5\nF22 :: 22.5\nF23 :: 23.5\nB16 :: bit_cast[int64](F16)\nB17 :: bit_cast[int64](F17)\nB18 :: bit_cast[int64](F18)\nB19 :: bit_cast[int64](F19)\nB20 :: bit_cast[int64](F20)\nB21 :: bit_cast[int64](F21)\nB22 :: bit_cast[int64](F22)\nB23 :: bit_cast[int64](F23)\n\nmain :: function() int64 {\n    return B23\n}\n", compiled_t::failed},
+        {"main :: function() int {\n    return int()\n}\n", compiled_t::failed},
+        {"main :: function() int {\n    let place = 1;\n    return place\n}\n", compiled_t::failed},
+        {"main :: function() int {\n    held := 1\n    return 2\n}\n", compiled_t::compiled},
     };
     uint64_t swept = 0;
-    for (const char *text : FAILING)
+    for (const auto &program_case : PROGRAMS)
     {
+        const char *text = program_case.text;
         compiled_t whole = compiled_t::none;
         bool clean = true;
         for (uint64_t refused = 0; refused < 1000000 && clean; refused++)
@@ -911,7 +933,7 @@ void a_refusal_anywhere_in_a_failing_compile_ends_clean(test::context_t *context
             bool reached = refused > 0 && refused <= core::allocation_count(&tracking);
             tracking.fail_at = 0;
             whole = refused == 0 ? compiled : whole;
-            clean = reached ? !compiler || compiled == compiled_t::refused : compiled == whole;
+            clean = reached ? !compiler || (compiled == compiled_t::refused && _lists_nothing(compiler)) : compiled == whole;
             if (!clean)
             {
                 printf("refusing allocation %llu of `%s`'s compile: compiled %u, the whole compile %u\n", static_cast<unsigned long long>(refused), text, static_cast<uint32_t>(compiled), static_cast<uint32_t>(whole));
@@ -926,7 +948,7 @@ void a_refusal_anywhere_in_a_failing_compile_ends_clean(test::context_t *context
                 break;
             }
         }
-        PYCO_SCRIPT_CHECK(context, clean && whole == compiled_t::failed);
+        PYCO_SCRIPT_CHECK(context, clean && whole == program_case.whole);
     }
     printf("the API's refusal sweep of failing compiles: %llu allocations refused in turn\n", static_cast<unsigned long long>(swept));
 }
@@ -957,7 +979,7 @@ static bool _compile_refused_in_turn(test::context_t *context, const char *text,
         compiled_t compiled = compiler ? compile_text(compiler, text_of(text), {}, &program) : compiled_t::none;
         bool reached = refused <= core::allocation_count(&tracking);
         tracking.fail_at = 0;
-        clean = reached ? !compiler || compiled == compiled_t::refused : compiled == whole;
+        clean = reached ? !compiler || (compiled == compiled_t::refused && _lists_nothing(compiler)) : compiled == whole;
         if (!clean)
         {
             printf("refusing allocation %llu of this compile: compiled %u\n%s\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(compiled), text);

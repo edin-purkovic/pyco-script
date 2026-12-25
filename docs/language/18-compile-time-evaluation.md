@@ -102,6 +102,26 @@ main :: function() (int, int, int) {
 # expect: 49, 8, 16
 ```
 
+A built-in type's method is a call as any other, by itself or in a function that a constant calls:
+
+```pyco
+NAMES :: ["ana", "bo"]
+SIZES :: ["small": 1, "large": 8]
+PARTS :: "a,b".split(",")
+HAS_LARGE :: SIZES.contains("large")
+
+last_length :: function() int {
+    return NAMES.last()?.length() ?? 0
+}
+
+row :: struct { cells [last_length()]int }
+
+main :: function() ([]string, bool, int) {
+    return PARTS, HAS_LARGE, row{}.cells.length()
+}
+# expect: ["a", "b"], true, 2
+```
+
 ```pyco
 cells :: function(side int) int {
     return side * side

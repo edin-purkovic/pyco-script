@@ -211,7 +211,11 @@ PYCO_SCRIPT_OPERATION(fixed_slice, "fixed_slice", fixed_slice, none, TRAP_INDEX_
 // index, compared in full, outside it `index_out_of_bounds`; bound for writing, a dynamic array made its own after the
 // bounds, which may run out of memory. The slot then reads and writes the element where it stands until its binding's
 // last use, and nothing writes the array meanwhile (R43's pin, which the bytecode verifier holds).
-PYCO_SCRIPT_OPERATION(element_reference, "element_reference", element_reference, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+//
+// An optional is a container of at most one element, a record: bound for writing alone, with no index, an absent one
+// `none_unwrapped` (plans/006-abstraction 05, AQ626). So while its value is bound nothing writes, copies or refers to
+// the optional, and its presence stands. A read needs no binding: it reads the value by its fields' path.
+PYCO_SCRIPT_OPERATION(element_reference, "element_reference", element_reference, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY | TRAP_NONE_UNWRAPPED, none)
 // A map's slot (005/07 R1, R2, R8): one counted leaf, read and written by these, by `copy`, `copy_constant`, `zero` and
 // `move`, and compared key by key by `equal_structures` (R9). A key or a value is an operand when its type is a scalar
 // and a slot of its type when it is a record; each access order below puts a destination written whole first, then the

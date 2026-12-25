@@ -9,12 +9,14 @@ namespace pyco_script
     namespace generator
     {
         // What a place is, and what a use needs one to be: a value no variable holds, a variable or a part of one, and
-        // one a use may write. Each is also what the one before it is.
+        // one a use may write. Each is also what the one before it is. And what a `?.` step gives, a value whose type
+        // is an optional's, which goes on from the place it is read at (006/05, AQ626).
         enum class _holds_t : uint32_t
         {
             made = 0,
             kept,
             writable,
+            stepped,
         };
 
         // The types the uses are of.
@@ -106,7 +108,9 @@ namespace pyco_script
 
         bool use_fits(uint32_t row, uint32_t place)
         {
-            return _USES[row].needs <= _PLACES[place].holds;
+            const _use_row_t &use = _USES[row];
+            bool optional = _HELD[static_cast<uint32_t>(use.type)].type[0] == '?';
+            return _PLACES[place].holds == _holds_t::stepped ? use.needs == _holds_t::made && optional : use.needs <= _PLACES[place].holds;
         }
 
         bool pair_exists(uint32_t place, uint32_t use)

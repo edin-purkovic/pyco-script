@@ -73,7 +73,9 @@ same storage**, or the function would see one thing under two names, one of them
 - **Paths.** An argument refers to a path: a variable, then field names and element accesses (`player.position.x`,
   `cells[i].height`). Two paths overlap when one is a prefix of the other: `player` and `player.health` overlap,
   `player.health` and `player.name` do not. **Two element accesses of one array always overlap**, whatever their
-  indices, even constant ones: `a.swap(i, j)` exchanges two elements.
+  indices, even constant ones: `a.swap(i, j)` exchanges two elements. The receiver of a method called through `?.` is a
+  path too, through every step before it by the fields it names: `house.owner?.pet?.age(year)` refers to
+  `house.owner.pet`.
 - **The rule.** A `&mutable` argument may not overlap any other argument of the call that is passed by reference, `&`
   or `&mutable` (E0511, [05](05-functions.md#parameters)). A mutable method's receiver counts as a `&mutable`
   argument. A plain method's receiver counts as a `&` argument, since `this` is a reference
@@ -88,7 +90,8 @@ same storage**, or the function would see one thing under two names, one of them
   marker, [05](05-functions.md#parameters)) or `&mutable cells[i]`, is found last: its index is evaluated in
   order with the call's other arguments, and the element itself only once every argument has been, so an index out of
   bounds traps (`index_out_of_bounds`) after every argument's value is made. A method's element receiver,
-  `cells[i].grow()`, is found last the same way, after the call's arguments ([06](06-structs-and-methods.md#methods)).
+  `cells[i].grow()`, is found last the same way, after the call's arguments ([06](06-structs-and-methods.md#methods)),
+  and so is one reached through `?.`, whose optional is tested before them ([08](08-optionals-and-results.md)).
 - **A path in parentheses is a value.** So it is wherever the parentheses stand, around the whole path, `(cells[i])`,
   or around where it starts, `(cells)[i]` and `(player).name`. Passed by reference, or as a method's receiver, a value
   is what it was where it is written, in its order with the call's other arguments: it overlaps nothing, and what the
@@ -109,6 +112,28 @@ main :: function() int {
     totals := [1, 2]
     add_into(&mutable totals[0], totals[1])   # expect error E0511 at "totals[1]"
     return totals[0]
+}
+```
+
+A step's receiver is a path as well, so an argument may not write what holds it:
+
+```pyco
+pet :: struct { ages []int = [1, 2, 3] }
+
+pet.age :: function(year int) int {
+    return this.ages[year]
+}
+
+house :: struct { pet ?pet = pet{} }
+
+leave :: function(&mutable from house) int {
+    from.pet = none
+    return 1
+}
+
+main :: function() ?int {
+    home := house{}
+    return home.pet?.age(leave(&mutable home))   # expect error E0511 at "home" (2)
 }
 ```
 
@@ -217,10 +242,10 @@ provides, which is what a host's batches are built on ([20](20-the-host.md#batch
   element assigned, a `&mutable` use of it or of a part, a method that writes either, a reference loop over it. Reads
   are allowed, and the loop walks the span where it is, with no copy.
 - **An index that reads a span's element may not write the span.** `values[next(&mutable values)]` is an error (E0511)
-  at the write, and so is reading a field of the element or a step on from it: an array's index gives the element the
+  at the write, and so is reading a field of the element, by `.` or by `?.`: an array's index gives the element the
   array had before the call, and a span has no storage to keep it in. Where the element's place is taken and not its
   value, an array finds it after its index too, so a span allows the same: an assignment's target, an argument passed
-  by reference, a method's receiver.
+  by reference, a method's receiver, through `?.` as well.
 - **Two parts of one array overlap,** whatever their bounds, as two elements do: passing one by `&mutable` and another
   to the same call is E0511 ([exclusivity](#exclusivity)).
 - **Why a separate type.** A `&mutable []T` parameter can still push to its array and replace it (the old engine's

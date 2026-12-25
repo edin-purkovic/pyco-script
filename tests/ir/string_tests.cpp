@@ -102,8 +102,8 @@ void string_methods_and_text_forms_run(test::context_t *context)
          "main :: function() (?int, ?int, ?int, bool, bool, bool, bool, bool, string, string, string) {\n    word := \"h\xc3\xa9llo w\xc3\xb6rld\"\n    blank := \" \\t\\n\\r \"\n"
          "    return word.find(\"llo\"), word.find(\"\"), word.find(\"xyz\"), word.contains(\"w\xc3\xb6\"), word.contains(\"\"), word.starts_with(\"h\xc3\xa9\"), word.ends_with(\"ld\"), \"\".ends_with(\"a\"), \"  a b \\n\".trim(), blank.trim(), word.trim()\n}\n",
          "returned ?int { 3, true }, ?int { 0, true }, ?int { 0, false }, true, true, true, true, false, \"a b\", \"\", \"h\xc3\xa9llo w\xc3\xb6rld\""},
-        {"a method's string kept from its argument",
-         "main :: function() (bool, ?int) {\n    text := \"ab\"\n    found := text.contains(grow(&mutable text))\n    return found, text.find(\"b\")\n}\n\ngrow :: function(&mutable text string) string {\n    text += \"c\"\n    return \"c\"\n}\n",
+        {"a string in parentheses kept from its method's argument",
+         "main :: function() (bool, ?int) {\n    text := \"ab\"\n    found := (text).contains(grow(&mutable text))\n    return found, text.find(\"b\")\n}\n\ngrow :: function(&mutable text string) string {\n    text += \"c\"\n    return \"c\"\n}\n",
          "returned false, ?int { 1, true }"},
         {"text forms made at run time",
          "point :: struct { x int, y int }\nmeters :: distinct float64\naltitude :: distinct meters\nspot :: distinct point\nlevel :: enum { low, high }\nshape :: enum { circle(radius float), dot }\n\n"

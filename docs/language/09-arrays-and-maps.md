@@ -106,7 +106,9 @@ main :: function() int {
   element (`scores["ana"] += 1`) is an error (E0905) whose fix writes `scores["ana"] = (scores["ana"] ?? 0) + 1`.
   So is a write through a map's element, which would change a copy: a field (`spots["a"].x = 1`), an element
   (`lists["a"][0] = 2`), a writing method (`lists["a"].push(2)`, `spots["a"]?.move()`) or a `&mutable` argument
-  (`grow(&mutable lists["a"])`). The error's note writes the change in place, with the binding below.
+  (`grow(&mutable lists["a"])`). The error's note writes the change in place, with the binding below. A step that only
+  reads copies nothing: `spots["a"]?.distance()` and `lists["a"]?.length()` read the value where the map holds it
+  ([08](08-optionals-and-results.md)).
 - **`if &value := scores[key] { ... } else { ... }`** and **`if &mutable value := scores[key] { ... } else
   { ... }`** bind one key's value where the map holds it: one lookup, and no copy. The first block runs when the key
   is present, and `value` is the value itself: read-only after `&` (assigning it is an error, E0408), and written

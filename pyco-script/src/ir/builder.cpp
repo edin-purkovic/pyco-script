@@ -80,114 +80,42 @@ namespace pyco_script
             return false;
         }
 
-        // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, then each
-        // optional (005/04 U5), its fields' types, and its scalars, each struct's after those of the structs it holds:
-        // a walk on an explicit stack (K3), which ends since no struct holds itself (E0603) in a program that compiled.
-        static bool _holds_string(const semantic::type_table_t *types, semantic::type_t type)
+        // The types that are structures only in a program that uses them, so one with none keeps its records: the
+        // string (005/05 R1) and, from TYPE_VEC2 on, the six vectors, `quat`, `mat3` and `mat4` (005/08 R2).
+        struct _used_types_t
         {
-            return type._value != 0 && semantic::is_string(types, type);
-        }
+            bool string;
+            bool vectors[9];
+        };
 
-        // Whether the program uses a string anywhere (005/05 R1): a symbol of one, a type of the checker's table that
-        // holds one (an optional's, an array's element, a signature's), a result's, whose `must` makes one (R28), or a
-        // constant of one; so a program with none declares no string structure, and its records are as they were.
-        static bool _uses_strings(const semantic::model_t *model)
-        {
-            const semantic::type_table_t *types = &model->types;
-            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
-            {
-                if (_holds_string(types, semantic::symbol(model, {symbol}).type))
-                {
-                    return true;
-                }
-            }
-            for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count; type++)
-            {
-                switch (semantic::kind_of(types, {type}))
-                {
-                case semantic::type_kind_t::optional:
-                    if (_holds_string(types, semantic::optional_value(types, {type})))
-                    {
-                        return true;
-                    }
-                    break;
-                case semantic::type_kind_t::array:
-                    // `[]string`, which no literal need name (005/06-1: the generator's `v := []string{}`).
-                    if (_holds_string(types, semantic::array_element(types, {type})))
-                    {
-                        return true;
-                    }
-                    break;
-                case semantic::type_kind_t::map:
-                    // `[string: int]`, likewise (005/07).
-                    if (_holds_string(types, semantic::map_key(types, {type})) || _holds_string(types, semantic::map_value(types, {type})))
-                    {
-                        return true;
-                    }
-                    break;
-                case semantic::type_kind_t::result:
-                    // A failed result's `must` makes a string, its message (005/05 R28), whatever the result holds.
-                    return true;
-                case semantic::type_kind_t::results:
-                    for (uint32_t index = 0; index < semantic::result_count(types, {type}); index++)
-                    {
-                        if (_holds_string(types, semantic::result_at(types, {type}, index)))
-                        {
-                            return true;
-                        }
-                    }
-                    break;
-                case semantic::type_kind_t::signature:
-                    for (uint32_t index = 0; index < semantic::parameter_count(types, {type}); index++)
-                    {
-                        if (_holds_string(types, semantic::parameter_type(types, {type}, index)))
-                        {
-                            return true;
-                        }
-                    }
-                    if (_holds_string(types, semantic::result_type(types, {type})))
-                    {
-                        return true;
-                    }
-                    break;
-                default:
-                    break;
-                }
-            }
-            for (uint32_t constant = 1; constant < model->constants.count; constant++)
-            {
-                if (_holds_string(types, model->constants.data[constant].type))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        // Marks in `used` each of the six vectors (005/08 R2, at TYPE_VEC2 on) that `type` is.
-        static void _mark_vector(const semantic::type_table_t *types, semantic::type_t type, bool *used)
+        // Marks in `used` what `type` itself is, a distinct type its base's; what it holds has a row of its own.
+        static void _mark_used(const semantic::type_table_t *types, semantic::type_t type, _used_types_t *used)
         {
             type = semantic::representation(types, type);
+            used->string = used->string || same(type, semantic::TYPE_STRING);
             if (semantic::is_math_type(types, type))
             {
-                used[type._value - semantic::TYPE_VEC2._value] = true;
+                used->vectors[type._value - semantic::TYPE_VEC2._value] = true;
             }
             if (semantic::is_matrix(types, type))
             {
-                used[semantic::matrix_column(types, type)._value - semantic::TYPE_VEC2._value] = true; // its columns', first
+                used->vectors[semantic::matrix_column(types, type)._value - semantic::TYPE_VEC2._value] = true; // its columns', first
             }
         }
 
-        // Which of the six vectors the program uses, so only those become structures and a program with none keeps
-        // its records: a symbol's type, an expression's, and each type of the table that holds one directly (an
-        // array's or a fixed array's element, a map's key or value, a span's element, an optional's value, a
-        // result's values and error, a signature's parameters and result); a type nested deeper has its own row.
-        static void _vectors_used(const semantic::model_t *model, bool *used)
+        // Which of those types the program uses: a symbol's type, an expression's, a constant's, which an expression
+        // converted to an interface doesn't have (`sized("ab")`, whose type is the interface), and what each type of
+        // the checker's table holds directly, a type nested deeper having its own row. One walk for the string and the
+        // vectors, every kind of type named, no default (AQ295), so a kind added is a compile error here. (AQ652: the
+        // string had a walk of its own, with no case for a fixed array or a span, so a program whose one string was a
+        // `[0]string` or an uncalled `span[string]` had no string's structure, and what held it no type.)
+        static _used_types_t _used_types(const semantic::model_t *model)
         {
             const semantic::type_table_t *types = &model->types;
+            _used_types_t used = {};
             for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
             {
-                _mark_vector(types, semantic::symbol(model, {symbol}).type, used);
+                _mark_used(types, semantic::symbol(model, {symbol}).type, &used);
             }
             for (uint32_t file = 0; file < model->files.count + model->instance_tables.count; file++)
             {
@@ -195,50 +123,82 @@ namespace pyco_script
                 const semantic::file_model_t &held = file < model->files.count ? model->files.data[file] : model->instance_tables.data[file - model->files.count];
                 for (uint32_t node = 0; node < held.types.count; node++)
                 {
-                    _mark_vector(types, held.types.data[node], used);
+                    _mark_used(types, held.types.data[node], &used);
                 }
+            }
+            for (uint32_t constant = 1; constant < model->constants.count; constant++)
+            {
+                _mark_used(types, model->constants.data[constant].type, &used);
             }
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count; type++)
             {
                 switch (semantic::kind_of(types, {type}))
                 {
                 case semantic::type_kind_t::array:
-                    _mark_vector(types, semantic::array_element(types, {type}), used);
+                    _mark_used(types, semantic::array_element(types, {type}), &used);
                     break;
                 case semantic::type_kind_t::fixed:
-                    _mark_vector(types, semantic::fixed_element(types, {type}), used);
+                    _mark_used(types, semantic::fixed_element(types, {type}), &used);
                     break;
                 case semantic::type_kind_t::map:
-                    _mark_vector(types, semantic::map_key(types, {type}), used);
-                    _mark_vector(types, semantic::map_value(types, {type}), used);
+                    _mark_used(types, semantic::map_key(types, {type}), &used);
+                    _mark_used(types, semantic::map_value(types, {type}), &used);
                     break;
                 case semantic::type_kind_t::span:
-                    _mark_vector(types, semantic::span_element(types, {type}), used);
+                    _mark_used(types, semantic::span_element(types, {type}), &used);
                     break;
                 case semantic::type_kind_t::optional:
-                    _mark_vector(types, semantic::optional_value(types, {type}), used);
+                    _mark_used(types, semantic::optional_value(types, {type}), &used);
                     break;
                 case semantic::type_kind_t::result:
-                    _mark_vector(types, semantic::result_error(types, {type}), used);
-                    _mark_vector(types, semantic::result_success(types, {type}), used);
+                    _mark_used(types, semantic::result_error(types, {type}), &used);
+                    _mark_used(types, semantic::result_success(types, {type}), &used);
+                    used.string = true; // a failed result's `must` makes one, its message (005/05 R28)
                     break;
                 case semantic::type_kind_t::results:
                     for (uint32_t index = 0; index < semantic::result_count(types, {type}); index++)
                     {
-                        _mark_vector(types, semantic::result_at(types, {type}, index), used);
+                        _mark_used(types, semantic::result_at(types, {type}, index), &used);
                     }
                     break;
                 case semantic::type_kind_t::signature:
                     for (uint32_t index = 0; index < semantic::parameter_count(types, {type}); index++)
                     {
-                        _mark_vector(types, semantic::parameter_type(types, {type}, index), used);
+                        _mark_used(types, semantic::parameter_type(types, {type}, index), &used);
                     }
-                    _mark_vector(types, semantic::result_type(types, {type}), used);
+                    _mark_used(types, semantic::result_type(types, {type}), &used);
                     break;
-                default:
+                // A struct's fields, an enum's payloads and an interface's members are symbols, a distinct type's
+                // symbol is of that type, and a generic's parameter is none until an instance names one.
+                case semantic::type_kind_t::structure:
+                case semantic::type_kind_t::distinct:
+                case semantic::type_kind_t::enumeration:
+                case semantic::type_kind_t::interface:
+                case semantic::type_kind_t::parameter:
+                // Built in, each before BUILT_IN_TYPE_COUNT: they hold no string and no vector but a matrix's columns.
+                case semantic::type_kind_t::none:
+                case semantic::type_kind_t::error:
+                case semantic::type_kind_t::boolean:
+                case semantic::type_kind_t::int8:
+                case semantic::type_kind_t::int16:
+                case semantic::type_kind_t::int32:
+                case semantic::type_kind_t::int64:
+                case semantic::type_kind_t::uint8:
+                case semantic::type_kind_t::uint16:
+                case semantic::type_kind_t::uint32:
+                case semantic::type_kind_t::uint64:
+                case semantic::type_kind_t::float32:
+                case semantic::type_kind_t::float64:
+                case semantic::type_kind_t::untyped_integer:
+                case semantic::type_kind_t::untyped_float:
+                case semantic::type_kind_t::string:
+                case semantic::type_kind_t::vector:
+                case semantic::type_kind_t::quaternion:
+                case semantic::type_kind_t::matrix:
                     break;
                 }
             }
+            return used;
         }
 
         // A checker's signature as the IR's (R4): its parameters' types and modes, then its declared results' types,
@@ -698,7 +658,9 @@ namespace pyco_script
                     // A span's two, its address and its length (R23); a function value's two, its function's index and
                     // its captures' place (006/01 R1); an interface value's two, its block and its table (006/02 R1).
                     row.leaves = row.kind == structure_kind_t::span || row.kind == structure_kind_t::function || row.kind == structure_kind_t::interface ? 2 : row.kind == structure_kind_t::string || array_row ? 1 : (row.kind == structure_kind_t::fixed ? leaves * row.length : leaves);
-                    row.strings = strings;
+                    // A fixed array of no element holds nothing, whatever its element holds, so it is counted nowhere
+                    // (AQ651), as both verifiers and the run read it.
+                    row.strings = strings && !(row.kind == structure_kind_t::fixed && row.length == 0);
                     row.arrays = arrays;
                     row.maps = maps;
                     // Its layout by 20's rules, as codegen's records place it (codegen/structures.cpp): a struct's or
@@ -803,7 +765,8 @@ namespace pyco_script
         {
             bool kept = true;
             ir->string_type = TYPE_NONE;
-            if (_uses_strings(model))
+            const _used_types_t used = _used_types(model);
+            if (used.string)
             {
                 kept = _string_row(ir);
             }
@@ -822,13 +785,11 @@ namespace pyco_script
                 }
             }
             const semantic::type_table_t *types = &model->types;
-            bool vectors[9] = {}; // the six vectors, `quat`, `mat3` and `mat4`, at TYPE_VEC2 on
-            _vectors_used(model, vectors);
             core::array_t<bool> function_values = {.allocator = ir->allocator};
             kept = kept && _function_value_types(types, &function_values);
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
             {
-                kept = _type_rows(model, ir, type, &function_values, vectors);
+                kept = _type_rows(model, ir, type, &function_values, used.vectors);
             }
             core::destroy(&function_values);
             for (uint32_t at = 0; at < model->conversions.count && kept; at++)
@@ -1499,6 +1460,8 @@ namespace pyco_script
             uint32_t count;
         };
 
+        struct _chain_t;
+
         // A method's receiver, its parameter 0 (005/02 R2): a struct's place by address, or a distinct scalar's value,
         // by M3's write-back into its variable or its field's place when the method is mutable.
         struct _receiver_t
@@ -1515,10 +1478,8 @@ namespace pyco_script
             bool writable;
             uint32_t node;
             uint32_t end;
-            // A `?.` step's (AQ617): `node` to `end` reaches the optional whose value it is, its indexes evaluated
-            // already, from `first_index` in `deferred_indexes`.
-            bool stepped;
-            uint32_t first_index;
+            // A `?.` step's (AQ617, AQ626): the chain whose step at `end` it is the receiver of; null for any other's.
+            const _chain_t *chain;
             // A member's call (006/02 R12): the interface value's type, its receiver the value's slot, never a struct's
             // place by address; TYPE_NONE for a method's.
             type_t interface;
@@ -1554,7 +1515,7 @@ namespace pyco_script
             uint32_t first_index;
             bool record;
             bool writable;
-            bool stepped;        // the value of the optional its path reaches (AQ617)
+            const _chain_t *chain; // a `?.` step's receiver's, its step at `end` (AQ617, AQ626); null for any other's
             uint32_t at;         // in `places` for a record's, in `scratch` for a scalar's
             uint32_t write_back; // a scalar `&mutable` one's in `write_backs`, or UINT32_MAX
             type_t type;
@@ -1787,6 +1748,12 @@ namespace pyco_script
         {
             const uint32_t *found = core::find(&builder->variables, symbol._value);
             return found ? *found : _NO_VARIABLE;
+        }
+
+        // Whether a postfix's suffix is a `?.` step's selector (08).
+        static bool _is_optional_step(const _builder_t *builder, uint32_t suffix)
+        {
+            return _kind(builder, suffix) == node_kind_t::selector && _token(builder, _node(builder, suffix).first_token) == token_kind_t::question_dot;
         }
 
         static _range_t _written(const _builder_t *builder, uint32_t node)
@@ -2048,21 +2015,23 @@ namespace pyco_script
             }
             if (kind == node_kind_t::postfix)
             {
-                // Each `?.` step a construct of its own, its method's arguments within it (005/04 R3).
+                // A chain of `?.` steps one construct, from the first step's selector, its methods' arguments within it
+                // (005/04 R3, 006/05 AQ626).
                 uint32_t count = _count(builder, node);
+                bool stepping = false;
                 for (uint32_t index = 0; index < count && !_stopped(builder); index++)
                 {
                     uint32_t suffix = _child(builder, node, index);
-                    if (index == 0 || _kind(builder, suffix) != node_kind_t::selector || _token(builder, _node(builder, suffix).first_token) != token_kind_t::question_dot)
+                    if (index > 0 && !stepping && _is_optional_step(builder, suffix))
                     {
-                        _walk_expression(builder, suffix, depth);
+                        _walk_open(builder, suffix, false, depth);
+                        stepping = true;
                         continue;
                     }
-                    _walk_open(builder, suffix, false, depth);
-                    if (index + 1 < count && _kind(builder, _child(builder, node, index + 1)) == node_kind_t::arguments)
-                    {
-                        _walk_expression(builder, _child(builder, node, ++index), depth);
-                    }
+                    _walk_expression(builder, suffix, depth);
+                }
+                if (stepping)
+                {
                     _walk_close(builder, true);
                 }
                 return;
@@ -2955,6 +2924,7 @@ namespace pyco_script
         static _place_t _try(_builder_t *builder, uint32_t node, bool *several);
         static type_t _place_type(const _builder_t *builder, _place_t place);
         static _place_t _optional_value(_builder_t *builder, _place_t optional);
+        static _place_t _chain_receiver(_builder_t *builder, const _chain_t &chain, uint32_t selector, bool writes, uint32_t outer);
         static value_t _holds_value(_builder_t *builder, _place_t place, source::range_t range);
         static _place_t _taken_from(_builder_t *builder, _place_t place, source::range_t range, bool *fields);
         static _values_t _payload_values(_builder_t *builder, _place_t payload, source::range_t range);
@@ -4919,7 +4889,7 @@ namespace pyco_script
         // entered at whichever type of its cycle the walk met first, so the one before that in the cycle finds it open:
         // any type that another holds and that holds one itself. Not a span or a result, which no type holds, so each
         // is only where a walk begins; an enum with payloads, whose children are its own cases' payloads; a map's key,
-        // which holds no array or map; nor one that holds no other type.
+        // which holds no array or map; nor one that holds no other type. Only an assert asks it.
         [[maybe_unused]] static bool _may_be_open(text_kind_t kind, uint32_t at)
         {
             return kind == text_kind_t::array || (kind == text_kind_t::map && at == 1) || kind == text_kind_t::fixed || kind == text_kind_t::optional || kind == text_kind_t::structure || kind == text_kind_t::payload ||
@@ -6986,10 +6956,10 @@ namespace pyco_script
             {
                 bool record = !receiver->scalar;
                 _push(builder, &builder->deferred_arguments,
-                      _deferred_argument_t{.node = receiver->node, .end = receiver->end, .first_index = receiver->stepped ? receiver->first_index : builder->deferred_indexes.count, .record = record,
-                                           .writable = receiver->writable, .stepped = receiver->stepped, .at = record ? builder->places.count : builder->scratch.count, .write_back = receiver->written_back ? builder->write_backs.count : UINT32_MAX,
+                      _deferred_argument_t{.node = receiver->node, .end = receiver->end, .first_index = builder->deferred_indexes.count, .record = record,
+                                           .writable = receiver->writable, .chain = receiver->chain, .at = record ? builder->places.count : builder->scratch.count, .write_back = receiver->written_back ? builder->write_backs.count : UINT32_MAX,
                                            .type = member ? receiver->interface : types[0]});
-                if (!receiver->stepped && !_path_indexes(builder, receiver->node, receiver->end, &builder->deferred_indexes))
+                if (receiver->chain == nullptr && !_path_indexes(builder, receiver->node, receiver->end, &builder->deferred_indexes)) // a chain's are evaluated already
                 {
                     return {{0}, 0, 0, nullptr};
                 }
@@ -7161,8 +7131,8 @@ namespace pyco_script
                 }
                 if (made.record)
                 {
-                    _place_t reached = _written_place(builder, made.node, made.end, indexes, made.writable, false, outer);
-                    core::at(&builder->places, made.at) = made.stepped ? _optional_value(builder, reached) : reached;
+                    core::at(&builder->places, made.at) = made.chain != nullptr ? _chain_receiver(builder, *made.chain, made.end, made.writable, outer)
+                                                                                : _written_place(builder, made.node, made.end, indexes, made.writable, false, outer);
                     continue;
                 }
                 uint32_t last = _child(builder, made.node, made.end - 1);
@@ -7326,12 +7296,6 @@ namespace pyco_script
         // ---- optionals (005/04) -------------------------------------------------------------------------------------
 
         static void _return_out(_builder_t *builder, uint32_t base, source::range_t range);
-
-        // Whether a postfix's suffix is a `?.` step's selector (08).
-        static bool _is_optional_step(const _builder_t *builder, uint32_t suffix)
-        {
-            return _kind(builder, suffix) == node_kind_t::selector && _token(builder, _node(builder, suffix).first_token) == token_kind_t::question_dot;
-        }
 
         // Whether a postfix's suffixes before `end` end in a `?.` step: its selector, or its method's arguments.
         static bool _ends_in_step(const _builder_t *builder, uint32_t node, uint32_t end)
@@ -7665,9 +7629,17 @@ namespace pyco_script
 
         static _values_t _method_operation(_builder_t *builder, semantic::resolution_t resolution, type_t collection, _place_t receiver, const _method_operand_t *arguments, _place_t destination,
                                            type_t made, source::range_t range);
-        static _values_t _string_method(_builder_t *builder, uint32_t node, uint32_t end, bool length, _place_t receiver);
-        static _values_t _string_search(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver);
-        static _values_t _string_split(_builder_t *builder, uint32_t node, uint32_t end, _place_t receiver);
+        // A built-in method's receiver when it is a `?.` step's value (AQ142, AQ614): `place`, where it stands, or with
+        // `chain`, one found once the method's arguments are evaluated. Neither, the postfix before the method's.
+        struct _given_t
+        {
+            _place_t place;
+            const _chain_t *chain;
+        };
+
+        static _values_t _string_method(_builder_t *builder, uint32_t node, uint32_t end, bool length, const _given_t &given);
+        static _values_t _string_search(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, const _given_t &given);
+        static _values_t _string_split(_builder_t *builder, uint32_t node, uint32_t end, const _given_t &given);
 
         // A string method's result type, as the checker gives it, `find`'s value's (its `?int` a `?.` step's own), and
         // `split`'s the type the checker recorded at its `arguments`.
@@ -7689,15 +7661,8 @@ namespace pyco_script
             }
         }
 
-        // A `?.` step's optional where it stands: `optional`, or with `first_index`, the one the suffixes before the
-        // step reach through an element (06 R4, AQ617), found again each time it is reached, to read or to write.
-        static _place_t _step_place(_builder_t *builder, uint32_t node, uint32_t selector, _place_t optional, uint32_t first_index, bool writable)
-        {
-            return first_index == UINT32_MAX ? optional : _written_place(builder, node, selector, builder->deferred_indexes.data + first_index, writable, !writable);
-        }
-
-        static _values_t _array_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver);
-        static _values_t _map_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver);
+        static _values_t _array_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, const _given_t &given);
+        static _values_t _map_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, const _given_t &given);
 
         // An array's or a map's method's result type, as the checker gives it (09), TYPE_NONE for none: of the
         // collection it recorded at the selector, or for `keys` and `values` at the arguments.
@@ -7741,211 +7706,220 @@ namespace pyco_script
             }
         }
 
-        // The value a step's writing method changes (U4): a copy of the optional at `reached` in a `some` payload of
-        // its own, `*some`, which the caller writes back whole by `make_case` once the method is done, so a trap on
-        // the way leaves the optional as it was. The place of the value in it.
-        static _place_t _step_taken(_builder_t *builder, _place_t reached, _place_t *some, source::range_t range)
-        {
-            *some = _temporary(builder, optional_payload(_place_type(builder, reached)));
-            _copy(builder, *some, _field_of(builder, reached, OPTIONAL_PAYLOAD), range);
-            _place_t value = _field_of(builder, *some, 0);
-            some->first = builder->path.count;
-            some->count = 0;
-            return value;
-        }
+        // ---- `?.` steps (08, plans/006-abstraction 05 AQ626) --------------------------------------------------------
 
-        // One `?.` step (08), from the optional at `optional`: `into`, an optional of `type`, zeroed, then, when a
-        // value is there, its field read or its method called, and the result made present (R5). A method's receiver is
-        // the value in place, read only, but a mutable method's is a copy of it in a `some` payload, written back whole
-        // by `make_case` (U4). `into` is null for a method that returns nothing. A mutable method's optional may stand
-        // in an element (AQ617): its indexes are from `first_index`, UINT32_MAX for any other, and it is bound for
-        // writing once the arguments are evaluated, as an element's receiver is (AQ207). `kept` is whether the result
-        // is an optional already, the step's own (is_step_optional).
-        PYCO_SCRIPT_NOINLINE static void _optional_step(_builder_t *builder, uint32_t node, uint32_t selector, _place_t optional, uint32_t first_index, const _place_t *into, type_t type, bool kept)
+        // A `?.` step as the checker resolved it: whether it calls a method, and what it gives before the one optional
+        // it is given as.
+        struct _step_t
         {
+            semantic::type_t result;
+            bool called;
+            bool nothing; // a method that returns nothing
+            bool known;   // false for one the checker resolved to nothing a value has
+        };
+
+        static _step_t _step_of(const _builder_t *builder, uint32_t node, uint32_t selector)
+        {
+            const semantic::type_table_t *types = &builder->model->types;
             uint32_t suffix = _child(builder, node, selector);
-            bool called = selector + 1 < _count(builder, node) && _kind(builder, _child(builder, node, selector + 1)) == node_kind_t::arguments;
-            source::range_t range = _range(builder, node);
-            range.end = _range(builder, _child(builder, node, called ? selector + 1 : selector)).end;
-            if (into)
-            {
-                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, into, 1);
-            }
-            uint32_t merge = _join(builder, builder->region, _written(builder, suffix), 0, TYPE_NONE, 0);
-            value_t present = _presence(builder, _step_place(builder, node, selector, optional, first_index, false), range);
-            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
-            _branch(builder, present, merge, false, value_t{0}, range);
-            _place_t reached = _step_place(builder, node, selector, optional, first_index, false);
-            if (_stopped(builder))
-            {
-                return; // refused, so its place has no type to ask (AQ125's class, in 04-1's `?.`)
-            }
-            semantic::resolution_t resolution = called ? semantic::resolution_of(builder->model, builder->file, _child(builder, node, selector + 1)) : semantic::resolution_t::none;
+            _step_t step = {.result = semantic::TYPE_NONE, .called = selector + 1 < _count(builder, node) && _kind(builder, _child(builder, node, selector + 1)) == node_kind_t::arguments, .nothing = false, .known = true};
+            uint32_t arguments = step.called ? _child(builder, node, selector + 1) : 0;
+            semantic::resolution_t resolution = step.called ? semantic::resolution_of(builder->model, builder->file, arguments) : semantic::resolution_t::none;
+            uint32_t part = 0;
             if (semantic::is_string_method(resolution))
             {
-                // A string's own method on the value in place (AQ142), its result made present, `find`'s `?int` copied.
-                bool scalar = resolution == semantic::resolution_t::string_length || resolution == semantic::resolution_t::string_byte;
-                bool split = resolution == semantic::resolution_t::string_split;
-                _place_t value = _optional_value(builder, optional);
-                if (_stopped(builder))
-                {
-                    return;
-                }
-                builder->destination = _no_place(builder);
-                _values_t results = scalar  ? _string_method(builder, node, selector + 2, resolution == semantic::resolution_t::string_length, value)
-                                    : split ? _string_split(builder, node, selector + 2, value)
-                                            : _string_search(builder, node, selector + 2, resolution, value);
-                _place_t held = {.slot = results.first_slot, .first = builder->path.count, .count = 0};
-                if (into && !_stopped(builder) && builder->current != NO_BLOCK)
-                {
-                    if (resolution == semantic::resolution_t::string_find)
-                    {
-                        _copy(builder, *into, held, range);
-                    }
-                    else
-                    {
-                        bool placed = split || resolution == semantic::resolution_t::string_trim;
-                        _make_some(builder, *into, type, placed ? value_t{0} : results.first, placed ? held : _no_place(builder), range);
-                    }
-                }
+                // A string's own method (AQ142), `find` giving its `?int` whole, as `index_of` does.
+                step.result = _string_method_result(builder, resolution, arguments);
+                bool found = resolution != semantic::resolution_t::string_find || semantic::find_optional(types, step.result, &step.result);
+                PYCO_SCRIPT_ASSERT(found, "the checker interned a method's optional");
+                PYCO_SCRIPT_UNUSED(found); // checked by the assert only
             }
             else if (semantic::is_array_method(resolution) || semantic::is_map_method(resolution))
             {
-                // An array's, a fixed array's or a map's own method on the value in place (09, AQ614), a writing one's
-                // on a copy written back whole; its result made present, one that is an optional copied.
-                bool mutating = semantic::writes_receiver(resolution);
-                uint32_t arguments = _child(builder, node, selector + 1);
-                semantic::type_t given = _container_method_result(builder, resolution, suffix, arguments);
-                type_t result = into ? _lowered(builder->model, builder->ir, given) : TYPE_NONE;
-                _place_t some = _no_place(builder);
-                _place_t value = mutating ? _step_taken(builder, reached, &some, range) : _optional_value(builder, reached);
-                if (_stopped(builder))
-                {
-                    return;
-                }
-                builder->destination = _no_place(builder);
-                _values_t results = semantic::is_map_method(resolution) ? _map_method(builder, node, selector + 2, resolution, value) : _array_method(builder, node, selector + 2, resolution, value);
-                if (mutating && !_stopped(builder))
-                {
-                    const _place_t places[2] = {_step_place(builder, node, selector, optional, first_index, true), some};
-                    _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
-                }
-                if (into && !_stopped(builder) && builder->current != NO_BLOCK)
-                {
-                    _place_t held = {.slot = results.first_slot, .first = builder->path.count, .count = 0};
-                    if (kept)
-                    {
-                        _copy(builder, *into, held, range);
-                    }
-                    else
-                    {
-                        _make_some(builder, *into, type, is_structure(result) ? value_t{0} : results.first, is_structure(result) ? held : _no_place(builder), range);
-                    }
-                }
+                step.result = _container_method_result(builder, resolution, suffix, arguments);
+                step.nothing = step.result._value == semantic::TYPE_NONE._value;
+            }
+            else if (resolution == semantic::resolution_t::method_call && _symbol(builder, suffix)._value != 0)
+            {
+                // A user's method or an interface's member, by its signature.
+                step.result = semantic::result_type(types, semantic::symbol(builder->model, _symbol(builder, suffix)).type);
+                step.nothing = semantic::kind_of(types, step.result) == semantic::type_kind_t::results;
+            }
+            else if (!step.called && _symbol(builder, suffix)._value != 0 && _names_a_field(builder, suffix, &part))
+            {
+                step.result = semantic::symbol(builder->model, _symbol(builder, suffix)).type;
+            }
+            else if (!step.called && (semantic::resolution_of(builder->model, builder->file, suffix) == semantic::resolution_t::vector_swizzle || _names_a_field(builder, suffix, &part)))
+            {
+                // A vector's component or swizzle, or a matrix's column, which no symbol names (AQ637): what the
+                // optional the checker recorded there holds.
+                step.result = semantic::optional_value(types, semantic::type_of(builder->model, builder->file, suffix));
             }
             else
             {
-                _place_t value = _optional_value(builder, reached);
-                if (_stopped(builder))
+                step.known = false;
+            }
+            return step;
+        }
+
+        // A postfix's `?.` steps read of a path (11): each value they reach is read where it stands, so nothing on the
+        // way is copied. The path's indexes and a map's key are evaluated once, before the first test, and the place
+        // they name is found for the tests. A method that writes, or whose arguments may, has it found again once they
+        // are evaluated (`_chain_receiver`), so no reference is held while something is written (11 "Element
+        // arguments").
+        struct _chain_t
+        {
+            uint32_t node;
+            uint32_t first;       // the first step's selector
+            uint32_t first_index; // its path's indexes, in `deferred_indexes`
+            bool read;            // no step calls a method, so an index outside its array is a read's trap
+            bool mapped;          // its path ends in a map's index, whose value is at `position`
+            value_t position;
+        };
+
+        // The place the chain's path reaches before its first step: an optional, or for a map's index the map.
+        static _place_t _chain_path(_builder_t *builder, const _chain_t &chain, bool writable, uint32_t outer)
+        {
+            return _written_place(builder, chain.node, chain.mapped ? chain.first - 1 : chain.first, builder->deferred_indexes.data + chain.first_index, writable, chain.read, outer);
+        }
+
+        // The place of an element of `container`, bound by `element_reference`: a map's record value at a live
+        // position, for reading, or an optional's, for writing, at no index.
+        static _place_t _chain_bound(_builder_t *builder, _place_t container, type_t element, const value_t *index, source::range_t range)
+        {
+            _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, element, 0), .first = builder->path.count, .count = 0};
+            const _place_t places[2] = {bound, container};
+            _emit_places(builder, opcode_t::element_reference, index, index != nullptr ? 1 : 0, nullptr, 0, index != nullptr ? 0 : 1, range, places, 2);
+            return bound;
+        }
+
+        // The receiver of the chain's step at `selector`, the first of its steps to call a method, found once the
+        // method's arguments are evaluated: every step before it a field, each through the optional it is in, read
+        // in place. `writes` for a method that writes it, the first step's alone: the optional bound for writing, then
+        // its value by a reference of its own, the one way a value within an optional is written. `outer` as
+        // `_written_place`'s.
+        static _place_t _chain_receiver(_builder_t *builder, const _chain_t &chain, uint32_t selector, bool writes, uint32_t outer)
+        {
+            source::range_t range = _range(builder, chain.node);
+            range.end = _range(builder, _child(builder, chain.node, selector)).end;
+            _place_t place = _chain_path(builder, chain, writes, outer);
+            type_t type = _place_type(builder, place);
+            if (_stopped(builder) || place.slot == 0)
+            {
+                return _no_place(builder); // refused, so its place has no type to ask
+            }
+            if (writes)
+            {
+                return _chain_bound(builder, place, optional_value(builder->ir, type), nullptr, range);
+            }
+            bool there = chain.mapped;
+            if (chain.mapped)
+            {
+                place = _chain_bound(builder, place, map_value(builder->ir, type), &chain.position, range);
+            }
+            for (uint32_t step = chain.first; step < selector && !_stopped(builder); step++)
+            {
+                uint32_t field = 0;
+                PYCO_SCRIPT_UNUSED(_names_a_field(builder, _child(builder, chain.node, step), &field)); // each a field's
+                place = _field_of(builder, there ? place : _optional_value(builder, place), field);
+                there = !semantic::is_step_optional(&builder->model->types, _step_of(builder, chain.node, step).result);
+            }
+            return there ? place : _optional_value(builder, place);
+        }
+
+        // What a chain has reached: where it stands, or a scalar a method gave, and whether it is a value, with no
+        // optional left to test.
+        struct _reached_t
+        {
+            _place_t place;
+            value_t scalar;
+            bool there;
+        };
+
+        // A `?.` step's method (08), on the value at `reached`, or found once its arguments are evaluated, by `chain`:
+        // its one result, a scalar's value or a record's place. A distinct scalar's `mutable` method takes the scalar's
+        // value and gives it back, so its optional is written back whole after the call by `make_case`, from a `some`
+        // payload of its own, and a trap on the way leaves it as it was.
+        PYCO_SCRIPT_NOINLINE static _reached_t _step_method(_builder_t *builder, uint32_t node, uint32_t selector, const _reached_t &reached, _place_t optional, const _chain_t *chain, bool writes, semantic::type_t result, source::range_t range)
+        {
+            uint32_t suffix = _child(builder, node, selector);
+            uint32_t arguments = _child(builder, node, selector + 1);
+            semantic::resolution_t resolution = semantic::resolution_of(builder->model, builder->file, arguments);
+            const _given_t given = {.place = chain != nullptr ? _no_place(builder) : reached.place, .chain = chain};
+            builder->destination = _no_place(builder);
+            _values_t results = {{0}, 0, 0, nullptr};
+            if (resolution == semantic::resolution_t::string_length || resolution == semantic::resolution_t::string_byte)
+            {
+                results = _string_method(builder, node, selector + 2, resolution == semantic::resolution_t::string_length, given);
+            }
+            else if (resolution == semantic::resolution_t::string_split)
+            {
+                results = _string_split(builder, node, selector + 2, given);
+            }
+            else if (semantic::is_string_method(resolution))
+            {
+                results = _string_search(builder, node, selector + 2, resolution, given);
+            }
+            else if (semantic::is_map_method(resolution))
+            {
+                results = _map_method(builder, node, selector + 2, resolution, given);
+            }
+            else if (semantic::is_array_method(resolution))
+            {
+                results = _array_method(builder, node, selector + 2, resolution, given);
+            }
+            else
+            {
+                semantic::symbol_t member = _symbol(builder, suffix);
+                const semantic::symbol_row_t row = semantic::symbol(builder->model, member);
+                bool interface_member = row.kind == semantic::symbol_kind_t::member;
+                type_t type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, interface_member ? row.target : semantic::symbol_t{member._value + 1}).type);
+                _receiver_t receiver = {.place = _no_place(builder), .value = {0}, .scalar = !is_structure(type), .written_back = false, .variable = _NO_VARIABLE, .field = _no_place(builder),
+                                        .interface = interface_member ? type : TYPE_NONE};
+                _place_t some = _no_place(builder);
+                if (receiver.scalar && writes)
                 {
-                    return; // refused as its path grew, so no branch has a place whose type it may ask (AQ646)
+                    some = _temporary(builder, optional_payload(_place_type(builder, optional)));
+                    _copy(builder, some, _field_of(builder, optional, OPTIONAL_PAYLOAD), range);
+                    receiver.field = _field_of(builder, some, 0);
+                    receiver.value = _load(builder, receiver.field, type, range);
+                    receiver.written_back = true;
                 }
-                uint32_t index = 0;
-                if (!called && semantic::resolution_of(builder->model, builder->file, suffix) == semantic::resolution_t::vector_swizzle)
+                else if (receiver.scalar)
                 {
-                    _make_some(builder, *into, type, value_t{0}, _swizzled(builder, suffix, value, optional_value(builder->ir, type)), range); // a vector's, of its lanes' count
+                    receiver.value = reached.place.slot != 0 ? _load(builder, reached.place, type, range) : reached.scalar;
                 }
-                else if (!called && _names_a_field(builder, suffix, &index))
+                else if (chain != nullptr)
                 {
-                    // A field, or a vector's component or a matrix's column, as a plain selector reads it (AQ637).
-                    type_t read = field_type(builder->ir, optional_value(builder->ir, _place_type(builder, reached)), index);
-                    _place_t field = _field_of(builder, value, index);
-                    if (kept)
-                    {
-                        _copy(builder, *into, field, range); // a `?T` field, kept at one level
-                    }
-                    else
-                    {
-                        _make_some(builder, *into, type, is_structure(read) ? value_t{0} : _load(builder, field, read, range), field, range);
-                    }
+                    receiver.deferred = true;
+                    receiver.writable = writes;
+                    receiver.node = node;
+                    receiver.end = selector;
+                    receiver.chain = chain;
                 }
                 else
                 {
-                    semantic::symbol_t member = _symbol(builder, suffix);
-                    const semantic::symbol_row_t row = semantic::symbol(builder->model, member);
-                    bool mutating = (row.flags & semantic::SYMBOL_MUTABLE) != 0;
-                    bool interface_member = row.kind == semantic::symbol_kind_t::member;
-                    type_t receiver_type = interface_member ? _lowered(builder->model, builder->ir, semantic::symbol(builder->model, row.target).type)
-                                                            : _lowered(builder->model, builder->ir, semantic::symbol(builder->model, {member._value + 1}).type);
-                    // A member's call (006/02, ruled 2026-11-23 09:06) is made in place, its receiver the payload's
-                    // interface slot, read, or for a `mutable` member made its block's own by the call's row, whose one
-                    // write is the slot's block word: the optional is whole before and after, its presence untouched.
-                    // A method's receiver, `mutable`, is a copy of the payload, written back whole (U4).
-                    _place_t some = _no_place(builder);
-                    if (mutating && !interface_member)
-                    {
-                        value = _step_taken(builder, reached, &some, range);
-                        if (_stopped(builder))
-                        {
-                            return;
-                        }
-                    }
-                    _receiver_t receiver = {.place = _no_place(builder), .value = {0}, .scalar = !is_structure(receiver_type), .written_back = false, .variable = _NO_VARIABLE, .field = _no_place(builder),
-                                            .interface = interface_member ? receiver_type : TYPE_NONE};
-                    if (interface_member && first_index != UINT32_MAX)
-                    {
-                        receiver.deferred = true;
-                        receiver.writable = mutating;
-                        receiver.node = node;
-                        receiver.end = selector;
-                        receiver.stepped = true;
-                        receiver.first_index = first_index;
-                    }
-                    else if (!receiver.scalar)
-                    {
-                        receiver.place = value;
-                    }
-                    else
-                    {
-                        receiver.value = _load(builder, value, receiver_type, range);
-                        receiver.written_back = mutating;
-                        receiver.field = value;
-                    }
-                    builder->destination = _no_place(builder);
-                    _values_t results = _call(builder, range, suffix, _child(builder, node, selector + 1), &receiver);
-                    if (mutating && !interface_member)
-                    {
-                        const _place_t places[2] = {_step_place(builder, node, selector, optional, first_index, true), some};
-                        _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
-                    }
-                    if (into && results.count == 1 && results.types)
-                    {
-                        type_t result = results.types[0];
-                        if (kept)
-                        {
-                            _copy(builder, *into, _result_place(builder, results, 0), range);
-                        }
-                        else
-                        {
-                            _make_some(builder, *into, type, is_structure(result) ? value_t{0} : _result_value(results, 0), is_structure(result) ? _result_place(builder, results, 0) : _no_place(builder), range);
-                        }
-                    }
+                    receiver.place = reached.place;
+                }
+                results = _call(builder, range, suffix, arguments, &receiver);
+                if (some.slot != 0 && !_stopped(builder) && builder->current != NO_BLOCK)
+                {
+                    const _place_t places[2] = {_chain_path(builder, *chain, true, 0), {.slot = some.slot, .first = builder->path.count, .count = 0}};
+                    _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
                 }
             }
-            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
-            _edge_to_join(builder, edge, merge, value_t{0});
-            _close_region(builder, selection, NO_BLOCK);
-            if (_start_join(builder, merge))
-            {
-                core::at(&builder->function->regions, selection).merge = builder->current;
-            }
+            // Its one result: a record in a slot, or a scalar's value.
+            bool record = !_stopped(builder) && results.count == 1 && is_structure(_lowered(builder->model, builder->ir, result));
+            return {.place = {.slot = record ? results.first_slot : 0, .first = builder->path.count, .count = 0}, .scalar = record ? value_t{0} : results.first, .there = false};
         }
 
         static _place_t _prefix_place(_builder_t *builder, uint32_t node, uint32_t end, type_t type);
 
-        // A postfix's `?.` steps ending at suffix `end` (08): the value before the first, then each step in turn, left
-        // to right without recursion (K3), each into an optional of its own, the last into a declaration's slot when
-        // it is given one (AQ82). Its values: the last step's optional, or none for a method that returns nothing.
+        // A postfix's `?.` steps ending at suffix `end` (08), left to right without recursion (K3): one optional, the
+        // last step's, zeroed, then each optional on the way tested in one selection, an absent one leaving to its one
+        // merge, and the last step's value made present, or copied when it is an optional itself (R5), into a
+        // declaration's slot when it is given one (AQ82). Its values: that optional, or none for a method that returns
+        // nothing.
         PYCO_SCRIPT_NOINLINE static _values_t _optional_steps(_builder_t *builder, uint32_t node, uint32_t end)
         {
             const semantic::type_table_t *types = &builder->model->types;
@@ -7956,71 +7930,155 @@ namespace pyco_script
             {
                 first++;
             }
-            semantic::value_t folded = first > 1 ? semantic::value_of(builder->model, builder->file, _child(builder, node, first - 1)) : semantic::value_t{0};
-            type_t folded_type = folded._value != 0 ? _lowered(builder->model, builder->ir, semantic::constant(builder->model, folded).type) : TYPE_NONE;
-            // A mutable method's or member's first step from an optional in an element writes that element (08, AQ617):
-            // its indexes now, and its place where the step reads it and writes it.
-            semantic::resolution_t called_first = first + 1 < end && _kind(builder, _child(builder, node, first + 1)) == node_kind_t::arguments ? semantic::resolution_of(builder->model, builder->file, _child(builder, node, first + 1)) : semantic::resolution_t::none;
-            bool writes = (semantic::writes_receiver(called_first) || (called_first == semantic::resolution_t::method_call && (semantic::symbol(builder->model, _symbol(builder, _child(builder, node, first))).flags & semantic::SYMBOL_MUTABLE) != 0)) && _element_path(builder, node, first);
-            uint32_t deferred_indexes = builder->deferred_indexes.count;
-            uint32_t first_index = writes ? deferred_indexes : UINT32_MAX;
-            if (writes && !_path_indexes(builder, node, first, &builder->deferred_indexes))
+            uint32_t method = first; // the first step that calls one, whose arguments alone run while the path is reached
+            while (method < end && !_step_of(builder, node, method).called)
             {
-                return {{0}, 0, 0, nullptr};
+                method++;
             }
-            bool written = first + 1 < end && _kind(builder, _child(builder, node, first + 1)) == node_kind_t::arguments && _written_beside(builder, _child(builder, node, first + 1), 0);
-            _place_t optional = writes ? _no_place(builder) : _by_reference(builder, node, first, _prefix_place(builder, node, first, folded_type), written, _range(builder, node));
-            _values_t values = {{0}, 0, 0, nullptr};
+            uint32_t last = end - 1 > first && _kind(builder, _child(builder, node, end - 1)) == node_kind_t::arguments ? end - 2 : end - 1;
+            uint32_t arguments = method < end ? _child(builder, node, method + 1) : 0;
+            bool beside = method < end && _written_beside(builder, arguments, 0);
+            source::range_t whole = _range(builder, node);
+            whole.end = _range(builder, _child(builder, node, end - 1)).end;
+
+            // What stands before the first step: a path through an element or a map's record value, read in place, but
+            // one whose steps read fields alone and whose index may write, which is the value it was before the write;
+            // any other path's own place; or a value.
+            semantic::resolution_t called = method == first && method < end ? semantic::resolution_of(builder->model, builder->file, arguments) : semantic::resolution_t::none;
+            bool writes = semantic::writes_receiver(called) || (called == semantic::resolution_t::method_call && (semantic::symbol(builder->model, _symbol(builder, _child(builder, node, first))).flags & semantic::SYMBOL_MUTABLE) != 0);
+            uint32_t bracket = first > 1 && _kind(builder, _child(builder, node, first - 1)) == node_kind_t::bracket ? _child(builder, node, first - 1) : 0;
+            type_t indexed = bracket != 0 ? _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, bracket)) : TYPE_NONE;
+            bool path = _is_path(builder, node, first);
+            bool mapped = path && is_map(builder->ir, indexed) && is_structure(map_value(builder->ir, indexed)) && (_through_element(builder, node, first - 1) || _fields_from(builder, node, first - 1) == 1);
+            bool through = mapped || (path && _through_element(builder, node, first));
+            bool in_place = through && (method < end || _indexes_change_nothing(builder, node, first));
+            uint32_t deferred_indexes = builder->deferred_indexes.count;
+            _chain_t chain = {.node = node, .first = first, .first_index = deferred_indexes, .read = method == end, .mapped = mapped, .position = {0}};
+            _place_t optional = _no_place(builder);
+            _place_t entries = _no_place(builder);
+            value_t present = {0};
+            if (in_place)
+            {
+                if (!_path_indexes(builder, node, mapped ? first - 1 : first, &builder->deferred_indexes))
+                {
+                    return {{0}, 0, 0, nullptr};
+                }
+                _place_t places[2] = {};
+                uint32_t place_count = 1;
+                value_t operands[1] = {};
+                uint32_t operand_count = 0;
+                if (mapped)
+                {
+                    _map_part(builder, _child(builder, bracket, 0), map_key(builder->ir, indexed), places, &place_count, operands, &operand_count);
+                }
+                if (_stopped(builder))
+                {
+                    return {{0}, 0, 0, nullptr};
+                }
+                optional = _chain_path(builder, chain, false, 0);
+                if (mapped)
+                {
+                    entries = optional;
+                    places[0] = entries;
+                    uint32_t instruction = _emit_places(builder, opcode_t::map_find, operands, operand_count, &TYPE_INT32, 1, 0, whole, places, place_count);
+                    chain.position = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+                    present = _binary_operation(builder, opcode_t::less_equal, _constant(builder, TYPE_INT32, 0), chain.position, TYPE_BOOL, whole);
+                }
+            }
+            else
+            {
+                semantic::value_t folded = first > 1 ? semantic::value_of(builder->model, builder->file, _child(builder, node, first - 1)) : semantic::value_t{0};
+                type_t folded_type = folded._value != 0 ? _lowered(builder->model, builder->ir, semantic::constant(builder->model, folded).type) : TYPE_NONE;
+                optional = _by_reference(builder, node, first, _prefix_place(builder, node, first, folded_type), beside, _range(builder, node));
+            }
+
+            _step_t given = _step_of(builder, node, last);
+            if (!given.known)
+            {
+                _faulted(builder);
+            }
+            type_t type = given.nothing || _stopped(builder) ? TYPE_NONE : _optional_of(builder, given.result);
+            _place_t into = given.nothing || _stopped(builder) ? _no_place(builder) : destination.slot != 0 ? destination : _temporary(builder, type);
+            if (into.slot != 0)
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, whole, &into, 1);
+            }
+            uint32_t merge = _join(builder, builder->region, _written(builder, _child(builder, node, first)), 0, TYPE_NONE, 0);
+            uint32_t selection = UINT32_MAX;
+            _reached_t reached = {.place = optional, .scalar = {0}, .there = false};
             for (uint32_t selector = first; selector < end && !_stopped(builder) && builder->current != NO_BLOCK;)
             {
-                bool called = selector + 1 < end && _kind(builder, _child(builder, node, selector + 1)) == node_kind_t::arguments;
-                uint32_t next = selector + (called ? 2 : 1);
-                semantic::resolution_t resolution = called ? semantic::resolution_of(builder->model, builder->file, _child(builder, node, selector + 1)) : semantic::resolution_t::none;
-                semantic::type_t result = semantic::TYPE_NONE;
-                bool nothing = false;
-                uint32_t part = 0;
-                if (semantic::is_string_method(resolution))
+                _step_t step = _step_of(builder, node, selector);
+                uint32_t suffix = _child(builder, node, selector);
+                source::range_t range = _range(builder, node);
+                range.end = _range(builder, _child(builder, node, step.called ? selector + 1 : selector)).end;
+                if (!step.known)
                 {
-                    result = _string_method_result(builder, resolution, _child(builder, node, selector + 1)); // a string's own method (AQ142)
-                }
-                else if (semantic::is_array_method(resolution) || semantic::is_map_method(resolution))
-                {
-                    result = _container_method_result(builder, resolution, _child(builder, node, selector), _child(builder, node, selector + 1));
-                    nothing = result._value == semantic::TYPE_NONE._value;
-                }
-                else if (resolution == semantic::resolution_t::method_call && _symbol(builder, _child(builder, node, selector))._value != 0)
-                {
-                    // A user's method or an interface's member, by its signature.
-                    result = semantic::result_type(types, semantic::symbol(builder->model, _symbol(builder, _child(builder, node, selector))).type);
-                    nothing = semantic::kind_of(types, result) == semantic::type_kind_t::results;
-                }
-                else if (!called && _symbol(builder, _child(builder, node, selector))._value != 0 && _names_a_field(builder, _child(builder, node, selector), &part))
-                {
-                    result = semantic::symbol(builder->model, _symbol(builder, _child(builder, node, selector))).type;
-                }
-                else if (!called && (semantic::resolution_of(builder->model, builder->file, _child(builder, node, selector)) == semantic::resolution_t::vector_swizzle || _names_a_field(builder, _child(builder, node, selector), &part)))
-                {
-                    // A vector's component or swizzle, or a matrix's column, which no symbol names (AQ637): what the
-                    // optional the checker recorded there holds.
-                    result = semantic::optional_value(types, semantic::type_of(builder->model, builder->file, _child(builder, node, selector)));
-                }
-                else
-                {
-                    // A step the checker resolved to nothing a value has: its gap, never a method's row read (AQ637,
-                    // as AQ469's suffix of no type). No assert, so the case that holds it reaches the verdict.
+                    // Its gap, never a method's row read (AQ637, as AQ469's suffix of no type). No assert, so the case
+                    // that holds it reaches the verdict.
                     _faulted(builder);
                     break;
                 }
-                type_t type = nothing ? TYPE_NONE : _optional_of(builder, result);
-                _place_t into = nothing ? _no_place(builder) : (next == end && destination.slot != 0 ? destination : _temporary(builder, type));
-                _optional_step(builder, node, selector, optional, first_index, nothing ? nullptr : &into, type, semantic::is_step_optional(types, result));
-                optional = into;
-                first_index = UINT32_MAX;
-                values = nothing ? _values_t{{0}, 0, 0, nullptr} : _values_t{{0}, 1, into.slot, nullptr};
-                selector = next;
+                if (!reached.there)
+                {
+                    bool entry = selector == first && in_place && mapped;
+                    present = entry ? present : _presence(builder, reached.place, range);
+                    if (selection == UINT32_MAX)
+                    {
+                        selection = _open_region(builder, region_kind_t::selection, builder->current);
+                    }
+                    _branch(builder, present, merge, false, value_t{0}, range);
+                    if (_stopped(builder))
+                    {
+                        break; // refused, so its place has no type to ask (AQ125's class, in 04-1's `?.`)
+                    }
+                    optional = reached.place;
+                    reached.place = entry ? _chain_bound(builder, entries, map_value(builder->ir, indexed), &chain.position, range) : _optional_value(builder, reached.place);
+                }
+                uint32_t field = 0;
+                if (step.called)
+                {
+                    bool found_again = selector == method && (writes || (in_place && beside));
+                    reached = _step_method(builder, node, selector, reached, optional, found_again ? &chain : nullptr, writes && selector == first, step.result, range);
+                }
+                else if (semantic::resolution_of(builder->model, builder->file, suffix) == semantic::resolution_t::vector_swizzle)
+                {
+                    type_t lanes = _lowered(builder->model, builder->ir, step.result); // a vector of its lanes' count
+                    reached = {.place = _swizzled(builder, suffix, reached.place, lanes), .scalar = {0}, .there = true};
+                }
+                else if (_names_a_field(builder, suffix, &field))
+                {
+                    // A field, or a vector's component or a matrix's column, as a plain selector reads it (AQ637).
+                    reached.place = _field_of(builder, reached.place, field);
+                }
+                reached.there = !semantic::is_step_optional(types, step.result);
+                selector += step.called ? 2 : 1;
+            }
+            if (into.slot != 0 && !_stopped(builder) && builder->current != NO_BLOCK)
+            {
+                if (!reached.there)
+                {
+                    _copy(builder, into, reached.place, whole); // an optional, kept at one level
+                }
+                else
+                {
+                    type_t held = reached.place.slot == 0 ? TYPE_NONE : _place_type(builder, reached.place);
+                    value_t scalar = reached.place.slot != 0 && !is_structure(held) ? _load(builder, reached.place, held, whole) : reached.scalar;
+                    _make_some(builder, into, type, scalar, reached.place, whole);
+                }
+            }
+            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, whole);
+            _edge_to_join(builder, edge, merge, value_t{0});
+            if (selection != UINT32_MAX)
+            {
+                _close_region(builder, selection, NO_BLOCK);
+            }
+            if (_start_join(builder, merge) && selection != UINT32_MAX)
+            {
+                core::at(&builder->function->regions, selection).merge = builder->current;
             }
             builder->deferred_indexes.count = deferred_indexes;
-            return values;
+            return given.nothing ? _values_t{{0}, 0, 0, nullptr} : _values_t{{0}, 1, into.slot, nullptr};
         }
 
         // `try` on a result (R3): its failure passed up, its error unpacked and made into the enclosing result's
@@ -8246,32 +8304,57 @@ namespace pyco_script
             return into.slot;
         }
 
-        // A string's `length()` or `byte(i)` (10, 005/05), its receiver read in place, kept from its argument's
-        // evaluation, the call's postfix where it traps. Its receiver the postfix before it, or `receiver` when that
-        // has a slot: a `?.` step's value (AQ142).
-        PYCO_SCRIPT_NOINLINE static _values_t _string_method(_builder_t *builder, uint32_t node, uint32_t end, bool length, _place_t receiver)
+        // A built-in method's receiver, the value before suffix `end` of postfix `node`, as a user's method's is (11,
+        // AQ640): one through an element found once the arguments are evaluated (`_receiver_found`), its indexes now;
+        // any other path's read where it stands, the checker holding it; and a value kept from `argument`, the node of
+        // the first argument or 0, when that may write what it was read from.
+        struct _receiver_opened_t
+        {
+            _place_t place;
+            uint32_t first_index;
+            bool through;
+        };
+
+        static _receiver_opened_t _receiver_opened(_builder_t *builder, uint32_t node, uint32_t end, type_t type, const _given_t &given, uint32_t argument, source::range_t range)
+        {
+            _receiver_opened_t opened = {.place = given.place, .first_index = builder->deferred_indexes.count, .through = given.chain != nullptr || (given.place.slot == 0 && _element_path(builder, node, end))};
+            if (opened.through && given.chain == nullptr)
+            {
+                opened.through = _path_indexes(builder, node, end, &builder->deferred_indexes); // refused, there is none to find
+            }
+            else if (!opened.through && given.place.slot == 0)
+            {
+                opened.place = _by_reference(builder, node, end, _prefix_place(builder, node, end, type), argument != 0 && !_changes_nothing(builder, argument), range);
+            }
+            return opened;
+        }
+
+        static _place_t _bound_receiver(_builder_t *builder, uint32_t node, uint32_t end, uint32_t first_index, bool writes);
+
+        static _place_t _receiver_found(_builder_t *builder, uint32_t node, uint32_t end, const _given_t &given, const _receiver_opened_t &opened, bool writes)
+        {
+            return !opened.through ? opened.place : given.chain != nullptr ? _chain_receiver(builder, *given.chain, end, writes, 0) : _bound_receiver(builder, node, end, opened.first_index, writes);
+        }
+
+        // A string's `length()` or `byte(i)` (10, 005/05), the call's postfix where it traps.
+        PYCO_SCRIPT_NOINLINE static _values_t _string_method(_builder_t *builder, uint32_t node, uint32_t end, bool length, const _given_t &given)
         {
             uint32_t arguments = _child(builder, node, end - 1);
             type_t type = builder->ir->string_type;
             source::range_t range = _range(builder, node);
             range.end = _range(builder, arguments).end;
             builder->destination = _no_place(builder); // a scalar's, so none is its
-            _place_t text = receiver.slot != 0 ? receiver : _prefix_place(builder, node, end - 2, type);
-            _method_operand_t offset = {};
-            if (!length)
-            {
-                uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
-                text = _kept_from(builder, text, type, argument, range);
-                offset.value = _value(builder, argument);
-            }
+            uint32_t argument = length ? 0 : _argument_node(builder, _child(builder, arguments, 0));
+            _receiver_opened_t opened = _receiver_opened(builder, node, end - 2, type, given, argument, range);
+            _method_operand_t offset = {.value = length ? value_t{0} : _value(builder, argument), .place = _no_place(builder)};
+            _place_t text = _receiver_found(builder, node, end - 2, given, opened, false);
             semantic::resolution_t resolution = length ? semantic::resolution_t::string_length : semantic::resolution_t::string_byte;
             return _method_operation(builder, resolution, type, text, &offset, _no_place(builder), TYPE_NONE, range);
         }
 
-        // 10's other methods (005/05-2): the string kept from its argument's evaluation; `contains`, `starts_with` and
-        // `ends_with` a `bool`, `find` a `?int` and `trim` a string, each of these two in a temporary or the
-        // declaration's slot it is built in, its slot then the value. Its receiver as `_string_method`'s.
-        PYCO_SCRIPT_NOINLINE static _values_t _string_search(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver)
+        // 10's other methods (005/05-2): `contains`, `starts_with` and `ends_with` a `bool`, `find` a `?int` and `trim`
+        // a string, each of these two in a temporary or the declaration's slot it is built in, its slot then the value.
+        PYCO_SCRIPT_NOINLINE static _values_t _string_search(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, const _given_t &given)
         {
             uint32_t arguments = _child(builder, node, end - 1);
             type_t type = builder->ir->string_type;
@@ -8279,14 +8362,14 @@ namespace pyco_script
             builder->destination = _no_place(builder);
             source::range_t range = _range(builder, node);
             range.end = _range(builder, arguments).end;
-            _place_t text = receiver.slot != 0 ? receiver : _prefix_place(builder, node, end - 2, type);
-            if (resolution == semantic::resolution_t::string_trim)
+            uint32_t argument = resolution == semantic::resolution_t::string_trim ? 0 : _argument_node(builder, _child(builder, arguments, 0));
+            _receiver_opened_t opened = _receiver_opened(builder, node, end - 2, type, given, argument, range);
+            if (argument == 0)
             {
-                return _method_operation(builder, resolution, type, text, nullptr, destination, type, range);
+                return _method_operation(builder, resolution, type, _receiver_found(builder, node, end - 2, given, opened, false), nullptr, destination, type, range);
             }
-            uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
-            text = _kept_from(builder, text, type, argument, range);
             _method_operand_t sought = {.value = {0}, .place = _place(builder, argument)};
+            _place_t text = _receiver_found(builder, node, end - 2, given, opened, false);
             type_t made = resolution == semantic::resolution_t::string_find ? _optional_of(builder, semantic::TYPE_INT32) : TYPE_NONE;
             return _method_operation(builder, resolution, type, text, &sought, destination, made, range);
         }
@@ -8412,7 +8495,7 @@ namespace pyco_script
         // elements by the keys and calls nothing. A key that traps leaves the array as it was.
         static void _sort_by_with(_builder_t *builder, type_t array, _place_t place, type_t key_type, type_t keys_type, _function_source_t source, source::range_t range);
 
-        static void _sort_by(_builder_t *builder, uint32_t node, uint32_t end, type_t array, _place_t place, uint32_t first_index, source::range_t range)
+        static void _sort_by(_builder_t *builder, uint32_t node, uint32_t end, type_t array, const _given_t &given, const _receiver_opened_t &opened, source::range_t range)
         {
             const semantic::model_t *model = builder->model;
             uint32_t arguments = _child(builder, node, end - 1);
@@ -8424,11 +8507,7 @@ namespace pyco_script
                 return; // nothing a compiled program holds: the verifier names what the call lacks
             }
             _function_source_t source = _function_source(builder, key_node);
-            if (first_index != UINT32_MAX)
-            {
-                place = _bound_receiver(builder, node, end - 2, first_index, true);
-            }
-            _sort_by_with(builder, array, place, key_type, keys_type, source, range);
+            _sort_by_with(builder, array, _receiver_found(builder, node, end - 2, given, opened, true), key_type, keys_type, source, range);
         }
 
         // `sort_by`'s loop and sort on the array's place, its key's source made or passed already (`_sort_by`'s, or a
@@ -8780,10 +8859,8 @@ namespace pyco_script
         // `array_call` operation each, the array's place first, then its arguments in order, a scalar's value an
         // operand and a record's its place, and a result written into a temporary, or the declaration's slot it is
         // built in, where it is a struct (`last`'s `?T`, `index_of`'s `?int`, `reversed`'s array, a record's
-        // `remove`). A reading method's array is kept from its argument's evaluation, as an index's is; a writing one's
-        // arguments can't reach it (exclusivity, 11).
-        // Its receiver is the postfix before it, or `receiver` when that has a slot: a `?.` step's value (AQ614).
-        PYCO_SCRIPT_NOINLINE static _values_t _array_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver)
+        // `remove`). No argument can write its receiver (exclusivity, 11).
+        PYCO_SCRIPT_NOINLINE static _values_t _array_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, const _given_t &given)
         {
             const semantic::model_t *model = builder->model;
             uint32_t selector = _child(builder, node, end - 2);
@@ -8808,40 +8885,26 @@ namespace pyco_script
                 return {{0}, 0, 0, nullptr};
             }
             type_t element = fixed ? fixed_element(builder->ir, array) : array_element(builder->ir, array);
-            // An array reached through an element (06 R4): the element itself, bound for writing when the method
-            // writes.
+            // An array reached through an element (06 R4) is the element itself, bound for writing when the method
+            // writes, after every argument (11, AQ207), as a call's element argument's is.
             bool writes = semantic::writes_receiver(resolution);
-            // Its indexes now, in order, and its binding after every argument (11, AQ207), as a call's element
-            // argument's is.
-            bool through = receiver.slot == 0 && _element_path(builder, node, end - 2);
-            uint32_t first_index = builder->deferred_indexes.count;
-            if (through && !_path_indexes(builder, node, end - 2, &builder->deferred_indexes))
-            {
-                return {{0}, 0, 0, nullptr};
-            }
-            _place_t place = receiver.slot != 0 ? receiver : through ? _no_place(builder) : _prefix_place(builder, node, end - 2, array);
+            uint32_t count = _count(builder, arguments);
+            _receiver_opened_t opened = _receiver_opened(builder, node, end - 2, array, given, count > 0 ? _argument_node(builder, _child(builder, arguments, 0)) : 0, range);
             if (resolution == semantic::resolution_t::array_sort_by)
             {
-                _sort_by(builder, node, end, array, place, through ? first_index : UINT32_MAX, range);
+                _sort_by(builder, node, end, array, given, opened, range);
                 return {{0}, 0, 0, nullptr};
             }
             if (resolution == semantic::resolution_t::array_length)
             {
                 // A fixed array's length is its type's: its receiver evaluated, as a call in it runs (18, AQ244: the
                 // checker folds the call only where a constant is required), then the length a constant.
-                place = through ? _bound_receiver(builder, node, end - 2, first_index, writes) : place;
-                return _method_operation(builder, resolution, array, place, nullptr, destination, TYPE_NONE, range);
+                return _method_operation(builder, resolution, array, _receiver_found(builder, node, end - 2, given, opened, writes), nullptr, destination, TYPE_NONE, range);
             }
             // Its arguments in order: an element's value, a record's place, one the method writes into the array apart
-            // from the array's chain (06 R25, AQ227); an index or a count by its value. A reading method's array is
-            // kept from them first, as an index's is; a writing one's arguments can't reach it (exclusivity, 11).
+            // from the array's chain (06 R25, AQ227); an index or a count by its value.
             bool record = is_structure(element);
-            uint32_t count = _count(builder, arguments);
             bool reading = resolution == semantic::resolution_t::array_contains || resolution == semantic::resolution_t::array_index_of;
-            if (reading && !through && count > 0)
-            {
-                place = _kept_from(builder, place, array, _argument_node(builder, _child(builder, arguments, 0)), range);
-            }
             // A struct result's place made before the arguments, as its row's first.
             bool pops = resolution == semantic::resolution_t::array_pop || resolution == semantic::resolution_t::array_remove;
             type_t made = resolution == semantic::resolution_t::array_last       ? _optional_of(builder, semantic::array_element(&model->types, checked))
@@ -8859,17 +8922,13 @@ namespace pyco_script
                 if (element_argument && record)
                 {
                     bool element_step = false;
-                    _place_t given = _place(builder, argument);
-                    operands[at].place = written ? _apart_from(builder, given, _written_root(builder, node, end - 2, &element_step), element, range) : given;
+                    _place_t place = _place(builder, argument);
+                    operands[at].place = written ? _apart_from(builder, place, _written_root(builder, node, end - 2, &element_step), element, range) : place;
                     continue;
                 }
                 operands[at].value = _value(builder, argument);
             }
-            if (through)
-            {
-                place = _bound_receiver(builder, node, end - 2, first_index, writes);
-            }
-            return _method_operation(builder, resolution, array, place, operands, destination, made, range);
+            return _method_operation(builder, resolution, array, _receiver_found(builder, node, end - 2, given, opened, writes), operands, destination, made, range);
         }
 
         // A map's key or value as its operation takes it (005/07, operations.inc): a record's place, appended to
@@ -8914,11 +8973,10 @@ namespace pyco_script
         // 09's map methods (005/07 R5), each one operation, the map's place first after a destination written whole,
         // then its key, a scalar's value an operand and a record's its place: `length()` a `map_length`;
         // `contains(key)` a bool; `remove(key)` a `?V` in a temporary, or the declaration's slot it is built in;
-        // `clear()`; `keys()` and `values()` a new array the same way. A reading method's map is kept from its key's
-        // evaluation, as an index's is; a writing one's key can't reach it (exclusivity, 11). A map reached through an
-        // element is the element itself, bound for writing when the method writes (06 R4).
-        // Its receiver as `_array_method`'s.
-        PYCO_SCRIPT_NOINLINE static _values_t _map_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver)
+        // `clear()`; `keys()` and `values()` a new array the same way. Its key can't write its receiver (exclusivity,
+        // 11). A map reached through an element is the element itself, bound for writing when the method writes (06
+        // R4).
+        PYCO_SCRIPT_NOINLINE static _values_t _map_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, const _given_t &given)
         {
             const semantic::model_t *model = builder->model;
             uint32_t selector = _child(builder, node, end - 2);
@@ -8934,18 +8992,8 @@ namespace pyco_script
                 return {{0}, 0, 0, nullptr};
             }
             bool writes = semantic::writes_receiver(resolution);
-            bool through = receiver.slot == 0 && _element_path(builder, node, end - 2);
-            uint32_t first_index = builder->deferred_indexes.count;
-            if (through && !_path_indexes(builder, node, end - 2, &builder->deferred_indexes))
-            {
-                return {{0}, 0, 0, nullptr};
-            }
-            _place_t place = receiver.slot != 0 ? receiver : through ? _no_place(builder) : _prefix_place(builder, node, end - 2, map);
             uint32_t key_node = _count(builder, arguments) > 0 ? _argument_node(builder, _child(builder, arguments, 0)) : 0;
-            if (key_node != 0 && !writes && !through)
-            {
-                place = _kept_from(builder, place, map, key_node, range);
-            }
+            _receiver_opened_t opened = _receiver_opened(builder, node, end - 2, map, given, key_node, range);
             // A struct result's place made first, as its row's first; then its key, a record's by its place; and last a
             // map reached through an element, whether the method reads or writes it (11 "Element arguments", AQ633):
             // the key's call may write a field beside it, and a trap in the key comes before the index's.
@@ -8962,8 +9010,7 @@ namespace pyco_script
             {
                 operands[0].value = _value(builder, key_node);
             }
-            place = through ? _bound_receiver(builder, node, end - 2, first_index, writes) : place;
-            return _method_operation(builder, resolution, map, place, operands, destination, made, range);
+            return _method_operation(builder, resolution, map, _receiver_found(builder, node, end - 2, given, opened, writes), operands, destination, made, range);
         }
 
         // `items[i]` (09, 005/06-1): the array kept from its index's evaluation, then its element, a scalar's value, or
@@ -9089,9 +9136,9 @@ namespace pyco_script
             return places[0].slot;
         }
 
-        // `text.split(separator)` (10, 005/06-1): the string kept from its argument's evaluation, then its pieces as a
-        // `[]string` in a temporary, or the declaration's slot it is built in.
-        PYCO_SCRIPT_NOINLINE static _values_t _string_split(_builder_t *builder, uint32_t node, uint32_t end, _place_t receiver)
+        // `text.split(separator)` (10, 005/06-1): its pieces as a `[]string` in a temporary, or the declaration's slot
+        // it is built in.
+        PYCO_SCRIPT_NOINLINE static _values_t _string_split(_builder_t *builder, uint32_t node, uint32_t end, const _given_t &given)
         {
             uint32_t arguments = _child(builder, node, end - 1);
             type_t type = builder->ir->string_type;
@@ -9100,10 +9147,10 @@ namespace pyco_script
             builder->destination = _no_place(builder);
             source::range_t range = _range(builder, node);
             range.end = _range(builder, arguments).end;
-            _place_t text = receiver.slot != 0 ? receiver : _prefix_place(builder, node, end - 2, type);
             uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
-            text = _kept_from(builder, text, type, argument, range);
+            _receiver_opened_t opened = _receiver_opened(builder, node, end - 2, type, given, argument, range);
             _method_operand_t separator = {.value = {0}, .place = _place(builder, argument)};
+            _place_t text = _receiver_found(builder, node, end - 2, given, opened, false);
             return _method_operation(builder, semantic::resolution_t::string_split, type, text, &separator, destination, pieces, range);
         }
 
@@ -9812,27 +9859,27 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static _values_t _string_method_postfix(_builder_t *builder, uint32_t node, uint32_t end, const _postfix_t &)
         {
             semantic::resolution_t resolution = semantic::resolution_of(builder->model, builder->file, _child(builder, node, end - 1));
-            return _string_method(builder, node, end, resolution == semantic::resolution_t::string_length, _no_place(builder));
+            return _string_method(builder, node, end, resolution == semantic::resolution_t::string_length, _given_t{_no_place(builder), nullptr});
         }
 
         PYCO_SCRIPT_NOINLINE static _values_t _string_search_postfix(_builder_t *builder, uint32_t node, uint32_t end, const _postfix_t &)
         {
-            return _string_search(builder, node, end, semantic::resolution_of(builder->model, builder->file, _child(builder, node, end - 1)), _no_place(builder));
+            return _string_search(builder, node, end, semantic::resolution_of(builder->model, builder->file, _child(builder, node, end - 1)), _given_t{_no_place(builder), nullptr});
         }
 
         PYCO_SCRIPT_NOINLINE static _values_t _array_method_postfix(_builder_t *builder, uint32_t node, uint32_t end, const _postfix_t &)
         {
-            return _array_method(builder, node, end, semantic::resolution_of(builder->model, builder->file, _child(builder, node, end - 1)), _no_place(builder));
+            return _array_method(builder, node, end, semantic::resolution_of(builder->model, builder->file, _child(builder, node, end - 1)), _given_t{_no_place(builder), nullptr});
         }
 
         PYCO_SCRIPT_NOINLINE static _values_t _map_method_postfix(_builder_t *builder, uint32_t node, uint32_t end, const _postfix_t &)
         {
-            return _map_method(builder, node, end, semantic::resolution_of(builder->model, builder->file, _child(builder, node, end - 1)), _no_place(builder));
+            return _map_method(builder, node, end, semantic::resolution_of(builder->model, builder->file, _child(builder, node, end - 1)), _given_t{_no_place(builder), nullptr});
         }
 
         PYCO_SCRIPT_NOINLINE static _values_t _string_split_postfix(_builder_t *builder, uint32_t node, uint32_t end, const _postfix_t &)
         {
-            return _string_split(builder, node, end, _no_place(builder));
+            return _string_split(builder, node, end, _given_t{_no_place(builder), nullptr});
         }
 
         // A string's, an array's or a fixed array's, by the type the slice has, its prefix's (09, 10).

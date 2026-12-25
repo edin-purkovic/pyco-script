@@ -268,6 +268,9 @@ namespace pyco_script
             element_at,        // extended: a written, a reference to an element of b's array or fixed array, mutable for
                                // a row `_mutable`; b a reference read, mutable for one; the second word's low byte `c`,
                                // the index; the element's record above it (plans/005-data 06 R4, R43)
+            optional_at,       // extended: a written, a mutable reference to the value of b's optional; b a mutable
+                               // reference read; the optional's record above the second word's low byte, which is zero
+                               // (plans/006-abstraction 05, AQ626)
             constant_address,  // extended: a written, a reference to a program constant, read-only; the second word its
                                // cell's index (005/06 R41): the cell holds the constant's word, as a slot of its record
                                // would, and no row writes, moves or passes it
@@ -904,6 +907,7 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
             case format_t::memory_copy:
             case format_t::memory_case:
+            case format_t::optional_at:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
             case format_t::memory_zero:
                 return {.a = true, .b = false, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
@@ -1643,7 +1647,9 @@ namespace pyco_script
             uint32_t memory_size; // the frame's memory, bytes
             // Its counted slots (plans/005-data 05 R3, R19): memory slots side by side from `counted_first`, each of a
             // counted record, and no other memory slot of one; zeroed as the function enters, from the first one's
-            // place to the last one's end, and released at each exit and at a trap.
+            // place to the last one's end, and released at each exit and at a trap. A counted record holds at least one
+            // counted word, so the run is whole words from a multiple of 8; a fixed array of no element holds nothing,
+            // whatever its element, so it is counted nowhere (AQ651).
             uint32_t counted_first;
             uint32_t counted_count;
             bool no_source; // FUNCTION_NO_SOURCE (006/01 R24): its name and entries placed nowhere

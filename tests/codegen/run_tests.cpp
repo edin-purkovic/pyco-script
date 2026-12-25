@@ -39,6 +39,7 @@ static const test::case_t CASES[] = {
     {"optionals_run_alike_on_bytecode", optionals_run_alike_on_bytecode},
     {"results_run_alike_on_bytecode", results_run_alike_on_bytecode},
     {"arrays_run_alike_on_bytecode", arrays_run_alike_on_bytecode},
+    {"a_types_one_use_declares_it", a_types_one_use_declares_it},
     {"fixed_arrays_run_alike_on_bytecode", fixed_arrays_run_alike_on_bytecode},
     {"fixed_matrix_runs_alike_on_bytecode", fixed_matrix_runs_alike_on_bytecode},
     {"array_methods_run_alike_on_bytecode", array_methods_run_alike_on_bytecode},

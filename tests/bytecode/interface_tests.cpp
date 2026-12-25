@@ -139,7 +139,7 @@ namespace
             // grow_read and grow_within, refused wherever they stand, in their own cases alone; elsewhere a second
             // sum in their place.
             held.function_code == GROW_READ     ? _callee("grow_read", {ONE_ADDRESS, 1}, {READ, 1}, {}, 3, GROW_READ, 3, {READ_INTERFACE, 1})
-            : held.function_code == GROW_WITHIN ? _callee("grow_within", {ONE_ADDRESS, 1}, {READ, 1}, {}, 5, GROW_WITHIN, 5, {READ_OPTIONAL, 1})
+            : held.function_code == GROW_WITHIN ? _callee("grow_within", {ONE_ADDRESS, 1}, {READ, 1}, {}, 5, GROW_WITHIN, 4, {READ_OPTIONAL, 1})
                                                 : _callee("sum_again", {ONE_ADDRESS, 1}, {READ, 1}, {ONE_INT, 1}, 4, SUM, 4, {POINT_RECEIVER, 1}),
             _callee("sum_captured", {TWO_ADDRESSES, 2}, {TWO_READS, 2}, {ONE_INT, 1}, 4, SUM, 4, {CAPTURED_SLOTS, 2}),
         };
@@ -318,18 +318,19 @@ namespace
 
     // AQ440: an array of interface values at s1 (record 4), its element 0 bound read-only and given to `grow`, a
     // `mutable` member: the element's target is rooted past the frame's slots (as a constant's is), which the check for
-    // a write within an optional read as a slot's index. `call_member` at the call, row 4.
+    // a write within an optional read as a slot's index. `reference_mutable` at the call, row 4.
     const bytecode::slot_t ARRAY_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 4, 8}};
     const instruction_t ELEMENT_GROWN[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8),        _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0),
                                            _row(opcode_t::array_element, 4, 2, 3, 0, 1 << 8),   _row(opcode_t::load_immediate, 6, INT32, 0, 0, 10),
                                            _row(opcode_t::member_call_mutable, 5, 2, 0, 4, _member(1, 1)), _row(opcode_t::load_immediate, 7, INT32, 0, 0, 1),
                                            _row(opcode_t::return_values, 7, 1, 0, 0, 0)};
 
-    // AQ619: records 8, a struct of an int32 and the optional, and 9, an array of the optional. A `mutable` member of
-    // the interface slot within the optional, reached from a mutable reference, a slot's (one of record 7), a field's
-    // (one of record 8) or a writable element's: accepted, and the absent optional's zero slot traps, or the empty
-    // array's bounds do. From a read-only element, or a `&` parameter (grow_within, in function 6's place): refused,
-    // `call_member` at the call.
+    // AQ619, AQ626: records 8, a struct of an int32 and the optional, and 9, an array of the optional. A `mutable`
+    // member of the interface slot within the optional, its value bound by `optional_value_mutable` from a mutable
+    // reference, a slot's (one of record 7), a field's (one of record 8) or a writable element's: accepted, and the
+    // absent optional traps there, or the empty array's bounds do. From a read-only element, or a `&` parameter
+    // (grow_within, in function 6's place), the row is `reference_mutable`, and so is the call when plain fields
+    // reach the slot, whatever they start from.
     const uint32_t BESIDE_FIELDS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + 7};
     const uint32_t OPTIONALS_FIELDS[] = {bytecode::RECORD_BASE + 7};
     const hand_record_t WITHIN_RECORDS[] = {OPTIONAL_RECORDS[0], OPTIONAL_RECORDS[1], OPTIONAL_RECORDS[2], OPTIONAL_RECORDS[3], OPTIONAL_RECORDS[4], OPTIONAL_RECORDS[5], OPTIONAL_RECORDS[6], OPTIONAL_RECORDS[7],
@@ -339,19 +340,21 @@ namespace
     const bytecode::slot_t BESIDE_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 8, 8}};
     const bytecode::slot_t OPTIONALS_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 9, 8}};
 #define GROWN_FROM(d) _row(opcode_t::load_immediate, 6, INT32, 0, 0, 10), _row(opcode_t::member_call_mutable, 5, 2, 0, d, _member(1, 1)), _row(opcode_t::load_immediate, 7, INT32, 0, 0, 1), _row(opcode_t::return_values, 7, 1, 0, 0, 0)
-    const instruction_t WITHIN_SLOT[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::address_field, 3, 2, 0, 0, 0), _row(opcode_t::address_field, 4, 3, 0, 0, 0), GROWN_FROM(4)};
-    const instruction_t WITHIN_FIELD[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::address_field, 2, 2, 0, 0, 8), _row(opcode_t::address_field, 3, 2, 0, 0, 0), _row(opcode_t::address_field, 4, 3, 0, 0, 0), GROWN_FROM(4)};
-#define WITHIN_ELEMENT(opcode) {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0), _row(opcode, 4, 2, 3, 0, 7 << 8), _row(opcode_t::address_field, 4, 4, 0, 0, 0), _row(opcode_t::address_field, 4, 4, 0, 0, 0), GROWN_FROM(4)}
+#define TAKEN(to, from) _row(opcode_t::optional_value_mutable, to, from, 0, 0, 7 << 8)
+    const instruction_t PLAIN_SLOT[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::address_field, 3, 2, 0, 0, 0), _row(opcode_t::address_field, 4, 3, 0, 0, 0), GROWN_FROM(4)};
+    const instruction_t WITHIN_SLOT[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::zero, 2, 0, 0, 0, 7 << 8), TAKEN(4, 2), GROWN_FROM(4)};
+    const instruction_t WITHIN_FIELD[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::address_field, 2, 2, 0, 0, 8), TAKEN(4, 2), GROWN_FROM(4)};
+#define WITHIN_ELEMENT(opcode) {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0), _row(opcode, 4, 2, 3, 0, 7 << 8), TAKEN(4, 4), GROWN_FROM(4)}
     const instruction_t WITHIN_READ_ELEMENT[] = WITHIN_ELEMENT(opcode_t::array_element);
     const instruction_t WITHIN_WRITTEN_ELEMENT[] = WITHIN_ELEMENT(opcode_t::array_element_mutable);
 #undef WITHIN_ELEMENT
     // AQ629: the interface slot within element 0's optional, r4, reached by a writable row and grown at the end, with
     // one row between: `ys`, at 16, made a copy of the array at 8, or the array zeroed, both refused `element_pinned`
-    // at row 6, since the element is the array's own storage and is written there; or the other array zeroed, accepted,
+    // at row 5, since the element is the array's own storage and is written there; or the other array zeroed, accepted,
     // and the empty array's bounds trap.
 #define BETWEEN(row) \
     {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0), _row(opcode_t::array_element_mutable, 4, 2, 3, 0, 7 << 8), \
-     _row(opcode_t::address_field, 4, 4, 0, 0, 0), _row(opcode_t::address_field, 4, 4, 0, 0, 0), _row(opcode_t::address_of, 6, 0, 0, 0, 16), row, GROWN_FROM(4)}
+     TAKEN(4, 4), _row(opcode_t::address_of, 6, 0, 0, 0, 16), row, GROWN_FROM(4)}
     const instruction_t WITHIN_COPIED[] = BETWEEN(_row(opcode_t::copy, 6, 2, 0, 0, 9 << 8));
     const instruction_t WITHIN_ZEROED[] = BETWEEN(_row(opcode_t::zero, 2, 0, 0, 0, 9 << 8));
     const instruction_t WITHIN_OTHER[] = BETWEEN(_row(opcode_t::zero, 6, 0, 0, 0, 9 << 8));
@@ -359,8 +362,9 @@ namespace
     const bytecode::slot_t TWO_OPTIONALS_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 9, 8}, {slot_kind_t::memory, 9, 16}};
 #undef GROWN_FROM
     const bytecode::slot_t READ_OPTIONAL[] = {{slot_kind_t::parameter, 7, 0}};
-    const instruction_t GROW_WITHIN[] = {_row(opcode_t::address_field, 1, 0, 0, 0, 0), _row(opcode_t::address_field, 2, 1, 0, 0, 0), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 10),
+    const instruction_t GROW_WITHIN[] = {TAKEN(2, 0), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 10),
                                          _row(opcode_t::member_call_mutable, 3, 2, 0, 2, _member(1, 1)), _row(opcode_t::return_values, 0, 0, 0, 0, 0)};
+#undef TAKEN
     const instruction_t GROWN_WITHIN_READ[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::call, 2, 1, 0, 0, 6), _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0), _row(opcode_t::return_values, 3, 1, 0, 0, 0)};
 
     // AQ437: an interface's fields are its members' words, all at offset 0, so a field search that took them for types
@@ -428,7 +432,7 @@ void interface_rules_refuse_their_programs(test::context_t *context)
         {"a table of a record no interface's", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &NO_INTERFACE, false, bytecode::rule_t::method_table, 0, 0, bytecode::trap_t::none},
         {"an entry taking its receiver by the other mode", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &OTHER_MODE, false, bytecode::rule_t::method_table_function, 0, 0, bytecode::trap_t::none},
         {"an entry that takes captures (AQ422)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &CAPTURED, false, bytecode::rule_t::method_table_function, 0, 0, bytecode::trap_t::none},
-        {"a `mutable` member through a read-only reference", GROWN_THROUGH_READ, PYCO_SCRIPT_COUNT_OF(GROWN_THROUGH_READ), 4, &MEMORY, false, bytecode::rule_t::call_member, 1, 0, bytecode::trap_t::none, 6, GROW_READ},
+        {"a `mutable` member through a read-only reference", GROWN_THROUGH_READ, PYCO_SCRIPT_COUNT_OF(GROWN_THROUGH_READ), 4, &MEMORY, false, bytecode::rule_t::reference_mutable, 1, 0, bytecode::trap_t::none, 6, GROW_READ},
     };
     for (const _case_t &one : CASES)
     {
@@ -439,7 +443,7 @@ void interface_rules_refuse_their_programs(test::context_t *context)
 void interface_slots_are_no_scalars_and_no_equalities(test::context_t *context)
 {
     // AQ440: a `mutable` member through a read-only reference to an array's element, rooted past the frame's slots, is
-    // `call_member`, never a read past the slots.
+    // `reference_mutable`, never a read past the slots.
     // AQ435: an equality never walks an interface's pair: `equal_records` and `not_equal_records` of an interface's
     // record, of a struct holding one and of an array of them are `record_index`; a fixed array's `contains` of
     // interface elements `reference_record`. AQ437: no scalar row reads or writes an interface slot's words, whatever
@@ -454,16 +458,17 @@ void interface_slots_are_no_scalars_and_no_equalities(test::context_t *context)
          {FIXED_SLOTS, 3}, 56, 1, 2},
         {"a constant of an absent `?shape` (AQ429)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &ABSENT_CONSTANT, true, bytecode::rule_t::block_size, 0, 1, bytecode::trap_t::none},
         {"a constant of a present `?shape` (AQ429)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &PRESENT_CONSTANT, false, bytecode::rule_t::memory_constant, 0, 0, bytecode::trap_t::none},
-        {"a `mutable` member through a read-only element (AQ440)", ELEMENT_GROWN, PYCO_SCRIPT_COUNT_OF(ELEMENT_GROWN), 8, &HOLDING, false, bytecode::rule_t::call_member, 4, 0, bytecode::trap_t::none, 0,
+        {"a `mutable` member through a read-only element (AQ440)", ELEMENT_GROWN, PYCO_SCRIPT_COUNT_OF(ELEMENT_GROWN), 8, &HOLDING, false, bytecode::rule_t::reference_mutable, 4, 0, bytecode::trap_t::none, 0,
          nullptr, {ARRAY_SLOTS, 2}, 16, 1, 1},
-        {"a `mutable` member within an optional", WITHIN_SLOT, PYCO_SCRIPT_COUNT_OF(WITHIN_SLOT), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::empty_interface, 0, nullptr, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
-        {"a `mutable` member within an optional field (AQ619)", WITHIN_FIELD, PYCO_SCRIPT_COUNT_OF(WITHIN_FIELD), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::empty_interface, 0, nullptr, {BESIDE_SLOTS, 2}, 40, 1, 1},
+        {"a `mutable` member within an optional by plain fields", PLAIN_SLOT, PYCO_SCRIPT_COUNT_OF(PLAIN_SLOT), 8, &WITHIN, false, bytecode::rule_t::reference_mutable, 4, 0, bytecode::trap_t::none, 0, nullptr, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
+        {"a `mutable` member within an optional", WITHIN_SLOT, PYCO_SCRIPT_COUNT_OF(WITHIN_SLOT), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::none_unwrapped, 0, nullptr, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
+        {"a `mutable` member within an optional field (AQ619)", WITHIN_FIELD, PYCO_SCRIPT_COUNT_OF(WITHIN_FIELD), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::none_unwrapped, 0, nullptr, {BESIDE_SLOTS, 2}, 40, 1, 1},
         {"a `mutable` member within a writable element (AQ619)", WITHIN_WRITTEN_ELEMENT, PYCO_SCRIPT_COUNT_OF(WITHIN_WRITTEN_ELEMENT), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::index_out_of_bounds, 0, nullptr, {OPTIONALS_SLOTS, 2}, 16, 1, 1},
-        {"the array copied under a reference within its element's optional", WITHIN_COPIED, PYCO_SCRIPT_COUNT_OF(WITHIN_COPIED), 8, &WITHIN, false, bytecode::rule_t::element_pinned, 6, 0, bytecode::trap_t::none, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
-        {"the array zeroed under it", WITHIN_ZEROED, PYCO_SCRIPT_COUNT_OF(WITHIN_ZEROED), 8, &WITHIN, false, bytecode::rule_t::element_pinned, 6, 0, bytecode::trap_t::none, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
+        {"the array copied under a reference within its element's optional", WITHIN_COPIED, PYCO_SCRIPT_COUNT_OF(WITHIN_COPIED), 8, &WITHIN, false, bytecode::rule_t::element_pinned, 5, 0, bytecode::trap_t::none, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
+        {"the array zeroed under it", WITHIN_ZEROED, PYCO_SCRIPT_COUNT_OF(WITHIN_ZEROED), 8, &WITHIN, false, bytecode::rule_t::element_pinned, 5, 0, bytecode::trap_t::none, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
         {"another array zeroed under it", WITHIN_OTHER, PYCO_SCRIPT_COUNT_OF(WITHIN_OTHER), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::index_out_of_bounds, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
-        {"a `mutable` member within a read-only element", WITHIN_READ_ELEMENT, PYCO_SCRIPT_COUNT_OF(WITHIN_READ_ELEMENT), 8, &WITHIN, false, bytecode::rule_t::call_member, 6, 0, bytecode::trap_t::none, 0, nullptr, {OPTIONALS_SLOTS, 2}, 16, 1, 1},
-        {"a `mutable` member within a `&` parameter's optional", GROWN_WITHIN_READ, PYCO_SCRIPT_COUNT_OF(GROWN_WITHIN_READ), 4, &WITHIN, false, bytecode::rule_t::call_member, 3, 0, bytecode::trap_t::none, 6, GROW_WITHIN, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
+        {"a `mutable` member within a read-only element", WITHIN_READ_ELEMENT, PYCO_SCRIPT_COUNT_OF(WITHIN_READ_ELEMENT), 8, &WITHIN, false, bytecode::rule_t::reference_mutable, 3, 0, bytecode::trap_t::none, 0, nullptr, {OPTIONALS_SLOTS, 2}, 16, 1, 1},
+        {"a `mutable` member within a `&` parameter's optional", GROWN_WITHIN_READ, PYCO_SCRIPT_COUNT_OF(GROWN_WITHIN_READ), 4, &WITHIN, false, bytecode::rule_t::reference_mutable, 0, 0, bytecode::trap_t::none, 6, GROW_WITHIN, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
     };
     for (const _case_t &one : CASES)
     {

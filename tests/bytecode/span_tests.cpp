@@ -1036,6 +1036,127 @@ void a_reference_within_an_optional_pins_as_it_was_reached(test::context_t *cont
 
 namespace
 {
+    // The records and slots of an optional's value bound for writing (006/05, AQ626): 0 point, 1 []point, 2 bag, 3 the
+    // payload that holds a bag, 4 ?bag (its presence at 16), 5 shelf {?bag at 0, point at 24, int32 at 32}, 6 []shelf,
+    // 7 a payload of an int32, 8 ?int. The prologue's two arrays, then a ?bag, r3, and a ?int, r4, both absent.
+    constexpr uint32_t HOLD = 4;
+    constexpr uint32_t RACK = 5;
+    constexpr uint32_t RACKS = 6;
+    constexpr uint32_t NUMBER_OPTIONAL = 8;
+    const uint32_t HOLD_PAYLOAD[] = {bytecode::RECORD_BASE + 3};
+    const uint32_t RACK_FIELDS[] = {bytecode::RECORD_BASE + HOLD, bytecode::RECORD_BASE + SPOT, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t RACK_ELEMENT[] = {bytecode::RECORD_BASE + RACK};
+    const uint32_t NUMBER_FIELDS[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t NUMBER_PAYLOAD[] = {bytecode::RECORD_BASE + 7};
+    const hand_record_t TAKEN_RECORDS[] = {{{POINT_FIELDS, 2}},
+                                           {{SPOT_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{BAG_FIELDS, 2}},
+                                           {{BAG_PAYLOAD, 1}},
+                                           {{HOLD_PAYLOAD, 1}, bytecode::record_kind_t::optional},
+                                           {{RACK_FIELDS, 3}},
+                                           {{RACK_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{NUMBER_FIELDS, 1}},
+                                           {{NUMBER_PAYLOAD, 1}, bytecode::record_kind_t::optional}};
+    const hand_memory_t TAKEN_MEMORY = {{TAKEN_RECORDS, 9}, {}, {}, {}, {}, {}};
+    const bytecode::slot_t TAKEN_SLOTS[] = {{slot_kind_t::memory, RACKS, 0}, {slot_kind_t::memory, RACKS, 8}, {slot_kind_t::memory, HOLD, 16}, {slot_kind_t::memory, NUMBER_OPTIONAL, 40}};
+    const instruction_t TAKEN_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0), _row(opcode_t::zero, 0, 0, 0, RACKS << 8), _row(opcode_t::address_of, 1, 0, 0, 8), _row(opcode_t::zero, 1, 0, 0, RACKS << 8),
+                                            _row(opcode_t::address_of, 3, 0, 0, 16), _row(opcode_t::zero, 3, 0, 0, HOLD << 8), _row(opcode_t::address_of, 4, 0, 0, 40),
+                                            _row(opcode_t::zero, 4, 0, 0, NUMBER_OPTIONAL << 8), _row(opcode_t::load_immediate, 6, INT32, 0, 0)};
+    constexpr uint32_t BAG_WRITTEN = 1;            // (&mutable bag)
+    constexpr uint32_t BAG_READ_FIRST = 2;         // (&bag, &mutable bag)
+    constexpr uint32_t BAGS_WRITTEN = 3;           // (&mutable bag, &mutable bag)
+    constexpr uint32_t OPTIONAL_READ_FIRST = 4;    // (&?bag, &mutable bag)
+    constexpr uint32_t OPTIONAL_WRITTEN_FIRST = 5; // (&mutable ?bag, &mutable bag)
+    constexpr uint32_t ARRAY_READ_FIRST = 6;       // (&[]shelf, &mutable bag)
+
+    const _apart_callee_t TAKEN_CALLEES[] = {{"bag_written", {BAG, 0}, {true, false}, 1},
+                                             {"bag_read_first", {BAG, BAG}, {false, true}, 2},
+                                             {"bags_written", {BAG, BAG}, {true, true}, 2},
+                                             {"optional_read_first", {HOLD, BAG}, {false, true}, 2},
+                                             {"optional_written_first", {HOLD, BAG}, {true, true}, 2},
+                                             {"array_read_first", {RACKS, BAG}, {false, true}, 2}};
+
+    // The value of the ?bag that register `from` refers to, bound for writing.
+    constexpr instruction_t _value_of(uint8_t to, uint8_t from, uint32_t record = HOLD)
+    {
+        return {.opcode = opcode_t::optional_value_mutable, .a = to, .b = from, .c = 0, .d = 0, .word = record << 8};
+    }
+
+    constexpr instruction_t _bag_number(uint8_t from)
+    {
+        return {.opcode = opcode_t::load_through, .a = 19, .b = from, .c = INT32, .d = 0, .word = 8};
+    }
+} // namespace
+
+void an_optionals_value_is_bound_for_writing_alone(test::context_t *context)
+{
+    // `optional_value_mutable` (006/05, AQ626), by hand: its optional's reference is mutable and of the record it
+    // names, one whose value is a record's; what it binds pins the optional and what the optional is in, as an
+    // element's reference pins its array; and in a call it overlaps every other reference into the optional, one made
+    // by plain fields before it or after, whose root is the slot's and not the value's.
+    using bytecode::rule_t;
+    constexpr instruction_t WRITTEN = {.opcode = opcode_t::array_element_mutable, .a = 8, .b = 0, .c = 6, .d = 0, .word = RACK << 8};
+    constexpr instruction_t READ = {.opcode = opcode_t::array_element, .a = 8, .b = 0, .c = 6, .d = 0, .word = RACK << 8};
+    constexpr instruction_t WRITTEN_AGAIN = {.opcode = opcode_t::array_element_mutable, .a = 13, .b = 0, .c = 6, .d = 0, .word = RACK << 8};
+    const instruction_t ZEROED = _row(opcode_t::zero, 3, 0, 0, HOLD << 8);
+    const instruction_t COPIED = _row(opcode_t::copy, 1, 0, 0, RACKS << 8); // ys = xs
+    const instruction_t RACK_NUMBER = {.opcode = opcode_t::load_through, .a = 19, .b = 13, .c = INT32, .d = 0, .word = 32};
+    const _deep_row_t ROWS[] = {
+        {"a value bound and given", {_value_of(8, 3), _give(0, 8), _called(BAG_WRITTEN, 1), RETURN}, 4, true, {}, 0},
+        // What the row takes.
+        {"another record's name", {_value_of(8, 3, RACK), RETURN}, 2, false, rule_t::record_index, 0},
+        {"a record past the program's", {_value_of(8, 3, 9), RETURN}, 2, false, rule_t::record_index, 0},
+        {"an optional of a scalar", {_value_of(8, 4, NUMBER_OPTIONAL), RETURN}, 2, false, rule_t::record_index, 0},
+        {"an optional of another record", {_value_of(8, 4), RETURN}, 2, false, rule_t::reference_record, 0},
+        {"an array for the optional", {_value_of(8, 0), RETURN}, 2, false, rule_t::reference_record, 0},
+        {"an optional in a read element", {READ, _array_of(9, 8), _value_of(10, 9), RETURN}, 4, false, rule_t::reference_mutable, 2},
+        {"an optional in a written element", {WRITTEN, _array_of(9, 8), _value_of(10, 9), _bag_number(10), RETURN}, 5, true, {}, 0},
+        // What it pins.
+        {"the optional zeroed under its value", {_value_of(8, 3), ZEROED, _bag_number(8), RETURN}, 4, false, rule_t::element_pinned, 1},
+        {"the optional zeroed once its value is done with", {_value_of(8, 3), _bag_number(8), ZEROED, RETURN}, 4, true, {}, 0},
+        {"another optional zeroed under a value", {WRITTEN, _array_of(9, 8), _value_of(10, 9), ZEROED, _bag_number(10), RETURN}, 6, true, {}, 0},
+        {"the array copied under an element's optional's value", {WRITTEN, _array_of(9, 8), _value_of(10, 9), COPIED, _bag_number(10), RETURN}, 6, false, rule_t::element_pinned, 3},
+        {"the element's array bound again beside it", {WRITTEN, _array_of(9, 8), _value_of(10, 9), WRITTEN_AGAIN, _bag_number(10), RACK_NUMBER, RETURN}, 7, true, {}, 0},
+        // What it meets in a call.
+        {"a bag read by plain fields made before it", {_array_of(9, 3), _array_of(10, 9), _value_of(8, 3), _give(0, 10), _give(1, 8), _called(BAG_READ_FIRST), RETURN}, 7, false, rule_t::element_pinned, 5},
+        {"a bag read by plain fields made after it", {_value_of(8, 3), _array_of(9, 3), _array_of(10, 9), _give(0, 10), _give(1, 8), _called(BAG_READ_FIRST), RETURN}, 7, false, rule_t::element_pinned, 5},
+        {"the value bound twice", {_value_of(8, 3), _value_of(9, 3), _give(0, 8), _give(1, 9), _called(BAGS_WRITTEN), RETURN}, 6, false, rule_t::argument_overlap, 4},
+        {"the optional it is in, read", {_value_of(8, 3), _give(0, 3), _give(1, 8), _called(OPTIONAL_READ_FIRST), RETURN}, 5, false, rule_t::element_pinned, 3},
+        {"the optional it is in, written", {_value_of(8, 3), _give(0, 3), _give(1, 8), _called(OPTIONAL_WRITTEN_FIRST), RETURN}, 5, false, rule_t::element_pinned, 3},
+        {"the array it is in, read", {WRITTEN, _array_of(9, 8), _value_of(10, 9), _give(0, 0), _give(1, 10), _called(ARRAY_READ_FIRST), RETURN}, 7, false, rule_t::element_pinned, 5},
+        {"another optional's value", {WRITTEN, _array_of(9, 8), _value_of(10, 9), _value_of(11, 3), _give(0, 10), _give(1, 11), _called(BAGS_WRITTEN), RETURN}, 8, true, {}, 0},
+    };
+    _callees_t<PYCO_SCRIPT_COUNT_OF(TAKEN_CALLEES)> callees = {};
+    _callees_of(TAKEN_CALLEES, &callees);
+    for (const _deep_row_t &row : ROWS)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(TAKEN_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST + row.count; at++)
+        {
+            code[at] = at < FIRST ? TAKEN_PROLOGUE[at] : row.code[at - FIRST];
+        }
+        callees.functions[0] = _function("caller", {}, {}, {TAKEN_SLOTS, PYCO_SCRIPT_COUNT_OF(TAKEN_SLOTS)}, 48, code, FIRST + row.count, 3);
+        const _expected_t expected = {.accepted = row.accepted, .rule = row.rule, .function = 0, .row = FIRST + row.row};
+        PYCO_SCRIPT_CHECK(context, _held(context, row.name, callees.functions, PYCO_SCRIPT_COUNT_OF(callees.functions), &TAKEN_MEMORY, expected));
+    }
+    // The value's row reads its optional's slot, so one written nowhere before it is refused at the row: a ?point's,
+    // which counts nothing, so its frame does not zero it. 0 point, 1 the payload that holds it, 2 ?point.
+    const uint32_t SPOT_PAYLOAD[] = {bytecode::RECORD_BASE + SPOT};
+    const uint32_t SPOT_OPTIONAL[] = {bytecode::RECORD_BASE + 1};
+    const hand_record_t SPOT_RECORDS[] = {{{POINT_FIELDS, 2}}, {{SPOT_PAYLOAD, 1}}, {{SPOT_OPTIONAL, 1}, bytecode::record_kind_t::optional}};
+    const hand_memory_t SPOT_MEMORY = {{SPOT_RECORDS, 3}, {}, {}, {}, {}, {}};
+    const bytecode::slot_t SPOT_SLOT[] = {{slot_kind_t::memory, 2, 0}};
+    for (uint32_t written = 0; written < 2; written++)
+    {
+        const instruction_t CODE[] = {_row(opcode_t::address_of, 3, 0, 0, 0), written == 1 ? _row(opcode_t::zero, 3, 0, 0, 2u << 8) : _row(opcode_t::address_of, 4, 0, 0, 0), _value_of(8, 3, 2), RETURN};
+        const hand_function_t caller = _function("caller", {}, {}, {SPOT_SLOT, 1}, 12, CODE, PYCO_SCRIPT_COUNT_OF(CODE), 0);
+        PYCO_SCRIPT_CHECK(context, _held(context, written == 1 ? "the value of an optional written" : "the value of an optional not written yet", &caller, 1, &SPOT_MEMORY, {.accepted = written == 1, .rule = rule_t::slot_unwritten, .function = 0, .row = 2}));
+    }
+}
+
+namespace
+{
     // A member call's receiver among its arguments: 0 point, 1 an interface of two `mutable` members, `(&mutable` 1`)`
     // and `(&mutable []`1`)`, 2 []1, 3 holder {1 at 0, []1 at 16}, 4 []holder.
     constexpr uint32_t HELD = 1;
@@ -1238,5 +1359,29 @@ void the_evaluator_holds_a_calls_arguments_apart(test::context_t *context)
         }
         members.functions[0] = _function("caller", {}, {}, {RUN_HOLDER_SLOTS, 3}, 56, code, FIRST + row.count, 2);
         PYCO_SCRIPT_CHECK(context, _runs(context, row.name, members.functions, PYCO_SCRIPT_COUNT_OF(members.functions), &HELD_MEMORY, row.apart));
+    }
+    // An optional's value bound for writing (006/05, AQ626): there at every use of the reference, so an optional
+    // written over since breaks memory's assumption, and so does a call that is given it and what it is in.
+    const _run_row_t VALUES[] = {
+        {"a bag bound in its optional", {_value_of(8, 0), _give(0, 8), _called(BAG_WRITTEN, 1), RETURN}, 4, true},
+        {"its optional zeroed since", {_value_of(8, 0), _row(opcode_t::zero, 0, 0, 0, HOLD << 8), _bag_number(8), RETURN}, 4, false},
+        {"a bag and itself by plain fields", {_value_of(8, 0), _array_of(9, 0), _array_of(10, 9), _give(0, 10), _give(1, 8), _called(BAG_READ_FIRST), RETURN}, 7, false},
+        {"a bag and its optional", {_value_of(8, 0), _give(0, 0), _give(1, 8), _called(OPTIONAL_READ_FIRST), RETURN}, 5, false},
+    };
+    const bytecode::slot_t VALUE_SLOTS[] = {{slot_kind_t::memory, HOLD, 0}, {slot_kind_t::memory, 3, 24}};
+    const instruction_t VALUE_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0), _row(opcode_t::zero, 0, 0, 0, HOLD << 8), _row(opcode_t::address_of, 1, 0, 0, 24), _row(opcode_t::zero, 1, 0, 0, 3 << 8),
+                                            _row(opcode_t::make_case, 0, 1, 0, 3 << 8)};
+    _callees_t<PYCO_SCRIPT_COUNT_OF(TAKEN_CALLEES)> values = {};
+    _callees_of(TAKEN_CALLEES, &values);
+    for (const _run_row_t &row : VALUES)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(VALUE_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST + row.count; at++)
+        {
+            code[at] = at < FIRST ? VALUE_PROLOGUE[at] : row.code[at - FIRST];
+        }
+        values.functions[0] = _function("caller", {}, {}, {VALUE_SLOTS, 2}, 40, code, FIRST + row.count, 2);
+        PYCO_SCRIPT_CHECK(context, _runs(context, row.name, values.functions, PYCO_SCRIPT_COUNT_OF(values.functions), &TAKEN_MEMORY, row.apart));
     }
 }

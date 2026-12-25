@@ -330,3 +330,130 @@ void a_containers_step_is_refused_as_its_method_is(test::context_t *context)
         run_programs(context, &one, 1, "main", __FILE__, __LINE__);
     }
 }
+
+void a_receiver_is_held_while_its_arguments_are_checked(test::context_t *context)
+{
+    // 11 "Later arguments": a method's receiver is a `&` argument, or a `&mutable` one, whoever declares the method: a
+    // struct's, an array's, a map's and a string's own (AQ640), through a `?.` step and a chain of them, one path by
+    // the fields it names (AQ626). So an argument that writes what holds the receiver is E0511 wherever that stands;
+    // one that reads it, or writes a field beside it, is not, and nor is a value's.
+    static const char HEAD[] = "export inner :: struct { n int = 1 }\n\nexport inner.at :: function(i int) int { return this.n + i }\n\nexport pair :: struct { n int = 1, part ?inner = inner{} }\n\nexport pair.at :: function(i int) int { return this.n + i }\n\n"
+                               "export pair.add :: mutable function(i int) { this.n += i }\n\nexport unit :: struct { o ?pair = pair{}, l ?[]int = [1], xs []int = [1], m [int: int] = [1: 1], s string = \"a\", n int = 1 }\n\n"
+                               "export unit.change :: mutable function() int {\n    this = unit{}\n    return 0\n}\n\nexport unit.word :: mutable function() string {\n    this = unit{}\n    return \"a\"\n}\n\nexport unit.count :: function() int { return this.n }\n\n"
+                               "export unit.name :: function() string { return this.s }\n\nexport grown :: function(&mutable n int) int {\n    n += 1\n    return n\n}\n\nexport worded :: function(&mutable n int) string {\n    n += 1\n    return \"a\"\n}\n\n"
+                               "export box :: struct { u unit = unit{} }\n\n";
+    struct place_t
+    {
+        const char *name;
+        const char *before; // main's, `$` the call's statement
+        const char *more;   // a function of its own that holds the call instead
+        const char *path;   // to a unit
+        const char *base;
+    };
+    static const place_t PLACES[] = {
+        {"a local", "u := unit{}\n    $", "", "u", "u"},
+        {"a field", "b := box{}\n    $", "", "b.u", "b"},
+        {"an element", "us := [unit{}, unit{}]\n    $", "", "us[1]", "us"},
+        {"an element's element", "us := [[unit{}]]\n    $", "", "us[0][0]", "us"},
+        {"a loop's element", "us := [unit{}, unit{}]\n    for &mutable u in us {\n        $\n    }", "", "u", "u"},
+        {"a map's value bound", "m := [\"a\": unit{}]\n    if &mutable u := m[\"a\"] {\n        $\n    }", "", "u", "u"},
+        {"a `&mutable` parameter", "", "export held :: function(&mutable u unit) {\n    $\n}\n\n", "u", "u"},
+        {"`this`", "", "export unit.held :: mutable function() {\n    $\n}\n\n", "this", "this"},
+    };
+    struct method_t
+    {
+        const char *name;
+        const char *call; // `$` the unit's path, `@` the argument
+        bool text;        // its argument a string
+    };
+    static const method_t METHODS[] = {
+        {"a step's method that reads", "_ = $.o?.at(@)", false},     {"a step's method that writes", "$.o?.add(@)", false},     {"a chain's method", "_ = $.o?.part?.at(@)", false},
+        {"a step to an array's push", "$.l?.push(@)", false},        {"a step to an array's contains", "_ = $.l?.contains(@)", false}, {"a step to an array's index_of", "_ = $.l?.index_of(@)", false},
+        {"an array's contains", "_ = $.xs.contains(@)", false},      {"an array's index_of", "_ = $.xs.index_of(@)", false},    {"an array's push", "$.xs.push(@)", false},
+        {"an array's insert", "$.xs.insert(0, @)", false},           {"an array's remove", "_ = $.xs.remove(@)", false},        {"an array's reserve", "$.xs.reserve(@)", false},
+        {"an array's swap", "$.xs.swap(0, @)", false},               {"a map's contains", "_ = $.m.contains(@)", false},        {"a map's remove", "_ = $.m.remove(@)", false},
+        {"a string's byte", "_ = $.s.byte(@)", false},               {"a string's contains", "_ = $.s.contains(@)", true},      {"a string's find", "_ = $.s.find(@)", true},
+        {"a string's starts_with", "_ = $.s.starts_with(@)", true},  {"a string's ends_with", "_ = $.s.ends_with(@)", true},    {"a string's split", "_ = $.s.split(@)", true},
+    };
+    struct argument_t
+    {
+        const char *name;
+        const char *number; // `$` the unit's path
+        const char *text;
+        bool refused;
+    };
+    static const argument_t ARGUMENTS[] = {
+        {"writes the unit", "$.change()", "$.word()", true},
+        {"reads the unit", "$.count()", "$.name()", false},
+        {"writes a field beside it", "grown(&mutable $.n)", "worded(&mutable $.n)", false},
+    };
+    uint32_t programs = 0;
+    for (const place_t &place : PLACES)
+    {
+        for (const method_t &method : METHODS)
+        {
+            for (const argument_t &argument : ARGUMENTS)
+            {
+                // The call's statement, its `$` and `@` filled in, then the program around it.
+                char statement[256] = {};
+                char text[4096] = {};
+                size_t length = 0;
+                for (const char *at = method.call; *at != 0; at++)
+                {
+                    for (const char *part = *at == '@' ? (method.text ? argument.text : argument.number) : at; *part != 0; part++)
+                    {
+                        length += static_cast<size_t>(snprintf(statement + length, sizeof statement - length, *part == '$' ? "%s" : "%.1s", *part == '$' ? place.path : part));
+                        if (*at != '@')
+                        {
+                            break;
+                        }
+                    }
+                }
+                length = static_cast<size_t>(snprintf(text, sizeof text, "%s", HEAD));
+                uint32_t line = 0;
+                const char *const SHAPES[] = {place.more, "main :: function() int {\n    ", place.before, "\n    return 0\n}\n"};
+                for (const char *shape : SHAPES)
+                {
+                    for (const char *at = shape; *at != 0; at++)
+                    {
+                        for (uint32_t before = 0; *at == '$' && before < length; before++)
+                        {
+                            line += text[before] == '\n' ? 1 : 0;
+                        }
+                        length += static_cast<size_t>(snprintf(text + length, sizeof text - length, *at == '$' ? "%s" : "%.1s", *at == '$' ? statement : at));
+                    }
+                }
+                PYCO_SCRIPT_REQUIRE(context, length + 1 < sizeof text);
+                char listing[256] = {};
+                char name[160] = {};
+                snprintf(listing, sizeof listing, "E0511 main.pyco:%u `%s`\n  label main.pyco:%u `%s` passed by reference here, earlier in the call\n", line + 1, place.base, line + 1, place.base);
+                snprintf(name, sizeof name, "%s of %s, its argument one that %s", method.name, place.name, argument.name);
+                const program_case_t one = {.name = name, .files = {{"main.pyco", text}}, .count = 1, .listing = argument.refused ? listing : ""};
+                run_programs(context, &one, 1, "main", __FILE__, __LINE__);
+                programs++;
+            }
+        }
+    }
+    // The hold ends with its call: what stands after it in the same call may write the receiver.
+    for (const method_t &method : METHODS)
+    {
+        if (method.call[0] != '_')
+        {
+            continue; // gives nothing, so no argument
+        }
+        char text[4096] = {};
+        size_t length = static_cast<size_t>(snprintf(text, sizeof text, "%sexport two :: function[T](first T, second int) int {\n    _ = first\n    return second\n}\n\nmain :: function() int {\n    u := unit{}\n    return two(", HEAD));
+        for (const char *at = method.call + 4; *at != 0; at++)
+        {
+            const char *part = *at == '$' ? "u" : *at == '@' ? (method.text ? "u.name()" : "u.count()") : nullptr;
+            length += static_cast<size_t>(part != nullptr ? snprintf(text + length, sizeof text - length, "%s", part) : snprintf(text + length, sizeof text - length, "%c", *at));
+        }
+        snprintf(text + length, sizeof text - length, ", u.change())\n}\n");
+        char name[160] = {};
+        snprintf(name, sizeof name, "%s, then an argument that writes the unit", method.name);
+        const program_case_t one = {.name = name, .files = {{"main.pyco", text}}, .count = 1, .listing = ""};
+        run_programs(context, &one, 1, "main", __FILE__, __LINE__);
+        programs++;
+    }
+    printf("pyco-script-semantic-tests: %u programs of a method's receiver and its argument\n", programs);
+}

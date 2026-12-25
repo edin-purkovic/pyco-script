@@ -6762,6 +6762,58 @@ void an_elements_holder_is_written(test::context_t *context)
     }
 }
 
+void a_fixed_array_of_none_is_counted_nowhere(test::context_t *context)
+{
+    // AQ651: a fixed array of no element holds nothing, whatever its element holds. Called counted, its slot made a
+    // function's counted run of no word, which a call zeroes a word at a time, past the frame's memory. Each record
+    // alone in a function's slot: refused with the slot in the counted run where the record holds nothing counted, and
+    // out of it where it does; accepted the other way, and the run's own table (`record_counted`) says the same.
+    const uint32_t NAME = 0;
+    const uint32_t NAMES = 1; // [0]string
+    const uint32_t OF_NAME[] = {bytecode::RECORD_BASE + NAME};
+    const uint32_t OF_NAMES[] = {bytecode::RECORD_BASE + NAMES};
+    const uint32_t BOTH[] = {bytecode::RECORD_BASE + NAMES, bytecode::RECORD_BASE + NAME};
+    const hand_record_t RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},
+                                     {{OF_NAME, 1}, bytecode::record_kind_t::fixed, 0},
+                                     {{OF_NAMES, 1}},                                   // a struct that holds one alone
+                                     {{OF_NAMES, 1}, bytecode::record_kind_t::fixed, 3}, // three of them
+                                     {{BOTH, 2}},                                       // one beside a string
+                                     {{OF_NAME, 1}, bytecode::record_kind_t::fixed, 1}};
+    const bool COUNTED[] = {true, false, false, false, true, true};
+    const uint32_t SIZES[] = {8, 1, 1, 3, 16, 8}; // one of no element is a byte, as an empty struct is (09)
+    static_assert(PYCO_SCRIPT_COUNT_OF(COUNTED) == PYCO_SCRIPT_COUNT_OF(RECORDS) && PYCO_SCRIPT_COUNT_OF(SIZES) == PYCO_SCRIPT_COUNT_OF(RECORDS), "each record's counting and size");
+    const hand_memory_t MEMORY = {{RECORDS, PYCO_SCRIPT_COUNT_OF(RECORDS)}, {}, {}, {}, {}, {}};
+    const instruction_t CODE[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    for (uint32_t record = 0; record < PYCO_SCRIPT_COUNT_OF(RECORDS); record++)
+    {
+        for (uint32_t run = 0; run < 2; run++)
+        {
+            const bytecode::slot_t SLOT[] = {{bytecode::slot_kind_t::memory, record, 0}};
+            const hand_function_t function = {.name = "held", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                              .code = {CODE, 1}, .name_range = {}, .modes = {}, .slots = {SLOT, 1}, .memory_size = SIZES[record], .counted_first = 0, .counted_count = run};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program, &MEMORY));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_program_t verified = {};
+            bytecode::verified_t outcome = bytecode::verify(context->allocator, &program, &rejection, &verified);
+            bool right = (run == 1) == COUNTED[record];
+            bool held = right ? outcome == bytecode::verified_t::accepted : outcome == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::record_counted;
+            for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RECORDS) && held && right; index++)
+            {
+                held = bytecode::record_counted(&verified, index) == COUNTED[index];
+            }
+            if (!held)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("record %u, %u counted slots: verified %u, %.*s\n", record, run, static_cast<uint32_t>(outcome), static_cast<int>(name.length), name.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&verified);
+            bytecode::destroy(&program);
+        }
+    }
+}
+
 void a_payload_is_a_structure_record(test::context_t *context)
 {
     // AQ295: an enum's case's payload and an optional's are each a structure record, named by the one kind they may

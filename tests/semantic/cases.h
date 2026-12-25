@@ -209,6 +209,7 @@ void what_every_admitted_type_takes_by_hand(pyco_script::test::context_t *contex
 void a_call_in_a_generics_body_is_checked_as_in_a_plain_one(pyco_script::test::context_t *context);
 void a_type_that_mentions_a_parameter_converts_once_for_every_instance(pyco_script::test::context_t *context);
 void a_containers_step_is_refused_as_its_method_is(pyco_script::test::context_t *context);
+void a_receiver_is_held_while_its_arguments_are_checked(pyco_script::test::context_t *context);
 void an_erroneous_calls_arguments_are_judged_by_their_own_errors(pyco_script::test::context_t *context);
 void an_argument_takes_its_type_in_a_generics_body(pyco_script::test::context_t *context);
 void what_an_instance_calls_is_used(pyco_script::test::context_t *context);

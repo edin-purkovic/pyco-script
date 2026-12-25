@@ -663,3 +663,9 @@ PYCO_SCRIPT_OPCODE(interface_make, interface_make, extended, none, address, TRAP
 PYCO_SCRIPT_OPCODE(interface_make_scalar, interface_make_scalar, extended, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b and the method table the second word names")
 PYCO_SCRIPT_OPCODE(member_call, member_call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY | TRAP_EMPTY_INTERFACE, none, none, none, none, "call the member above d of the interface value d refers to, its window at a, its receiver into register a")
 PYCO_SCRIPT_OPCODE(member_call_mutable, member_call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY | TRAP_EMPTY_INTERFACE, none, none, none, d, "as member_call, the block d's slot holds made its own first")
+
+// An optional's value by a writable reference (08, plans/006-abstraction 05, AQ626), a record value's, where it stands:
+// the value at the optional's own start, its presence byte tested, an absent one `none_unwrapped`. It is the element of
+// a container of one at most, so its reference pins the optional as an element's pins its array (R43): while it lives
+// nothing writes, copies or refers to the optional, whose presence can't change under it.
+PYCO_SCRIPT_OPCODE(optional_value_mutable, optional_at, extended, address, none, TRAP_NONE_UNWRAPPED, none, none, none, b, "a = a mutable reference to the value of b's optional, trapping when it is absent")

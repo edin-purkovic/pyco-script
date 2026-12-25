@@ -77,7 +77,8 @@ PYCO_SCRIPT_HELD(maybe_probe, "?$n_probe", "$n_under :: ?int\n\n$n_reading :: di
 #endif
 
 // A place or a value: its name, what it holds (`made`, a value no variable holds; `kept`, a variable or a part of one a
-// use may refer to; `writable`, one it may write), and its function, `$n`, which gives 0 when the use gave what it
+// use may refer to; `writable`, one it may write; `stepped`, what a `?.` step gives, a value of an optional type alone,
+// whose own step goes on from it where it stands), and its function, `$n`, which gives 0 when the use gave what it
 // should and left everything as it should.
 #ifdef PYCO_SCRIPT_PLACE
 PYCO_SCRIPT_PLACE(local, writable, "$touch(got)", R"($n :: function(seed int) int {
@@ -633,6 +634,52 @@ $n :: function(seed int) int {
     got := 0
     $U(must($n_find(s)?.first).value)
     return if got == $W then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(step_of_a_field, stepped, "$touch(held.spare)", R"($n_box :: struct { spare int, value $T }
+
+$n_room :: struct { spare int, box ?$n_box }
+
+$n :: function(seed int) int {
+    s := seed & 7
+    held := $n_room{ .spare = 5, .box = $n_box{ .spare = s, .value = $A } }
+    got := 0
+    $U(held.box?.value)
+    return if got == $W && held == $n_room{ .spare = 5, .box = $n_box{ .spare = s, .value = $A } } then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(step_of_an_element, stepped, "$touch(held[0].spare)", R"($n_box :: struct { spare int, value $T }
+
+$n_room :: struct { spare int, box ?$n_box }
+
+$n :: function(seed int) int {
+    s := seed & 7
+    held := [$n_room{ .box = none }, $n_room{ .box = $n_box{ .spare = s, .value = $A } }]
+    got := 0
+    $U(held[1].box?.value)
+    return if got == $W && held[1].box == $n_box{ .spare = s, .value = $A } then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(step_of_a_map, stepped, "$touch(got)", R"($n_box :: struct { spare int, value $T }
+
+$n :: function(seed int) int {
+    s := seed & 7
+    held := ["k": $n_box{ .spare = s, .value = $A }]
+    got := 0
+    $U(held["k"]?.value)
+    return if got == $W && held["k"] == $n_box{ .spare = s, .value = $A } then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(step_of_a_step, stepped, "$touch(got)", R"($n_box :: struct { spare int, value $T }
+
+$n_room :: struct { spare int, box ?$n_box }
+
+$n :: function(seed int) int {
+    s := seed & 7
+    held := ["k": $n_room{ .box = $n_box{ .spare = s, .value = $A } }]
+    got := 0
+    $U(held["k"]?.box?.value)
+    return if got == $W && held["k"]?.box == $n_box{ .spare = s, .value = $A } then 0 else 1
 }
 )")
 PYCO_SCRIPT_PLACE(of_a_map, made, "$touch(got)", R"($n :: function(seed int) int {

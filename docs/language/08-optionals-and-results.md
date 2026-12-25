@@ -208,6 +208,12 @@ number of values, and one for an optional (E0515).
 - `maybe?.method()` on a method that returns nothing is a statement only (its result used as a value is E0514). On a
   `mutable` method, or an array's or a map's method that changes it (`push`, `remove`, `sort`), it needs an assignable
   optional ([06](06-structs-and-methods.md#methods)), and it changes the value the optional holds, in place.
+- **A step works on the value where it stands,** and copies nothing: in a variable, a field or an element
+  (`rooms[i].guest?.name()`), in a map's entry (`scores["ana"]?.best()`), or in what the step before it names
+  (`house.owner?.pet?.name()`). In parentheses it is a value ([11](11-values-and-references.md#exclusivity)). The
+  optional is tested first; where it holds a value the arguments are evaluated, in order, and the value is found after
+  them, as an element's receiver is. So every step up to a method's result is one path, and an argument may not write
+  what holds it (E0511).
 - `?.` needs an optional on its left, and `??`, `try` and `must` an optional or a result (E0804).
 
 ```grammar
@@ -253,6 +259,44 @@ main :: function() (?int, ?int, int) {
     return find("ana")?.health, find("bo")?.health, first ?? second ?? 0
 }
 # expect: 100, none, 3
+```
+
+```pyco
+bag :: struct { items []int = [1, 2] }
+
+bag.at :: function(index int) int {
+    return this.items[index]
+}
+
+bag.add :: mutable function(item int) {
+    this.items.push(item)
+}
+
+chest :: struct { bag ?bag = bag{} }
+
+room :: struct { chest ?chest = chest{} }
+
+next :: function(&mutable counter int) int {
+    counter += 1
+    return counter
+}
+
+main :: function() (?int, ?int, []int, ?int, int) {
+    rooms := [room{}, room { .chest = none }]
+    named := ["hall": bag{}]
+    kept := bag_of()
+    before := kept
+    counter := 0
+    kept?.add(next(&mutable counter))
+    first := rooms[0].chest?.bag?.at(1)
+    second := rooms[1].chest?.bag?.at(next(&mutable counter))   # no bag, so its argument is not evaluated
+    return first, second, kept?.items ?? before?.items ?? []int{}, named["hall"]?.at(0), counter
+}
+
+bag_of :: function() ?bag {
+    return bag{}
+}
+# expect: 2, none, [1, 2, 1], 1, 1
 ```
 
 ```pyco

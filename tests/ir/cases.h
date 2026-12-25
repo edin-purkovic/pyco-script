@@ -72,6 +72,7 @@ void references_name_elements(pyco_script::test::context_t *context);
 void the_verifier_judges_dominance_on_random_graphs(pyco_script::test::context_t *context);
 void the_verifier_holds_an_elements_pin(pyco_script::test::context_t *context);
 void the_verifier_holds_a_calls_references_apart(pyco_script::test::context_t *context);
+void the_verifier_holds_an_optionals_value_in_place(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_record_from_its_arrays_holder(pyco_script::test::context_t *context);
 void the_verifier_holds_a_span_to_its_rows(pyco_script::test::context_t *context);
 void the_verifier_holds_a_quaternion_to_its_rows(pyco_script::test::context_t *context);

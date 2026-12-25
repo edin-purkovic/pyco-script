@@ -53,11 +53,6 @@ namespace pyco_script
             uint64_t base;
             uint64_t offset;
             uint32_t record;
-            // Whether its path from its base passes an optional, and whether its base's own reference is mutable: an
-            // interface slot within an optional of a base the function may write is a `mutable` member's to write
-            // (plans/006-abstraction 02, ruled 2026-11-23 09:06), as the verifier's `_member_writes_within_optional`.
-            bool within;
-            bool base_mutable;
         };
 
         constexpr uint32_t _FIELD_SERIAL = UINT32_MAX; // no frame's: serials count up from 0
@@ -80,6 +75,7 @@ namespace pyco_script
             const uint8_t *storage; // and its elements' first byte then
             bool writable;    // bound for writing: its storage has one count, its own, at every use (AQ209)
             bool map;         // a map's record value at a live position, `index` (005/07 R7); `word` its map's word
+            bool optional;    // an optional's value bound for writing (006/05, AQ626): there at every use, `index` 0
             // A span's scalar element (005/07 R23, R28): `record` then the span's record, and `scalar` the element's
             // type, which only a load or a store through it at 0 reads.
             bool scalar_element;
@@ -557,7 +553,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::memory_case || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures ||
                    format == format_t::interface_make || format == format_t::interface_make_scalar; // their own checks hold their references (006/02)
         }
@@ -836,6 +832,8 @@ namespace pyco_script
                     uint64_t inner = earlier && !array && !map ? machine->counted_bytes.data[type - bytecode::RECORD_BASE] : 0;
                     uint64_t &held = machine->counted_bytes.data[index];
                     held = row.kind == bytecode::record_kind_t::fixed ? inner * row.length : enumeration ? (inner > held ? inner : held) : held + inner;
+                    // A fixed array of no element holds nothing, whatever its element holds (AQ651).
+                    machine->counted.data[index] = row.kind == bytecode::record_kind_t::fixed && row.length == 0 ? 0 : machine->counted.data[index];
                     if (enumeration || optional)
                     {
                         uint32_t payload = type - bytecode::RECORD_BASE;
@@ -1131,6 +1129,17 @@ namespace pyco_script
                     return false;
                 }
                 uint64_t stride = _stride_of(machine, element.scalar_element ? element.scalar : bytecode::RECORD_BASE + element.record);
+                if (element.optional)
+                {
+                    // An optional's value, where its optional stands, which holds one at every use: nothing written
+                    // over the optional since the binding.
+                    if (*base.written == 0 || !_is_optional(machine, base.record) || base.bytes[_presence_of(machine, base.record)] == 0)
+                    {
+                        return false;
+                    }
+                    *referred = {.bytes = base.bytes, .record = element.record, .written = &machine->cell_written, .field = false};
+                    return true;
+                }
                 if (element.map)
                 {
                     // A map's value (R7), its pin held as an array's: the map's word and its bytes as the binding saw
@@ -5688,7 +5697,7 @@ namespace pyco_script
             if (existing != nullptr)
             {
                 const _element_t &earlier = machine->elements.data[*existing];
-                bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && !earlier.map && earlier.word == made.word && earlier.storage == made.storage &&
+                bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && !earlier.map && !earlier.optional && earlier.word == made.word && earlier.storage == made.storage &&
                              earlier.writable == made.writable && earlier.scalar_element == made.scalar_element && earlier.scalar == made.scalar;
                 made_at = alike ? *existing : UINT32_MAX;
             }
@@ -7321,11 +7330,7 @@ namespace pyco_script
                         bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
                         uint8_t shadow = shadows[instruction.d];
                         bool constant = static_cast<uint32_t>(registers[instruction.d] >> 32) == _CONSTANT_SERIAL;
-                        // A `mutable` member writes through a mutable reference, or one to an interface slot within an
-                        // optional of a base the function may write (ruled 2026-11-23 09:06).
-                        bool field = static_cast<uint32_t>(registers[instruction.d] >> 32) == _FIELD_SERIAL && static_cast<uint32_t>(registers[instruction.d]) < machine.fields.count;
-                        bool within_writable = field && machine.fields.data[static_cast<uint32_t>(registers[instruction.d])].within && machine.fields.data[static_cast<uint32_t>(registers[instruction.d])].base_mutable;
-                        bool slot_held = _is_reference(shadow) && !constant && (!writes_receiver || shadow == _MUTABLE || within_writable) && _resolve(&machine, registers[instruction.d], &interface_slot) &&
+                        bool slot_held = _is_reference(shadow) && !constant && (!writes_receiver || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.d], &interface_slot) &&
                                          *interface_slot.written != 0 && interface_slot.record < bytecode::record_count(program) &&
                                          bytecode::record(program, interface_slot.record).kind == bytecode::record_kind_t::interface;
                         core::view_t<const uint32_t> members = slot_held ? bytecode::record(program, interface_slot.record).fields : core::view_t<const uint32_t>{};
@@ -7925,7 +7930,7 @@ namespace pyco_script
                     if (existing != nullptr)
                     {
                         const _element_t &earlier = machine.elements.data[*existing];
-                        bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && !earlier.map && earlier.word == made.word && earlier.storage == made.storage &&
+                        bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && !earlier.map && !earlier.optional && earlier.word == made.word && earlier.storage == made.storage &&
                                      earlier.writable == made.writable;
                         made_at = alike ? *existing : UINT32_MAX;
                     }
@@ -7940,6 +7945,50 @@ namespace pyco_script
                     }
                     registers[instruction.a] = uint64_t(_ELEMENT_SERIAL) << 32 | made_at;
                     shadows[instruction.a] = writable ? _MUTABLE : _READ_ONLY;
+                    break;
+                }
+                case format_t::optional_at:
+                {
+                    // An optional's value by reference (006/05, AQ626): its base a mutable reference to a written
+                    // optional of the record the row names, whose value is a record's; absent it traps.
+                    uint32_t named = bytecode::record_of(instruction);
+                    _referred_t base = {};
+                    if (!_assumed(&machine, assumption_t::operands, named < machine.layouts.count && _is_optional(&machine, named)) ||
+                        !_assumed(&machine, assumption_t::memory, shadows[instruction.b] == _MUTABLE && _resolve(&machine, registers[instruction.b], &base) && *base.written != 0 && base.record == named))
+                    {
+                        break;
+                    }
+                    uint32_t payload = bytecode::record(program, named).fields.data[0] - bytecode::RECORD_BASE;
+                    uint32_t value = bytecode::record(program, payload).fields.data[0];
+                    if (!_assumed(&machine, assumption_t::operands, value >= bytecode::RECORD_BASE))
+                    {
+                        break;
+                    }
+                    if (base.bytes[_presence_of(&machine, named)] == 0)
+                    {
+                        _trapped(&machine, outcome, bytecode::trap_t::none_unwrapped, frame->function, at, false);
+                        break;
+                    }
+                    _element_t made = {.base = registers[instruction.b], .index = 0, .record = value - bytecode::RECORD_BASE, .fixed = false, .word = 0, .storage = nullptr, .writable = true, .map = false, .optional = true};
+                    uint64_t key = made.base * 0x9E3779B97F4A7C15ull;
+                    const uint32_t *existing = core::find(&machine.element_index, key);
+                    uint32_t made_at = UINT32_MAX;
+                    if (existing != nullptr)
+                    {
+                        const _element_t &earlier = machine.elements.data[*existing];
+                        made_at = earlier.base == made.base && earlier.optional && earlier.record == made.record ? *existing : UINT32_MAX;
+                    }
+                    if (made_at == UINT32_MAX)
+                    {
+                        made_at = machine.elements.count;
+                        if (!core::push(&machine.elements, made) || !core::insert(&machine.element_index, key, made_at))
+                        {
+                            ran = ran_t::refused;
+                            break;
+                        }
+                    }
+                    registers[instruction.a] = uint64_t(_ELEMENT_SERIAL) << 32 | made_at;
+                    shadows[instruction.a] = _MUTABLE;
                     break;
                 }
                 case format_t::constant_address:
@@ -8322,17 +8371,13 @@ namespace pyco_script
                     }
                     uint64_t base = registers[instruction.b];
                     uint64_t from = 0;
-                    bool outer = false;
-                    bool base_mutable = shadows[instruction.b] == _MUTABLE;
                     if (static_cast<uint32_t>(base >> 32) == _FIELD_SERIAL)
                     {
                         const _field_t &held = machine.fields.data[static_cast<uint32_t>(base)];
                         from = held.offset;
-                        outer = held.within;
-                        base_mutable = held.base_mutable;
                         base = held.base;
                     }
-                    if (!core::push(&machine.fields, _field_t{.base = base, .offset = from + instruction.word, .record = found, .within = within || outer, .base_mutable = base_mutable}))
+                    if (!core::push(&machine.fields, _field_t{.base = base, .offset = from + instruction.word, .record = found}))
                     {
                         ran = ran_t::refused;
                         break;
@@ -8559,6 +8604,7 @@ namespace pyco_script
             case format_t::fixed_put:
             case format_t::constant_address:
             case format_t::element_at: // the bounds, then `_unique`, an allocation (06-3)
+            case format_t::optional_at: // one presence byte
             case format_t::trap_message: // once a run, at its end
                 return unpaid_t::constant;
             case format_t::step:

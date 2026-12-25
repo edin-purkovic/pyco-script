@@ -204,6 +204,11 @@ static instruction_t _sample(opcode_t opcode)
         instruction.c = 254;
         instruction.word = 0xABCDEF00; // a record above c's byte
         break;
+    case format_t::optional_at:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.word = 0xABCDEF00; // a record above a byte of zero
+        break;
     // A fixed array's rows (005/06 R2): its record above the second word's low byte, a scalar row's element type that
     // byte, a record row's index register.
     case format_t::fixed_at:
@@ -431,6 +436,7 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::array_split:
     case format_t::element_at:
         return {true, true, false, 2, UINT32_MAX}; // c the low byte, the record above it
+    case format_t::optional_at:
     case format_t::array_record_push:
     case format_t::array_record_pop:
         return {true, true, false, 2, 0xFFFFFF00};
@@ -611,6 +617,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         // or the slot's and the scalar.
         {{.opcode = opcode_t::member_call, .a = 4, .b = 3, .c = 1, .d = 8, .word = 0}, "568", "4", 4},
         {{.opcode = opcode_t::member_call_mutable, .a = 4, .b = 1, .c = 0, .d = 2, .word = 0}, "2", "", 4},
+        {{.opcode = opcode_t::optional_value_mutable, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "2", "1", -1},
         {{.opcode = opcode_t::interface_make, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3}, "12", "", -1},
         {{.opcode = opcode_t::interface_make_scalar, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3}, "12", "", -1},
         {{.opcode = opcode_t::return_values, .a = 2, .b = 3, .c = 0, .d = 0, .word = 0}, "234", "", -1},

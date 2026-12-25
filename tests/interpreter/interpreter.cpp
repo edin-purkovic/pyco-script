@@ -2638,13 +2638,25 @@ namespace pyco_script
 
         // An element by reference (06 R4, R43): the index compared in full, outside the length `index_out_of_bounds`;
         // then, bound for writing, a dynamic array made its own (R5), which may run out of memory; then the element
-        // slot bound to the element where it stands in the storage, or in the fixed array's own leaves. False when the
-        // allocator refused.
+        // slot bound to the element where it stands in the storage, or in the fixed array's own leaves. An optional's
+        // value (006/05, AQ626) at no index, where it stands, absent `none_unwrapped`. False when the allocator
+        // refused.
         static bool _element_reference(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
         {
             const ir::program_t *program = machine->program;
             const ir::function_t &function = program->functions.data[frame->function];
             ir::type_t type = _access_type(machine, *frame, row, 1);
+            if (ir::is_optional(program, type))
+            {
+                uint64_t *at = _leaf(machine, *frame, row, 1);
+                if (at[ir::leaf_count(program, ir::optional_payload(type))] == 0)
+                {
+                    _trapped(outcome, ir::trap_t::none_unwrapped, row.range, frame->function);
+                    return true;
+                }
+                machine->bindings.data[frame->bindings + function.accesses.data[row.first_access].slot] = _binding_at(machine, *frame, row, 1);
+                return true;
+            }
             if (ir::is_span(program, type))
             {
                 // A span's element at an index (R23), where the span's storage holds it; outside `index_out_of_bounds`.

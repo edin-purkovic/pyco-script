@@ -639,6 +639,14 @@ namespace pyco_script
                 _element_place(disassembly, instruction.a, instruction.b, instruction.c);
                 _record_of(disassembly, instruction);
                 return;
+            case format_t::optional_at:
+                // `optional_value_mutable r1, r2, record 4` (006/05, AQ626): the optional's record.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _record_of(disassembly, instruction);
+                return;
             case format_t::fixed_at:
             case format_t::fixed_put:
                 // `fixed_load r1, r2[r3], int32, record 4` (005/06 R2): the element's type, the array's record.

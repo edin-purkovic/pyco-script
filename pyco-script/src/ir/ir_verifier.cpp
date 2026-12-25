@@ -616,8 +616,9 @@ namespace pyco_script
 
         // An element by reference (plans/005-data 06 R4, R43): its first access a whole element slot, its second a
         // dynamic or a fixed array whose element is a record of the slot's type, or a map whose value is (07 R7), its
-        // index, or the map's position, of any integer type, and its immediate 0 or 1; bound for writing, the array or
-        // the map it makes its own is no place inside an optional or an enum, which only their whole writes write.
+        // index, or the map's position, of any integer type, and its immediate 0 or 1; or an optional whose value is,
+        // with no index, its immediate 1 (006/05, AQ626). Bound for writing, its container is no place inside an
+        // optional or an enum, which only their whole writes write.
         static bool _check_element_reference(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -626,15 +627,20 @@ namespace pyco_script
             const access_t &bound = function->accesses.data[row.first_access];
             type_t array = _access_type(verifier, row, 1);
             bool dynamic = is_array(program, array);
+            // An optional's value, for writing, with no index (006/05, AQ626).
+            bool optional = is_optional(program, array);
             // A map's value at a live entry's position (005/07 R7), as an array's element at an index.
             // A span's element at an index (R23), as an array's.
             type_t element = dynamic                     ? array_element(program, array)
                              : is_fixed(program, array)  ? fixed_element(program, array)
                              : is_map(program, array)    ? map_value(program, array)
                              : is_span(program, array)   ? span_element(program, array)
+                             : optional                  ? optional_value(program, array)
                                                          : TYPE_NONE;
+            bool indexed = optional ? row.operand_count == 0 && row.immediate == 1
+                                    : row.operand_count == 1 && is_integer(_type(function, function->operands.data[row.first_operand])) && row.immediate <= 1;
             bool held = bound.slot < function->slots.count && function->slots.data[bound.slot].kind == slot_kind_t::element && bound.index_count == 0 && is_structure(element) &&
-                        same(function->slots.data[bound.slot].type, element) && is_integer(_type(function, function->operands.data[row.first_operand])) && row.immediate <= 1;
+                        same(function->slots.data[bound.slot].type, element) && indexed;
             if (!held)
             {
                 return _fail(verifier, row.block, instruction, "an element's reference binds no element slot of an array's record element, or its index or immediate is not of its form");
@@ -642,7 +648,7 @@ namespace pyco_script
             bool tag = false;
             if (row.immediate != 0 && (_enters_optional(verifier, row, 1) || _enters_enumeration(verifier, row, 1, &tag)))
             {
-                return _fail(verifier, row.block, instruction, "an element's reference for writing makes its own an array inside an optional or an enum, which only their whole writes write");
+                return _fail(verifier, row.block, instruction, "an element's reference for writing reaches a place inside an optional or an enum, which only their whole writes write");
             }
             // A span's element through a span parameter alone: a caller's own span is read by its call (005/07 R27).
             if (is_span(program, array) && !_reads_a_span_parameter(function, row))
@@ -1665,7 +1671,7 @@ namespace pyco_script
                 access_count = 2;
                 break;
             case form_t::element_reference:
-                operand_count = 1;
+                operand_count = row.operand_count; // by its container, which _check_element_reference holds
                 access_count = 2;
                 break;
             case form_t::array_call:
@@ -1812,11 +1818,9 @@ namespace pyco_script
             case form_t::member_call:
             {
                 // An interface value's slot, of an interface with the member, `mutable` exactly where the row makes
-                // its block its own; then the member's signature's call (006/02 R6, R12). The `mutable` row may reach
-                // into an optional's payload, the one write there that is no whole one (ruled 2026-11-23 09:06): it
-                // writes the slot's block word alone, by a copy's when the block is shared, so the slot holds a whole
-                // value before and after and the presence is untouched; the callee is given the held value, never the
-                // slot, and an absent optional's zero slot traps before anything is written.
+                // its block its own; then the member's signature's call (006/02 R6, R12). The `mutable` row writes the
+                // slot's block word, so its slot is no place inside an optional: an optional's value is bound for
+                // writing by `element_reference` first (006/05, AQ626).
                 type_t value = _access_type(verifier, row, 0);
                 if (!is_interface(verifier->program, value) || row.immediate >= structure(verifier->program, value).member_count)
                 {
@@ -1827,6 +1831,10 @@ namespace pyco_script
                 if (member.is_mutable != mutable_row || member.signature >= verifier->program->signatures.count)
                 {
                     return _fail(verifier, block, instruction, "a member call's row is not its member's, `mutable` or not");
+                }
+                if (mutable_row && _enters_optional(verifier, row, 0))
+                {
+                    return _fail(verifier, block, instruction, "a `mutable` member's call writes an interface value inside an optional, which only whole writes do");
                 }
                 return _check_call(verifier, instruction, verifier->program->signatures.data[member.signature], 1);
             }

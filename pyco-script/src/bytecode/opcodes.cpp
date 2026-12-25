@@ -165,7 +165,7 @@ namespace pyco_script
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
-                   format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method || format == format_t::vector ||
+                   format == format_t::constant_address || format == format_t::element_at || format == format_t::optional_at || format == format_t::map_method || format == format_t::vector ||
                    format == format_t::math_call || format == format_t::integer_division || format == format_t::function_make || format == format_t::function_make_captures ||
                    format == format_t::interface_make || format == format_t::interface_make_scalar;
         }
@@ -373,6 +373,7 @@ namespace pyco_script
             case format_t::memory_field:
             case format_t::constant_address:
             case format_t::element_at: // a reference made, its binding the `writes` table's
+            case format_t::optional_at:
             case format_t::return_values:
             case format_t::call: // by its parameters' modes (`_pin_uses`)
             case format_t::call_function: // likewise, by its signature's modes
@@ -756,6 +757,7 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.c;
                 break;
             case format_t::memory_field:
+            case format_t::optional_at:
             case format_t::string_measure:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;

@@ -6671,6 +6671,19 @@ namespace pyco_script
         pc += _WORDS<format_t::element_at, page_t::extended>;                                                                          \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
+// An optional's value by reference (006/05, AQ626): its presence byte tested, then b's own address, where it stands.
+#define PYCO_SCRIPT_VM_BODY_optional_at(format, page, result, operands, evaluation, kind, other)                                       \
+    {                                                                                                                                 \
+        _check<format_t::optional_at, page_t::extended, type_class_t::none>(net, pc, registers);                                      \
+        if (reinterpret_cast<const uint8_t *>(registers[_b(word)])[bytecode::presence_offset(context->program, pc[1] >> 8)] == 0) [[unlikely]] \
+        {                                                                                                                             \
+            trap = bytecode::trap_t::none_unwrapped;                                                                                  \
+            goto _trapped;                                                                                                            \
+        }                                                                                                                             \
+        registers[_a(word)] = registers[_b(word)];                                                                                    \
+        pc += _WORDS<format_t::optional_at, page_t::extended>;                                                                         \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                        \
+    }
 #define PYCO_SCRIPT_VM_BODY_fixed_record_put(format, page, result, operands, evaluation, kind, other)                                  \
     {                                                                                                                                 \
         _check<format_t::fixed_record_put, page_t::extended, type_class_t::none>(net, pc, registers);                                 \

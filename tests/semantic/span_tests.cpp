@@ -160,8 +160,9 @@ void an_index_that_reads_a_span_writes_none_of_it(test::context_t *context)
 {
     // AQ635: a span has no storage to keep an element as it was, so an index whose call writes the span is E0511 at the
     // write where the element or a part of it is read. Not where its place is taken, which an array too finds after its
-    // index: a method's receiver, a reference argument, a target, a reference loop's subject; nor past the first index,
-    // in a part's bounds, or for a write of something else.
+    // index: any method's receiver, through the fields of the `?.` steps before it too (AQ626, AQ640), a reference
+    // argument, a target, a reference loop's subject; nor past the first index, in a part's bounds, or for a write of
+    // something else.
     const program_case_t PROGRAMS[] = {
         _one("the element",
              "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return taken(s[zero(&mutable s)])\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
@@ -174,10 +175,16 @@ void an_index_that_reads_a_span_writes_none_of_it(test::context_t *context)
              "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
         _one("a string's method",
              "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].n.length()\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
-             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
-        _one("a step's value",
+             ""),
+        _one("a step's field",
+             "export cell :: struct { x int, l []int = [1], m ?inner = inner{}, n string }\n\nexport inner :: struct { w int }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].m?.w ?? 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:23 `s`\n  label main.pyco:23 `s` the element read here is found once its index is evaluated\n"),
+        _one("a chain's method that reads",
+             "export cell :: struct { x int, l []int = [1], m ?inner = inner{}, n string }\n\nexport inner :: struct { w int, k ?[]int = [1] }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].m?.k?.length() ?? 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a step's method that reads",
              "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].m?.length() ?? 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
-             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+             ""),
         _one("a field's walk",
              "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    for value in s[zero(&mutable s)].l {\n        return value\n    }\n    return 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
              "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),

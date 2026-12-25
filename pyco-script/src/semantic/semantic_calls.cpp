@@ -1672,6 +1672,12 @@ namespace pyco_script
             return field._value != 0 && _row(checker, field).kind == symbol_kind_t::field ? field_index(checker->model, field) : UINT32_MAX;
         }
 
+        // Whether a suffix is a `?.` step's selector (08).
+        static bool _is_step(const _context_t &context, uint32_t suffix)
+        {
+            return _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::question_dot;
+        }
+
         // The variable a path starts at (11 "Exclusivity"): a name, or a name and the field selectors and indexes after
         // it, `cells[i].height` (06 R4), and for a span's argument (`view`) a slice last, a view of that part of the
         // path (11, 005/07 R11); 0 for any other argument, which is a value of its own and overlaps nothing.
@@ -1703,6 +1709,28 @@ namespace pyco_script
             symbol_t symbol = name != 0 ? _base_variable(checker, context, name) : symbol_t{0};
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
             return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding || kind == symbol_kind_t::capture ? symbol : symbol_t{0};
+        }
+
+        // The variable a reading method's receiver starts at: `_prefix_variable`'s, gone on through the fields of the
+        // `?.` steps before the method's own, since a chain is read where it stands, one path from its variable to the
+        // value (08, 11). A writing method's stays `_prefix_variable`'s: a step's result is no place to write.
+        static symbol_t _receiver_variable(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t suffixes)
+        {
+            uint32_t first = suffixes;
+            for (uint32_t index = suffixes; index > 1; index--)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index - 1);
+                first = _is_step(context, suffix) ? index - 1 : first;
+            }
+            for (uint32_t index = first; index < suffixes; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                if (!_is_step(context, suffix) || _selector_step(checker, context, suffix) == UINT32_MAX)
+                {
+                    return {0};
+                }
+            }
+            return _prefix_variable(checker, context, node, first);
         }
 
         // Whether a path's variable can be written through it: a local, or a `&mutable` parameter of the caller.
@@ -1818,6 +1846,19 @@ namespace pyco_script
             return true;
         }
 
+        // A reading built-in method's receiver held while its arguments are checked, as a user's method's is (11,
+        // AQ640): its path a `&` argument of a call of its own, so an argument that writes it is E0511. A value holds
+        // nothing, and neither does a method of no arguments. `_release` lets it go.
+        static void _hold_receiver(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index)
+        {
+            symbol_t variable = _receiver_variable(checker, context, node, index);
+            if (variable._value != 0)
+            {
+                uint32_t serial = ++checker->calls;
+                PYCO_SCRIPT_UNUSED(_exclusive(checker, context, serial, _held_receiver(checker, context, node, index, variable, serial, false))); // a call of its own, so it meets none of its own
+            }
+        }
+
         static void _release(_checker_t *checker, uint32_t first, uint32_t first_field);
         static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed);
 
@@ -1849,7 +1890,8 @@ namespace pyco_script
         // Postfix `node` checked, whose span's element's index writes the span at `written` (11, AQ635): E0511 there
         // when the element, or a part of it, is read, since a span has no storage to keep it as it was, where an
         // array's index reads the element it had. Not when its place is taken, which an array finds after its index as
-        // well: a target's, a reference argument's (`in_place`), or the receiver of a method taken by reference.
+        // well: a target's, a reference argument's (`in_place`), or a method's receiver, through the fields of the `?.`
+        // steps before it (AQ626).
         PYCO_SCRIPT_NOINLINE static _operand_t _index_wrote(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t written, bool in_place, _operand_t value)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -1864,20 +1906,13 @@ namespace pyco_script
                     break;
                 }
             }
-            if (at + 1 < count && _kind(context, syntax::child(context.tree, node, at + 1)) == syntax::node_kind_t::arguments)
+            uint32_t method = at;
+            while (method + 1 < count && _is_step(context, syntax::child(context.tree, node, method)) && _kind(context, syntax::child(context.tree, node, method + 1)) != syntax::node_kind_t::arguments)
             {
-                // A method's receiver: a string's is read, and so is an optional's that a `?.` step only reads.
-                uint32_t selector = syntax::child(context.tree, node, at);
-                resolution_t resolution = core::at(&context.side->resolutions, _place(context, syntax::child(context.tree, node, at + 1)));
-                symbol_t method = core::at(&context.side->symbols, _place(context, selector));
-                bool step = syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, selector).first_token)) == syntax::token_kind_t::question_dot;
-                bool writes = writes_receiver(resolution) || (method._value != 0 && (_row(checker, method).flags & SYMBOL_MUTABLE) != 0);
-                in_place = step ? writes : !is_string_method(resolution);
+                method++; // a field's step before the method's own
             }
-            else
-            {
-                in_place = in_place && at == count;
-            }
+            bool receiver = method + 1 < count && _kind(context, syntax::child(context.tree, node, method + 1)) == syntax::node_kind_t::arguments;
+            in_place = receiver || (in_place && at == count);
             if (in_place)
             {
                 return value;
@@ -4270,7 +4305,7 @@ namespace pyco_script
             _record_resolution(context, arguments, resolution_t::method_call);
             _use(checker, method);
             bool mutable_method = _row(checker, method).flags & SYMBOL_MUTABLE;
-            symbol_t variable = _prefix_variable(checker, context, node, index);
+            symbol_t variable = mutable_method ? _prefix_variable(checker, context, node, index) : _receiver_variable(checker, context, node, index);
             if (mutable_method && _map_index_suffix(checker, context, node, index) != 0)
             {
                 // `scores[key]?.raise()` would change the copy the index reads (09, AQ620).
@@ -4626,6 +4661,10 @@ namespace pyco_script
                 uint32_t serial = ++checker->calls;
                 failed = !_exclusive(checker, context, serial, _held_receiver(checker, context, node, index, variable, serial, true));
             }
+            else if (count > 0)
+            {
+                _hold_receiver(checker, context, node, index);
+            }
             if (count == 1)
             {
                 uint32_t argument = syntax::child(context.tree, arguments, 0);
@@ -4642,10 +4681,7 @@ namespace pyco_script
                 }
                 failed = failed || same(given.type, TYPE_ERROR);
             }
-            if (writes_receiver(resolution))
-            {
-                _release(checker, first_held, first_field);
-            }
+            _release(checker, first_held, first_field);
             if (failed)
             {
                 return ERROR_OPERAND;
@@ -5274,6 +5310,10 @@ namespace pyco_script
                 serial = ++checker->calls;
                 failed = !_exclusive(checker, context, serial, _held_receiver(checker, context, node, index, variable, serial, true));
             }
+            else if (count > 0)
+            {
+                _hold_receiver(checker, context, node, index);
+            }
             // The arguments in order: an index or a count of any integer type (E0910 otherwise, R31), on a fixed array
             // a constant index outside it E0901; a value adapting to the element (E0316 otherwise).
             bool indexes = resolution == resolution_t::array_insert || resolution == resolution_t::array_remove || resolution == resolution_t::array_swap || resolution == resolution_t::array_reserve;
@@ -5316,10 +5356,7 @@ namespace pyco_script
                 }
                 failed = failed || same(given.type, TYPE_ERROR);
             }
-            if (writes_receiver(resolution))
-            {
-                _release(checker, first_held, first_field);
-            }
+            _release(checker, first_held, first_field);
             if (failed)
             {
                 return ERROR_OPERAND;
@@ -5719,7 +5756,11 @@ namespace pyco_script
             bool offset = method->resolution == resolution_t::string_byte;
             type_t wanted = offset ? TYPE_INT32 : TYPE_STRING;
             uint32_t argument = syntax::child(context.tree, arguments, 0);
+            uint32_t first_held = checker->held.count;
+            uint32_t first_field = checker->held_fields.count;
+            _hold_receiver(checker, context, node, index);
             _operand_t at = _argument(checker, context, argument, wanted);
+            _release(checker, first_held, first_field);
             if (same(at.type, TYPE_ERROR))
             {
                 return ERROR_OPERAND;

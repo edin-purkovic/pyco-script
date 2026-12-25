@@ -514,6 +514,7 @@ static const constant_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(interface_make_scalar, "row-interface-make-scalar", ""),
     CONSTANT_OPCODE_ROW(member_call, "fixed-member-call, row-interface-make-array-pop-record, row-interface-make-scalar", ""),
     CONSTANT_OPCODE_ROW(member_call_mutable, "row-member-call-mutable", ""),
+    CONSTANT_OPCODE_ROW(optional_value_mutable, "", "an optional's presence tested and its address kept"),
 };
 
 static const constant_row_t CONSTANT_MATH_FLOAT32_ROWS[] = {

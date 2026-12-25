@@ -443,6 +443,7 @@ namespace pyco_script
             constant_work_sort,     // an array sorted, by itself or by a key
             constant_work_text,     // floats written at a precision
             constant_work_parse,    // integers or floats read from text
+            constant_work_step,     // an optional's value written through `?.` (006/05, AQ626)
             reversed_declarations,  // a program whose files hold their declarations last first, so uses stand above (02)
             shuffled_declarations,  // one whose files hold them in a drawn order
             place_use,              // one use of one place or value, `pairs` counting which (006/05)
@@ -507,8 +508,8 @@ namespace pyco_script
         // The names of the census's constructs, as it prints them.
         core::string_view_t construct_name(construct_t construct);
         // The shapes of the charged work a drawn constant does (006/05 R4), and one's program at its bound, the most
-        // its draw gives: its constant `R_3`, and a `main` that does nothing. `other` is a sort by a key and a parse of
-        // floats. False when the allocator refused.
+        // its draw gives: its constant `R_3`, and a `main` that does nothing. `other` is a sort by a key, a parse of
+        // floats and a step to an array's own method. False when the allocator refused.
         enum class work_shape_t : uint8_t
         {
             search, // a string built, searched and split
@@ -516,8 +517,9 @@ namespace pyco_script
             sort,
             text,   // floats written at a precision
             parse,
+            step,   // an optional's value written through `?.`
         };
-        constexpr uint32_t WORK_SHAPES = static_cast<uint32_t>(work_shape_t::parse) + 1;
+        constexpr uint32_t WORK_SHAPES = static_cast<uint32_t>(work_shape_t::step) + 1;
         bool work_at_its_bound(work_shape_t shape, bool other, core::string_builder_t *out);
         // `program` copied into `copy`, which the caller destroys; false when the allocator refused.
         bool copy(const program_t *program, program_t *copy);

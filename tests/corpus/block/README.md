@@ -54,7 +54,8 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   (006/02-1: the interface record, its slot and the method tables) every block here was remade by a scratch tool: the
   header gained the two new sections' extents, the method tables and their functions, both empty after
   `signature_slots`, and every section moved by the 16 bytes, each section's bytes as they were; no instruction was
-  recoded, since each new row is last on its page and no code moved.
+  recoded, since each new row is last on its page and no code moved. At version 17 (006/05-1-3: `optional_value_mutable`,
+  last on its page) every block here has its version's byte alone changed.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

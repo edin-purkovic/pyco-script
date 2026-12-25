@@ -317,7 +317,8 @@ namespace pyco_script
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]) && _append(dump, " ..< ") && _value(dump, operands[1]);
                 break;
             case form_t::element_reference:
-                written = written && _append(dump, row.immediate != 0 ? " mutable " : " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _values(dump, operands, row.operand_count);
+                // An optional's value has no index (006/05, AQ626).
+                written = written && _append(dump, row.immediate != 0 ? " mutable " : " ") && _accesses(dump, row, 0) && (row.operand_count == 0 || (_append(dump, ", ") && _values(dump, operands, row.operand_count)));
                 break;
             case form_t::store:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]);

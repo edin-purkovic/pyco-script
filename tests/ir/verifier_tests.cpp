@@ -1176,6 +1176,187 @@ void the_verifier_holds_a_calls_references_apart(test::context_t *context)
     }
 }
 
+void the_verifier_holds_an_optionals_value_in_place(test::context_t *context)
+{
+    // 006/05, AQ626: an optional's value bound for writing where it stands, an `element_reference` with no index. Its
+    // form; its container no place inside another optional; and its pin, by its container's place, as an element's: no
+    // other argument of its call reaches the value, the optional, or what holds it, by a plain path or by a reference
+    // of its own. Each program verifies as built; its one change then fails, naming the rule. An optional that holds
+    // no value, which no step's test lets through, traps in the interpreter.
+    enum class change_t : uint32_t
+    {
+        reads,         // the binding's immediate made 0
+        indexed,       // an index given to it
+        within,        // its container moved into another optional's value
+        absent,        // its container made another optional, which holds none: it verifies, and traps
+        beside_value,  // the call's second argument made the value, by its plain path
+        beside_other,  // its second argument made the optional
+        beside_holder, // its second argument made the struct that holds it
+        beside_array,  // its second argument made the array that holds it
+        member,        // the first call's receiver made the optional's value, by its plain path
+    };
+    struct row_t
+    {
+        const char *name;
+        const char *body; // main's
+        change_t change;
+        const char *rule; // nullptr: it verifies, and traps `none_unwrapped`
+    };
+    static const char HEAD[] = "cell :: struct { x int = 1 }\n\ncell.add :: mutable function(n int) int {\n    this.x += n\n    return this.x\n}\n\ncell.mix :: mutable function(&mutable other cell) int {\n    this.x += other.x\n    return this.x\n}\n\n"
+                               "cell.near :: mutable function(&other cell) int {\n    this.x += other.x\n    return this.x\n}\n\ncell.look :: mutable function(&other ?cell) int {\n    this.x += if other == none then 0 else 1\n    return this.x\n}\n\n"
+                               "box :: struct { o ?cell = cell{}, gone ?cell = none, left cell }\n\ncell.hold :: mutable function(&other box) int {\n    this.x += other.left.x\n    return this.x\n}\n\n"
+                               "cell.all :: mutable function(&others []?cell) int {\n    this.x += others.length()\n    return this.x\n}\n\nouter :: struct { c ?box = box{}, b box }\n\n"
+                               "sized :: interface {\n    grow :: mutable function(n int) int,\n}\n\ncell.grow :: mutable function(n int) int {\n    this.x += n\n    return this.x\n}\n\nsocket :: struct { i ?sized = none }\n\n";
+    static const char FORM[] = "an element's reference binds no element slot of an array's record element, or its index or immediate is not of its form";
+    static const char WITHIN[] = "an element's reference for writing reaches a place inside an optional or an enum, which only their whole writes write";
+    static const char WRITES[] = "it lets its callee write into an optional, which only whole writes do";
+    static const char PINNED[] = "it copies, or passes by `&`, a place a writable element's reference pins";
+    static const char MEMBER[] = "a `mutable` member's call writes an interface value inside an optional, which only whole writes do";
+    static const row_t ROWS[] = {
+        {"a reference that reads", "b := box{}\n    return b.o?.add(1) ?? 9", change_t::reads, FORM},
+        {"one with an index", "b := box{}\n    n := b.left.x\n    return b.o?.add(n) ?? 9", change_t::indexed, FORM},
+        {"one within another optional's value", "a := outer{}\n    return a.b.o?.add(1) ?? 9", change_t::within, WITHIN},
+        {"one of an optional that holds none", "b := box{}\n    return b.o?.add(1) ?? 9", change_t::absent, nullptr},
+        {"the value itself beside it, written", "b := box{}\n    return b.o?.mix(&mutable b.left) ?? 9", change_t::beside_value, WRITES},
+        {"the value itself beside it, read", "b := box{}\n    return b.o?.near(b.left) ?? 9", change_t::beside_value, PINNED},
+        {"its optional beside it", "b := box{}\n    return b.o?.look(b.gone) ?? 9", change_t::beside_other, PINNED},
+        {"its holder beside it", "b := box{}\n    d := box{}\n    return b.o?.hold(d) ?? 9", change_t::beside_holder, PINNED},
+        {"its array beside it", "all := [box{}.o]\n    others := [box{}.gone]\n    return all[0]?.all(others) ?? 9", change_t::beside_array, PINNED},
+        {"a member's call on the value by its plain path", "s := socket{}\n    return s.i?.grow(1) ?? 9", change_t::member, MEMBER},
+    };
+    for (const row_t &row : ROWS)
+    {
+        char text[4096] = {};
+        int length = snprintf(text, sizeof text, "%smain :: function() int {\n    %s\n}\n", HEAD, row.body);
+        PYCO_SCRIPT_REQUIRE(context, length > 0 && static_cast<size_t>(length) < sizeof text);
+        for (uint32_t trial = 0; trial < 2; trial++)
+        {
+            built_program_t built = {};
+            build_text(context->allocator, text, &built);
+            if (!built.built || built.ir.entry < 0)
+            {
+                printf("%s: not built (compiled %d): %.*s\n", row.name, built.compiled ? 1 : 0, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+                PYCO_SCRIPT_CHECK(context, false);
+                destroy(&built);
+                break;
+            }
+            uint32_t entry = static_cast<uint32_t>(built.ir.entry);
+            ir::function_t *main = &built.ir.functions.data[entry];
+            uint32_t binding = UINT32_MAX;
+            for (uint32_t which = 0; _binding(main, which) != UINT32_MAX && binding == UINT32_MAX; which++)
+            {
+                binding = main->instructions.data[_binding(main, which)].operand_count == 0 ? _binding(main, which) : UINT32_MAX;
+            }
+            bool changed = trial == 0 && binding != UINT32_MAX;
+            if (trial == 1 && binding != UINT32_MAX)
+            {
+                ir::instruction_t &bound = main->instructions.data[binding];
+                ir::access_t &container = main->accesses.data[bound.first_access + 1];
+                ir::instruction_t *call = _first_call(main);
+                // A path of its own for the changed access, past the function's others.
+                uint32_t path = main->path.count;
+                for (uint32_t index = 0; index < container.index_count; index++)
+                {
+                    changed = core::push(&main->path, uint32_t{main->path.data[container.first_index + index]});
+                }
+                ir::access_t copied = {.slot = container.slot, .first_index = path, .index_count = container.index_count};
+                changed = true;
+                switch (row.change)
+                {
+                    case change_t::reads: bound.immediate = 0; break;
+                    case change_t::indexed:
+                    {
+                        changed = false;
+                        for (uint32_t index = 0; index < binding && !changed; index++)
+                        {
+                            const ir::instruction_t &made = main->instructions.data[index];
+                            if (made.result_count == 1 && ir::same(main->values.data[made.first_result].type, ir::TYPE_INT32))
+                            {
+                                bound.first_operand = main->operands.count;
+                                bound.operand_count = 1;
+                                changed = core::push(&main->operands, ir::value_t{made.first_result});
+                            }
+                        }
+                        break;
+                    }
+                    case change_t::within:
+                        // outer's `c`, its value the box, that box's `o`: {0, OPTIONAL_PAYLOAD, 0, 0} for {1, 0}.
+                        changed = container.index_count == 2 && core::push(&main->path, 0u) && core::push(&main->path, ir::OPTIONAL_PAYLOAD) && core::push(&main->path, 0u) && core::push(&main->path, 0u);
+                        container.first_index = path + 2;
+                        container.index_count = 4;
+                        break;
+                    case change_t::absent:
+                        changed = container.index_count == 1;
+                        main->path.data[path] = 1;
+                        container = copied;
+                        break;
+                    case change_t::beside_value:
+                    case change_t::beside_other:
+                    {
+                        changed = call != nullptr && call->access_count >= 2;
+                        if (row.change == change_t::beside_value)
+                        {
+                            changed = changed && core::push(&main->path, ir::OPTIONAL_PAYLOAD) && core::push(&main->path, 0u);
+                            copied.index_count += 2;
+                        }
+                        main->accesses.data[call->first_access + 1] = copied;
+                        break;
+                    }
+                    case change_t::beside_holder:
+                        changed = call != nullptr && call->access_count >= 2;
+                        main->accesses.data[call->first_access + 1] = {.slot = container.slot, .first_index = path, .index_count = 0};
+                        break;
+                    case change_t::beside_array:
+                    {
+                        // The container is the array's element's slot: its array, at the element's own binding.
+                        changed = false;
+                        for (uint32_t which = 0; _binding(main, which) != UINT32_MAX; which++)
+                        {
+                            const ir::instruction_t &element = main->instructions.data[_binding(main, which)];
+                            if (element.operand_count == 1 && main->accesses.data[element.first_access].slot == container.slot)
+                            {
+                                changed = call != nullptr && call->access_count >= 2;
+                                main->accesses.data[call->first_access + 1] = main->accesses.data[element.first_access + 1];
+                            }
+                        }
+                        break;
+                    }
+                    case change_t::member:
+                        changed = core::push(&main->path, ir::OPTIONAL_PAYLOAD) && core::push(&main->path, 0u);
+                        copied.index_count += 2;
+                        for (uint32_t index = 0; index < main->instructions.count; index++)
+                        {
+                            const ir::instruction_t &made = main->instructions.data[index];
+                            if (ir::operation_info(made.opcode).form == ir::form_t::member_call)
+                            {
+                                main->accesses.data[made.first_access] = copied;
+                            }
+                        }
+                        break;
+                }
+            }
+            core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+            ir::verified_t verified = ir::verify(&built.ir, entry, &message);
+            uint32_t at = 0;
+            bool held = changed && (trial == 0 || row.rule == nullptr ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(row.rule), &at));
+            if (!held)
+            {
+                printf("%s, trial %u: %s verified %u, %.*s\n", row.name, trial, changed ? "" : "not changed;", static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            if (held && row.change == change_t::absent)
+            {
+                interpreter::outcome_t outcome = {.allocator = context->allocator};
+                interpreter::ran_t ran = interpreter::run(&built.ir, entry, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 100}, &outcome);
+                PYCO_SCRIPT_CHECK(context, ran == interpreter::ran_t::ran && outcome.trap == (trial == 0 ? ir::trap_t::none : ir::trap_t::none_unwrapped));
+                interpreter::destroy(&outcome);
+            }
+            core::destroy(&message.bytes);
+            destroy(&built);
+        }
+    }
+}
+
 // The first `opcode` whose access `access` is a whole slot: turned onto the array's own holder, the slot the array
 // access of the same instruction starts at, as a whole slot (06 R25, AQ227: the source made the destination's root).
 static bool _source_onto_holder(ir::function_t *function, ir::opcode_t opcode, uint32_t array_access, uint32_t source_access)

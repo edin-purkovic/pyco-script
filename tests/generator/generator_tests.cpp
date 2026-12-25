@@ -1400,12 +1400,12 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
     // 006/05 R4: each shape of a drawn constant's charged work, at the most its draw gives, compiles and takes at most
     // a sixteenth of the tests' step limit, so an E9903 at one is the generator's fault. The figures are
     // generator.md's.
-    static const char *const NAMES[generator::WORK_SHAPES] = {"a string searched", "a map filled", "a sort", "floats written", "a parse"};
+    static const char *const NAMES[generator::WORK_SHAPES] = {"a string searched", "a map filled", "a sort", "floats written", "a parse", "an optional stepped into"};
     for (uint32_t which = 0; which < 2 * generator::WORK_SHAPES; which++)
     {
         generator::work_shape_t shape = static_cast<generator::work_shape_t>(which / 2);
         bool other = which % 2 == 1;
-        if (other && shape != generator::work_shape_t::sort && shape != generator::work_shape_t::parse)
+        if (other && shape != generator::work_shape_t::sort && shape != generator::work_shape_t::parse && shape != generator::work_shape_t::step)
         {
             continue; // the others have one form
         }
@@ -1414,7 +1414,7 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
         built_program_t built;
         build_text(context->allocator, text.bytes.data, &built);
         const char *name = NAMES[which / 2];
-        printf("pyco-script-generator-tests: %s%s at its bound: %s, %llu constant steps, of the tests' %llu\n", name, !other ? "" : shape == generator::work_shape_t::sort ? " by a key" : " of floats", built.built ? "built" : "NOT BUILT",
+        printf("pyco-script-generator-tests: %s%s at its bound: %s, %llu constant steps, of the tests' %llu\n", name, !other ? "" : shape == generator::work_shape_t::sort ? " by a key" : shape == generator::work_shape_t::parse ? " of floats" : " for an array's own method", built.built ? "built" : "NOT BUILT",
                static_cast<unsigned long long>(built.constant_steps), static_cast<unsigned long long>(compile_time::TEST_STEPS));
         PYCO_SCRIPT_CHECK(context, built.built && built.constant_steps > 0 && built.constant_steps <= compile_time::TEST_STEPS / 16);
         destroy(&built);

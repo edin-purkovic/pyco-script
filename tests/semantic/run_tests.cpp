@@ -394,6 +394,7 @@ static const test::case_t CASES[] = {
     {"a_call_in_a_generics_body_is_checked_as_in_a_plain_one", a_call_in_a_generics_body_is_checked_as_in_a_plain_one},
     {"a_type_that_mentions_a_parameter_converts_once_for_every_instance", a_type_that_mentions_a_parameter_converts_once_for_every_instance},
     {"a_containers_step_is_refused_as_its_method_is", a_containers_step_is_refused_as_its_method_is},
+    {"a_receiver_is_held_while_its_arguments_are_checked", a_receiver_is_held_while_its_arguments_are_checked},
     {"an_erroneous_calls_arguments_are_judged_by_their_own_errors", an_erroneous_calls_arguments_are_judged_by_their_own_errors},
     {"an_argument_takes_its_type_in_a_generics_body", an_argument_takes_its_type_in_a_generics_body},
     {"what_an_instance_calls_is_used", what_an_instance_calls_is_used},

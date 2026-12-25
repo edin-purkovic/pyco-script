@@ -177,7 +177,7 @@ constexpr uint32_t _OPTIONAL_KINDS = 5;
 constexpr uint32_t _STRING_KINDS = 6;
 constexpr uint32_t _TEXT_KINDS = 11;
 constexpr uint32_t _ARRAY_KINDS = 7;
-constexpr uint32_t _ELEMENT_KINDS = 21;
+constexpr uint32_t _ELEMENT_KINDS = 22;
 constexpr uint32_t _MAP_KINDS = 10;
 constexpr uint32_t _SPAN_KINDS = 9;
 constexpr uint32_t _FUNCTION_KINDS = 9;
@@ -2199,7 +2199,15 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
     return true;
 }
 
-// Whether a function of the block makes an element reference (06 R4).
+// Whether a row makes an element reference: an array's, a map's or a span's element's (06 R4), or an optional's
+// value's, the element of a container of one at most (006/05, AQ626).
+static bool _is_element_row(const instruction_t &row)
+{
+    bytecode::format_t format = bytecode::opcode_info(row.opcode).format;
+    return format == bytecode::format_t::element_at || format == bytecode::format_t::optional_at;
+}
+
+// Whether a function of the block makes an element reference.
 static bool _has_element(const bytecode::program_t *program)
 {
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
@@ -2209,7 +2217,7 @@ static bool _has_element(const bytecode::program_t *program)
         instruction_t at_hand = {};
         for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
         {
-            if (bytecode::opcode_info(at_hand.opcode).format == bytecode::format_t::element_at)
+            if (_is_element_row(at_hand))
             {
                 return true;
             }
@@ -2349,7 +2357,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
         {
             offsets[count] = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
             rows[count++] = at_hand;
-            elements = elements || bytecode::opcode_info(at_hand.opcode).format == bytecode::format_t::element_at;
+            elements = elements || _is_element_row(at_hand);
         }
         if (!elements || count == _AIMED_ROWS)
         {
@@ -2382,7 +2390,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                 made = registers[held.b];
                 made.field = true;
             }
-            else if (bytecode::opcode_info(held.opcode).format == bytecode::format_t::element_at)
+            else if (_is_element_row(held))
             {
                 made = {.place = _NONE, .address_of = 0, .element = row, .field = false};
             }
@@ -2441,12 +2449,12 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
         for (uint32_t element = 0; element < count && kind != 13; element++)
         {
             const instruction_t &bound = rows[element];
-            if (bytecode::opcode_info(bound.opcode).format != bytecode::format_t::element_at)
+            if (!_is_element_row(bound))
             {
                 continue;
             }
             bool writable = bound.opcode == bytecode::opcode_t::array_element_mutable || bound.opcode == bytecode::opcode_t::fixed_element_mutable ||
-                            bound.opcode == bytecode::opcode_t::map_value_element_mutable;
+                            bound.opcode == bytecode::opcode_t::map_value_element_mutable || bound.opcode == bytecode::opcode_t::optional_value_mutable;
             _traced_t base = traced_at[element][1];
             bool nested = base.element != _NONE;
             // Kinds 17 and 18 take a map value's reference, or for 17 an element's reference inside a map's value.
@@ -2536,7 +2544,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                     break;
                 case 14:
                     // A row writing through a or b, but an element row or a call, whose rules are their own.
-                    if (format != bytecode::format_t::element_at && target.opcode != bytecode::opcode_t::call)
+                    if (!_is_element_row(target) && target.opcode != bytecode::opcode_t::call)
                     {
                         uint8_t written_through[2] = {};
                         uint32_t written_count = bytecode::written_references(target, written_through);
@@ -2622,9 +2630,9 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
     return true;
 }
 
-// An element reference's mutation (plans/005-data 06 R43), one of twenty-one, in a function with an element row; the
+// An element reference's mutation (plans/005-data 06 R43), one of twenty-two, in a function with an element row; the
 // first four here, the fourteen aimed ones (4 to 15, 17, 18) by `_aim_element`, 16 by `_element_of_a_cell`, 19 by
-// `_holder_unwritten` and 20 by `_argument_another`:
+// `_holder_unwritten`, 20 by `_argument_another` and 21 by `_value_of_none`:
 // - a memory slot's `address_of` made another slot's of the same record: what the row then writes, copies or passes
 //   may be a place a live element reference pins, or a call's reference argument, or its result's area, may overlap
 //   another (`element_pinned`, `argument_overlap`), or nothing does; accepted, the evaluator's own pin holds it;
@@ -2635,7 +2643,8 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
 // False when the block has nothing of the kind drawn.
 // Kind 16 (R43, as ruled): an element row's array made a program constant's cell. The `address_of` its base comes from,
 // of a memory slot the program has a one-word constant of the record of, is made `constant_address` of that constant,
-// its two words as the address's, so the row takes an element of the cell: `constant_cell`, read or writable alike.
+// its two words as the address's, so the row takes an element of the cell, or the value of an optional's constant,
+// which has none: `constant_cell`, read or writable alike.
 // The base's `address_of` is the last row before the element row that wrote its register. False when there is none.
 static bool _element_of_a_cell(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
@@ -2656,7 +2665,7 @@ static bool _element_of_a_cell(const bytecode::program_t *program, uint8_t *bloc
         instruction_t at_hand = {};
         for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
         {
-            if (bytecode::opcode_info(at_hand.opcode).format == bytecode::format_t::element_at && made_at[at_hand.b] != _NONE)
+            if (_is_element_row(at_hand) && made_at[at_hand.b] != _NONE)
             {
                 uint32_t record = _slot_record_at(shown, made_of[at_hand.b]);
                 for (uint32_t constant = 0; constant < bytecode::memory_constant_count(program) && record != _NONE; constant++)
@@ -2749,7 +2758,7 @@ static bool _holder_unwritten(const bytecode::program_t *program, uint8_t *block
         instruction_t at_hand = {};
         for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
         {
-            bool element_row = bytecode::opcode_info(at_hand.opcode).format == bytecode::format_t::element_at;
+            bool element_row = _is_element_row(at_hand);
             uint32_t record = element_row && made_of[at_hand.b] != _NONE ? _slot_record_at(shown, made_of[at_hand.b]) : _NONE;
             for (uint32_t parameter = 0; parameter < shown.parameters.count && record != _NONE; parameter++)
             {
@@ -2820,7 +2829,7 @@ static uint32_t _field_record(const bytecode::verified_program_t *verified, uint
 }
 
 // The element row's own reference's record: an array's and a span's element's as the row names it, a fixed array's, a
-// map value's and a scalar element's read from the holder's.
+// map value's and a scalar element's read from the holder's, an optional's value's from its payload's one field.
 static uint32_t _element_record(const bytecode::program_t *program, const instruction_t &row)
 {
     uint32_t named = row.word >> 8;
@@ -2836,6 +2845,10 @@ static uint32_t _element_record(const bytecode::program_t *program, const instru
         return named;
     }
     uint32_t type = map ? held.fields.data[1] : held.fields.data[0];
+    if (row.opcode == bytecode::opcode_t::optional_value_mutable && type >= bytecode::RECORD_BASE)
+    {
+        type = bytecode::record(program, type - bytecode::RECORD_BASE).fields.data[0];
+    }
     return type >= bytecode::RECORD_BASE ? type - bytecode::RECORD_BASE : _NONE;
 }
 
@@ -2878,7 +2891,6 @@ static bool _argument_another(const bytecode::verified_program_t *verified, uint
         instruction_t row = {};
         for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
         {
-            bytecode::format_t format = bytecode::opcode_info(row.opcode).format;
             if (row.opcode == bytecode::opcode_t::call)
             {
                 bytecode::function_t callee = bytecode::function(program, row.word);
@@ -2929,7 +2941,7 @@ static bool _argument_another(const bytecode::verified_program_t *verified, uint
             {
                 made = {.reference = true, .record = _field_record(verified, registers[row.b].record, row.word)};
             }
-            else if (format == bytecode::format_t::element_at)
+            else if (_is_element_row(row))
             {
                 made = {.reference = true, .record = _element_record(program, row)};
             }
@@ -2963,6 +2975,58 @@ static bool _argument_another(const bytecode::verified_program_t *verified, uint
     return true;
 }
 
+// Kind 21 (006/05, AQ626): the value of an optional that holds none. The last branch before an optional's value's row
+// that jumps over it, its presence's test, is turned round, so the row runs where the test found no value and is passed
+// over where it found one: `none_unwrapped` in both engines, or whatever else the change reaches. False when no such
+// row has one.
+static bool _value_of_none(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    struct _branch_t
+    {
+        uint32_t at;
+        int64_t target;
+        bytecode::opcode_t opcode;
+    };
+    constexpr uint32_t BRANCHES = 64; // the last branches kept
+    uint32_t found = 0;
+    uint32_t offset = 0;
+    bytecode::opcode_t turned = bytecode::opcode_t::branch_true;
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        _branch_t branches[BRANCHES] = {};
+        uint32_t branch_count = 0;
+        uint32_t words = 0;
+        instruction_t row = {};
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
+        {
+            if (row.opcode == bytecode::opcode_t::branch_true || row.opcode == bytecode::opcode_t::branch_false)
+            {
+                branches[branch_count++ % BRANCHES] = {.at = at, .target = bytecode::target_of(at, words, row.word), .opcode = row.opcode};
+            }
+            for (uint32_t back = 0; row.opcode == bytecode::opcode_t::optional_value_mutable && back < branch_count && back < BRANCHES; back++)
+            {
+                const _branch_t &branch = branches[(branch_count - 1 - back) % BRANCHES];
+                if (branch.target > static_cast<int64_t>(at))
+                {
+                    if (test::below(random, ++found) == 0)
+                    {
+                        offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + branch.at) - program->block);
+                        turned = branch.opcode == bytecode::opcode_t::branch_true ? bytecode::opcode_t::branch_false : bytecode::opcode_t::branch_true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (found == 0)
+    {
+        return false;
+    }
+    _set_byte(block, offset, 0, bytecode::code_of(turned), change);
+    return true;
+}
+
 static bool _mutate_element(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::program_t *program = bytecode::program(verified);
@@ -2980,6 +3044,10 @@ static bool _mutate_element(const bytecode::verified_program_t *verified, uint8_
     {
         return _argument_another(verified, block, random, change);
     }
+    if (kind == 21)
+    {
+        return _value_of_none(program, block, random, change);
+    }
     if (kind >= 4)
     {
         return _aim_element(program, block, random, change, kind);
@@ -2996,11 +3064,12 @@ static bool _mutate_element(const bytecode::verified_program_t *verified, uint8_
         bool elements = false;
         for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words) && !elements; at += words)
         {
-            elements = bytecode::opcode_info(at_hand.opcode).format == bytecode::format_t::element_at;
+            elements = _is_element_row(at_hand);
         }
         for (uint32_t at = 0; elements && at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
         {
-            bool element_row = bytecode::opcode_info(at_hand.opcode).format == bytecode::format_t::element_at;
+            // An optional's value has no index, and no reading form to be flipped to: of these, its record's alone.
+            bool element_row = _is_element_row(at_hand) && (kind == 2 || at_hand.opcode != bytecode::opcode_t::optional_value_mutable);
             if (kind > 0 && element_row && test::below(random, ++found) == 0)
             {
                 offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
@@ -6236,9 +6305,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
            array_kinds[0], array_kinds[1], array_kinds[2], array_kinds[3], array_kinds[4], array_kinds[5], array_kinds[6]);
     printf("pyco-script-spec-tests: the bytecode fuzz's element mutations (005/06 R43): a place retargeted %u, a mode flipped %u, a record one past %u, an index made its array's %u; aimed: a push on the base %u, a store "
            "of its word %u, a copy of it under a writable reference %u, a call passing it `&mutable` %u, a pop %u, a push on the outer array %u, a writable reference under a read one %u, the base `&mutable` beside its "
-           "element %u, a store of the struct holding it %u, a result's address on an argument's %u, a write inside a fixed array under its element's reference %u, a case of the payload holding it %u, an element of a constant's cell %u, a map write under a map value's reference %u, a writable map value reference under a read one %u, its holder made an unwritten result's (AQ265) %u, a call's argument made another reference (AQ623) %u\n",
+           "element %u, a store of the struct holding it %u, a result's address on an argument's %u, a write inside a fixed array under its element's reference %u, a case of the payload holding it %u, an element of a constant's cell %u, a map write under a map value's reference %u, a writable map value reference under a read one %u, its holder made an unwritten result's (AQ265) %u, a call's argument made another reference (AQ623) %u, an optional's value where it holds none (AQ626) %u\n",
            element_kinds[0], element_kinds[1], element_kinds[2], element_kinds[3], element_kinds[4], element_kinds[5], element_kinds[6], element_kinds[7], element_kinds[8], element_kinds[9], element_kinds[10],
-           element_kinds[11], element_kinds[12], element_kinds[13], element_kinds[14], element_kinds[15], element_kinds[16], element_kinds[17], element_kinds[18], element_kinds[19], element_kinds[20]);
+           element_kinds[11], element_kinds[12], element_kinds[13], element_kinds[14], element_kinds[15], element_kinds[16], element_kinds[17], element_kinds[18], element_kinds[19], element_kinds[20], element_kinds[21]);
     for (uint32_t kind = 0; kind < _ELEMENT_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, element_kinds[kind] > 0);

@@ -611,6 +611,13 @@ namespace pyco_script
             return verifier->layouts.data[_fields_of(verifier, record).data[0] - RECORD_BASE].size;
         }
 
+        // An optional's value's record, UINT32_MAX for a scalar: its payload's one field (plans/005-data 04 R5).
+        static uint32_t _optional_value_record(const _verifier_t *verifier, uint32_t record)
+        {
+            uint32_t value = _fields_of(verifier, _fields_of(verifier, record).data[0] - RECORD_BASE).data[0];
+            return value < TYPE_COUNT ? UINT32_MAX : value - RECORD_BASE;
+        }
+
         static uint64_t _offset_of(const _verifier_t *verifier, uint32_t record, uint32_t field)
         {
             return verifier->offsets.data[verifier->record_words[_RECORD_WORDS * record] + field];
@@ -1619,6 +1626,9 @@ namespace pyco_script
                     verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && record_holds_fields(record_shape(static_cast<record_kind_t>(verifier->record_words[_RECORD_WORDS * record + 2]))) && verifier->counted.data[type - RECORD_BASE]);
                     verifier->hashable.data[record] = verifier->hashable.data[record] && (type < TYPE_COUNT ? !is_float(static_cast<type_t>(type)) : verifier->hashable.data[type - RECORD_BASE]);
                 }
+                // A fixed array of no element holds nothing, whatever its element holds (AQ651): its bytes are none, so
+                // a counted slot of one would be a run of no word.
+                verifier->counted.data[record] = verifier->counted.data[record] && !(_is_fixed(verifier, record) && _fixed_length(verifier, record) == 0);
                 if (!enumeration && !optional)
                 {
                     continue;
@@ -2776,6 +2786,13 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
                 break;
+            case format_t::optional_at:
+                // An optional whose value is a record (006/05, AQ626): `_check_memory_reads` holds it to b's reference.
+                if (record_of(instruction) >= verifier->record_count || !_is_optional(verifier, record_of(instruction)) || _optional_value_record(verifier, record_of(instruction)) == UINT32_MAX)
+                {
+                    return _rejected(verifier, rule_t::record_index, index, at);
+                }
+                break;
             case format_t::constant_address:
             {
                 // A string's, an array's or a map's constant of one word and no node, the cell the verified program
@@ -3415,6 +3432,7 @@ namespace pyco_script
             case format_t::address_of:
             case format_t::constant_address:
             case format_t::element_at:
+            case format_t::optional_at:
             case format_t::memory_compare:
             case format_t::memory_field:
             case format_t::string_compare:
@@ -3448,9 +3466,9 @@ namespace pyco_script
             const opcode_info_t &info = opcode_info(instruction.opcode);
             type_t type = type_t::boolean;
             // A load's type is its own, and an address its slot's (plans/005-data 01 R17): none joins its reads.
-            if (info.format == format_t::memory_field || info.format == format_t::element_at)
+            if (info.format == format_t::memory_field || info.format == format_t::element_at || info.format == format_t::optional_at)
             {
-                return 1; // its reference's, whose target it reaches (R22a), or whose element it names (06 R4)
+                return 1; // its reference's, whose target it reaches (R22a), or whose element or value it names (06 R4)
             }
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
                 info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at ||
@@ -3486,7 +3504,7 @@ namespace pyco_script
                 *result = type_set(static_cast<type_t>(named));
                 return true;
             }
-            if (info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::element_at)
+            if (info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::optional_at)
             {
                 return false; // a reference, which is no set: the dataflow gives its state
             }
@@ -3589,16 +3607,16 @@ namespace pyco_script
         }
 
         // A field target's five words (R43, AQ623): its root, its record, its offset in the root, its base and its
-        // place's node. The record's word is marked within an optional reached from a mutable reference (AQ619): a
-        // reference there is read-only, as every one into an optional is, and a `mutable` member's call alone may write
-        // an interface slot through it.
+        // place's node. The record's word is marked within an optional reached from a mutable reference: a reference
+        // there is read-only, as every one into an optional by an offset is, but every array on its way was bound for
+        // writing, which its pins keep (AQ629).
         constexpr uint32_t _FIELD_WORDS = 5;
-        constexpr uint32_t _MEMBER_WRITES = 1u << 31;
-        static_assert(RECORDS_MAXIMUM <= _MEMBER_WRITES, "a record's index leaves the mark's bit");
+        constexpr uint32_t _REACHED_WRITABLE = 1u << 31;
+        static_assert(RECORDS_MAXIMUM <= _REACHED_WRITABLE, "a record's index leaves the mark's bit");
 
         static uint32_t _field_target_record(const _verifier_t *verifier, uint32_t at)
         {
-            return verifier->field_targets.data[_FIELD_WORDS * at + 1] & ~_MEMBER_WRITES;
+            return verifier->field_targets.data[_FIELD_WORDS * at + 1] & ~_REACHED_WRITABLE;
         }
 
                 // A reference's slot, whole or the one its field is in, and the record it refers to (R22a).
@@ -3775,7 +3793,7 @@ namespace pyco_script
                 *full = true;
                 return UINT32_MAX;
             }
-            uint32_t node = _place_node(verifier, root, offset, inner & ~_MEMBER_WRITES, true);
+            uint32_t node = _place_node(verifier, root, offset, inner & ~_REACHED_WRITABLE, true);
             if (node == UINT32_MAX)
             {
                 return UINT32_MAX;
@@ -3808,17 +3826,17 @@ namespace pyco_script
             return target < record.slots_count ? 0 : verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 2];
         }
 
-        // Whether a reference's target is marked: within an optional reached from a mutable reference (AQ619).
+        // Whether a reference's target is marked: within an optional reached from a mutable reference (AQ629).
         static bool _is_marked(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
         {
             uint32_t target = _target_of(state);
-            return target >= record.slots_count && (verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 1] & _MEMBER_WRITES) != 0;
+            return target >= record.slots_count && (verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 1] & _REACHED_WRITABLE) != 0;
         }
 
         // Whether a reference was reached for writing: a mutable one, or a read-only one within an optional a mutable
-        // one reached, through which a `mutable` member still writes (AQ619). Every array of its chain was then bound
-        // for writing, so what its pins refuse, and the pins of what is bound through it, ask this and never whether
-        // the reference itself is mutable (AQ629).
+        // one reached. Every array of its chain was then bound for writing, so what its pins refuse, and the pins of
+        // what is bound through it, ask this and never whether the reference itself is mutable (AQ629): a call that
+        // reads `xs[0].o?.at(1)` beside `&mutable xs[0].n` binds `xs` for writing twice (AQ623).
         static bool _is_reached_writable(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
         {
             return _is_mutable(state) || _is_marked(verifier, record, state);
@@ -3844,7 +3862,7 @@ namespace pyco_script
                 return UINT32_MAX;
             }
             bool marked = _is_marked(verifier, record, from) || (*within && _is_mutable(from));
-            return _intern_target(verifier, index, _target_slot(verifier, record, from), _target_base(verifier, record, _target_of(from)), marked ? inner | _MEMBER_WRITES : inner,
+            return _intern_target(verifier, index, _target_slot(verifier, record, from), _target_base(verifier, record, _target_of(from)), marked ? inner | _REACHED_WRITABLE : inner,
                                   _target_offset(verifier, record, from) + offset, full);
         }
 
@@ -3942,6 +3960,15 @@ namespace pyco_script
                 uint32_t target = count == 1 && _is_reference(states[0]) && element != UINT32_MAX ? _element_target(verifier, index, states[0], mutable_row, element, &full) : UINT32_MAX;
                 return target == UINT32_MAX ? _UNSET : _reference(target, mutable_row && _is_mutable(states[0]));
             }
+            // An optional's value (006/05, AQ626): the one element of a container of one at most, so an element target
+            // of the optional's place, whose pins hold the optional as an array's hold the array (R43).
+            if (opcode_info(instruction.opcode).format == format_t::optional_at)
+            {
+                bool full = false;
+                uint32_t value = record_of(instruction) < verifier->record_count ? _optional_value_record(verifier, record_of(instruction)) : UINT32_MAX;
+                uint32_t target = count == 1 && _is_reference(states[0]) && value != UINT32_MAX ? _element_target(verifier, index, states[0], true, value, &full) : UINT32_MAX;
+                return target == UINT32_MAX ? _UNSET : _reference(target, _is_mutable(states[0]));
+            }
             // A program constant read in place (R41): a read-only reference to its target; a constant the row may not
             // name writes nothing a read can rely on, and `constant_cell` rejects it at the instruction.
             if (opcode_info(instruction.opcode).format == format_t::constant_address)
@@ -3986,19 +4013,6 @@ namespace pyco_script
             bool result = verifier->slots[record.slots_first + slot].kind == slot_kind_t::result;
             bool writable = result || verifier->modes[record.modes_first + parameter] == static_cast<uint8_t>(parameter_mode_t::mutable_reference);
             return _reference(slot, writable);
-        }
-
-        // Whether a `mutable` member's call may write the interface slot `held` names though the reference is read-only
-        // (plans/006-abstraction 02, ruled 2026-11-23 09:06): one within an optional, which only a whole write writes,
-        // reached from a reference the function may write, a slot's, a field's or an element's bound for writing, as
-        // its target was marked where it was made (AQ619: the test by its offset took an optional's value, at the
-        // optional's own offset, for the optional when that was a field). The row writes the slot's block word alone,
-        // by a copy's when the block is shared, so the optional is whole before and after; an absent one's zero slot
-        // traps before anything is written. No other row writes through such a reference.
-        static bool _member_writes_within_optional(const _verifier_t *verifier, uint32_t index, _state_t held)
-        {
-            const _function_record_t &record = verifier->records[index];
-            return _is_marked(verifier, record, held) && _is_interface(verifier, _target_record(verifier, record, held));
         }
 
         // An address_of's state: a mutable reference to the memory slot at its offset, which the operand rules found.
@@ -4545,7 +4559,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::memory_case || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::function_make || format == format_t::function_make_captures || format == format_t::interface_make ||
                    format == format_t::interface_make_scalar;
         }
@@ -5058,6 +5072,9 @@ namespace pyco_script
                 references[reference_count++] = instruction.b;
                 index_register = instruction.c;
                 break;
+            case format_t::optional_at: // its optional's reference; `a` is written, a reference
+                references[reference_count++] = instruction.b;
+                break;
             case format_t::fixed_record_put:
                 references[reference_count++] = instruction.b;
                 references[reference_count++] = instruction.a;
@@ -5318,6 +5335,9 @@ namespace pyco_script
                                       : _is_array_of(verifier, held, RECORD_BASE + named);
                     break;
                 }
+                case format_t::optional_at:
+                    fits = record_of(instruction) == held; // the optional it names, whose value is a record (record_index)
+                    break;
                 case format_t::fixed_record_at:
                 case format_t::fixed_record_put:
                 case format_t::fixed_record_fill:
@@ -5828,11 +5848,10 @@ namespace pyco_script
             if (info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call)
             {
                 // A member call reads `d`, a reference to an interface slot, a frame's, a parameter's or a field's or
-                // an element's of one, written for a `mutable` member (02 R6), one in an optional's payload too where
-                // the function may write the optional (`_member_writes_within_optional`): its record an interface's,
-                // whose member the row names has exactly the row's signature, its `mutable` bit the row's. Its
-                // arguments follow the receiver's register a, which the row writes, and are checked by the member's
-                // signature.
+                // an element's of one, written for a `mutable` member (02 R6), so a mutable reference, an optional's
+                // value's by `optional_value_mutable` (006/05, AQ626): its record an interface's, whose member the row
+                // names has exactly the row's signature, its `mutable` bit the row's. Its arguments follow the
+                // receiver's register a, which the row writes, and are checked by the member's signature.
                 bool member = info.format == format_t::member_call;
                 bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
                 if (member)
@@ -5847,9 +5866,13 @@ namespace pyco_script
                     core::view_t<const uint32_t> members = interface_slot ? _fields_of(verifier, named) : core::view_t<const uint32_t>{};
                     uint32_t which = member_of(instruction);
                     bool meets = which < members.count && (members.data[which] & ~MEMBER_MUTABLE) == member_signature_of(instruction) && ((members.data[which] & MEMBER_MUTABLE) != 0) == writes_receiver;
-                    if (!meets || (writes_receiver && !_is_mutable(held) && !_member_writes_within_optional(verifier, index, held)))
+                    if (!meets)
                     {
                         return _rejected(verifier, rule_t::call_member, index, at);
+                    }
+                    if (writes_receiver && !_is_mutable(held))
+                    {
+                        return _rejected(verifier, rule_t::reference_mutable, index, at);
                     }
                 }
                 // A call through a function value reads `d`, a reference to a function value's slot of its signature,
@@ -6364,6 +6387,7 @@ namespace pyco_script
                         // the element target it makes is written as its holder is, so its holder is checked here
                         // (AQ265: a map's value found through a result slot before the result was written).
                         case format_t::element_at:
+                        case format_t::optional_at:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             break;
                         case format_t::array_record_put:
@@ -6744,7 +6768,8 @@ namespace pyco_script
             // A writable span's make binds its source for writing as a writable element's reference does its array
             // (005/07 R23, R27), and a read one refers to it as a `&` argument does.
             bool binding = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable ||
-                           instruction.opcode == opcode_t::span_element_mutable || instruction.opcode == opcode_t::span_make_mutable || instruction.opcode == opcode_t::span_slice_mutable;
+                           instruction.opcode == opcode_t::span_element_mutable || instruction.opcode == opcode_t::span_make_mutable || instruction.opcode == opcode_t::span_slice_mutable ||
+                           instruction.opcode == opcode_t::optional_value_mutable;
             bool scalar_store = instruction.opcode == opcode_t::store_through;
             // A function value's make refers to its captures as a `&` argument does (006/01 R5).
             if (instruction.opcode == opcode_t::span_make || instruction.opcode == opcode_t::span_slice || instruction.opcode == opcode_t::function_make_captures)
@@ -6816,8 +6841,8 @@ namespace pyco_script
             return verifier->pin_starts.count;
         }
 
-        // The record a root holds: a frame slot's, or an element's storage's, its array's or fixed array's element or
-        // its map's value (07 R7); a constant's cell is never pinned, UINT32_MAX.
+        // The record a root holds: a frame slot's, or an element's storage's, its array's or fixed array's element, its
+        // map's value (07 R7) or its optional's (006/05, AQ626); a constant's cell is never pinned, UINT32_MAX.
         static uint32_t _root_record(const _verifier_t *verifier, const _function_record_t &record, uint32_t root)
         {
             if (root == _CONSTANT_SLOT)
@@ -6827,6 +6852,10 @@ namespace pyco_script
             if ((root & _ELEMENT_TARGET) != 0)
             {
                 uint32_t holder = verifier->place_nodes.data[root & ~_ELEMENT_TARGET].record;
+                if (_is_optional(verifier, holder))
+                {
+                    return _optional_value_record(verifier, holder);
+                }
                 uint32_t element = _fields_of(verifier, holder).data[_is_map(verifier, holder) ? 1 : 0];
                 return element >= RECORD_BASE ? element - RECORD_BASE : UINT32_MAX;
             }
@@ -7696,7 +7725,7 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    elements = elements || opcode_info(instruction.opcode).format == format_t::element_at || _is_span_row(instruction.opcode) || instruction.opcode == opcode_t::function_make ||
+                    elements = elements || opcode_info(instruction.opcode).format == format_t::element_at || instruction.opcode == opcode_t::optional_value_mutable || _is_span_row(instruction.opcode) || instruction.opcode == opcode_t::function_make ||
                                instruction.opcode == opcode_t::function_make_captures;
                     _walk(verifier, index, instruction, frame);
                 }
@@ -8696,6 +8725,8 @@ namespace pyco_script
                 {
                     counting[index] = row.fields.data[field] >= RECORD_BASE && counting[row.fields.data[field] - RECORD_BASE] != counting_t::none ? counting_t::walked : counting_t::none;
                 }
+                // Nor does a fixed array of no element, as `_check_records` reads it (AQ651).
+                counting[index] = shape == record_shape_t::fixed && row.length == 0 ? counting_t::none : counting[index];
                 uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : (optional ? scalar_layout(type_t::uint8).size : 0);
                 uint64_t largest = 0;
                 bool all_plain = true;
@@ -8734,6 +8765,9 @@ namespace pyco_script
                 const slot_t *counted = shown.slots.data + shown.counted_first;
                 uint32_t place = shown.counted_count > 0 ? counted[0].place : 0;
                 uint64_t end = shown.counted_count > 0 ? counted[shown.counted_count - 1].place + layouts[counted[shown.counted_count - 1].record].size : 0;
+                // A counted record holds a word, so its size and its place are whole words, and a call zeroes the run a
+                // word at a time (AQ651: a record of no byte was called counted, and the zeroing wrote past it).
+                PYCO_SCRIPT_ASSERT((shown.counted_count == 0 || end > place) && place % sizeof(uint64_t) == 0 && end % sizeof(uint64_t) == 0, "a function's counted slots are whole words");
                 verified->_callees[index] = {.code = shown.code.data,
                                              .constants = shown.constants.data,
                                              .frame_size = shown.frame_size,

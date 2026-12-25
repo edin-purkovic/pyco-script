@@ -1,11 +1,12 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 006-05-1-2 (AQ592): on sanitize a container's room past its count is poisoned, so containers.h's `_grow_by_one`
-# has one way out, where that build opens the word it gives. It asks and gives the same in every build.
-# 006-05-1-2 (AQ586's rest): `create` no longer poisons the first chunk, which stays open until the first `run` closes
-# it. The two lines were an `if constexpr` that is false in every build but the address sanitizer's.
-# 006-05-1-2 (AQ622): bytecode.h's `verify_options_t` gains `places`, which the VM never sets.
-cut 006-05-1-2b
-_grow_by_one
-create
-verify_options_t.places
+# 006-05-1-3 (AQ626): the row `optional_value_mutable` and its format `optional_at`: a name in each of the two
+# enumerations, the format's entry in `_fields`, the row's in `_PAGES`, its handler and its two places in `_execute`,
+# and its places in the table of `_vector_rows`, which names every row.
+cut 006-05-1-3b
+format_t
+opcode_t
+_fields
+_PAGES
+_execute
+_vector_rows

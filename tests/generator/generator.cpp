@@ -177,7 +177,7 @@ namespace pyco_script
                                                        "generics over hashable", "generics over defaulted", "generics over printable", "generics over an interface",
                                                        "generic structs", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
                                                        "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
-                                                       "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing",
+                                                       "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing", "constants stepping through optionals",
                                                        "declarations reversed", "declarations shuffled",
                                                        "uses of a place", "uses of a place run as constants", "texts of a type that holds itself"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
@@ -9513,11 +9513,12 @@ namespace pyco_script
             state->unbudgeted += state->out.bytes.count - before;
         }
 
-        // R4: a constant that does charged work (04 R24), a function `w_<n>` drawn from five shapes, each sized by
+        // R4: a constant that does charged work (04 R24), a function `w_<n>` drawn from six shapes, each sized by
         // construction far under the tests' step limit, so a constant past it is the generator's fault: a string of at
         // most _WORK_PIECES pieces built and searched; a map of as many entries filled, read and one removed; at most
         // _WORK_ELEMENTS elements sorted, by themselves or by a key; and at most _WORK_TEXTS floats written at a
-        // precision, or texts parsed. the_drawn_work_ends_far_under_the_limit holds each at its bound.
+        // precision, or texts parsed; and at most _WORK_PIECES writes of an optional's value through `?.`.
+        // the_drawn_work_ends_far_under_the_limit holds each at its bound.
         constexpr uint32_t _WORK_PIECES = 32;
         constexpr uint32_t _WORK_ELEMENTS = 64;
         constexpr uint32_t _WORK_TEXTS = 16;
@@ -9527,8 +9528,8 @@ namespace pyco_script
         struct _work_t
         {
             work_shape_t shape;
-            bool other;     // a sort by a key, not of the elements; a parse of floats, not of integers
-            uint32_t count; // the pieces, the entries, the elements or the texts
+            bool other;     // a sort by a key, not of the elements; a parse of floats, not of integers; an array's own method, not a struct's
+            uint32_t count; // the pieces, the entries, the elements, the texts or the writes
             uint32_t by;    // what an element, a key, a number or the piece looked for is stepped by
             uint32_t digits; // a text form's precision, or the key's modulus
         };
@@ -9562,6 +9563,11 @@ namespace pyco_script
                     work.count = 1 + _below(state, _WORK_TEXTS);
                     work.by = 1 + _below(state, 100000);
                     break;
+                case work_shape_t::step:
+                    work.other = _below(state, 2) == 0;
+                    work.count = 1 + _below(state, _WORK_PIECES);
+                    work.by = 1 + _below(state, 100);
+                    break;
             }
             return work;
         }
@@ -9576,6 +9582,7 @@ namespace pyco_script
                 case work_shape_t::sort: return {.shape = shape, .other = other, .count = _WORK_ELEMENTS, .by = 60, .digits = 10};
                 case work_shape_t::text: return {.shape = shape, .other = other, .count = _WORK_TEXTS, .by = 100000, .digits = 9};
                 case work_shape_t::parse: return {.shape = shape, .other = other, .count = _WORK_TEXTS, .by = 100000, .digits = 0};
+                case work_shape_t::step: return {.shape = shape, .other = other, .count = _WORK_PIECES, .by = 100, .digits = 0};
             }
             PYCO_SCRIPT_ASSERT(false, "a shape of a constant's work");
             return {};
@@ -9620,6 +9627,17 @@ namespace pyco_script
                                                   : "w_%u :: function(seed int) int {\n    total := 0\n    for index in 0 ..< %u {\n        total += strings.parse_int[int](\"{index * %u + seed}\") ?? -1\n    }\n    return total\n}\n\n",
                                        number, work.count, work.by);
                     break;
+                case work_shape_t::step:
+                    written = work.other ? snprintf(text, sizeof(text),
+                                                    "w_%u_some :: function(seed int) ?[]int {\n    return if seed >= 0 then [seed] else none\n}\n\nw_%u :: function(seed int) int {\n    held := w_%u_some(seed)\n    before := held\n"
+                                                    "    for index in 0 ..< %u {\n        held?.push(index * %u + seed)\n    }\n    return (held?.last() ?? -9) * 1000 + (held?.length() ?? -9) * 10 + (before?.length() ?? -9)\n}\n\n",
+                                                    number, number, number, work.count, work.by)
+                                         : snprintf(text, sizeof(text),
+                                                    "w_%u_bag :: struct { items []int = [1], total int = 0 }\n\nw_%u_bag.add :: mutable function(x int) int {\n    this.items.push(x)\n    this.total += x\n    return this.items.length()\n}\n\n"
+                                                    "w_%u_some :: function(seed int) ?w_%u_bag {\n    return if seed >= 0 then w_%u_bag{} else none\n}\n\nw_%u :: function(seed int) int {\n    held := w_%u_some(seed)\n    before := held\n    got := 0\n"
+                                                    "    for index in 0 ..< %u {\n        got += held?.add(index * %u + seed) ?? -9\n    }\n    return got * 1000 + (held?.total ?? -9) * 10 + (before?.items?.length() ?? -9)\n}\n\n",
+                                                    number, number, number, number, number, number, number, work.count, work.by);
+                    break;
             }
             PYCO_SCRIPT_ASSERT(written > 0 && static_cast<size_t>(written) < sizeof(text), "a shape's text within its buffer");
             return core::append(out, core::text(text));
@@ -9634,8 +9652,8 @@ namespace pyco_script
 
         static void _write_constant_work(_state_t *state, core::string_builder_t *held)
         {
-            static const uint64_t FEATURES[WORK_SHAPES] = {FEATURE_STRINGS, FEATURE_MAPS, FEATURE_ARRAYS, FEATURE_STRINGS | FEATURE_FLOATS, FEATURE_STRINGS};
-            static const construct_t CONSTRUCTS[WORK_SHAPES] = {construct_t::constant_work_search, construct_t::constant_work_map, construct_t::constant_work_sort, construct_t::constant_work_text, construct_t::constant_work_parse};
+            static const uint64_t FEATURES[WORK_SHAPES] = {FEATURE_STRINGS, FEATURE_MAPS, FEATURE_ARRAYS, FEATURE_STRINGS | FEATURE_FLOATS, FEATURE_STRINGS, FEATURE_OPTIONALS};
+            static const construct_t CONSTRUCTS[WORK_SHAPES] = {construct_t::constant_work_search, construct_t::constant_work_map, construct_t::constant_work_sort, construct_t::constant_work_text, construct_t::constant_work_parse, construct_t::constant_work_step};
             work_shape_t shapes[WORK_SHAPES] = {};
             uint32_t shape_count = 0;
             for (uint32_t shape = 0; shape < WORK_SHAPES; shape++)

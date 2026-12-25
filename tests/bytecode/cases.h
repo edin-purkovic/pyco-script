@@ -252,6 +252,7 @@ void the_verifier_accepts_the_base(pyco_script::test::context_t *context);
 void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *context);
 void a_math_row_takes_every_code_to_pows(pyco_script::test::context_t *context);
 void a_compile_time_program_notes_every_row(pyco_script::test::context_t *context);
+void a_fixed_array_of_none_is_counted_nowhere(pyco_script::test::context_t *context);
 void a_payload_is_a_structure_record(pyco_script::test::context_t *context);
 void counted_slots_are_written_at_the_entry(pyco_script::test::context_t *context);
 void no_writer_takes_a_constants_cell(pyco_script::test::context_t *context);
@@ -277,6 +278,7 @@ void no_record_holds_a_span(pyco_script::test::context_t *context);
 void a_made_span_is_apart_from_every_reference(pyco_script::test::context_t *context);
 void two_references_into_one_array_are_apart_by_their_places(pyco_script::test::context_t *context);
 void a_reference_within_an_optional_pins_as_it_was_reached(pyco_script::test::context_t *context);
+void an_optionals_value_is_bound_for_writing_alone(pyco_script::test::context_t *context);
 void a_members_receiver_is_apart_from_its_arguments(pyco_script::test::context_t *context);
 void the_evaluator_holds_a_calls_arguments_apart(pyco_script::test::context_t *context);
 // Function values below the checker (plans/006-abstraction 01 R1, R3, R5, R17): function_tests.cpp.

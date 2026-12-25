@@ -845,6 +845,83 @@ void results_run_alike_on_bytecode(test::context_t *context)
 
 #define PYCO_SCRIPT_WIDE_LIST "set :: struct { depth int, tiles [20][16]int }\n\nsets_of :: function() [4]set {\n    made := [4]set{}\n    made[1].depth = 4\n    made[1].tiles[19][15] = 7\n    made[3].tiles[0][2] = 2\n    return made\n}\n\nSETS :: sets_of()\n\n"
 
+void a_types_one_use_declares_it(test::context_t *context)
+{
+    // AQ652: a string and a vector are structures only in a program that uses them, so each use is one the walk of the
+    // program's types reads: a program whose one use of the type is that way, by each way a type is used. The string's
+    // walk had no case for a fixed array and none for a span: `[0]string` stopped at an assert, or was no type of the
+    // IR's (compiled_t 5), and so did an uncalled function of a `span[string]`.
+    struct way_t
+    {
+        const char *name;
+        const char *text; // `@` stands for the type
+    };
+    static const way_t WAYS[] = {
+        {"a field", "box :: struct { one @ }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a parameter", "taken :: function(one @) int {\n    return 3\n}\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a member's result", "asked :: interface { one :: function() @ }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"one of a member's results", "asked :: interface { both :: function() (int, @) }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"an optional's value", "asked :: interface { one :: function() ?@ }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a list's element", "asked :: interface { one :: function() []@ }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a map's key", "asked :: interface { one :: function() [@: int] }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a map's value", "asked :: interface { one :: function() [int: @] }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a fixed array's element", "asked :: interface { one :: function() [3]@ }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"an empty fixed array's element", "asked :: interface { one :: function() [0]@ }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a result's success", "kind :: enum { bad }\n\nasked :: interface { one :: function() @ or kind }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a result's error", "asked :: interface { one :: function() int or @ }\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a span's element, nothing calling it", "taken :: function(&xs span[@]) int {\n    return xs.length()\n}\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a function value's parameter", "taken :: function(f function(@) int) int {\n    return 3\n}\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"a function value's result", "taken :: function(f function() @) int {\n    return 3\n}\n\nmain :: function() int {\n    return 7\n}\n"},
+        {"an empty list", "main :: function() int {\n    xs := []@{}\n    return xs.length() + 7\n}\n"},
+        {"a map's, empty, by its key", "main :: function() int {\n    xs := [@: int]{}\n    return xs.length() + 7\n}\n"},
+        {"a map's, empty, by its value", "main :: function() int {\n    xs := [int: @]{}\n    return xs.length() + 7\n}\n"},
+        {"an optional of none", "none_of :: function() ?@ {\n    return none\n}\n\nmain :: function() int {\n    return if none_of() == none then 7 else 1\n}\n"},
+        {"a result that failed", "kind :: enum { bad }\n\nfailed_of :: function() @ or kind {\n    fail kind.bad\n}\n\nmain :: function() int {\n    one := failed_of() else {\n        return 7\n    }\n    _ = one\n    return 1\n}\n"},
+        {"an empty fixed array", "main :: function() int {\n    xs := [0]@{}\n    return xs.length() + 7\n}\n"},
+        {"empty fixed arrays in a fixed array, compared", "main :: function() int {\n    xs := [2][0]@{}\n    ys := [2][0]@{}\n    return if xs == ys then 7 else 1\n}\n"},
+        {"an empty fixed array in a struct", "box :: struct { gap [0]@ }\n\nmain :: function() int {\n    x := box { .gap = [0]@{} }\n    return x.gap.length() + 7\n}\n"},
+        {"an empty fixed array in a case never made", "pick :: enum { held(gap [0]@), gone }\n\nmain :: function() int {\n    x := pick.gone\n    return if x == pick.gone then 7 else 1\n}\n"},
+        {"an empty fixed array given back", "made :: function() [0]@ {\n    return [0]@{}\n}\n\nmain :: function() int {\n    return made().length() + 7\n}\n"},
+        {"an empty fixed array taken", "taken :: function(xs [0]@) int {\n    return xs.length()\n}\n\nmain :: function() int {\n    return taken([0]@{}) + 7\n}\n"},
+        {"an empty fixed array a constant", "X :: [0]@{}\n\nmain :: function() int {\n    return X.length() + 7\n}\n"},
+    };
+    static const char *const TYPES[] = {"string", "vec3", "tag"};
+    for (const char *type : TYPES)
+    {
+        for (const way_t &way : WAYS)
+        {
+            if (core::equal(core::text(type), core::text("vec3")) && strstr(way.text, "[@: int]") != nullptr)
+            {
+                continue; // no float is a map's key (E0904)
+            }
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            bool made = !core::equal(core::text(type), core::text("tag")) || core::append(&text, core::text("tag :: distinct string\n\n"));
+            for (const char *at = way.text; *at != '\0' && made; at++)
+            {
+                made = *at == '@' ? core::append(&text, core::text(type)) : core::append_byte(&text, *at);
+            }
+            PYCO_SCRIPT_REQUIRE(context, made && core::append_byte(&text, '\0'));
+            bool held = runs_as(context, text.bytes.data, "returned 7", way.name) && runs_alike(context, text.bytes.data, way.name);
+            if (!held)
+            {
+                printf("%s of %s\n", way.name, type);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            core::destroy(&text.bytes);
+        }
+    }
+    // An expression's alone, no constant's: a vector of a value made at run time. And a constant's alone: a string
+    // converted where it is written, whose expression has the interface's type.
+    static const way_t ALONE[] = {
+        {"a vector's expression", "main :: function() int {\n    n := 7.0\n    return int(vec3{ .x = n }.x)\n}\n"},
+        {"a converted string", "sized :: interface { length :: function() int }\n\nmain :: function() int {\n    one := sized(\"abcdefg\")\n    return one.length()\n}\n"},
+    };
+    for (const way_t &way : ALONE)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, way.text, "returned 7", way.name) && runs_alike(context, way.text, way.name));
+    }
+}
+
 void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
 {
     // plans/005-data 06-2b on bytecode three ways at O0 and optimized: a fixed array in place in its slot or its
@@ -886,6 +963,8 @@ void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
         // The IR's interpreter moves its frames' leaves as they grow, and what is lent is followed there (AQ642).
         {"an element lent to a call that needs room of its own",
          "cell :: struct { x int = 1, y int = 2 }\n\ndeeper :: function(&mutable c cell, n int) int {\n    room := [32]int{}\n    room[n] = n\n    if n == 0 {\n        c.x += 5\n        return room[0]\n    }\n    return deeper(&mutable c, n - 1) + room[n]\n}\n\nmain :: function() ([3]cell, int) {\n    cells := [3]cell{}\n    at := 1\n    got := deeper(&mutable cells[at], 20)\n    return cells, got\n}\n"},
+        {"an optional's value lent to a call that needs room of its own",
+         "cell :: struct { x int = 1 }\n\ncell.deepen :: mutable function(n int) int {\n    room := [32]int{}\n    room[n] = n\n    if n == 0 {\n        this.x += 5\n        return room[0]\n    }\n    return this.deepen(n - 1) + room[n]\n}\n\nmade :: function() ?cell { return cell{} }\n\nmain :: function() (int, int) {\n    o := made()\n    got := o?.deepen(20) ?? 0\n    return o?.x ?? 0, got\n}\n"},
         {"its text form", "point :: struct { x int = 1 }\n\nmain :: function() (string, string, string) {\n    grid := [3]int{}\n    grid[1] = 4\n    cells := [2]point{}\n    empty := [0]int{}\n    return \"{grid}\", \"{cells}\", \"{empty}\"\n}\n"},
         {"strings filled", "named :: struct { name string = \"ab\", count int = 1 }\n\nmain :: function() (string, int) {\n    all := [2048]named{}\n    all[3] = named { .name = \"c\" }\n    return all[2000].name + all[3].name, all[3].count\n}\n"},
         // AQ186: a fixed array through an alias, its literal `row{}` and a field of its type; AQ185: a loop's value
@@ -904,6 +983,30 @@ void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
         {"a field of no leaves second", "holder :: struct { n int = 4, cells [2][1000][0]int }\n\nH :: holder{}\n\nmain :: function() (int, int) {\n    return H.cells.length(), H.n\n}\n"},
         {"fields of no leaves beside strings", "empty :: struct {}\n\nholder :: struct { name string = \"a\", cells [2000][0]string, n int = 4, blanks [3000]empty, last string = \"b\" }\n\nALL :: [holder{}, holder { .n = 5 }]\n\nmain :: function() (int, string, holder) {\n    at := 1\n    return ALL[at].n + ALL[0].cells.length() + ALL[0].blanks.length(), ALL[at].name + ALL[at].last, ALL[0]\n}\n"},
         {"a field of no leaves under the inline bytes", "holder :: struct { cells [100][0]int, n int = 4 }\n\nmain :: function() (int, holder) {\n    first := holder{}\n    return first.n, first\n}\n"},
+        // AQ651: a fixed array of no element holds nothing, whatever its element holds, so it is counted nowhere and a
+        // frame of one has no word for a call to zero: as a local, a result, a constant and across a call, alone, in a
+        // struct, an optional, a case, a fixed array, a list and a map, and of every kind that is counted.
+        {"none of a string",
+         "BLANKS :: [0]string{}\n\nmade :: function(given [0]string) [0]string {\n    return given\n}\n\n"
+         "main :: function() (int, int, bool) {\n    one := made(BLANKS)\n    other := one\n    joined := \"\"\n    for name in one {\n        joined += name\n    }\n    return one.length() + joined.length(), made(other).length(), one == BLANKS\n}\n"},
+        {"a struct whose one counted field is none of a string",
+         "flags :: struct { set bool, blanks [0]string, more bool }\n\nFLAGS :: flags { .set = true }\n\nmade :: function(given flags) flags {\n    other := given\n    other.more = given.set\n    return other\n}\n\n"
+         "main :: function() (bool, bool, int, bool, flags) {\n    one := made(FLAGS)\n    blanks := one.blanks\n    return one.set, one.more, blanks.length(), one == FLAGS, one\n}\n"},
+        {"an optional none of a string",
+         "given_of :: function() ?[0]string {\n    return [0]string{}\n}\n\nGIVEN :: given_of()\n\nmade :: function(given ?[0]string, there bool) ?[0]string {\n    if there {\n        return given\n    }\n    return none\n}\n\n"
+         "main :: function() (int, int, int) {\n    one := made(GIVEN, true)\n    other := made(one, false)\n    return one?.length() ?? 7, other?.length() ?? 8, made(GIVEN, false)?.length() ?? 9\n}\n"},
+        {"a case of none of a string",
+         "held :: enum { empty, some(blanks [0]string, n int) }\n\nHELD :: held.some([0]string{}, 4)\n\nmade :: function(given held, more int) held {\n    return match given {\n        .some(blanks, n) => held.some(blanks, n + more)\n        .empty => given\n    }\n}\n\ncount_of :: function(given held) int {\n    return match given {\n        .some(blanks, n) => blanks.length() + n\n        .empty => 9\n    }\n}\n\n"
+         "main :: function() (int, int, held) {\n    one := made(HELD, 3)\n    return count_of(one), count_of(made(held.empty, 1)), one\n}\n"},
+        {"a fixed array, a list and a map of none of a string",
+         "ROWS :: [3][0]string{}\n\nLISTS :: [[0]string{}, [0]string{}]\n\nNAMED :: [\"a\": [0]string{}]\n\nrows_of :: function(given [3][0]string) [3][0]string {\n    other := given\n    other[1] = [0]string{}\n    return other\n}\n\nlists_of :: function(given [][0]string) [][0]string {\n    other := given\n    other.push([0]string{})\n    return other\n}\n\nnamed_of :: function(given [string: [0]string]) [string: [0]string] {\n    other := given\n    other[\"b\"] = [0]string{}\n    return other\n}\n\n"
+         "main :: function() (int, int, int, int) {\n    rows := rows_of(ROWS)\n    lists := lists_of(LISTS)\n    named := named_of(NAMED)\n    at := 2\n    return rows.length() + rows[at].length(), lists.length() + lists[at].length(), named.length(), named[\"b\"]?.length() ?? 9\n}\n"},
+        {"none of an array, a map and an interface",
+         "measured :: interface {\n    size :: function() int,\n}\n\nheld :: struct { lists [0][]int, ages [0][string: int], all [0]measured }\n\nheld_of :: function(lists [0][]int, ages [0][string: int], all [0]measured) held {\n    return held { .lists = lists, .ages = ages, .all = all }\n}\n\n"
+         "main :: function() (int, int) {\n    lists := [0][]int{}\n    ages := [0][string: int]{}\n    all := [0]measured{}\n    one := held_of(lists, ages, all)\n    total := 0\n    for each in one.all {\n        total += each.size()\n    }\n    return one.lists.length() + one.ages.length() + one.all.length(), total\n}\n"},
+        {"none of a string beside a string",
+         "named :: struct { blanks [0]string, name string = \"a\" }\n\nmade :: function(given named) named {\n    other := given\n    other.name += \"b\"\n    return other\n}\n\n"
+         "main :: function() (string, int, bool) {\n    one := made(named{})\n    return one.name, one.blanks.length(), one == named{}\n}\n"},
         // A program array's elements' bytes, each fixed element at its own offset in its field.
         {"fixed fields in a constant array", "cell :: struct { v [2]int = [1, 2] }\n\nCELLS :: [cell{}, cell { .v = [3, 4] }]\n\nmain :: function() (int, int, []cell) {\n    at := 1\n    return CELLS[0].v[1], CELLS[at].v[0], CELLS\n}\n"},
     };

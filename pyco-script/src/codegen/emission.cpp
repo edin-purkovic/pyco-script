@@ -752,13 +752,12 @@ namespace pyco_script
         // An element by reference (plans/005-data 06 R4, R43): its row writes the element slot's address, from the
         // array's, the fixed array's or the map's reference and the index or position; an array row names its
         // element's record, a fixed one the fixed array's, a map one the map's (07 R7), as their record rows do; bound
-        // for writing, a `_mutable` row.
+        // for writing, a `_mutable` row. An optional's value's, always for writing, has a row of its own.
         static bool _element_reference(_function_state_t *state, const ir::instruction_t &row)
         {
             const ir::function_t *function = state->function;
             uint32_t place = state->access_feeds.data[row.first_access];
             uint32_t container = state->access_feeds.data[row.first_access + 1];
-            uint32_t index = _feed(state, row, 0);
             uint32_t leaf = 0;
             ir::type_t type = ir::access_type(state->ir, function, function->accesses.data[row.first_access + 1], &leaf);
             bool fixed = ir::is_fixed(state->ir, type);
@@ -766,12 +765,26 @@ namespace pyco_script
             bool map = ir::is_map(state->ir, type);
             // A span's record element (R23): its row names the span's record; for writing, through a writable span.
             bool span = ir::is_span(state->ir, type);
+            // An optional's value, for writing (006/05, AQ626): its row names the optional's record and takes no index.
+            bool optional = ir::is_optional(state->ir, type);
             uint32_t record = 0;
-            if (!_record_of(state, fixed || map || span ? type : ir::array_element(state->ir, type), &record))
+            if (!_record_of(state, fixed || map || span || optional ? type : ir::array_element(state->ir, type), &record))
             {
                 state->refused = true;
                 return false;
             }
+            if (optional)
+            {
+                bytecode::instruction_t valued = {.opcode = bytecode::opcode_t::optional_value_mutable, .a = _register(state, place), .b = _register(state, container), .c = 0, .d = 0, .word = record << 8};
+                if (!_put(state, valued, row.range))
+                {
+                    return false;
+                }
+                _read(state, valued.b, container);
+                _write(state, valued.a, place);
+                return !state->refused;
+            }
+            uint32_t index = _feed(state, row, 0);
             bool writable = row.immediate != 0;
             bytecode::opcode_t opcode = map     ? (writable ? bytecode::opcode_t::map_value_element_mutable : bytecode::opcode_t::map_value_element)
                                         : span  ? (writable ? bytecode::opcode_t::span_element_mutable : bytecode::opcode_t::span_element)

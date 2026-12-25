@@ -25,8 +25,11 @@ namespace pyco_script
         // `sort_by`'s method and row, and the extended codes 005/07-2 and 07-3c moved under 13 (AQ378); 15 from
         // 006/01-2: the fingerprint's rule, each list's members hashed by name (AQ385), and a function's record's
         // `flags`, its mark of no source (R24).
-        // 16 from 006/02-1: the interface record and its slot of two words (plans/006-abstraction 02 R1, R2).
-        constexpr uint32_t _VERSION = 16;
+        // 16 from 006/02-1: the interface record and its slot of two words (plans/006-abstraction 02 R1, R2); 17 from
+        // 006/05-1-3: `optional_value_mutable`, last on the extended page (AQ626); a counted slot's record holds at
+        // least one counted word, so one whose only counted field is a fixed array of no element is counted nowhere
+        // (AQ651).
+        constexpr uint32_t _VERSION = 17;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;
@@ -270,7 +273,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xcf52531e6ba92772ull; // 006/02-1, version 16 (the interface record, the method tables and the rows, so far; R1 to R6)
+        constexpr uint64_t _FINGERPRINT = 0xe8726f5c100fa129ull; // 006/05-1-3, version 17 (`optional_value_mutable`, AQ626)
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

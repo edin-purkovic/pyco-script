@@ -165,6 +165,8 @@ void a_cost_shape_reaching_no_run_is_caught(pyco_script::test::context_t *contex
 // AQ177: the source target's budget is SOURCE_MOST_STEPS for a small input, WORK / its bytes between, and
 // SOURCE_FLOOR_STEPS for a large one.
 void the_source_budget_falls_with_size(pyco_script::test::context_t *context);
+// AQ675: the source fuzzes' host compiles run at the checker's own step limit, the tests', and end as it does.
+void a_source_input_is_compiled_at_the_checkers_limit(pyco_script::test::context_t *context);
 // bytecode_fuzz.cpp: the bytecode fuzz, and the block target of the coverage-guided fuzzer (plans/003 10 R20), a
 // fuzzer::target_t whose `user_data` is the case's test::context_t, with its structured mutator; the case runs the
 // engine on it.

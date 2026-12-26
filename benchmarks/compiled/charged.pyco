@@ -1,0 +1,21 @@
+# The compile entry's constant of charged work (006/05 Q4): a text of 4 MiB copied 1,020 times while it compiles, about
+# nine hundredths of the step limit, so a rate of the charge that rises fails the_kernels_constants_keep_their_margin
+# before a compile is refused, and its line in the entry shows a slowdown of the work itself.
+
+import strings
+
+work :: function(rounds int) int {
+    text := strings.repeat("x", 4194303)
+    total := 0
+    for round in 0 ..< rounds {
+        copied := text + (if round % 2 == 0 then "a" else "b")
+        total += copied.length() % 7
+    }
+    return total
+}
+
+CHARGED :: work(1020)
+
+export charged :: function() int {
+    return CHARGED
+}

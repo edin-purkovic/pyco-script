@@ -297,6 +297,10 @@ void fixed_arrays_are_checked(test::context_t *context)
         _one("a length through a literal naming every field", "holder :: struct { cells [N]int }\n\nN :: other { .size = 3, .cells = [1, 2] }.size\n\nother :: struct { size int = 4, cells [M]int }\n\nM :: 2\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
         _one("a cycle through a literal naming every field", "holder :: struct { cells [N]int, size int = 4 }\n\nN :: holder { .cells = [1, 2], .size = 2 }.size\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `N` in the cycle\n"),
         _one("a cycle through a literal naming every field, reversed", "N :: holder { .cells = [1, 2], .size = 2 }.size\n\nholder :: struct { cells [N]int, size int = 4 }\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `N`\n  label main.pyco:3 `cells` in the cycle\n"),
+        // Of a struct in error (E0603), whose layout nothing depends on, that is the one way to the fields' types, and
+        // the constant's own cycle is reported beside the struct's (FX29).
+        _one("a cycle through a literal of a struct in error", "holder :: struct { cells [N]int, size int = 4, next ?holder }\n\nN :: holder { .cells = [1, 2], .size = 2 }.size\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `N` in the cycle\nE0603 main.pyco:1 `?holder`\n"),
+        _one("a cycle through a literal of a struct in error, reversed", "N :: holder { .cells = [1, 2], .size = 2 }.size\n\nholder :: struct { cells [N]int, size int = 4, next ?holder }\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `N`\n  label main.pyco:3 `cells` in the cycle\nE0603 main.pyco:3 `?holder`\n"),
         // AQ186: an array's `T{}` named by an alias or a distinct type is its default (it reached no arm, an error
         // unreported); with a value it has no field.
         _one("an alias's and a distinct type's literal", "row :: [4]int\n\nlist :: []int\n\nbase :: [3]int\n\ntrio :: distinct base\n\nmain :: function() int {\n    a := row{}\n    b := list{}\n    c := trio{}\n    return a.length() + b.length() + base(c).length()\n}\n", ""),
@@ -433,16 +437,18 @@ void values_without_elements_are_e0914(test::context_t *context)
 
 void folds_are_held_to_compile_time_limits(test::context_t *context)
 {
-    // R38 (AQ182): a fold counts against 18's limits, summed over a compile: memory 2^24 bytes of strings and elements
-    // of arrays a constant expression makes (a literal's own nothing), steps 2^20 pairs a constant comparison compares
-    // (a fixed array's too, a repeated pair once). Past one, E9903 at the expression, naming the limit, once a compile;
-    // nothing more is made after it. AQ182's doubling join, a fixed array's repeated form sliced and as text by a
-    // length no source bounds, AQ175's shape compared, and constants each under the limit whose sum passes it.
+    // R38 (AQ182): a fold counts against 18's limits, summed over a compile: memory 2^26 bytes, a string's 32 and
+    // twice its length and an array's 64 a value (AQ664), a literal's own nothing; steps 2^20 pairs a constant
+    // comparison compares (a fixed array's too, a repeated pair once). Past one, E9903 at the expression, naming the
+    // limit, once a compile; nothing more is made after it. AQ182's doubling join, a fixed array's repeated form sliced
+    // and as text by a length no source bounds, AQ175's shape compared, and constants each under the limit whose sum
+    // passes it.
     const program_case_t PROGRAMS[] = {
         _one("a repeated form's slice past the memory", "BIG :: [100000000]int8{}\n\nPART :: BIG[0 ..< 100000000]\n\nmain :: function() int {\n    return PART.length()\n}\n", "E9903 main.pyco:3 `BIG[0 ..< 100000000]`\n"),
-        _one("a repeated form's text past the memory", "BIG :: [6000000]int8{}\n\nTEXT :: \"{BIG}\"\n\nmain :: function() int {\n    return TEXT.length()\n}\n", "E9903 main.pyco:3 `\"{BIG}\"`\n"),
-        _one("constants whose sum passes the memory", "A :: [10000000]int8{}\n\nB :: A[0 ..< 10000000]\n\nC :: A[0 ..< 10000000]\n\nD :: A[0 ..< 10]\n\nE :: A[0 ..< 10000000]\n\nmain :: function() int {\n    return B.length() + C.length() + D.length() + E.length()\n}\n", "E9903 main.pyco:5 `A[0 ..< 10000000]`\n"),
-        _one("within the memory", "A :: [10000000]int8{}\n\nB :: A[0 ..< 10000000]\n\nmain :: function() int {\n    return B.length()\n}\n", ""),
+        _one("a repeated form's text past the memory", "BIG :: [30000000]int8{}\n\nTEXT :: \"{BIG}\"\n\nmain :: function() int {\n    return TEXT.length()\n}\n", "E9903 main.pyco:3 `\"{BIG}\"`\n"),
+        _one("constants whose sum passes the memory", "A :: [1000000]int8{}\n\nB :: A[0 ..< 1000000]\n\nC :: A[0 ..< 1000000]\n\nD :: A[0 ..< 10]\n\nE :: A[0 ..< 1000000]\n\nmain :: function() int {\n    return B.length() + C.length() + D.length() + E.length()\n}\n", "E9903 main.pyco:5 `A[0 ..< 1000000]`\n"),
+        _one("the memory's edge, within", "A :: [1048576]int8{}\n\nB :: A[0 ..< 1048576]\n\nmain :: function() int {\n    return B.length()\n}\n", ""),
+        _one("the memory's edge, past", "A :: [1048577]int8{}\n\nB :: A[0 ..< 1048577]\n\nmain :: function() int {\n    return B.length()\n}\n", "E9903 main.pyco:3 `A[0 ..< 1048577]`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
     // Generated: AQ182's join, `S_k :: S_(k-1) + S_(k-1)` over 16 bytes to 24 levels; AQ175's shape in constants,
@@ -453,14 +459,14 @@ void folds_are_held_to_compile_time_limits(test::context_t *context)
         bool written = true;
         if (trial == 2)
         {
-            // String slices: S18's joins make 8,388,576 bytes, and the third 4,000,000-byte slice passes the limit.
+            // String slices: S19's joins count 33,554,976 bytes, and the third 6,000,000-byte slice passes the limit.
             written = core::append(&text, core::text("S0 :: \"0123456789abcdef\"\n"));
-            for (uint32_t level = 1; level <= 18 && written; level++)
+            for (uint32_t level = 1; level <= 19 && written; level++)
             {
                 written = core::append_byte(&text, 'S') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: S")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text(" + S")) &&
                           core::append_unsigned(&text, level - 1) && core::append_byte(&text, '\n');
             }
-            written = written && core::append(&text, core::text("P :: S18[0 ..< 4000000]\nQ :: S18[0 ..< 4000000]\nR :: S18[0 ..< 4000000]\n\nmain :: function() int {\n    return P.length() + Q.length() + R.length()\n}\n"));
+            written = written && core::append(&text, core::text("P :: S19[0 ..< 6000000]\nQ :: S19[0 ..< 6000000]\nR :: S19[0 ..< 6000000]\n\nmain :: function() int {\n    return P.length() + Q.length() + R.length()\n}\n"));
         }
         else if (trial == 0)
         {
@@ -487,7 +493,7 @@ void folds_are_held_to_compile_time_limits(test::context_t *context)
         const program_file_t files[] = {{"main.pyco", text.bytes.data}};
         compiled_program_t compiled = {};
         compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
-        const char *const LISTINGS[] = {"E9903 main.pyco:21 `S19 + S19`\n", "E9903 main.pyco:22 `A21 == A21`\n", "E9903 main.pyco:22 `S18[0 ..< 4000000]`\n"};
+        const char *const LISTINGS[] = {"E9903 main.pyco:21 `S19 + S19`\n", "E9903 main.pyco:22 `A21 == A21`\n", "E9903 main.pyco:23 `S19[0 ..< 6000000]`\n"};
         const char *const NAMES[] = {"AQ182's join", "AQ175's shape compared", "string slices past the memory"};
         PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, LISTINGS[trial], NAMES[trial]));
         destroy_program(&compiled);
@@ -562,10 +568,10 @@ void folds_are_held_to_compile_time_limits(test::context_t *context)
     }
     // Flat in a repeated form's length past the limit: its slice and its text form compile to E9903 with the compile's
     // tracked peak alike at two lengths past it (a slice at 2^25 and 2^30 elements, a text form, three bytes an
-    // element, at 2^23 and 2^26), since nothing is made by the length before it is counted.
+    // element, at 2^25 and 2^28), since nothing is made by the length before it is counted.
     for (uint32_t shape = 0; shape < 2; shape++)
     {
-        const uint32_t LENGTHS[] = {uint32_t{1} << (shape == 0 ? 25 : 23), uint32_t{1} << (shape == 0 ? 30 : 26)};
+        const uint32_t LENGTHS[] = {uint32_t{1} << 25, uint32_t{1} << (shape == 0 ? 30 : 28)};
         size_t peaks[2] = {};
         for (uint32_t index = 0; index < 2; index++)
         {
@@ -639,6 +645,9 @@ void cycles_through_composed_types_are_e0210(test::context_t *context)
         // The call's instance is a node of the cycle too (plans/006-abstraction 04 R14), placed at its generic.
         {"a type argument", "empty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[holder]() == none then 1 else 2\n",
          "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `empty` in the cycle\n  label main.pyco:7 `N` in the cycle\n"},
+        // A call in error has no instance to stand in the cycle, so its type argument alone reaches the length (VA7).
+        {"a type argument of a call in error", "count :: function[T](values []T) int {\n    return values.length()\n}\n\nN :: count[holder]([]) + 2\n",
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:7 `N` in the cycle\nE0912 main.pyco:7 `[]`\n"},
         {"a script call's result", "empty :: function() ?holder {\n    return none\n}\n\nN :: if empty() == none then 1 else 2\n",
          "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `empty` in the cycle\n  label main.pyco:7 `N` in the cycle\n"},
         {"no cycle: a case of an array's payload", "wrap :: enum { empty, many(items []holder) }\n\nN :: if wrap.empty == wrap.empty then 1 else 2\n", ""},

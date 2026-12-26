@@ -1118,10 +1118,10 @@ void a_limit_an_instance_passes_is_reported_at_its_call(test::context_t *context
     const char *too_large = PYCO_SCRIPT_MANY("600");
 #undef PYCO_SCRIPT_MANY
     static char folds[4][8192];
-    _folding(folds[0], sizeof folds[0], 13, 1, "");
-    _folding(folds[1], sizeof folds[1], 13, 2, "");
-    _folding(folds[2], sizeof folds[2], 14, 1, "");
-    _folding(folds[3], sizeof folds[3], 14, 2, "");
+    _folding(folds[0], sizeof folds[0], 14, 1, "");
+    _folding(folds[1], sizeof folds[1], 14, 2, "");
+    _folding(folds[2], sizeof folds[2], 15, 1, "");
+    _folding(folds[3], sizeof folds[3], 15, 2, "");
     char deep_listing[512];
     snprintf(deep_listing, sizeof deep_listing, "E9918 main.pyco:7 `wrap(held)`\n  note in its instance `wrap[%sint]`, `?%sint` nests more than 64 deep\n", marks, marks);
     const program_case_t PROGRAMS[] = {
@@ -1129,10 +1129,13 @@ void a_limit_an_instance_passes_is_reported_at_its_call(test::context_t *context
         _one("?T 66 deep", too_deep, deep_listing),
         _one("[500]T under 2^31 bytes", small_enough, ""),
         _one("[600]T at 2^31 bytes", too_large, "E9915 main.pyco:9 `many[big](0)`\n  note in its instance `many[big]`, `[600]big` reaches 2^31 bytes\n"),
+        _one("the same in an instance whose name is past its bound: cut at its first argument that does not fit (AQ562)",
+             HELD_TWICE_IN "\nbig :: struct { cells [1000000]int }\n\nmany :: function[T: defaulted, U, V](count int) int {\n    items := [600]T{}\n    return count + items.length()\n}\n\nmain :: function() int {\n    return many[big, []r7, int](0)\n}\n",
+             "E9915 main.pyco:28 `many[big, []r7, int](0)`\n  note in its instance `many[big, ...]`, `[600]big` reaches 2^31 bytes\n"),
         _one("the generic's constants with one instance", folds[0], ""),
         _one("the generic's constants with two instances, charged once", folds[1], ""),
-        _one("the generic's constants past the limit, with one instance", folds[2], "E9903 main.pyco:16 `A13 + A13`\n"),
-        _one("the generic's constants past the limit, with two instances, once", folds[3], "E9903 main.pyco:16 `A13 + A13`\n"),
+        _one("the generic's constants past the limit, with one instance", folds[2], "E9903 main.pyco:17 `A14 + A14`\n"),
+        _one("the generic's constants past the limit, with two instances, once", folds[3], "E9903 main.pyco:17 `A14 + A14`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
@@ -1186,18 +1189,18 @@ void an_instance_takes_its_generics_folds(test::context_t *context)
     // R22: what a generic's own check folds is the generic's, computed and charged once, and its instance takes the
     // value with neither a fold nor a charge, so a run-time value's fold at the memory limit's edge has the same
     // verdict with no instance, one or two, and one past it is E9903 at the generic, once, with no instance named.
-    // What an instance alone can fold stays its own, charged to it with E9903 at its call: `A13 + "{T.MAXIMUM}"`, a
+    // What an instance alone can fold stays its own, charged to it with E9903 at its call: `A14 + "{T.MAXIMUM}"`, a
     // fold over the generic's part, charged for the string the instance makes.
     static char edge[3][8192];
     static char past[3][8192];
     static char own[2][8192];
     for (uint32_t instances = 0; instances < 3; instances++)
     {
-        _folding(edge[instances], sizeof edge[instances], 12, instances, "    held := A12 + A12\n    _ = held\n");
-        _folding(past[instances], sizeof past[instances], 13, instances, "    held := A13 + A13\n    _ = held\n");
+        _folding(edge[instances], sizeof edge[instances], 13, instances, "    held := A13 + A13\n    _ = held\n");
+        _folding(past[instances], sizeof past[instances], 14, instances, "    held := A14 + A14\n    _ = held\n");
     }
-    _folding(own[0], sizeof own[0], 13, 0, "    held := A13 + \"{T.MAXIMUM}\"\n    _ = held\n");
-    _folding(own[1], sizeof own[1], 13, 1, "    held := A13 + \"{T.MAXIMUM}\"\n    _ = held\n");
+    _folding(own[0], sizeof own[0], 14, 0, "    held := A14 + \"{T.MAXIMUM}\"\n    _ = held\n");
+    _folding(own[1], sizeof own[1], 14, 1, "    held := A14 + \"{T.MAXIMUM}\"\n    _ = held\n");
     for (uint32_t index = 0; index < 2; index++)
     {
         // `T: numeric + printable`, whose limit is a value an instance writes.
@@ -1225,14 +1228,14 @@ void an_instance_takes_its_generics_folds(test::context_t *context)
         _one("a run-time fold at the edge, no instance", edge[0], UNUSED),
         _one("a run-time fold at the edge, one instance", edge[1], ""),
         _one("a run-time fold at the edge, two instances", edge[2], ""),
-        _one("a run-time fold past the limit, no instance", past[0], "E9903 main.pyco:16 `A13 + A13`\n"),
-        _one("a run-time fold past the limit, one instance", past[1], "E9903 main.pyco:16 `A13 + A13`\n"),
-        _one("a run-time fold past the limit, two instances", past[2], "E9903 main.pyco:16 `A13 + A13`\n"),
+        _one("a run-time fold past the limit, no instance", past[0], "E9903 main.pyco:17 `A14 + A14`\n"),
+        _one("a run-time fold past the limit, one instance", past[1], "E9903 main.pyco:17 `A14 + A14`\n"),
+        _one("a run-time fold past the limit, two instances", past[2], "E9903 main.pyco:17 `A14 + A14`\n"),
         // Its parts read in the instance's own table, where `T.MAXIMUM` is its argument's (found here: the file's
         // table was read, its `T` a parameter with no value).
         _one("an instance's interpolation of its parameter's limit", "limit_text :: function[T: numeric + printable](_value T) string {\n    return \"{T.MAXIMUM}\"\n}\n\nmain :: function() int {\n    return limit_text(1).length() + limit_text(int8(1)).length()\n}\n", ""),
         _one("a fold only an instance makes, no instance", own[0], UNUSED),
-        _one("a fold only an instance makes, past the limit at its call", own[1], "E9903 main.pyco:22 `grow([1])`\n  note in its instance `grow[int]`, a constant's computation passes compile-time evaluation's memory limit\n"),
+        _one("a fold only an instance makes, past the limit at its call", own[1], "E9903 main.pyco:23 `grow([1])`\n  note in its instance `grow[int]`, a constant's computation passes compile-time evaluation's memory limit\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
     // Taken, not folded again: each instance's table holds the generic's values, and nothing beneath them.

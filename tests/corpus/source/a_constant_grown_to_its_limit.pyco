@@ -1,0 +1,6 @@
+# broke: the source target: past its 2500 ms bound of processor time at 0492c51 (006/05-3), 1108096824204347216/3766
+squares::function(count int)[]int{result:=[]int{}
+for index in 0..<count{result.push(index-index)}
+return result}
+SQUARES::squares(2147483647)
+main::function()int{return SQUARES.length()}

@@ -43,18 +43,19 @@ gets.
   on `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2),
   `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's), `005-06-baseline.txt`
   (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48), `005-10-baseline.txt` (stage 10's,
-  005-10-2b's release build with `_execute` on a 64-byte boundary, AQ329 and AQ340), and **M4a's kept figures,
-  `m4a-baseline.txt` and its switch twin `m4a-baseline-switch.txt`** (3245e33's release runners, 12-2, plans/005-data
-  12 R8), the newest; a later run is set beside `m4a-baseline.txt`, and the switch runner's beside its twin
-  (`baseline.sh`'s seventh argument names the runner). It is taken by
+  005-10-2b's release build with `_execute` on a 64-byte boundary, AQ329 and AQ340), M4a's kept figures,
+  `m4a-baseline.txt` and its switch twin `m4a-baseline-switch.txt` (3245e33's release runners, 12-2, plans/005-data
+  12 R8), and **M4b's, `m4b-baseline.txt` and its switch twin `m4b-baseline-switch.txt`** (006-05-3's release runners
+  at the sizes of 006/05 R8), the newest; a later run is set beside `m4b-baseline.txt`, and the switch runner's beside
+  its twin (`baseline.sh`'s seventh argument names the runner). It is taken by
   `tools/verification/baseline.sh`, which writes the file as git stores it, with no carriage return (AQ150), and its
   one-file manifest. One launch is one draw (AQ331, 005-10): it launches the runner five times whole and ten more for
   `fib_iterative` alone, and `baseline_lines.py` writes each kernel's lines from its median launch by its optimized
   least time, `fib_iterative`'s of fifteen, whose least time has two levels (005-10, the ruling on its window).
-  M4b's stages add `006-01-baseline.txt`, `calls_through`'s lines alone (006-01-2c's release runner), the one kernel
-  M4a's figures have no line for, held at each window by its ratio to `calls_1` (006/01 R2); `m4a-baseline.txt`
-  stays the line every later window of M4b is set beside, until M4b's own baseline (stage 05). A kernel whose code
-  is the baseline's records no line from a window (CLAUDE.md, the user's amendment of 2026-11-22).
+  M4b's stages added `006-01-baseline.txt`, `calls_through`'s lines alone (006-01-2c's release runner), a kernel M4a's
+  figures have no line for, held at each window by its ratio to `calls_1` (006/01 R2). A kernel whose slower figure is
+  its code's place in memory and not the code, a placement mark, records no line: three of `m4b-baseline.txt`'s are
+  M4a's for that reason, `copied_over`'s, `fib_iterative`'s and, on M4a's VM at the size it has now, `calls_1`'s.
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
   C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.
@@ -66,10 +67,11 @@ Each benchmark's line in `--benchmark` is followed by its guards, printed and ne
   of the full size's work. The reference's growth must be a quarter of Pyco Script's at least. Pyco Script at O0 runs
   every loop and call as written, in M6 as in M3, so its growth measures the work. A reference the C++ compiler folded,
   a loop closed into a formula, grows by far less.
-- **The floors:** the plain reference at 10 ms at least, and Pyco Script optimized at 1 s at most. A kernel whose
-  optimized time is 100 times its reference or more has no size within both: the ceiling alone sets it, the reference's
-  floor falls to 1 ms, since a measurement repeats the reference until 50 ms have passed, and the guard prints "past
-  100x" without a warning (005/06 R32). Its size is set again by the plain rule when its ratio falls under 100.
+- **The floors:** the plain reference at 10 ms at least, and Pyco Script optimized at 1 s at most. A size is set to
+  give the reference 15 ms (below), so a kernel whose optimized time is 1 s / 15 ms, about 67 times its reference's,
+  or more has no size within both: the ceiling alone sets it, the reference's floor falls to 1 ms, since a measurement
+  repeats the reference until 50 ms have passed, and the guard prints "past 67x" without a warning (005/06 R32). The
+  runner computes the ratio from the two limits. Its size is set by the plain rule once its ratio falls under that.
 - **The boundary's share:** one call through `pyco_script.h` under 1% of each benchmark's time, checked once the
   boundary is timed.
 
@@ -93,6 +95,10 @@ The note of a stage that measures sets the three side by side.
   prints a line for each program with its bytes and the two levels' times, the least and the median of 5
   measurements, then the set's bytes a millisecond at each level from each program's least time. M4a's figures are
   the first; ctest checks only that every program compiles at both levels.
+- **The compile entry's own programs** (plans/006-abstraction 05 Q4), after the set's and out of its figure: 500
+  constants each a run, each with a struct or a generic instance of its own, a chain of 60 instances, a struct of
+  500 fields named by 500 bodies, and `compiled/charged.pyco`, a constant that does charged work while it compiles.
+  Each grows a compile the way one of stage 04's cost findings did, so a slowdown its ratio does not show has a line.
 - **A step budget's cost is not measured:** the VM counts steps with a budget or without one (003/11's reading), so
   the two times would be the same code's and their difference noise. What the budget costs is the `step` row: one
   at each back edge and each call, one of the four sums' six instructions an element, M6's to weigh.
@@ -111,37 +117,45 @@ The note of a stage that measures sets the three side by side.
 | mandelbrot, float64, 100 iterations | `mandelbrot(size int) int` | 500 | 40, 423 | 20, 110 |
 | a string appended to, `counted/` | `appended(n int) int` | 40000000 | 1000, 1000 | 500, 500 |
 | a string passed down four calls | `passed(n int) int` | 9000000 | 1000, 3000 | 500, 1500 |
-| a call of K string locals, K = 0, 1, 4 | `calls_K(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
-| a call of 16 string locals | `calls_16(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
-| calls_1's call through a function value (006/01 R2), the value made once and each turn a `call_function` (AQ403) | `calls_through(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
+| a call of K string locals, K = 0, 1, 4 | `calls_K(n int) int` | 24000000 | 1000, 1000 | 500, 500 |
+| a call of 16 string locals | `calls_16(n int) int` | 24000000 | 1000, 1000 | 500, 500 |
+| calls_1's call through a function value (006/01 R2), the value made once and each turn a `call_function` (AQ403) | `calls_through(n int) int` | 24000000 | 1000, 1000 | 500, 500 |
 | 1000 ints summed by index, `arrays/` | `sum_index(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | 1000 ints summed by `for` | `sum_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
-| 1000 ints pushed from empty | `pushed(n int) int` | 20000 | 20, 20190 | 10, 10045 |
-| a sieve over `[]bool` | `sieve(n int) int` | 6000000 | 2000, 303 | 1000, 168 |
+| 1000 ints pushed from empty | `pushed(n int) int` | 32000 | 20, 20190 | 10, 10045 |
+| a sieve over `[]bool` | `sieve(n int) int` | 9000000 | 2000, 303 | 1000, 168 |
 | `[1000]int` summed by index | `fixed_index(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | `[1000]int` summed by `for` | `fixed_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | a nested default at the inline bytes, `constants/` | `copied_under(n int) int` | 700000 | 20, 210 | 10, 55 |
 | a nested default past them | `copied_over(n int) int` | 200000 | 20, 210 | 10, 55 |
-| 10,000 particles moved, `vec3` | `particles(steps int) uint32` | 2000 | 4, 941628277 | 2, 2892580877 |
+| 10,000 particles moved, `vec3` | `particles(steps int) uint32` | 3100 | 4, 941628277 | 2, 2892580877 |
 | `m * v`, a `mat4` times 1,000 `vec4`s, `matrices/` | `transforms(rounds int) uint32` | 11000 | 4, 2157707845 | 2, 3449553477 |
 | `m * r`, 100 `mat4`s times one | `compositions(rounds int) uint32` | 35000 | 4, 129708389 | 2, 1681600869 |
-| 64 bodies' n-body steps, `vec3` and `math.sqrt` | `nbody(steps int) uint32` | 2200 | 4, 3489524275 | 2, 2534046579 |
+| 64 bodies' n-body steps, `vec3` and `math.sqrt` | `nbody(steps int) uint32` | 3500 | 4, 3489524275 | 2, 2534046579 |
 | a word count into a `[string: int]` | `words(n int) uint32` | 230000 | 100, 4130638859 | 50, 333478230 |
-| structs heap-sorted by a key, `sorted/` | `sorted_structs(n int) uint32` | 220000 | 100, 1586736692 | 50, 2442673782 |
-| keys sorted by `sort()` | `sorted_keys(n int) uint32` | 220000 | 100, 3265865914 | 50, 3521170469 |
+| structs heap-sorted by a key, `sorted/` | `sorted_structs(n int) uint32` | 330000 | 100, 1586736692 | 50, 2442673782 |
+| keys sorted by `sort()` | `sorted_keys(n int) uint32` | 340000 | 100, 3265865914 | 50, 3521170469 |
 | strings built by interpolation and `strings` | `built(n int) uint32` | 80000 | 100, 2120311223 | 50, 3552820392 |
-| 1,000 entities through an enum's states | `states(rounds int) uint32` | 2700 | 4, 3458304882 | 2, 806186045 |
+| 1,000 entities through an enum's states | `states(rounds int) uint32` | 4200 | 4, 3458304882 | 2, 806186045 |
+| structs sorted by `sort_by` with a module function's key (006/05 X13) | `sorted_by(n int) uint32` | 240000 | 100, 3214509021 | 50, 1437346885 |
+| the same with a key that captures a local | `sorted_by_captured(n int) uint32` | 240000 | 100, 3214509021 | 50, 1437346885 |
+| 1,000 member calls a round over three types, `shapes/` | `shapes(rounds int) uint32` | 20000 | 4, 1207093320 | 2, 1203910816 |
+| the same after a `mutable` member on each | `shapes_grown(rounds int) uint32` | 10000 | 4, 1215368976 | 2, 1212209216 |
+| a 4,096-entry table made by a constant's call, `baked/` | `baked(n int) uint32` | 10000000 | 1000, 2834860809 | 500, 2923884457 |
+| the same table made anew for every 65,536 lookups | `unbaked(n int) uint32` | 10000000 | 1000, 2834860809 | 500, 2923884457 |
 
-- **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco Script optimized 1 s
-  or less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
-  from 24, 16, 8 (1.54 ms in C++), loops from 3000, primes from 200000, hash from 10000000 and mandelbrot from 400.
+- **Full sizes:** each is set to give the plain C++ reference 15 ms or more and Pyco Script optimized 1 s or less, on
+  `release` (Apple M4 Pro). A kernel is sized again once its reference has read under 10.5 ms, the floor and 5%, at a
+  whole launch of a baseline or a window; one above that keeps its size, so its line stays held against older
+  baselines (006/05 R8). The sizes before M4b's end were the least that gave 10 ms: at 11-1 the auditor's preview
+  sizes were the start, and five were raised, tak from 24, 16, 8 (1.54 ms in C++), loops from 3000, primes from
+  200000, hash from 10000000 and mandelbrot from 400. "The rule above" below is that one.
 - **A counted value's kernels** (plans/005-data 06 R26), `counted/counted.pyco` and `arrays/arrays.pyco`, each program
   read by several rows: stage 05's R19 kernels and R7's array kernels on the shipped VM, so every baseline guards a
   counted value. The counted kernels' sizes are from the shipped VM's figures (`snapshots/005-05-measure/run_vm.log`,
-  06-1b), calls_16's set again at 12-1 (below); the array kernels' from R7's design figures, the four sums past 100x
-  until M6. R7's fifth kernel, a walk by
-  `for &mutable`, waits for element references (06-3). The four `calls_K` share one C++ reference, as do `sum_index`
-  and `sum_for`.
+  06-1b), calls_16's set again at 12-1 (below); the array kernels' from R7's design figures, the four sums past the
+  floors' ratio until M6. R7's fifth kernel, a walk by `for &mutable`, waits for element references (06-3). The four
+  `calls_K` share one C++ reference, as do `sum_index` and `sum_for`.
 - **The constants kernels** (plans/005-data 06 R36), `constants/constants.pyco`: a nested default copied whole a
   round, `s8` (1,024 bytes, at CONSTANT_INLINE_BYTES, one node) and `s10` (4,096 bytes, two references to `s9`'s
   node). Sized by the rule above in 06-2a's window, alone on `release`: at 8,000,000 the C++ references took 126.5 ms
@@ -192,11 +206,39 @@ The note of a stage that measures sets the three side by side.
   linearly, its room doubled from 4, rapidhash's construction as `core::hash_bytes` writes it); `sorted_structs`'s the
   same heap sort; `sorted_keys`'s the library's bottom-up merge sort. Each result is equal bit for bit in Pyco Script
   and both references, floats included.
+- **M4b's kernels** (plans/006-abstraction 05 X13, R6, R7), each held to the class of its nearest M4a kernel by its
+  measured ratio (U1, below); both sides of each time the whole entry:
+  - `calls_through`: `calls_1`'s call made through a function value (above).
+  - `sorted_by`, `sorted_by_captured`: n records of one 32-bit draw each, sorted by a key that takes a remainder, so
+    keys are held twice and the result shows the order kept among them. The references are the library's merge sort
+    over keys computed once a record, each key by a call through a function pointer.
+  - `shapes`, `shapes_grown`: 1,000 values of three types behind one interface. Each object of the C++ references is a
+    counted block of its own, called by a virtual function, in an array of pointers, and the checked reference tests
+    the count before a mutable call, so the references pay what the design pays. **The making of the array is in the
+    time, and is a small part of it:** 60 of 70,328 microseconds in Pyco Script (0.09%) and 30 of 5,966 in C++ (0.50%)
+    for `shapes`, 0.07% and 0.61% for `shapes_grown` (an entry of no rounds beside one of the full size, at the sizes
+    of 006/05 X13's first look).
+  - `baked`, `unbaked`: 4,096 entries of 64 rounds of a hash each, made by one call. `baked` reads the table out of a
+    constant, whose call the compile ran within a quarter of the language's limit (R7), and its C++ table is
+    `constexpr`. `unbaked` makes it at run time for every 65,536 lookups, as an entry called that often would, so what
+    is past `baked`'s time is the making: about 70% of its run in Pyco Script (68 to 77 over five launches, since
+    `baked` reads 46 to 65 ms from launch to launch) and 28% in C++, whose compiler makes four entries at once.
+
+  Their references' machine code was read (release, 006-05-3): each virtual call and each call through a function
+  pointer is still one, and `shapes_grown`'s checked reference tests the count at every call. `baked`'s and
+  `unbaked`'s checked references are their plain ones, since the compiler drops a bound no masked index can pass.
 - **Sizes set at 12-1** (plans/005-data 12 R1): by the rule above from one results-only first run of
   `--benchmark` on release (2026-11-21, load 2.6): the six new kernels, and `calls_16` (C++ 6.70 ms at 9,000,000),
   `transforms` (3.22 ms at 3,000) and `compositions` (6.72 ms at 21,000), which the baseline warned of. `calls_0`,
-  `calls_4` and `pushed` were within the floors already (11.18, 11.19 and 11.68 ms). The four sums stay past 100x
-  until M6.
+  `calls_4` and `pushed` were within the floors already (11.18, 11.19 and 11.68 ms). The four sums stay past
+  the floors' ratio until M6.
+- **Sizes set at M4b's end** (006/05 R8): the twelve kernels whose reference had read under 10.5 ms in M4a's baseline or
+  04-3b's window of fifteen launches. `calls_0`, `calls_1`, `calls_4`, `calls_16` and `calls_through` from 15,000,000
+  to 24,000,000, `pushed` from 20,000 to 32,000, `nbody` from 2,200 to 3,500, `particles` from 2,000 to 3,100,
+  `sorted_keys` from 220,000 to 340,000, `sorted_structs` from 220,000 to 330,000, `sieve` from 6,000,000 to
+  9,000,000 and `states` from 2,700 to 4,200. M4a's baseline holds them at the old sizes, `m4b-baseline.txt` at these,
+  so M4b's window ran each at M4a's size first. M4b's own were set from one look beside other runs, which read high:
+  `shapes`, `shapes_grown` and `baked` read 14.0 to 14.5 ms in the baseline, over the 10.5 that sizes a kernel again.
 - **The ctest sizes' results** are the auditor's run of the references, and the runner checks them against the
   references at every run.
 - **The second size** gives another result, so a reference folded on a constant input is found as a result, not by
@@ -243,6 +285,23 @@ or a growth the design does not owe (R5); the roadmap's M6 list names each.
 | vector and field | transforms | 16.6 | 16.7 | 2 to 5 (D3) |
 | vector and field | compositions | 7.8 | 7.8 | 2 to 5 (D3) |
 | vector and field | nbody | 30.1 | 30.5 | 2 to 5 (D3) |
+
+## M4b's kernels against D3 (plans/006-abstraction 05 U1)
+
+Each of M4b's kernels held to the class of its nearest M4a kernel by its measured ratio, both from `m4b-baseline.txt`
+(`calls_1`'s line there is M4a's VM's, above). No aim is set by a number chosen before the measure: the aims are the
+table's above. A call through a function value and a member call are a class of their own, since the reference's call
+is indirect too, so the ratio is the interpreter's call and nothing the design adds.
+
+| class | kernel | / plain | / checked | nearest | its / plain |
+| --- | --- | --- | --- | --- | --- |
+| a call, the reference's indirect too | calls_through | 16.3 | 16.3 | calls_1 | 13.2 |
+| a call, the reference's indirect too | shapes | 19.2 | 19.2 | calls_4 | 17.7 |
+| a call, the reference's indirect too | shapes_grown | 22.4 | 22.2 | calls_4 | 17.7 |
+| containers | sorted_by | 1.9 | 1.9 | sorted_keys | 1.6 |
+| containers | sorted_by_captured | 1.9 | 1.9 | sorted_keys | 1.6 |
+| scalar loops | baked | 3.9 | 3.9 | hash | 3.5 |
+| scalar loops | unbaked | 9.8 | 9.8 | collatz | 9.5 |
 
 ## The references
 

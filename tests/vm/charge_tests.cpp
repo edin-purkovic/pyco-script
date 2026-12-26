@@ -123,7 +123,7 @@ namespace
     {
         vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = budget, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
         vm::context_t machine = {};
-        vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = limit, .past = false, .owed = 0, .inner = nullptr, .counting = {}};
+        vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = limit, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
         _ran_t ran = {};
         ran.made = compile_time ? charges::create(options, &machine) : vm::create(options, &machine);
         if (!ran.made)
@@ -231,22 +231,10 @@ namespace
         destroy(&built);
     }
 
-    // Two programs' case, keys of one place against keys apart: their E apart at `arguments`, on the compile-time VM,
-    // is `expected`, on the run's 0; and the edge holds for the one place's, on both.
-    void _placed(test::context_t *context, uint32_t keys, const char *signature, const char *body, const uint64_t *given, uint32_t count, uint64_t expected, const char *name)
+    // Two programs' E apart at `given`, on the compile-time VM, is `expected`, on the run's 0; and the edge holds for
+    // the first, on both.
+    void _apart(test::context_t *context, const bytecode::verified_program_t program[2], const uint32_t function[2], const uint64_t *given, uint32_t count, uint64_t expected, const char *name)
     {
-        static char text[2][65536];
-        built_program_t built[2] = {};
-        bytecode::verified_program_t program[2] = {};
-        uint32_t function[2] = {};
-        for (uint32_t set = 0; set < 2; set++)
-        {
-            PYCO_SCRIPT_REQUIRE(context, _keyed(text[set], sizeof text[set], keys, set == 0, signature, body));
-            PYCO_SCRIPT_REQUIRE(context, generate_text(context, text[set], false, false, &built[set], &program[set]));
-            PYCO_SCRIPT_REQUIRE(context, _hashes_hold(&program[set], keys, set == 0));
-            function[set] = function_named(&program[set], "work");
-            PYCO_SCRIPT_REQUIRE(context, function[set] != UINT32_MAX);
-        }
         uint64_t arguments[4] = {};
         PYCO_SCRIPT_REQUIRE(context, count <= 4);
         _difference_t found[2][2] = {};
@@ -270,12 +258,133 @@ namespace
             PYCO_SCRIPT_CHECK(context, _edge(context, &program[0], function[0], arguments, count, true, found[0][0].with, name));
             PYCO_SCRIPT_CHECK(context, _edge(context, &program[0], function[0], arguments, count, false, found[1][0].with, name));
         }
+    }
+
+    // Two programs' case, the operation on what the first counts and on what the second doesn't, `on` its one argument.
+    void _programs_apart(test::context_t *context, const char *const texts[2], uint32_t count, uint64_t expected, const char *name)
+    {
+        built_program_t built[2] = {};
+        bytecode::verified_program_t program[2] = {};
+        uint32_t function[2] = {};
+        for (uint32_t set = 0; set < 2; set++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, generate_text(context, texts[set], false, false, &built[set], &program[set]));
+            function[set] = function_named(&program[set], "work");
+            PYCO_SCRIPT_REQUIRE(context, function[set] != UINT32_MAX);
+        }
+        const uint64_t ON[1] = {0};
+        _apart(context, program, function, ON, count, expected, name);
         for (uint32_t set = 0; set < 2; set++)
         {
             bytecode::destroy(&program[set]);
             destroy(&built[set]);
         }
     }
+
+    // Two programs' case, keys of one place against keys apart: their E apart at `arguments`, on the compile-time VM,
+    // is `expected`, on the run's 0; and the edge holds for the one place's, on both.
+    void _placed(test::context_t *context, uint32_t keys, const char *signature, const char *body, const uint64_t *given, uint32_t count, uint64_t expected, const char *name)
+    {
+        static char text[2][65536];
+        built_program_t built[2] = {};
+        bytecode::verified_program_t program[2] = {};
+        uint32_t function[2] = {};
+        for (uint32_t set = 0; set < 2; set++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, _keyed(text[set], sizeof text[set], keys, set == 0, signature, body));
+            PYCO_SCRIPT_REQUIRE(context, generate_text(context, text[set], false, false, &built[set], &program[set]));
+            PYCO_SCRIPT_REQUIRE(context, _hashes_hold(&program[set], keys, set == 0));
+            function[set] = function_named(&program[set], "work");
+            PYCO_SCRIPT_REQUIRE(context, function[set] != UINT32_MAX);
+        }
+        _apart(context, program, function, given, count, expected, name);
+        for (uint32_t set = 0; set < 2; set++)
+        {
+            bytecode::destroy(&program[set]);
+            destroy(&built[set]);
+        }
+    }
+
+    // A value that is one counted value: its program's declarations and its literal, and the plain struct of its size.
+    struct _lone_value_t
+    {
+        const char *name;
+        const char *declared;
+        const char *made;
+        uint32_t plain;
+    };
+
+    // An operation that copies elements, its body before their type's name and after it, and its steps past the same on
+    // elements that count nothing; `held` where each is a struct that holds a string, not a string.
+    struct _copy_form_t
+    {
+        bool held;
+        const char *name;
+        const char *before;
+        const char *after;
+        uint64_t expected;
+    };
+
+    // The run's allocator behind a wrapper that holds what it gives to a run's count (AQ664): each block given is held,
+    // a grown one beside the one it was, against twice what the count says by then.
+    struct _held_t
+    {
+        const allocator_t *inner;
+        const vm::counter_t *counter;
+        uint64_t bytes;
+        uint64_t blocks;
+        uint64_t past;       // the blocks given past twice the count
+        double most;         // the most held a byte counted,
+        uint64_t most_bytes; // and the bytes and the count then
+        uint64_t most_count;
+    };
+
+    void _hold(_held_t *held, uint64_t bytes)
+    {
+        uint64_t counted = held->counter->used;
+        double ratio = counted == 0 ? 1e9 : static_cast<double>(bytes) / static_cast<double>(counted);
+        held->blocks++;
+        held->past += bytes > 2 * counted ? 1 : 0;
+        if (ratio > held->most)
+        {
+            held->most = ratio;
+            held->most_bytes = bytes;
+            held->most_count = counted;
+        }
+    }
+
+    void *_held_allocate(void *user_data, size_t size, size_t alignment)
+    {
+        auto *held = static_cast<_held_t *>(user_data);
+        void *block = core::allocate(held->inner, size, alignment);
+        held->bytes += block != nullptr ? size : 0;
+        _hold(held, held->bytes);
+        return block;
+    }
+
+    void *_held_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
+    {
+        auto *held = static_cast<_held_t *>(user_data);
+        _hold(held, held->bytes + new_size); // the two beside each other while one is copied
+        void *block = core::reallocate(held->inner, pointer, old_size, new_size, alignment);
+        held->bytes = block != nullptr ? held->bytes - old_size + new_size : held->bytes;
+        return block;
+    }
+
+    void _held_free(void *user_data, void *pointer, size_t size, size_t alignment)
+    {
+        auto *held = static_cast<_held_t *>(user_data);
+        core::free(held->inner, pointer, size, alignment);
+        held->bytes -= size;
+    }
+
+    // A program that makes many of one kind of value, `work(count)`.
+    struct _kept_kind_t
+    {
+        const char *name;
+        const char *declared;
+        const char *body;
+    };
 
     uint64_t _probes(uint64_t count)
     {
@@ -287,24 +396,166 @@ void a_struct_keys_bytes_are_its_parts(test::context_t *context)
 {
     // map_key_bytes (R28) of a key of an int and a string: 8 bytes the int, as every scalar part, and the string's
     // length. A present key looked up is hashed once and compared once, two keys' bytes, so the lookup counts
-    // 3 x (8 + L) bytes into the operation, lent by `_map_entry_of` and `_map_find`, and settled at the byte's rate:
-    // by hand, at L = 5000 against L = 0, floor(15024 x 59 / 1024) - floor(24 x 59 / 1024) = 865 - 1 steps. Its loop
-    // gives the run's VM steps enough for an edge.
+    // 3 x (8 + L) bytes into the operation, lent by `_map_entry_of` and `_map_find`, beside the 8 of the value it
+    // copies out (`_charge_map_part`), one count settled at the byte's rate: by hand, at L = 5000 against L = 0,
+    // floor(15032 x 46 / 1024) - floor(32 x 46 / 1024) = 675 - 1 steps. Its loop gives the run's VM steps enough for an
+    // edge.
     const char *const TEXT = "import strings\n\nnamed :: struct { id int, name string }\n\n"
                              "work :: function(on bool, length int) int {\n    total := 0\n    for index in 0 ..< 2 {\n        total += index\n    }\n    held := [named: int]{}\n    held[named{ .id = 7, .name = strings.repeat(\"x\", length) }] = 1\n"
                              "    probe := named{ .id = 7, .name = strings.repeat(\"x\", length) }\n    if on {\n        return (held[probe] ?? 0) + total\n    }\n    return total\n}\n\n"
                              "main :: function() int {\n    return work(false, 0)\n}\n";
     const uint64_t LONG[2] = {0, 5000};
     const uint64_t EMPTY[2] = {0, 0};
-    uint64_t expected = charges::steps_of(3 * (8 + 5000), charges::STEPS_PER_1024_BYTE) - charges::steps_of(3 * 8, charges::STEPS_PER_1024_BYTE);
-    PYCO_SCRIPT_CHECK(context, expected == 864);
+    uint64_t expected = charges::steps_of(8 + 3 * (8 + 5000), charges::STEPS_PER_1024_BYTE) - charges::steps_of(8 + 3 * 8, charges::STEPS_PER_1024_BYTE);
+    PYCO_SCRIPT_CHECK(context, expected == 674);
     _counted(context, TEXT, LONG, EMPTY, 2, expected, "a struct key of an int and 5,000 bytes looked up");
+}
+
+void a_lone_counted_value_owes_its_count(test::context_t *context)
+{
+    // A record that is itself one counted value is counted where it stands, with no walk, and owes a visit for each
+    // count (AQ660), an empty one's too. One written over another retains the new and releases the old: 2 visits, by
+    // hand floor(2 x 9603 / 1024) = 18 steps more than the same row pays for a struct of its size that counts nothing.
+    // The program's loop gives the run's VM steps enough for an edge.
+    const char *const SHAPES = "sized :: interface {\n    size :: function() int,\n}\n\nbox :: struct { side int }\n\nbox.size :: function() int {\n    return this.side\n}\n\n";
+    const char *const PLAIN[2] = {"plain :: struct { a int, b int }\n\n", "plain :: struct { a int, b int, c int, d int }\n\n"};
+    const char *const PLAIN_MADE[2] = {"plain { .a = 7, .b = 8 }", "plain { .a = 7, .b = 8, .c = 9, .d = 10 }"};
+    const _lone_value_t VALUES[5] = {
+        {"a string written over a string", "import strings\n\n", "strings.repeat(\"x\", 3)", 0},
+        {"an empty string written over one", "import strings\n\n", "strings.repeat(\"x\", 0)", 0},
+        {"a list written over a list", "", "[1, 2]", 0},
+        {"a map written over a map", "", "[int: int]{}", 0},
+        {"an interface value written over one", SHAPES, "sized(box { .side = 3 })", 1},
+    };
+    uint64_t expected = charges::steps_of(2, charges::STEPS_PER_1024_COUNTED_VISIT);
+    PYCO_SCRIPT_CHECK(context, expected == 18);
+    for (const _lone_value_t &value : VALUES)
+    {
+        static char text[2][4096];
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            int written = snprintf(text[which], sizeof text[which],
+                                   "%swork :: function(on bool) int {\n    total := 0\n    for index in 0 ..< 2 {\n        total += index\n    }\n    held := %s\n    made := %s\n"
+                                   "    if on {\n        made = held\n    }\n    kept := made\n    made = held\n    held = kept\n    return total\n}\n\nmain :: function() int {\n    return work(false)\n}\n",
+                                   which == 0 ? value.declared : PLAIN[value.plain], which == 0 ? value.made : PLAIN_MADE[value.plain], which == 0 ? value.made : PLAIN_MADE[value.plain]);
+            PYCO_SCRIPT_REQUIRE(context, written > 0 && static_cast<size_t>(written) < sizeof text[which]);
+        }
+        const char *const TEXTS[2] = {text[0], text[1]};
+        _programs_apart(context, TEXTS, 1, expected, value.name);
+    }
+}
+
+void elements_charged_by_their_number_owe_no_count(test::context_t *context)
+{
+    // A copy of strings is charged an element for each before it retains them, so the counts it makes owe nothing more
+    // (AQ660). The same operation on structs of a string's size, which count nothing: three strings are by hand
+    // floor(3 x 4797 / 1024) = 14 steps more. A fixed array's place is released before it is written, a walk of a turn
+    // for each element and one that ends it, floor(4 x 9603 / 1024) = 37. `keys` and `values` are charged an element
+    // whatever they hold, so none. A map of three entries made its own is read against one of one entry, a write of the
+    // same key each: 14 - 4 = 10 steps. A string's 16 bytes are what the struct's two ints count as a key. A struct of
+    // an int and a string is walked, a turn for each field and one that ends the walk, which its element's charge does
+    // not cover: nine turns, owed in one sum with the copy's block, floor((66359 + 9 x 9603) / 1024) - 64 = 85 more.
+    const uint64_t THREE = charges::steps_of(3, charges::STEPS_PER_1024_ELEMENT);
+    const uint64_t TWO_MORE = THREE - charges::steps_of(1, charges::STEPS_PER_1024_ELEMENT);
+    const uint64_t WALKED = charges::steps_of(4, charges::STEPS_PER_1024_COUNTED_VISIT);
+    const uint64_t HELD = (charges::STEPS_PER_1024_BLOCK_MADE + 9 * charges::STEPS_PER_1024_COUNTED_VISIT) / 1024 - charges::STEPS_PER_1024_BLOCK_MADE / 1024;
+    PYCO_SCRIPT_CHECK(context, THREE == 14 && TWO_MORE == 10 && WALKED == 37 && HELD == 85);
+    const _copy_form_t FORMS[9] = {
+        {false, "a list of strings made its own", "    names := []", "{}\n    for at in 0 ..< 3 {\n        names.push(made(at))\n    }\n    if on {\n        changed := names\n        changed.swap(0, 1)\n        return changed.length() + names.length()\n    }\n", THREE},
+        {false, "a slice of a fixed array's strings", "    names := [3]", "{}\n    for at in 0 ..< 3 {\n        names[at] = made(at)\n    }\n    if on {\n        return names[0 ..< 3].length() + 3\n    }\n", THREE},
+        {false, "a list of strings reversed", "    names := []", "{}\n    for at in 0 ..< 3 {\n        names.push(made(at))\n    }\n    if on {\n        return names.reversed().length() + names.length()\n    }\n", THREE},
+        {false, "a fixed array of strings reversed", "    names := [3]", "{}\n    for at in 0 ..< 3 {\n        names[at] = made(at)\n    }\n    if on {\n        back := names.reversed()\n        return back.length() + 3\n    }\n", THREE + WALKED},
+        {false, "a map's string keys", "    names := [", ": int]{}\n    for at in 0 ..< 3 {\n        names[made(at)] = at\n    }\n    if on {\n        return names.keys().length() + names.length()\n    }\n", 0},
+        {false, "a map's string values", "    names := [int: ", "]{}\n    for at in 0 ..< 3 {\n        names[at] = made(at)\n    }\n    if on {\n        return names.values().length() + names.length()\n    }\n", 0},
+        {false, "a map of string keys made its own",
+         "    many := [", ": int]{}\n    one := many\n    one[made(0)] = 0\n    for at in 0 ..< 3 {\n        many[made(at)] = at\n    }\n    changed := if on then many else one\n    changed[made(0)] = 5\n    if changed.length() + many.length() + one.length() == 7 {\n        return 6\n    }\n", TWO_MORE},
+        {false, "a map of string values made its own",
+         "    many := [int: ", "]{}\n    one := many\n    one[0] = made(0)\n    for at in 0 ..< 3 {\n        many[at] = made(at)\n    }\n    changed := if on then many else one\n    changed[0] = made(0)\n    if changed.length() + many.length() + one.length() == 7 {\n        return 6\n    }\n", TWO_MORE},
+        {true, "a list of structs of a string made its own", "    names := []",
+         "{}\n    for at in 0 ..< 3 {\n        names.push(made(at))\n    }\n    if on {\n        changed := names\n        changed.swap(0, 1)\n        return changed.length() + names.length()\n    }\n", THREE + HELD},
+    };
+    const char *const MADE[2][2] = {{"import strings\n\nmade :: function(at int) string {\n    return strings.repeat(\"x\", at + 16)\n}\n\n",
+                                     "plain :: struct { a int, b int }\n\nmade :: function(at int) plain {\n    return plain { .a = at, .b = 8 }\n}\n\n"},
+                                    {"import strings\n\nnamed :: struct { id int, name string }\n\nmade :: function(at int) named {\n    return named { .id = at, .name = strings.repeat(\"x\", at + 16) }\n}\n\n",
+                                     "wide :: struct { a int, b int, c int, d int }\n\nmade :: function(at int) wide {\n    return wide { .a = at, .b = 8, .c = 9, .d = 10 }\n}\n\n"}};
+    const char *const TYPES[2][2] = {{"string", "plain"}, {"named", "wide"}};
+    for (const _copy_form_t &form : FORMS)
+    {
+        static char text[2][4096];
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            int written = snprintf(text[which], sizeof text[which], "%swork :: function(on bool) int {\n%s%s%s    return 6\n}\n\nmain :: function() int {\n    return work(false)\n}\n",
+                                   MADE[form.held ? 1 : 0][which], form.before, TYPES[form.held ? 1 : 0][which], form.after);
+            PYCO_SCRIPT_REQUIRE(context, written > 0 && static_cast<size_t>(written) < sizeof text[which]);
+        }
+        const char *const TEXTS[2] = {text[0], text[1]};
+        _programs_apart(context, TEXTS, 1, form.expected, form.name);
+    }
+}
+
+void a_run_holds_at_most_twice_what_it_counts(test::context_t *context)
+{
+    // 18's memory limit counts bytes by a type's layout and a fixed number for each block (AQ664), so that no constant
+    // takes the machine: what a run holds from its allocator, its scratch among it, is never more than twice its count
+    // when a block is given. Each program makes one kind of value in numbers where its blocks' own bytes weigh most:
+    // elements of a byte, strings of one byte, maps whose entries' hashes and places outweigh them, slices, interface
+    // values, and what a sort, a comparison and an interpolation hold for themselves. All is given back at the end.
+    const char *const SHAPES = "sized :: interface {\n    size :: function() int,\n}\n\nbox :: struct { side int8 }\n\nbox.size :: function() int {\n    return int(this.side)\n}\n\n";
+    const char *const NODE = "node :: struct { kids []node }\n\n";
+    const _kept_kind_t KINDS[] = {
+        {"a list of bytes", "", "    made := []int8{}\n    for at in 0 ..< count {\n        made.push(int8(at % 100))\n    }\n    return made.length()\n"},
+        {"lists of one byte each", "", "    made := [][]int8{}\n    for at in 0 ..< count {\n        made.push([int8(at % 100)])\n    }\n    return made.length()\n"},
+        {"strings of one byte each", "import strings\n\n", "    made := []string{}\n    for at in 0 ..< count {\n        made.push(strings.repeat(\"x\", 1 + at % 1))\n    }\n    return made.length()\n"},
+        {"a map of a byte to a byte", "", "    made := [int8: int8]{}\n    for at in 0 ..< count {\n        made[int8(at % 128)] = 1\n    }\n    return made.length()\n"},
+        {"maps of one entry each", "", "    made := [][int8: int8]{}\n    for at in 0 ..< count {\n        one := [int8: int8]{}\n        one[int8(at % 100)] = 1\n        made.push(one)\n    }\n    return made.length()\n"},
+        {"a map of whole numbers", "", "    made := [int64: int64]{}\n    for at in 0 ..< count {\n        made[int64(at)] = 1\n    }\n    return made.length()\n"},
+        {"slices of one list", "", "    all := [1, 2, 3, count]\n    made := [][]int{}\n    for at in 0 ..< count {\n        made.push(all[0 ..< 1 + at % 3])\n    }\n    return made.length()\n"},
+        {"interface values of a byte each", SHAPES, "    made := []sized{}\n    for at in 0 ..< count {\n        made.push(sized(box { .side = int8(at % 100) }))\n    }\n    return made.length()\n"},
+        {"a list sorted by a key", "", "    made := []uint8{}\n    for at in 0 ..< count {\n        made.push(uint8(at * 7 % 200))\n    }\n    made.sort_by(function(one uint8) uint8 { return one })\n    made.sort()\n    return made.length()\n"},
+        {"lists inside lists compared", NODE, "    first := node{}\n    second := node{}\n    for _ in 0 ..< count {\n        first = node { .kids = [first] }\n        second = node { .kids = [second] }\n    }\n    return if first.kids == second.kids then count else 0\n"},
+        {"a list written as text", "", "    made := []int{}\n    for at in 0 ..< count {\n        made.push(-2147483647 + at)\n    }\n    text := \"{made}\"\n    return if text.length() > 0 then made.length() else 0\n"},
+    };
+    for (const _kept_kind_t &kind : KINDS)
+    {
+        static char text[4096];
+        int written = snprintf(text, sizeof text, "%swork :: function(count int) int {\n%s}\n\nmain :: function() int {\n    return work(1)\n}\n", kind.declared, kind.body);
+        PYCO_SCRIPT_REQUIRE(context, written > 0 && static_cast<size_t>(written) < sizeof text);
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, false, false, &built, &program));
+        uint32_t function = function_named(&program, "work");
+        PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+        const uint64_t COUNTS[] = {1, 2, 5, 9, 100};
+        for (uint64_t count : COUNTS)
+        {
+            vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = 0, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
+            vm::context_t machine = {};
+            vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = charges::MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+            _held_t held = {.inner = context->allocator, .counter = &counter, .bytes = 0, .blocks = 0, .past = 0, .most = 0, .most_bytes = 0, .most_count = 0};
+            const allocator_t holding = {.allocate = _held_allocate, .reallocate = _held_reallocate, .free = _held_free, .user_data = &held};
+            PYCO_SCRIPT_REQUIRE(context, charges::create(options, &machine));
+            machine.counter = &counter;
+            uint64_t results[8] = {};
+            vm::ran_t ended = charges::run(&machine, &program, function, {.data = &count, .count = 1}, results, &holding);
+            bool kept = ended == vm::ran_t::returned && results[0] == count && held.blocks > 0 && held.past == 0 && held.bytes == 0 && counter.used == 0;
+            if (count == 100 || !kept)
+            {
+                printf("pyco-script-vm-tests: %s, %llu of them: %llu blocks, at most %.2f bytes held a byte counted (%llu and %llu); at its end %llu held, %llu counted\n", kind.name, static_cast<unsigned long long>(count),
+                       static_cast<unsigned long long>(held.blocks), held.most, static_cast<unsigned long long>(held.most_bytes), static_cast<unsigned long long>(held.most_count), static_cast<unsigned long long>(held.bytes),
+                       static_cast<unsigned long long>(counter.used));
+            }
+            PYCO_SCRIPT_CHECK(context, kept);
+            charges::destroy(&machine);
+        }
+        bytecode::destroy(&program);
+        destroy(&built);
+    }
 }
 
 void a_lookup_among_keys_of_one_place_is_charged_its_probes(test::context_t *context)
 {
     // `_map_find` by collided keys (R28): 64 keys of one place, the 63rd looked up 63 slots past its home, the first at
-    // it; the keys' bytes, 8 hashed and 16 compared, alike. By hand: floor(63 x 1411 / 1024) = 86 steps.
+    // it; the keys' bytes, 8 hashed and 16 compared, alike. By hand: floor(63 x 1396 / 1024) = 85 steps.
     const char *const SIGNATURE = "work :: function(on bool, at int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< keys.length() {\n        held[keys[index]] = index\n    }\n    if on {\n        return held[keys[at]] ?? 0\n    }\n    return 0\n}\n\n"
                              "main :: function() int {\n    return work(false, 0)\n}\n";
@@ -312,7 +563,7 @@ void a_lookup_among_keys_of_one_place_is_charged_its_probes(test::context_t *con
     PYCO_SCRIPT_REQUIRE(context, _keyed(text, sizeof text, 64, true, SIGNATURE, BODY));
     const uint64_t LAST[2] = {0, 63};
     const uint64_t FIRST[2] = {0, 0};
-    PYCO_SCRIPT_CHECK(context, _probes(63) == 86);
+    PYCO_SCRIPT_CHECK(context, _probes(63) == 85);
     _counted(context, text, LAST, FIRST, 2, _probes(63), "the 63rd of 64 keys of one place looked up");
 }
 
@@ -320,7 +571,7 @@ void a_walk_past_dead_entries_is_charged_them(test::context_t *context)
 {
     // `_map_next` by dead entries (R28, AQ499): 1,024 keys apart, half removed, the first live entry read by a loop
     // that breaks. Removing the first half leaves 512 dead entries before it; removing the last half, none. Dead as
-    // many as live, so no compaction; keys apart, so no probe either way. By hand: floor(512 x 612 / 1024) = 306.
+    // many as live, so no compaction; keys apart, so no probe either way. By hand: floor(512 x 581 / 1024) = 290.
     const char *const SIGNATURE = "work :: function(on bool, offset int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< keys.length() {\n        held[keys[index]] = index\n    }\n    for index in 0 ..< 512 {\n        _ = held.remove(keys[index + offset])\n    }\n"
                              "    total := 0\n    if on {\n        for key, value in held {\n            total += value\n            break\n        }\n    }\n    return total\n}\n\n"
@@ -336,7 +587,7 @@ void a_walk_past_dead_entries_is_charged_them(test::context_t *context)
     const uint64_t FIRST_HALF[2] = {0, 0};
     const uint64_t LAST_HALF[2] = {0, 512};
     uint64_t expected = charges::steps_of(512, charges::STEPS_PER_1024_DEAD_ENTRY);
-    PYCO_SCRIPT_CHECK(context, expected == 306);
+    PYCO_SCRIPT_CHECK(context, expected == 290);
     _counted(context, text, FIRST_HALF, LAST_HALF, 2, expected, "a walk's first entry after 512 dead");
 }
 
@@ -346,8 +597,8 @@ void a_compactions_placements_are_charged_their_probes(test::context_t *context)
     // 7 live): it compacts, its 7 live entries placed again in order. Of one place, the removal finds its key 8 slots
     // past its home twice, by its lookup and again once the map is its own, and the placements probe 0 + 1 + ... + 6
     // = 21 slots; apart, none. The bytes, a compaction's included, are the same for both. By hand:
-    // floor(37 x 1411 / 1024) = 50 steps. With 7 removed first, the 8th's removal compacts nothing (8 dead, 8 live),
-    // and only its 2 x 7 probes differ: floor(14 x 1411 / 1024) = 19.
+    // floor(37 x 1396 / 1024) = 50 steps. With 7 removed first, the 8th's removal compacts nothing (8 dead, 8 live),
+    // and only its 2 x 7 probes differ: floor(14 x 1396 / 1024) = 19.
     const char *const SIGNATURE = "work :: function(on bool, removed int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< keys.length() {\n        held[keys[index]] = index\n    }\n    for index in 0 ..< removed {\n        _ = held.remove(keys[index])\n    }\n"
                              "    if on {\n        _ = held.remove(keys[removed])\n    }\n    return held.length()\n}\n\n"
@@ -363,8 +614,8 @@ void a_growths_placements_are_charged_their_probes(test::context_t *context)
 {
     // `_own_map`'s placements (R28): a map's first block holds 4 entries; the 5th key's insert grows it to 8, its 4
     // entries placed again from the old index. Of one place: the insert's lookup passes 4 slots, the growth's
-    // placements 0 + 1 + 2 + 3 = 6, and its own placement 4, 14 probes; apart, none. By hand: floor(14 x 1411 / 1024)
-    // = 19 steps. The 6th key's insert grows nothing: 5 and 5 probes, floor(10 x 1411 / 1024) = 13.
+    // placements 0 + 1 + 2 + 3 = 6, and its own placement 4, 14 probes; apart, none. By hand: floor(14 x 1396 / 1024)
+    // = 19 steps. The 6th key's insert grows nothing: 5 and 5 probes, floor(10 x 1396 / 1024) = 13.
     const char *const SIGNATURE = "work :: function(on bool, inserted int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< inserted {\n        held[keys[index]] = index\n    }\n    if on {\n        held[keys[inserted]] = inserted\n    }\n    return held.length()\n}\n\n"
                              "main :: function() int {\n    return work(false, 0)\n}\n";
@@ -417,14 +668,14 @@ void a_reversal_in_place_is_charged_its_swapped_bytes(test::context_t *context)
     // The fixed reversal in place (R28, the auditor's ruling of 04-3): no source reaches it, since codegen reverses
     // into a temporary and copies back, so a hand-built program does, `fixed_reversed` with its place the source's.
     // Half its elements are exchanged with the other half a byte at a time, `swap`'s work, charged at the swapped
-    // byte's rate: by hand, 2,048 x 1 bytes, floor(2048 x 23 / 1024) = 46 steps over `off`, which zeroes the same
-    // array, and eight more, the reversal's own instruction and its fixed charge of 7 (R30), 54; on the run's VM,
+    // byte's rate: by hand, 2,048 x 1 bytes, floor(2048 x 20 / 1024) = 40 steps over `off`, which zeroes the same
+    // array, and 6 more, the reversal's own instruction and its fixed charge of 5 (R30), 46; on the run's VM,
     // none. At its own steps `on` returns and at one fewer traps by the budget, on both.
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, IN_PLACE_FUNCTIONS, 2, false, &program, &IN_PLACE_MEMORY));
     uint64_t expected = charges::steps_of(uint64_t{IN_PLACE_LENGTH / 2} * 1, charges::STEPS_PER_1024_SWAPPED_BYTE);
     expected += 1 + charges::fixed_row(opcode_t::fixed_reversed);
-    PYCO_SCRIPT_CHECK(context, expected == 54);
+    PYCO_SCRIPT_CHECK(context, expected == 46);
     _ran_t ran[2][2] = {};
     for (uint32_t object = 0; object < 2; object++)
     {
@@ -476,7 +727,8 @@ void a_rows_step_is_spent_before_its_own_trap(test::context_t *context)
 {
     // R30's order (18, the auditor's condition): at compile time an instruction's step, its fixed charge with it, is
     // spent at its dispatch, before its own work, so a division by zero reached with the budget spent ends by the
-    // budget, and reached within it by its own trap. Counted whole: the entry's step and the division's, then its trap.
+    // budget, and reached within it by its own trap. Counted whole: the entry's step and the division's,
+    // with its fixed charge (AQ660), then its trap.
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, DIVIDING_FUNCTIONS, 1, false, &program));
     const uint64_t arguments[2] = {5, 0};
@@ -488,7 +740,7 @@ void a_rows_step_is_spent_before_its_own_trap(test::context_t *context)
     core::string_view_t under_name = bytecode::trap_name(under.trap);
     printf("pyco-script-vm-tests: a division by zero, %llu steps: at them %.*s, at one fewer %.*s\n", static_cast<unsigned long long>(steps), static_cast<int>(at_name.length), at_name.data,
            static_cast<int>(under_name.length), under_name.data);
-    PYCO_SCRIPT_CHECK(context, whole.made && !whole.returned && whole.trap == bytecode::trap_t::division_by_zero && steps == 2);
+    PYCO_SCRIPT_CHECK(context, whole.made && !whole.returned && whole.trap == bytecode::trap_t::division_by_zero && steps == 2 + charges::fixed_row(opcode_t::divide_int32));
     PYCO_SCRIPT_CHECK(context, !at.returned && at.trap == bytecode::trap_t::division_by_zero);
     PYCO_SCRIPT_CHECK(context, !under.returned && under.trap == bytecode::trap_t::budget_exhausted);
     bytecode::destroy(&program);
@@ -497,7 +749,7 @@ void a_rows_step_is_spent_before_its_own_trap(test::context_t *context)
 void a_block_made_is_charged_at_the_next_row(test::context_t *context)
 {
     // R30's block made: the blocks a row allocates are charged at the next row's dispatch, as one operation's units,
-    // floor(1 x 69901 / 1024) = 68 for one. So the row after a join spends 1 + 68 steps at its dispatch: 69 budgets
+    // floor(1 x 66359 / 1024) = 64 for one. So the row after a join spends 1 + 64 steps at its dispatch: 65 budgets
     // in a row, from the run's own steps down, end by the budget at that row, and the join's own dispatch one budget
     // past them. On the compile-time VM, over enough budgets to hold that run and the join before it.
     constexpr uint32_t BUDGETS = 128;
@@ -512,7 +764,7 @@ void a_block_made_is_charged_at_the_next_row(test::context_t *context)
     _ran_t whole = _run(context, &program, function, arguments, 1, true, 0);
     PYCO_SCRIPT_REQUIRE(context, whole.returned && whole.steps > BUDGETS);
     uint64_t block = charges::steps_of(1, charges::STEPS_PER_1024_BLOCK_MADE);
-    PYCO_SCRIPT_CHECK(context, block == 68);
+    PYCO_SCRIPT_CHECK(context, block == 64);
     // Each budget's trapping row, from the run's steps less one down: the rows' dispatches from the last back.
     uint32_t offsets[BUDGETS] = {};
     for (uint32_t less = 1; less <= BUDGETS; less++)
@@ -521,7 +773,7 @@ void a_block_made_is_charged_at_the_next_row(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, !under.returned && under.trap == bytecode::trap_t::budget_exhausted);
         offsets[less - 1] = under.offset;
     }
-    // The join's row: the one whose run of budgets comes right after the run of 69.
+    // The join's row: the one whose run of budgets comes right after the run of 65.
     uint32_t longest = 0;
     uint32_t at = 0;
     for (uint32_t first = 0; first < BUDGETS;)

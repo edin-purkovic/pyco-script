@@ -22,10 +22,8 @@ namespace pyco_script
         // 18's limits of a constant expression's run (compile_time.h).
         constexpr uint64_t _STEPS = STEPS;
         constexpr uint32_t _DEPTH = DEPTH;
-        // A value's nesting at most E9907's 256 levels, what a literal can write (R18), and 18's memory limit, 2^24
-        // bytes and elements over a compile (R6, U1).
+        // A value's nesting at most E9907's 256 levels, what a literal can write (R18).
         constexpr uint32_t _NESTING = 256;
-        constexpr uint64_t _MEMORY = uint64_t{1} << 24;
         // The context's first stacks and its frames' memory's chunk, the compile's own and never the host's
         // configuration's (pyco_script_config.h), so the count is a function of the program alone (AQ476): 18's limits
         // are the same for every host. The first state, one chunk among it, counts nothing; past it, a chunk counts its
@@ -64,15 +62,23 @@ namespace pyco_script
             uint64_t size;
         };
 
-        // A value of the run's still to be walked out: its node in the tree, its bytecode type (a scalar, or
-        // RECORD_BASE plus a record), where its bytes are, and its level, the tree's root at 1.
+        // A run of siblings the way back has still to read: the nodes from `node` on, `left` of them, at `level`, each
+        // `stride` past the one before from `at`. An array's elements are all of `type`; a record's fields are read by
+        // `record`, a map's entries, each a key then its value, by `map`. So its stack grows with the value's nesting,
+        // never with its length (AQ664).
         struct _pending_t
         {
             uint32_t node;
-            uint32_t type;
-            const uint8_t *at;
+            uint32_t left;
             uint32_t level;
+            uint32_t type;                      // an element's
+            uint32_t record;                    // the fields' record, or _NO_RECORD
+            uint32_t field;                     // the next of them
+            const bytecode::map_header_t *map;  // the entries' map, null for none
+            const uint8_t *at;                  // the next element, the record's bytes, or the next entry
+            uint64_t stride;
         };
+        constexpr uint32_t _NO_RECORD = UINT32_MAX;
 
         // A scalar's canonical bits from its bytes in memory (07 R1): a signed integer narrower than 64 bits
         // sign-extended.
@@ -93,24 +99,10 @@ namespace pyco_script
             return type < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size : bytecode::record_layout(verified, type - bytecode::RECORD_BASE).size;
         }
 
-        // `count` nodes for a node's children, after every node written, the tree's room grown geometrically (AQ477:
-        // an exact resize at every parent is quadratic where the allocator moves); false when refused.
-        static bool _children(semantic::run_values_t *values, const _pending_t &parent, uint32_t count, uint32_t *first)
-        {
-            *first = values->nodes.count;
-            if (!core::reserve_grown(&values->nodes, uint64_t{values->nodes.count} + count) || !core::resize(&values->nodes, values->nodes.count + count))
-            {
-                return false;
-            }
-            values->nodes.data[parent.node].first = *first;
-            values->nodes.data[parent.node].count = count;
-            return true;
-        }
-
-        // Charges `units` of the copy, in 18's terms, against what stays alive once the run ends: the compile's
-        // constants and the copy so far. The run's storage and what it grew of the context are given back as it ends,
-        // so neither is beside it: the value is counted once, as its copy (AQ481).
-        static bool _copy_charged(const vm::counter_t *counter, uint64_t *charged, uint64_t units)
+        // Charges a value's part to what stays alive once the run ends, in 18's terms: the compile's constants and this
+        // value so far. The run's storage and what it grew of the context are given back as it ends, so neither is
+        // beside it: the value is counted once, as what is kept of it (AQ481).
+        static bool _kept_charged(const vm::counter_t *counter, uint64_t *charged, uint64_t units)
         {
             uint64_t held = counter->base + *charged;
             if (held > counter->limit || units > counter->limit - held)
@@ -121,14 +113,69 @@ namespace pyco_script
             return true;
         }
 
+        // `count` nodes for a node's children, after every node written, each counted before any is made (KEPT_VALUE):
+        // `limited` past the memory limit, `refused` when the allocator refused. The tree's room is for one long
+        // list or many small parents (reserve_long, AQ477).
+        static semantic::run_end_t _children(semantic::run_values_t *values, uint32_t parent, uint32_t count, const vm::counter_t *counter, uint64_t *charged, uint32_t *first)
+        {
+            *first = values->nodes.count;
+            if (!_kept_charged(counter, charged, uint64_t{count} * vm::compile_time::KEPT_VALUE))
+            {
+                return semantic::run_end_t::limited;
+            }
+            uint64_t needed = uint64_t{values->nodes.count} + count;
+            if (!core::reserve_long(&values->nodes, needed) || !core::resize(&values->nodes, static_cast<uint32_t>(needed)))
+            {
+                return semantic::run_end_t::refused;
+            }
+            values->nodes.data[parent].first = *first;
+            values->nodes.data[parent].count = count;
+            return semantic::run_end_t::ran;
+        }
+
+        // The next value of a run of siblings, its type to `type`: an element, a field at its offset, or a live entry's
+        // key and then its value, the removed entries passed.
+        static const uint8_t *_next_value(const bytecode::verified_program_t *verified, _pending_t *run, uint32_t *type)
+        {
+            const uint8_t *at = run->at;
+            if (run->map != nullptr)
+            {
+                uint64_t stored = 0;
+                memcpy(&stored, run->at, sizeof(stored));
+                while (stored == bytecode::MAP_DEAD)
+                {
+                    run->at += run->stride;
+                    memcpy(&stored, run->at, sizeof(stored));
+                }
+                bool key = run->field == 0;
+                *type = key ? run->map->key : run->map->value;
+                at = run->at + (key ? bytecode::MAP_KEY_OFFSET : run->map->value_offset);
+                run->field = key ? 1 : 0;
+                run->at += key ? 0 : run->stride;
+            }
+            else if (run->record != _NO_RECORD)
+            {
+                *type = bytecode::record(bytecode::program(verified), run->record).fields.data[run->field];
+                at = run->at + bytecode::field_offset(verified, run->record, run->field);
+                run->field++;
+            }
+            else
+            {
+                *type = run->type;
+                run->at += run->stride;
+            }
+            return at;
+        }
+
         // The way back (R4, R18): the result walked out of the context into the checker's tree, every kind a constant
-        // can hold, by one loop over a stack of its own (K3), so a value that holds an array of itself costs no
-        // native stack however deep its data. Shared storage comes back as its own copy, which is charged: every node
-        // and every string's byte made counts against 18's memory limit, so a value small in the context and large
-        // unfolded ends E9903 `memory`. A value nested past E9907's 256 levels, deeper than a literal can write, ends
-        // E9903 `nesting`, so every later walk of a constant's value is bounded. An interface value is
-        // a node that says so, which the checker refuses (AQ531). A kind refused by its type first, a span and a
-        // function value, is a fault of ours.
+        // can hold, by one loop over a stack of its own (K3), a run of siblings an entry, so a value that holds an
+        // array of itself costs no native stack however deep its data and a long one no more than a short. Shared
+        // storage comes back as its own copy, which is charged: every value inside it and every string's bytes count
+        // against 18's memory limit before they are made, so a value small in the context and large unfolded ends
+        // E9903 `memory`. A value nested past E9907's 256 levels, deeper than a literal can write, ends E9903
+        // `nesting`, so every later walk of a constant's value is bounded. An interface value is a node that says so,
+        // which the checker refuses (AQ531). A kind refused by its type first, a span and a function value, is a fault
+        // of ours.
         static semantic::run_end_t _walk_out(const bytecode::verified_program_t *verified, const bytecode::function_t &made, const uint64_t *results, uint32_t record, const uint8_t *area, const vm::counter_t *counter,
                                              uint64_t *charged, semantic::run_values_t *values, semantic::run_report_t *report)
         {
@@ -140,52 +187,63 @@ namespace pyco_script
             }
             core::array_t<_pending_t> pending = {.allocator = values->nodes.allocator};
             semantic::run_end_t end = semantic::run_end_t::ran;
-            if (!core::resize(&values->nodes, 1) || !core::push(&pending, _pending_t{.node = 0, .type = bytecode::RECORD_BASE + record, .at = area, .level = 1}))
+            const _pending_t root = {.node = 0, .left = 1, .level = 1, .type = bytecode::RECORD_BASE + record, .record = _NO_RECORD, .field = 0, .map = nullptr, .at = area, .stride = 0};
+            if (!core::resize(&values->nodes, 1) || !core::push(&pending, root))
             {
                 end = semantic::run_end_t::refused;
             }
             while (end == semantic::run_end_t::ran && pending.count > 0)
             {
-                _pending_t top = pending.data[--pending.count];
-                semantic::run_value_t &node = values->nodes.data[top.node];
-                node = {.kind = semantic::run_kind_t::scalar, .bits = 0, .first = 0, .count = 0};
-                if (top.level > _NESTING)
+                _pending_t *top = &pending.data[pending.count - 1];
+                if (top->left == 0)
+                {
+                    pending.count--;
+                    continue;
+                }
+                uint32_t node = top->node++;
+                top->left--;
+                uint32_t level = top->level;
+                uint32_t type = 0;
+                const uint8_t *at = _next_value(verified, top, &type);
+                values->nodes.data[node] = {.kind = semantic::run_kind_t::scalar, .bits = 0, .first = 0, .count = 0};
+                if (level > _NESTING)
                 {
                     report->limit = semantic::run_limit_t::nesting;
                     end = semantic::run_end_t::limited;
                     break;
                 }
-                if (top.type < bytecode::TYPE_COUNT)
+                if (type < bytecode::TYPE_COUNT)
                 {
-                    node.bits = _scalar_bits(top.at, static_cast<bytecode::type_t>(top.type));
+                    values->nodes.data[node].bits = _scalar_bits(at, static_cast<bytecode::type_t>(type));
                     continue;
                 }
-                uint32_t held = top.type - bytecode::RECORD_BASE;
+                uint32_t held = type - bytecode::RECORD_BASE;
                 bytecode::record_t row = bytecode::record(block, held);
                 uint64_t word = 0;
-                uint32_t first = 0;
-                bool kept = true;
+                // The value's own children, a run of them read after it: none for a string and an interface value.
+                _pending_t below = {.node = 0, .left = 0, .level = level + 1, .type = 0, .record = _NO_RECORD, .field = 0, .map = nullptr, .at = at, .stride = 0};
                 switch (row.kind)
                 {
                 case bytecode::record_kind_t::string:
                 {
                     // Its word the header's address, or 0 for "".
-                    memcpy(&word, top.at, sizeof(word));
+                    memcpy(&word, at, sizeof(word));
                     const bytecode::string_header_t *header = reinterpret_cast<const bytecode::string_header_t *>(static_cast<uintptr_t>(word));
                     uint32_t length = header == nullptr ? 0 : header->length;
                     uint32_t start = values->bytes.count;
-                    if (!_copy_charged(counter, charged, length))
+                    if (!_kept_charged(counter, charged, vm::compile_time::kept_text(length)))
                     {
-                        report->limit = semantic::run_limit_t::memory;
                         end = semantic::run_end_t::limited;
-                        break;
                     }
-                    kept = core::reserve_grown(&values->bytes, uint64_t{start} + length) && core::resize(&values->bytes, start + length);
-                    if (kept && length > 0)
+                    else if (!core::reserve_long(&values->bytes, uint64_t{start} + length) || !core::resize(&values->bytes, start + length))
+                    {
+                        end = semantic::run_end_t::refused;
+                    }
+                    else if (length > 0)
                     {
                         memcpy(values->bytes.data + start, header + 1, length);
                     }
-                    values->nodes.data[top.node] = {.kind = semantic::run_kind_t::string, .bits = 0, .first = start, .count = length};
+                    values->nodes.data[node] = {.kind = semantic::run_kind_t::string, .bits = 0, .first = start, .count = length};
                     break;
                 }
                 case bytecode::record_kind_t::structure:
@@ -193,44 +251,29 @@ namespace pyco_script
                 case bytecode::record_kind_t::quaternion:
                 case bytecode::record_kind_t::matrix:
                     // A struct's fields, a vector's or a `quat`'s components, a matrix's columns, in order.
-                    values->nodes.data[top.node].kind = semantic::run_kind_t::record;
-                    kept = _children(values, top, static_cast<uint32_t>(row.fields.count), &first);
-                    for (uint32_t field = 0; kept && field < row.fields.count; field++)
-                    {
-                        kept = core::push(&pending, _pending_t{.node = first + field, .type = row.fields.data[field], .at = top.at + bytecode::field_offset(verified, held, field), .level = top.level + 1});
-                    }
+                    values->nodes.data[node].kind = semantic::run_kind_t::record;
+                    below.left = static_cast<uint32_t>(row.fields.count);
+                    below.record = held;
                     break;
                 case bytecode::record_kind_t::optional:
-                {
                     // Its payload's one field when present (20).
-                    bool present = top.at[bytecode::presence_offset(verified, held)] != 0;
-                    values->nodes.data[top.node].kind = semantic::run_kind_t::optional;
-                    kept = _children(values, top, present ? 1 : 0, &first);
-                    if (kept && present)
-                    {
-                        uint32_t payload = row.fields.data[0] - bytecode::RECORD_BASE;
-                        const uint8_t *at = top.at + bytecode::field_offset(verified, held, 0) + bytecode::field_offset(verified, payload, 0);
-                        kept = core::push(&pending, _pending_t{.node = first, .type = bytecode::record(block, payload).fields.data[0], .at = at, .level = top.level + 1});
-                    }
+                    values->nodes.data[node].kind = semantic::run_kind_t::optional;
+                    below.left = at[bytecode::presence_offset(verified, held)] != 0 ? 1 : 0;
+                    below.record = row.fields.data[0] - bytecode::RECORD_BASE;
+                    below.at = at + bytecode::field_offset(verified, held, 0);
                     break;
-                }
                 case bytecode::record_kind_t::enumeration:
                 {
                     // Its tag, its case's index, then that case's payload's fields (005/03 R9); a result's too, an enum
                     // of `ok` and `failed` (005/04 R6).
                     uint32_t tag = 0;
-                    memcpy(&tag, top.at, sizeof(tag));
+                    memcpy(&tag, at, sizeof(tag));
                     PYCO_SCRIPT_ASSERT(tag < row.fields.count, "an enum's tag names one of its cases");
-                    uint32_t payload = row.fields.data[tag] - bytecode::RECORD_BASE;
-                    bytecode::record_t fields = bytecode::record(block, payload);
-                    const uint8_t *at = top.at + bytecode::field_offset(verified, held, tag);
-                    values->nodes.data[top.node].kind = semantic::run_kind_t::variant;
-                    values->nodes.data[top.node].bits = tag;
-                    kept = _children(values, top, static_cast<uint32_t>(fields.fields.count), &first);
-                    for (uint32_t field = 0; kept && field < fields.fields.count; field++)
-                    {
-                        kept = core::push(&pending, _pending_t{.node = first + field, .type = fields.fields.data[field], .at = at + bytecode::field_offset(verified, payload, field), .level = top.level + 1});
-                    }
+                    values->nodes.data[node].kind = semantic::run_kind_t::variant;
+                    values->nodes.data[node].bits = tag;
+                    below.record = row.fields.data[tag] - bytecode::RECORD_BASE;
+                    below.left = static_cast<uint32_t>(bytecode::record(block, below.record).fields.count);
+                    below.at = at + bytecode::field_offset(verified, held, tag);
                     break;
                 }
                 case bytecode::record_kind_t::array:
@@ -241,62 +284,32 @@ namespace pyco_script
                     bool fixed = row.kind == bytecode::record_kind_t::fixed;
                     if (!fixed)
                     {
-                        memcpy(&word, top.at, sizeof(word));
+                        memcpy(&word, at, sizeof(word));
                     }
                     const bytecode::array_header_t *header = fixed ? nullptr : reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(word));
-                    uint32_t element = fixed ? row.fields.data[0] : header == nullptr ? 0 : header->element;
-                    uint32_t length = fixed ? row.length : header == nullptr ? 0 : header->length;
-                    const uint8_t *elements = fixed ? top.at : header == nullptr ? nullptr : header->elements;
-                    uint64_t stride = length > 0 ? _size_of(verified, element) : 0;
-                    values->nodes.data[top.node].kind = semantic::run_kind_t::array;
-                    if (!_copy_charged(counter, charged, length))
-                    {
-                        report->limit = semantic::run_limit_t::memory;
-                        end = semantic::run_end_t::limited;
-                        break;
-                    }
-                    kept = _children(values, top, length, &first);
-                    for (uint32_t index = 0; kept && index < length; index++)
-                    {
-                        kept = core::push(&pending, _pending_t{.node = first + index, .type = element, .at = elements + uint64_t{index} * stride, .level = top.level + 1});
-                    }
+                    values->nodes.data[node].kind = semantic::run_kind_t::array;
+                    below.type = fixed ? row.fields.data[0] : header == nullptr ? 0 : header->element;
+                    below.left = fixed ? row.length : header == nullptr ? 0 : header->length;
+                    below.at = fixed ? at : header == nullptr ? nullptr : header->elements;
+                    below.stride = below.left > 0 ? _size_of(verified, below.type) : 0;
                     break;
                 }
                 case bytecode::record_kind_t::map:
                 {
                     // Its live entries in its order, each its key then its value; 0 for the empty map.
-                    memcpy(&word, top.at, sizeof(word));
+                    memcpy(&word, at, sizeof(word));
                     const bytecode::map_header_t *map = reinterpret_cast<const bytecode::map_header_t *>(static_cast<uintptr_t>(word));
-                    uint32_t length = map == nullptr ? 0 : map->length;
-                    values->nodes.data[top.node].kind = semantic::run_kind_t::map;
-                    if (!_copy_charged(counter, charged, length))
-                    {
-                        report->limit = semantic::run_limit_t::memory;
-                        end = semantic::run_end_t::limited;
-                        break;
-                    }
-                    kept = _children(values, top, 2 * length, &first);
-                    values->nodes.data[top.node].count = length;
-                    const uint8_t *entries = map == nullptr ? nullptr : reinterpret_cast<const uint8_t *>(map + 1);
-                    for (uint32_t position = 0, entry = 0; kept && map != nullptr && position < map->used; position++)
-                    {
-                        const uint8_t *at = entries + uint64_t{position} * map->entry_bytes;
-                        uint64_t stored = 0;
-                        memcpy(&stored, at, sizeof(stored));
-                        if (stored == bytecode::MAP_DEAD)
-                        {
-                            continue;
-                        }
-                        kept = core::push(&pending, _pending_t{.node = first + 2 * entry, .type = map->key, .at = at + bytecode::MAP_KEY_OFFSET, .level = top.level + 1}) &&
-                               core::push(&pending, _pending_t{.node = first + 2 * entry + 1, .type = map->value, .at = at + map->value_offset, .level = top.level + 1});
-                        entry++;
-                    }
+                    values->nodes.data[node].kind = semantic::run_kind_t::map;
+                    below.map = map;
+                    below.left = map == nullptr ? 0 : 2 * map->length;
+                    below.at = map == nullptr ? nullptr : reinterpret_cast<const uint8_t *>(map + 1);
+                    below.stride = map == nullptr ? 0 : map->entry_bytes;
                     break;
                 }
                 case bytecode::record_kind_t::interface:
                     // No constant holds one, and the checker reports it where it stands in the value (AQ531): the place
                     // alone goes back, never what it holds.
-                    values->nodes.data[top.node].kind = semantic::run_kind_t::interface;
+                    values->nodes.data[node].kind = semantic::run_kind_t::interface;
                     break;
                 case bytecode::record_kind_t::span:
                 case bytecode::record_kind_t::function:
@@ -305,7 +318,28 @@ namespace pyco_script
                     end = semantic::run_end_t::faulted;
                     break;
                 }
-                end = end == semantic::run_end_t::ran && !kept ? semantic::run_end_t::refused : end;
+                // An optional's presence and a case's tag, a value of the model beside what it holds.
+                bool named = row.kind == bytecode::record_kind_t::optional || row.kind == bytecode::record_kind_t::enumeration;
+                if (named && !_kept_charged(counter, charged, vm::compile_time::KEPT_VALUE))
+                {
+                    end = semantic::run_end_t::limited;
+                }
+                if (end == semantic::run_end_t::ran && below.left > 0)
+                {
+                    end = _children(values, node, below.left, counter, charged, &below.node);
+                    if (end == semantic::run_end_t::ran && !core::push(&pending, below))
+                    {
+                        end = semantic::run_end_t::refused;
+                    }
+                    if (row.kind == bytecode::record_kind_t::map)
+                    {
+                        values->nodes.data[node].count = below.map->length; // its entries, not their two nodes each
+                    }
+                }
+                if (end == semantic::run_end_t::limited)
+                {
+                    report->limit = semantic::run_limit_t::memory;
+                }
             }
             core::destroy(&pending);
             return end;
@@ -370,9 +404,9 @@ namespace pyco_script
                     return semantic::run_end_t::refused;
                 }
                 state->machine_made = true;
-                // Its count (R6): the first state counts nothing, so 18's 2^24 is what the program's own makes are held
-                // to; `kept` is what a run grows past it, given back after each run (AQ476).
-                state->counter = {.base = 0, .used = 0, .kept = 0, .limit = _MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}};
+                // Its count (R6): the first state counts nothing, so 18's memory limit is what the program's own makes
+                // are held to; `kept` is what a run grows past it, given back after each run (AQ476).
+                state->counter = {.base = 0, .used = 0, .kept = 0, .limit = vm::compile_time::MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
                 state->machine.counter = &state->counter;
             }
             vm::compile_time::set_limits(&state->machine, _DEPTH, state->steps);

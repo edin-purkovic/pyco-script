@@ -2,3 +2,6 @@
 # program of the coverage run reaches, as `<routine> <form> <reason>`, the form without PYCO_SCRIPT_VM_ and with `#<k>`
 # after it where its routine uses it more than once, as `compile_time_lines.py --coverage` prints them. It fails on
 # such a site not named here, on a named site that ran, and on a name of no site.
+_element_place ROUTINE_SETTLE#1 gap: only where the copy of a shared map finds no memory left, which ends a constant at 18's memory limit (E9903), and no generated constant comes near it
+_map_row ROUTINE_SETTLE#11 gap: as _element_place's, a reference loop's map copied with no memory left
+_execute INSTRUCTION#2 none: the switch dispatch's assert for a code of no row, never compiled in under computed goto and never reached under the switch

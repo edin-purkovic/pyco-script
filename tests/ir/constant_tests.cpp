@@ -544,6 +544,35 @@ void the_verifier_holds_large_constants(test::context_t *context)
     }
 }
 
+void a_types_parts_apart_are_what_it_holds(test::context_t *context)
+{
+    // `parts_apart` (005/06 R36): a field or an element past CONSTANT_INLINE_BYTES is a node beside its holder's, so a
+    // constant of the holder isn't whole in its own. A fixed array of no element holds none, whatever its element is.
+    // Its values are all zeros, so no program's code shows the mark: it is read here.
+    const char *const TEXT = "row :: struct { cells [300]int }\n\nof :: function(&empty [0]row, &pair [2]row, &few [2]int) int {\n    return empty.length() + pair.length() + few[0]\n}\n\n"
+                             "main :: function() int {\n    return 0\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, TEXT, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built);
+    const ir::program_t *ir = &built.ir;
+    uint32_t seen[4] = {}; // the array of no row, of two, those of scalars, and the struct
+    for (uint32_t index = 0; index < ir->structures.count; index++)
+    {
+        const ir::structure_t &row = ir->structures.data[index];
+        bool fixed = row.kind == ir::structure_kind_t::fixed;
+        bool rows = fixed && ir::held_apart(ir, ir->fields.data[row.first_field]);
+        bool apart = fixed ? rows && row.length != 0 : row.kind == ir::structure_kind_t::structure;
+        seen[rows ? (row.length == 0 ? 0 : 1) : fixed ? 2 : 3]++;
+        if (row.parts_apart != apart)
+        {
+            printf("structure %u, kind %u, of %u elements: its parts apart %u\n", index, static_cast<uint32_t>(row.kind), row.length, static_cast<uint32_t>(row.parts_apart));
+        }
+        PYCO_SCRIPT_CHECK(context, row.parts_apart == apart);
+    }
+    PYCO_SCRIPT_CHECK(context, seen[0] == 1 && seen[1] == 1 && seen[2] == 2 && seen[3] == 1);
+    destroy(&built);
+}
+
 void the_dump_shows_large_constants(test::context_t *context)
 {
     // A constant copied where it stands is written with its form beside its number, and that it is held whole; one

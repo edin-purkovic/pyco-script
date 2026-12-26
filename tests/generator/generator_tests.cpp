@@ -1439,6 +1439,53 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
         destroy(&built);
         core::destroy(&text.bytes);
     }
+    // AQ670: every operation of each scalar type on every pair of the type's two edges, so no operation's guard lets it
+    // trap: a sum passes the type only where both operands are one edge, a difference only where they differ.
+    uint64_t most = 0;
+    for (uint32_t which = 0; which < generator::EDGE_PAIRS * generator::OPERATION_TYPES; which++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, generator::operations_at_the_edges(which / generator::EDGE_PAIRS, which % generator::EDGE_PAIRS, &text) && core::append_byte(&text, 0));
+        built_program_t built;
+        build_text(context->allocator, text.bytes.data, &built);
+        if (!built.built)
+        {
+            printf("pyco-script-generator-tests: every operation of %s, NOT BUILT:\n%s\n", generator::operation_type_name(which / generator::EDGE_PAIRS), text.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, built.built && built.constant_steps > 0 && built.constant_steps <= compile_time::TEST_STEPS / 16);
+        most = built.constant_steps > most ? built.constant_steps : most;
+        destroy(&built);
+        core::destroy(&text.bytes);
+    }
+    printf("pyco-script-generator-tests: every operation of a type, at the types' edges: at most %llu constant steps\n", static_cast<unsigned long long>(most));
+    // And each family's statement as drawn programs hold it, in programs whose other constants are the operations'
+    // alone.
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE | generator::FEATURE_CALLS | generator::FEATURE_PLACES);
+    test::random_t random = {.state = test::seed(context)};
+    for (uint32_t family = 0; family < generator::CONSTANT_FAMILIES; family++)
+    {
+        options.constant_families = 1u << family;
+        uint32_t held = 0;
+        most = 0;
+        for (uint32_t input = 0; input < 60 && held < 6; input++)
+        {
+            generator::program_t program = {.allocator = context->allocator};
+            PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+            if (program.constructs[static_cast<uint32_t>(generator::construct_t::constant_families)] > 0)
+            {
+                oracle_report_t report = {};
+                judge(context->allocator, &program, &report);
+                PYCO_SCRIPT_CHECK(context, report.check == oracle_check_t::none && report.constants_limited == 0 && report.constant_steps <= compile_time::TEST_STEPS / 16);
+                most = report.constant_steps > most ? report.constant_steps : most;
+                held++;
+                destroy(&report);
+            }
+            generator::destroy(&program);
+        }
+        printf("pyco-script-generator-tests: the %s family's statement run by a constant, in %u programs: at most %llu constant steps a program\n", generator::constant_family_name(family), held, static_cast<unsigned long long>(most));
+        PYCO_SCRIPT_CHECK(context, held == 6);
+    }
 }
 
 void the_census_holds_over_drawn_seeds(test::context_t *context)

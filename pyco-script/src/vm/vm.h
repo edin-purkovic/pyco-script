@@ -90,17 +90,19 @@ namespace pyco_script
 
         // A context's compile-time count (plans/006-abstraction 04 R6, X10): what a constant's run makes, in the
         // language's terms, held to 18's memory limit. `base` is the compile's own, what its constants hold so far;
-        // `used` what the run holds alive, each string's room in bytes, each array's room in elements, each map's in
-        // entries and each interface block's bytes, given back as each is freed; `kept` what the context made and
-        // keeps from run to run, its frames' memory in bytes and its stacks' registers and frames. A make that would
-        // take their sum past `limit` is refused, as its allocator's refusal is, and sets `past`. It is read only where
-        // storage is made and released, never in `_execute`'s primary handlers; a run's context at run time has none.
-        // The last three are the compile-time object's alone (R30's block made, AQ517): `owed` is what a row's work
+        // `used` what the run holds alive, each string's, array's, map's and interface value's block by its type's
+        // layout (vm_compile_time.h, AQ664) and an operation's scratch by its bytes, given back as each is freed;
+        // `kept` what the context made and keeps from run to run, its frames' memory in bytes and its stacks'
+        // registers and frames. A make that would take their sum past `limit` is refused, as its allocator's refusal
+        // is, and sets `past`. It is read only where storage is made and released, never in `_execute`'s primary
+        // handlers; a run's context at run time has none.
+        // The last four are the compile-time object's alone (R30's block made, AQ517): `owed` is what a row's work
         // owes that has no steps to charge, in 1024ths of a step, each block made and each turn of a counting walk
         // at its rate; the next instruction's dispatch charges it and sets it back to none, the entry's return's at a
         // normal end. A constant's run allocates through `counting`, which forwards to `inner`, the run's allocator,
-        // and owes each block it gives, so a block made anywhere a run's allocator reaches (vm.cpp, maps.cpp, the
-        // text writer, core's scratch) is counted.
+        // and owes each block it gives and counts its bytes, so a block made anywhere a run's allocator reaches
+        // (vm.cpp, maps.cpp, the text writer, core's scratch) is counted; a value's block, whose site has counted it
+        // in the language's terms, through `storing`, which owes it and counts no more.
         struct counter_t
         {
             uint64_t base;
@@ -111,6 +113,7 @@ namespace pyco_script
             uint64_t owed;
             const allocator_t *inner;
             allocator_t counting;
+            allocator_t storing;
         };
 
         // One thread's execution context (D8): its stacks and limits, and its last entry's report, which stays until

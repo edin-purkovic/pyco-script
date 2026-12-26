@@ -63,6 +63,7 @@ namespace pyco_script
             uint64_t allocations; // the whole run's
             uint64_t refused_at;  // the allocation refused, from 1
             const char *ended;    // how the refused run ended, or what went wrong
+            uint32_t whole;       // the whole run's pyco_script::compiled_t
             uint32_t compiled;    // its pyco_script::compiled_t and pyco_script::call_status_t, when it ended otherwise
             uint32_t status;
         };

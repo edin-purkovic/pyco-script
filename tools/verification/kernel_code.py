@@ -675,7 +675,7 @@ def _launch(lldb, runner, arguments, commands):
         copy = os.path.join(directory, os.path.basename(runner))
         shutil.copy2(runner, copy)
         command = [lldb, "--batch"] + [item for line in commands for item in ("-o", line)]
-        command += ["-o", "run", "-o", "breakpoint list", "-k", "bt 6", "-k", "quit", "--", copy] + list(arguments)
+        command += ["-o", "run", "-o", "breakpoint list", "-k", "bt 6", "-k", "process kill", "-k", "quit", "--", copy] + list(arguments)
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
         try:
             output, _ = process.communicate(timeout=900)

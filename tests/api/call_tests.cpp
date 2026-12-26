@@ -1014,13 +1014,17 @@ static bool _compile_refused_in_turn(test::context_t *context, const char *text,
 // element and a slice, an element's store, `push` and `pop`, a by-value loop, `==`, `split`, and a constant's
 // element and slice folded. They end `unsupported` until 06-1's lowering, as the whole compile does.
 //
+// Only a step that folds makes a value of what it interns, and a method's call through `?.` folds only where a constant
+// is required (AQ244). So each kind of step that folds is the first to name its optional's type here: a constant's call
+// (`HELD`'s `?bool`) and a body's field (`tag`'s `?uint8`). A step whose type stands already interns nothing.
+//
 // The sweep is split into five cases (plans/005-data 08 R22, AQ269): the messages' program, then each interning
 // program's filler counts, the even and the odd, so each part takes well under half its limit on every preset and the
 // sweep's allocations are the same in all (129,693 at 08-1, the five parts' printed counts summed).
-static const char _PATHS[] = "point :: struct { x int, name ?string }\nNOTHING :: ?string{}\nWORD :: ?string{} ?? \"ab c\"\nNONE :: ?point{}\n\n"
+static const char _PATHS[] = "point :: struct { x int, name ?string, tag uint8 }\nNOTHING :: ?string{}\nWORD :: ?string{} ?? \"ab c\"\nNONE :: ?point{}\nHELD :: NOTHING?.contains(\"b\") ?? true\n\n"
                             "main :: function() int {\n    total := (NOTHING?.length() ?? 7) + (NOTHING?.find(\"a\") ?? 3) + (NOTHING?.trim()?.length() ?? 2)\n"
-                            "    total += (NONE?.x ?? 1) + (NONE?.name?.length() ?? 5)\n    full := ?string{}\n    full = WORD\n"
-                            "    total += (full?.find(\"c\") ?? 0) + (if NOTHING?.contains(\"a\") ?? false then 1 else 0)\n    return total\n}\n";
+                            "    total += (NONE?.x ?? 1) + (NONE?.name?.length() ?? 5) + int(NONE?.tag ?? 2)\n    full := ?string{}\n    full = WORD\n"
+                            "    total += (full?.find(\"c\") ?? 0) + (if NOTHING?.contains(\"a\") ?? HELD then 1 else 0)\n    return total\n}\n";
 static const char _MESSAGES[] = "problem :: enum { negative }\n\ncheck :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.negative\n    }\n    return n\n}\n\n"
                                "main :: function() int {\n    word := \" ab c \"\n    text := \"{word}:{2.5:.2}:{check(2)}\"\n    assert(text.length() > 0, \"made {text.length()} bytes\")\n"
                                "    total := must(check(1), \"checked\") + (text.find(\"ab\") ?? -1)\n    return total + word.trim().length()\n}\n";

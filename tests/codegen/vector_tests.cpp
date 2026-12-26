@@ -107,6 +107,89 @@ void constructions_read_through_a_selector_run_alike(test::context_t *context)
     }
 }
 
+void a_math_literals_live_components_leave_the_identity(test::context_t *context)
+{
+    // 15 (AQ666): `quat { .x = o }` has `w` 1 and `mat3 { .c0 = ... }` the identity's other columns when a value it
+    // gives is known only as it runs, as when each is constant. Every subset of the components of each type, by a
+    // function's call and by a constant's run, against the whole value written by its constructor; `main` returns how
+    // many differ and which was the last, its type's count first.
+    struct _shape_t
+    {
+        const char *name;
+        uint32_t parts;   // its components, or its columns
+        uint32_t letters; // a column's components, 0 for a `quat`
+    };
+    static const _shape_t SHAPES[] = {{"quat", 4, 0}, {"mat3", 3, 3}, {"mat4", 4, 4}};
+    static const char LETTERS[] = "xyzw";
+    for (const _shape_t &shape : SHAPES)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        core::string_builder_t main = {.bytes = {.allocator = context->allocator}};
+        bool made = core::append(&main, core::text("main :: function() (int, int) {\n    wrong := 0\n    last := -1\n"));
+        char line[256];
+        for (uint32_t subset = 0; subset < (1u << shape.parts); subset++)
+        {
+            snprintf(line, sizeof(line), "made%u :: function(o float) %s {\n    return %s {", subset, shape.name, shape.name);
+            made = made && core::append(&text, core::text(line));
+            snprintf(line, sizeof(line), "    if made%u(1.0) != WHOLE%u || RUN%u != WHOLE%u {\n        wrong += 1\n        last = %u\n    }\n", subset, subset, subset, subset, subset);
+            made = made && core::append(&main, core::text(line));
+            core::string_builder_t whole = {.bytes = {.allocator = context->allocator}};
+            snprintf(line, sizeof(line), "WHOLE%u :: %s(", subset, shape.name);
+            made = made && core::append(&whole, core::text(line));
+            bool first = true;
+            for (uint32_t part = 0; part < shape.parts; part++)
+            {
+                bool given = (subset & (1u << part)) != 0;
+                if (given && shape.letters == 0)
+                {
+                    snprintf(line, sizeof(line), "%s .%c = o * %u.0", first ? "" : ",", LETTERS[part], part + 2);
+                    made = made && core::append(&text, core::text(line));
+                }
+                else if (given)
+                {
+                    snprintf(line, sizeof(line), "%s .c%u = vec%u(o * %u.5)", first ? "" : ",", part, shape.letters, part + 2);
+                    made = made && core::append(&text, core::text(line));
+                }
+                first = first && !given;
+                made = made && core::append(&whole, core::text(part == 0 ? "" : ", "));
+                if (shape.letters == 0)
+                {
+                    snprintf(line, sizeof(line), "%u.0", given ? part + 2 : part == 3 ? 1u : 0u);
+                    made = made && core::append(&whole, core::text(line));
+                    continue;
+                }
+                snprintf(line, sizeof(line), "vec%u(", shape.letters);
+                made = made && core::append(&whole, core::text(line));
+                for (uint32_t letter = 0; letter < shape.letters; letter++)
+                {
+                    snprintf(line, sizeof(line), "%s%u.%u", letter == 0 ? "" : ", ", given ? part + 2 : letter == part ? 1u : 0u, given ? 5u : 0u);
+                    made = made && core::append(&whole, core::text(line));
+                }
+                made = made && core::append(&whole, core::text(")"));
+            }
+            snprintf(line, sizeof(line), "%s}\n}\n\nRUN%u :: made%u(1.0)\n", subset == 0 ? "" : " ", subset, subset);
+            made = made && core::append(&text, core::text(line)) && core::append(&text, core::view(&whole)) && core::append(&text, core::text(")\n\n"));
+            core::destroy(&whole.bytes);
+        }
+        made = made && core::append(&text, core::view(&main)) && core::append(&text, core::text("    return wrong, last\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_CHECK(context, made && runs_as(context, text.bytes.data, "returned 0, -1", shape.name));
+        PYCO_SCRIPT_CHECK(context, made && runs_alike(context, text.bytes.data, shape.name));
+        core::destroy(&main.bytes);
+        core::destroy(&text.bytes);
+    }
+    // A literal whose values read the place it is written to, in a variable, a field and an element (04: each value is
+    // read before the place is written).
+    const char *const OWN = "spot :: struct { turn quat, frame mat3 }\n\nmain :: function() (float, float, float, float, float, float, float, float) {\n"
+                            "    q := quat(1.0, 2.0, 3.0, 4.0)\n    q = quat { .x = q.y, .y = q.x }\n"
+                            "    s := spot { .turn = quat(1.0, 2.0, 3.0, 4.0), .frame = mat3(vec3(1.0), vec3(2.0), vec3(3.0)) }\n"
+                            "    s.turn = quat { .z = s.turn.y }\n    s.frame = mat3 { .c0 = s.frame.c1, .c1 = s.frame.c0 }\n"
+                            "    items := [quat(5.0, 6.0, 7.0, 8.0)]\n    items[0] = quat { .y = items[0].w }\n"
+                            "    return q.x * 10.0 + q.y, q.z * 10.0 + q.w, s.turn.y * 10.0 + s.turn.z, s.turn.w, s.frame.c0.z * 10.0 + s.frame.c1.z,\n"
+                            "        s.frame.c2.x * 10.0 + s.frame.c2.z, items[0].y, items[0].x * 10.0 + items[0].w\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_as(context, OWN, "returned 21.0, 1.0, 2.0, 1.0, 21.0, 1.0, 8.0, 1.0", "a literal's values reading its own place"));
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, OWN, "a literal's values reading its own place"));
+}
+
 void compound_writes_through_an_element_run_alike(test::context_t *context)
 {
     // AQ282: the IR suite's compound writes through an element, each run alike on the three engines.

@@ -8,7 +8,7 @@
 #   function with no loop (a recursive kernel's, a callee's) gives every row it has.
 # - **The rule:** every row a kernel's loops run is in the table (handler_table.txt), held or left out with its reason,
 #   and each table row's kernels are exactly the files whose loops run it (`-` for a row the table names for another
-#   reason). A row past either way fails, naming the row and its kernels, so the table is brought up to date in the
+#   reason). `compiled/`, whose programs are compiled and never run, is no kernel's. A row past either way fails, naming the row and its kernels, so the table is brought up to date in the
 #   cut that changes a kernel.
 # The listing runs under lldb (CLAUDE.md), with a time limit and stdin from /dev/null.
 # Usage: python3 -I handler_rows.py --lldb=<lldb> <pyco-script-kernel-listing> <benchmarks directory> <handler_table.txt>;
@@ -22,12 +22,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import handler_check  # noqa: E402
 
+# The compile entry's programs, compiled and never run: their loops run on the compile-time VM alone, whose handlers
+# charge_measure.py holds.
+COMPILED_ALONE = {"compiled"}
 NO_FALL_THROUGH = {"jump", "return_values", "jump_table", "trap"}
 
 
 def listing(lldb, program, files):
     """The listing's text, or None with a line saying why."""
-    command = [lldb, "--batch", "-o", "process launch -X false", "-k", "bt 6", "-k", "quit", "--", program] + files
+    command = [lldb, "--batch", "-o", "process launch -X false", "-k", "bt 6", "-k", "process kill", "-k", "quit", "--", program] + files
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=300, start_new_session=True)
     except subprocess.TimeoutExpired:
@@ -164,7 +167,7 @@ def main(arguments):
     printing = "--print" in arguments
     arguments = [argument for argument in arguments if not argument.startswith(("--lldb=", "--print"))]
     program, directory, table_path = arguments
-    files = sorted(glob.glob(os.path.join(directory, "*", "*.pyco")))
+    files = sorted(path for path in glob.glob(os.path.join(directory, "*", "*.pyco")) if os.path.basename(os.path.dirname(path)) not in COMPILED_ALONE)
     text = listing(lldbs[0] if lldbs else "lldb", program, files) if files else None
     if text is None:
         print("handler_rows: no listing, so nothing was checked: FAILED")

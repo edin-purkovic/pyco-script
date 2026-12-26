@@ -108,7 +108,7 @@ def reap():
     return len(found)
 
 say(f"RUN BEGINS: {case} --iterations={iterations} on {preset}, limit {limit} s, --case-seconds=0" + "".join(" " + argument for argument in extra))
-command = ["perl", "-e", "alarm shift; exec @ARGV", str(limit), "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 8", "-k", "quit", "--", binary, case, f"--iterations={iterations}", "--case-seconds=0"] + extra
+command = ["perl", "-e", "alarm shift; exec @ARGV", str(limit), "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 8", "-k", "process kill", "-k", "quit", "--", binary, case, f"--iterations={iterations}", "--case-seconds=0"] + extra
 started = time.time()
 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, start_new_session=True, cwd=tree)
 output = []

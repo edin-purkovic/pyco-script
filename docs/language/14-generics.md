@@ -54,9 +54,10 @@ adds the constraint it needs.
 
 Several constraints combine with `+`: `[T: ordered + hashable]`. These five names are built in, in the universe scope
 ([02](02-declarations-and-scopes.md#the-universe-scope)); *pending user review (03 R7, R15):* seven, with `defaulted`
-and `printable`. A name that is neither, a constraint named twice on one parameter, and two interfaces of one
-parameter with a member of one name and different signatures are an error at the name (E1408). The old engine's
-scripting language's `max[T]` compared two unconstrained values with `>`; in Pyco Script that needs `[T: ordered]`.
+and `printable`. A type that is no interface, a constraint named twice on one parameter, and two interfaces of one
+parameter with a member of one name and different signatures are an error at the name (E1408); a name of no type is
+E0315, as in any type's place. The old engine's scripting language's `max[T]` compared two unconstrained values with
+`>`; in Pyco Script that needs `[T: ordered]`.
 
 *Pending user review (plans/006-abstraction 03 R2, R4, R3, R16, R19, R21):*
 
@@ -110,9 +111,9 @@ scripting language's `max[T]` compared two unconstrained values with `>`; in Pyc
   different types (E1402, naming both, at the argument that disagrees); a type argument that does not meet a
   constraint (E1403, naming the missing method or operator, at the first argument it was inferred from).
 - *Pending user review (plans/006-abstraction 03 R17):* **with its type arguments written, a generic function is a
-  function value,** its instance's: `apply(values, largest[int])` and `pick := largest[int]` where
-  [12](12-functions-as-parameters.md) allows a function value. Named bare, `largest` is E1401 with its fix, since
-  nothing infers type arguments from an expected function type in this version.
+  function value,** its instance's, wherever [12](12-functions-as-parameters.md) allows one:
+  `apply(values, largest[int])`. `pick := largest[int]` stores it, which is E1103 as it is for any function. Named bare,
+  `largest` is E1401 with its fix, since nothing infers type arguments from an expected function type in this version.
 - Generic methods of non-generic types, default type arguments and specialization are not in this version.
 
 ```pyco

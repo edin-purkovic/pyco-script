@@ -284,6 +284,22 @@ namespace pyco_script
             return capacity >= count && _set_capacity(array, capacity);
         }
 
+        // Room for `count` elements where one addition may hold nearly all of them: exactly that, or the present room
+        // and half of it more when that is larger, so one long list takes no room it never fills and many short ones
+        // still cost linear time in all (006/05, AQ664). False past the containers' limit or when the allocator
+        // refused.
+        template <typename T>
+        [[nodiscard]] bool reserve_long(array_t<T> *array, uint64_t count)
+        {
+            if (count > CONTAINER_MAXIMUM_COUNT)
+            {
+                return false;
+            }
+            uint64_t grown = uint64_t{array->capacity} + array->capacity / 2;
+            uint64_t wanted = count <= array->capacity || count > grown ? count : grown;
+            return reserve(array, wanted > CONTAINER_MAXIMUM_COUNT ? CONTAINER_MAXIMUM_COUNT : static_cast<uint32_t>(wanted));
+        }
+
         // Room for `count` elements in each of several arrays one index reads, taken in all before any is pushed to:
         // the pushes after it take room they have, so a refusal leaves the arrays of one length and a later index is
         // never past one of them (AQ576). False when any was refused, their counts as they were.

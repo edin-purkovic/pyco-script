@@ -70,7 +70,11 @@
 // - PYCO_SCRIPT_VM_OWED_UNITS(name) and PYCO_SCRIPT_VM_OWE(name, per_1024) in a routine that has no steps to charge and
 //   that any row may reach (`_walk_counts`, a record's counts retained or released): its units, added by UNITS_ADD, are
 //   owed once at its end, into the count the next dispatch charges with the blocks made (AQ517). Its work is bounded
-//   by 18's memory, whose words it walks, as kind C's is.
+//   by 18's memory, whose words it walks, as kind C's is. A record that is itself one counted value is counted where it
+//   stands, with no walk, and owes one unit there (`_count_record`, AQ660).
+// - PYCO_SCRIPT_VM_OWED_BEFORE(name) and PYCO_SCRIPT_VM_OWED_CHARGED(name, element) around the counts a routine makes
+//   of elements charged by their number already: what each count made where it stands owes is taken back, so none is
+//   paid twice.
 // In the run's VM each is empty and its arguments are never evaluated.
 #if PYCO_SCRIPT_VM_COMPILE_TIME
 #define PYCO_SCRIPT_VM_CHARGE(units)                       \
@@ -130,6 +134,15 @@
 #define PYCO_SCRIPT_VM_STEP_GIVEN_BACK --steps;
 #define PYCO_SCRIPT_VM_OWED_UNITS(name) uint64_t name = 0;
 #define PYCO_SCRIPT_VM_OWE(name, per_1024) _owe(context->counter, name, (per_1024));
+#define PYCO_SCRIPT_VM_OWED_BEFORE(name) uint64_t name = context->counter->owed;
+#define PYCO_SCRIPT_VM_OWED_CHARGED(name, element) _owed_charged(context, (element), name);
+// What a block of the run's counts toward 18's memory limit (AQ664), here by its element's size and a fixed number for
+// the block; in the run's VM, whose contexts hold no count, its room alone, a register the site has already.
+#define PYCO_SCRIPT_VM_STRING_COUNT(room) string_counted(room)
+#define PYCO_SCRIPT_VM_ARRAY_COUNT(room, stride) array_counted((room), (stride))
+#define PYCO_SCRIPT_VM_MAP_COUNT(room, key, value) map_counted((room), _stride(context->program, (key)), _stride(context->program, (value)))
+// The allocator a counted block comes from, the context's own when `kept`: here one that counts nothing more.
+#define PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept) ((kept) ? context->allocator : &context->counter->storing)
 #endif
 #if !PYCO_SCRIPT_VM_COMPILE_TIME
 #define PYCO_SCRIPT_VM_CHARGE(units)
@@ -152,6 +165,12 @@
 #define PYCO_SCRIPT_VM_STEP_GIVEN_BACK
 #define PYCO_SCRIPT_VM_OWED_UNITS(name)
 #define PYCO_SCRIPT_VM_OWE(name, per_1024)
+#define PYCO_SCRIPT_VM_OWED_BEFORE(name)
+#define PYCO_SCRIPT_VM_OWED_CHARGED(name, element)
+#define PYCO_SCRIPT_VM_STRING_COUNT(room) room
+#define PYCO_SCRIPT_VM_ARRAY_COUNT(room, stride) room
+#define PYCO_SCRIPT_VM_MAP_COUNT(room, key, value) room
+#define PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept) ((kept) ? context->allocator : context->run_allocator)
 #endif
 
 // _execute starts on a 64-byte boundary, a cache line, so every handler's offset in it is fixed by its own code alone:
@@ -1111,21 +1130,52 @@ namespace pyco_script
 
 #if PYCO_SCRIPT_VM_COMPILE_TIME
         // What the run owes since its last dispatch (AQ517), in 1024ths of a step: `units` at `per_1024` more. Its one
-        // writer but `run`, which sets it to none, and `_charge_owed`, which settles it.
+        // writer but `run`, which sets it to none, `_charge_owed`, which settles it, and `_owed_charged`.
         static void _owe(vm::counter_t *counter, uint64_t units, uint64_t per_1024)
         {
             counter->owed = saturated_sum(counter->owed, units > UINT64_MAX / per_1024 ? UINT64_MAX : units * per_1024);
         }
 
+        // Whether a record is itself one counted value, a string, an array, a map or an interface, which
+        // `_count_record` counts where it stands, with no walk (AQ660).
+        static bool _counts_standing(const context_t *context, uint32_t record)
+        {
+            switch (bytecode::record_counting(context->program, record))
+            {
+            case bytecode::counting_t::string:
+            case bytecode::counting_t::array:
+            case bytecode::counting_t::map:
+            case bytecode::counting_t::interface:
+                return true;
+            case bytecode::counting_t::none:
+            case bytecode::counting_t::walked:
+                return false;
+            }
+            return false;
+        }
+
+        // The counts of elements of `element` retained since `before` was owed, already charged by their number:
+        // nothing owed for them again, where each is one counted value; a walked element's visits stay owed.
+        static void _owed_charged(const context_t *context, uint32_t element, uint64_t before)
+        {
+            if (element >= bytecode::RECORD_BASE && _counts_standing(context, element - bytecode::RECORD_BASE))
+            {
+                context->counter->owed = before;
+            }
+        }
+
         // R30's block made: a constant's run allocates through its counter's `counting`, which forwards each call to
         // the run's allocator (`inner`) through core and owes each block it gives, new or grown; a refused one is not
-        // counted. `run` puts it in front of the run's allocator.
+        // counted. `run` puts it in front of the run's allocator. What reaches it is an operation's own scratch, a
+        // sort's, an equality walk's or a text's while it is written, so it counts the block's bytes while the
+        // operation holds it (AQ664); a value's block is counted by its site in the language's terms and comes here
+        // through `storing`, whose functions count nothing more. A slice's header, 32 bytes, counts here by its own.
         static void _block_made(vm::counter_t *counter)
         {
             _owe(counter, 1, STEPS_PER_1024_BLOCK_MADE);
         }
 
-        static void *_counting_allocate(void *user_data, size_t size, size_t alignment)
+        static void *_storing_allocate(void *user_data, size_t size, size_t alignment)
         {
             auto *counter = static_cast<vm::counter_t *>(user_data);
             void *block = core::allocate(counter->inner, size, alignment);
@@ -1136,7 +1186,7 @@ namespace pyco_script
             return block;
         }
 
-        static void *_counting_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
+        static void *_storing_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
         {
             auto *counter = static_cast<vm::counter_t *>(user_data);
             void *block = core::reallocate(counter->inner, pointer, old_size, new_size, alignment);
@@ -1151,9 +1201,45 @@ namespace pyco_script
             return block;
         }
 
-        static void _counting_free(void *user_data, void *pointer, size_t size, size_t alignment)
+        static void _storing_free(void *user_data, void *pointer, size_t size, size_t alignment)
         {
             core::free(static_cast<vm::counter_t *>(user_data)->inner, pointer, size, alignment);
+        }
+
+        static void *_counting_allocate(void *user_data, size_t size, size_t alignment)
+        {
+            auto *counter = static_cast<vm::counter_t *>(user_data);
+            if (!_charge(counter, size, false))
+            {
+                return nullptr;
+            }
+            void *block = _storing_allocate(user_data, size, alignment);
+            if (block == nullptr)
+            {
+                _give_back(counter, size, false);
+            }
+            return block;
+        }
+
+        static void *_counting_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
+        {
+            auto *counter = static_cast<vm::counter_t *>(user_data);
+            uint64_t grown = new_size > old_size ? new_size - old_size : 0;
+            uint64_t shrunk = new_size > old_size ? 0 : old_size - new_size;
+            if (!_charge(counter, grown, false))
+            {
+                return nullptr;
+            }
+            void *block = _storing_reallocate(user_data, pointer, old_size, new_size, alignment);
+            _give_back(counter, block == nullptr ? grown : shrunk, false); // refused, the block as it was
+            return block;
+        }
+
+        static void _counting_free(void *user_data, void *pointer, size_t size, size_t alignment)
+        {
+            auto *counter = static_cast<vm::counter_t *>(user_data);
+            _storing_free(user_data, pointer, size, alignment);
+            _give_back(counter, size, false);
         }
 #endif
 
@@ -1165,7 +1251,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            void *block = core::allocate(kept ? context->allocator : context->run_allocator, bytes, alignment);
+            void *block = core::allocate(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), bytes, alignment);
             if (block == nullptr && context->counter != nullptr)
             {
                 _give_back(context->counter, units, kept);
@@ -1180,7 +1266,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            void *block = core::reallocate(kept ? context->allocator : context->run_allocator, pointer, old_bytes, new_bytes, alignment);
+            void *block = core::reallocate(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, old_bytes, new_bytes, alignment);
             if (block == nullptr && context->counter != nullptr)
             {
                 _give_back(context->counter, units, kept);
@@ -1195,7 +1281,7 @@ namespace pyco_script
             {
                 _give_back(context->counter, units, kept);
             }
-            core::free(kept ? context->allocator : context->run_allocator, pointer, bytes, alignment);
+            core::free(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, bytes, alignment);
         }
 
         static void _retain_text(uint64_t word)
@@ -1210,7 +1296,7 @@ namespace pyco_script
         {
             if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS && --_text(word)->count == 0)
             {
-                _counted_free(context, _text(word)->capacity, _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
+                _counted_free(context, PYCO_SCRIPT_VM_STRING_COUNT(_text(word)->capacity), _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
             }
         }
 
@@ -1218,7 +1304,7 @@ namespace pyco_script
         // when it refused.
         static uint64_t _new_text(const context_t *context, uint32_t length, uint32_t capacity)
         {
-            auto *made = static_cast<bytecode::string_header_t *>(_counted_allocate(context, capacity, sizeof(bytecode::string_header_t) + capacity, 8));
+            auto *made = static_cast<bytecode::string_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_STRING_COUNT(capacity), sizeof(bytecode::string_header_t) + capacity, 8));
             if (made == nullptr)
             {
                 return 0;
@@ -1266,7 +1352,7 @@ namespace pyco_script
         {
             bool own = header->owner == nullptr && header->elements == reinterpret_cast<uint8_t *>(header + 1);
             uint64_t bytes = own ? sizeof(bytecode::array_header_t) + uint64_t{header->capacity} * _stride(context->program, header->element) : sizeof(bytecode::array_header_t);
-            _counted_free(context, own ? header->capacity : 0, header, static_cast<size_t>(bytes), 8);
+            _counted_free(context, own ? PYCO_SCRIPT_VM_ARRAY_COUNT(header->capacity, _stride(context->program, header->element)) : PYCO_SCRIPT_VM_ARRAY_COUNT(0, 0), header, static_cast<size_t>(bytes), 8);
         }
 
         // A string's word at `at`, counted as `counting` says (05 R4).
@@ -1371,7 +1457,7 @@ namespace pyco_script
 
         static void _free_map(const context_t *context, bytecode::map_header_t *header)
         {
-            _counted_free(context, header->capacity, header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)), 8);
+            _counted_free(context, PYCO_SCRIPT_VM_MAP_COUNT(header->capacity, header->key, header->value), header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)), 8);
         }
 
         // An interface value's block (plans/006-abstraction 02 R1, R2): its header, then the value it holds.
@@ -1539,7 +1625,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            auto *made = static_cast<bytecode::map_header_t *>(_counted_allocate(context, capacity, static_cast<size_t>(bytes), 8));
+            auto *made = static_cast<bytecode::map_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_MAP_COUNT(capacity, key, value), static_cast<size_t>(bytes), 8));
             if (made == nullptr)
             {
                 return nullptr;
@@ -1796,11 +1882,15 @@ namespace pyco_script
                     }
                     if (_element_counted(context->program, key))
                     {
+                        PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                         _count_record(context, key - bytecode::RECORD_BASE, _entry_key(into), _counting_t::retain);
+                        PYCO_SCRIPT_VM_OWED_CHARGED(owed, key)
                     }
                     if (_element_counted(context->program, value))
                     {
+                        PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                         _count_record(context, value - bytecode::RECORD_BASE, _entry_value(made, into), _counting_t::retain);
+                        PYCO_SCRIPT_VM_OWED_CHARGED(owed, value)
                     }
                     _map_place(made, made->used, _stored_hash(into) PYCO_SCRIPT_VM_UNITS_ARGUMENT(probes));
                     made->used++;
@@ -2069,11 +2159,21 @@ namespace pyco_script
             }
         }
 
+#if PYCO_SCRIPT_VM_COMPILE_TIME
+        // The one count `_count_record` makes of a record where it stands, an empty value's too, since the call is its
+        // cost and not the increment (AQ660); none of a walked record, whose walk owes its own.
+        static uint64_t _charge_standing(const context_t *context, uint32_t record)
+        {
+            return _counts_standing(context, record) ? 1 : 0;
+        }
+#endif
+
         // Each string and array a record at `base` holds, counted as `counting` says (05 R4, 06 R3): a string or an
         // array where it stands, with no walk, a storage whose last count is released walked for its elements; a
         // record holding them walked (R26).
         static void _count_record(const context_t *context, uint32_t record, uint8_t *base, _counting_t counting)
         {
+            PYCO_SCRIPT_VM_OWE(_charge_standing(context, record), STEPS_PER_1024_COUNTED_VISIT)
             switch (bytecode::record_counting(context->program, record))
             {
             case bytecode::counting_t::none:
@@ -2234,7 +2334,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            auto *made = static_cast<bytecode::array_header_t *>(_counted_allocate(context, capacity, static_cast<size_t>(bytes), 8));
+            auto *made = static_cast<bytecode::array_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(capacity, _stride(context->program, element)), static_cast<size_t>(bytes), 8));
             if (made == nullptr)
             {
                 return nullptr;
@@ -2278,7 +2378,7 @@ namespace pyco_script
                 {
                     return nullptr;
                 }
-                void *grown = _counted_reallocate(context, capacity - header->capacity, header, sizeof(bytecode::array_header_t) + header->capacity * stride, static_cast<size_t>(bytes), 8);
+                void *grown = _counted_reallocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(capacity, stride) - PYCO_SCRIPT_VM_ARRAY_COUNT(header->capacity, stride), header, sizeof(bytecode::array_header_t) + header->capacity * stride, static_cast<size_t>(bytes), 8);
                 if (grown == nullptr)
                 {
                     return nullptr;
@@ -2299,7 +2399,9 @@ namespace pyco_script
             if (length > 0)
             {
                 memcpy(made->elements, header->elements, length * stride);
+                PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                 _count_elements(context, element, made->elements, length, _counting_t::retain);
+                PYCO_SCRIPT_VM_OWED_CHARGED(owed, element)
             }
             _release_array(context, slot);
             _set_word(slot, reinterpret_cast<uintptr_t>(made));
@@ -2650,7 +2752,7 @@ namespace pyco_script
                 if (header->capacity < length)
                 {
                     uint32_t capacity = core::grown_capacity(header->capacity, length);
-                    void *grown = _counted_reallocate(context, capacity - header->capacity, header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
+                    void *grown = _counted_reallocate(context, PYCO_SCRIPT_VM_STRING_COUNT(capacity) - PYCO_SCRIPT_VM_STRING_COUNT(header->capacity), header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
                     if (grown == nullptr)
                     {
                         return false;
@@ -3380,7 +3482,9 @@ namespace pyco_script
                 }
                 uint64_t stride = shape.stride;
                 memcpy(storage->elements, fixed + first * stride, static_cast<size_t>(length * stride));
+                PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                 _count_elements(context, element, storage->elements, static_cast<uint32_t>(length), _counting_t::retain);
+                PYCO_SCRIPT_VM_OWED_CHARGED(owed, element)
                 made = reinterpret_cast<uintptr_t>(storage);
             }
             _release_array(context, to);
@@ -4281,7 +4385,9 @@ namespace pyco_script
                 {
                     memcpy(storage->elements + uint64_t{index} * elements.stride, elements.at + uint64_t{elements.length - 1 - index} * elements.stride, static_cast<size_t>(elements.stride));
                 }
+                PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                 _count_elements(context, elements.element, storage->elements, elements.length, _counting_t::retain);
+                PYCO_SCRIPT_VM_OWED_CHARGED(owed, elements.element)
                 made = reinterpret_cast<uintptr_t>(storage);
             }
             _release_array(context, to);
@@ -4304,7 +4410,9 @@ namespace pyco_script
             }
             if (_counted(context, record))
             {
+                PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                 _count_elements(context, elements.element, elements.at, elements.length, _counting_t::retain);
+                PYCO_SCRIPT_VM_OWED_CHARGED(owed, elements.element)
                 _count_record(context, record, to, _counting_t::release);
             }
             for (uint32_t index = 0; index < elements.length; index++)
@@ -4856,7 +4964,9 @@ namespace pyco_script
                     memcpy(storage->elements + uint64_t{kept} * stride, keys ? _entry_key(entry) : _entry_value(header, entry), static_cast<size_t>(stride));
                     kept++;
                 }
+                PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                 _count_elements(context, type, storage->elements, kept, _counting_t::retain);
+                PYCO_SCRIPT_VM_OWED_CHARGED(owed, type)
                 made = reinterpret_cast<uintptr_t>(storage);
             }
             _release_array(context, to);
@@ -7808,6 +7918,7 @@ namespace pyco_script
             context->counter->owed = 0;
             context->counter->inner = context->run_allocator;
             context->counter->counting = {.allocate = _counting_allocate, .reallocate = _counting_reallocate, .free = _counting_free, .user_data = context->counter};
+            context->counter->storing = {.allocate = _storing_allocate, .reallocate = _storing_reallocate, .free = _storing_free, .user_data = context->counter};
             context->run_allocator = &context->counter->counting;
 #endif
             _free_message(context);

@@ -61,7 +61,7 @@ def run_suite(name, every_growth_line, preset="debug"):
     # The suite's every case, growth included; its FAIL lines, its growth lines and its summary.
     binary = os.path.join(work, "build", preset, "bin", f"pyco-script-{name}-tests")
     started = time.time()
-    run = subprocess.run(["perl", "-e", "setpgrp(0,0); alarm 1200; exec @ARGV", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 6", "-k", "quit", "--", binary, f"--seed={seed}"],
+    run = subprocess.run(["perl", "-e", "setpgrp(0,0); alarm 1200; exec @ARGV", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 6", "-k", "process kill", "-k", "quit", "--", binary, f"--seed={seed}"],
                          capture_output=True, text=True, errors="replace", env=carry.ENVIRONMENT)
     subprocess.run(["pkill", "-f", f"^{binary}( |$)"])
     lines = (run.stdout + "\n" + run.stderr).split("\n")

@@ -27,6 +27,7 @@ static const test::case_t CASES[] = {
     {"distinct_types_run_alike_on_bytecode", distinct_types_run_alike_on_bytecode},
     {"types_holding_arrays_of_themselves_run_alike", types_holding_arrays_of_themselves_run_alike},
     {"vector_programs_run_alike", vector_programs_run_alike},
+    {"a_math_literals_live_components_leave_the_identity", a_math_literals_live_components_leave_the_identity},
     {"math_programs_run_alike", math_programs_run_alike},
     {"parsed_numbers_round_trip_on_every_engine", parsed_numbers_round_trip_on_every_engine},
     {"the_parsers_hold_22s_tables_on_every_engine", the_parsers_hold_22s_tables_on_every_engine},

@@ -3087,7 +3087,7 @@ namespace pyco_script
                 return 0;
             }
             uint32_t first = ir->string_bytes.count;
-            if (!core::reserve_grown(&ir->string_bytes, uint64_t{first} + text.length))
+            if (!core::reserve_long(&ir->string_bytes, uint64_t{first} + text.length))
             {
                 _refused(builder);
                 return 0;
@@ -3512,9 +3512,11 @@ namespace pyco_script
             return index;
         }
 
-        // A struct's default value, `T{}`: the model keeps it on the struct's symbol.
+        // A struct's default value, `T{}`: the model keeps it on the struct's symbol. A struct's alone: any other type
+        // has no symbol to keep one on.
         static semantic::value_t _default_value(const _builder_t *builder, type_t type)
         {
+            PYCO_SCRIPT_ASSERT(structure(builder->ir, type).symbol._value != 0, "a struct's type, whose symbol keeps its default");
             return semantic::symbol(builder->model, structure(builder->ir, type).symbol).value;
         }
 
@@ -3717,8 +3719,9 @@ namespace pyco_script
         }
 
         // The constants an outermost loop reads that have to be made, each once before it, its bounds and its
-        // condition among what it reads (the pre-walk's `loop_constants`).
-        static void _make_loop_constants(_builder_t *builder, uint32_t node)
+        // condition among what it reads (the pre-walk's `loop_constants`). Out of line, so that a nested statement's
+        // frame holds none of it.
+        PYCO_SCRIPT_NOINLINE static void _make_loop_constants(_builder_t *builder, uint32_t node)
         {
             const _range_t *made = core::find(&builder->loop_constants, node);
             for (uint32_t index = 0; made != nullptr && index < made->count && !_stopped(builder); index++)
@@ -4321,18 +4324,41 @@ namespace pyco_script
             return made;
         }
 
+        // The ones of the identity that a `quat`'s or a matrix's literal leaves out (15: a `quat`'s `w`, a matrix's
+        // diagonal), written into its zeroed `place`: a column the literal gives is copied whole over them (AQ666:
+        // the default was read from the type's symbol, and only a struct's type has one).
+        static void _identity_ones_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
+        {
+            source::range_t range = _range(builder, node);
+            bool matrix = is_matrix(builder->ir, type);
+            uint32_t count = structure(builder->ir, type).field_count;
+            for (uint32_t index = matrix ? 0 : count - 1; index < count && !_stopped(builder); index++)
+            {
+                bool given = false;
+                for (uint32_t which = 1; which < _count(builder, node) && !given; which++)
+                {
+                    uint32_t field = 0;
+                    core::string_view_t name = source::text(builder->registry, _token_range(builder, _node(builder, _child(builder, node, which)).first_token + 1));
+                    given = semantic::component_index(name, &field) && field == index;
+                }
+                if (!given)
+                {
+                    _place_t member = _field_of(builder, place, index);
+                    type_t written = field_type(builder->ir, type, index);
+                    _store(builder, matrix ? _field_of(builder, member, index) : member,
+                           _constant(builder, matrix ? field_type(builder->ir, written, index) : written, core::bits_of(1.0f)), range);
+                }
+            }
+        }
+
         // A vector's literal (R3): every component zero, then each named one its value, by its letter. A `quat`'s
         // and a matrix's (08-2): the identity, its default, then each named component stored or column copied.
         static _place_t _vector_literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
         {
-            bool vector = is_vector(builder->ir, type);
-            if (vector)
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), &place, 1);
+            if (!is_vector(builder->ir, type))
             {
-                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), &place, 1);
-            }
-            else
-            {
-                _value_into(builder, _default_value(builder, type), place, _range(builder, node));
+                _identity_ones_into(builder, node, type, place);
             }
             for (uint32_t index = 1; index < _count(builder, node) && !_stopped(builder); index++)
             {
@@ -4879,18 +4905,13 @@ namespace pyco_script
         }
 
         // Whether a read of fields from `from` to `end` takes its part in place through the elements before `from`
-        // (005/11 R15): the path to `from` one of fields and elements holding an element; and in a constant, which
-        // nothing changes (006/05 R16), or each of its indexes one that writes nothing, and the part a struct's, copied
-        // out at once, or a scalar's its caller loads `at_once`.
+        // (005/11 R15): the path to `from` one of fields and elements holding an element, each of its indexes one that
+        // writes nothing, and the part a struct's, copied out at once, or a scalar's its caller loads `at_once`.
         static bool _read_in_place(const _builder_t *builder, uint32_t node, uint32_t from, uint32_t end, bool at_once)
         {
             if (from < 2 || !_through_element(builder, node, from))
             {
                 return false;
-            }
-            if (_folded_to(builder, node, from) != 0)
-            {
-                return true;
             }
             if (!_indexes_change_nothing(builder, node, from))
             {

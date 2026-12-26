@@ -320,7 +320,7 @@ def write_chapter(preset, directory):
         binary = os.path.join(TREE, "build", preset, "bin", "pyco-script-generator-tests")
         output = os.path.join(directory, "written.out")
         with open(output, "w") as out:
-            subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 6", "-k", "quit", "--", binary, f"--seed={STANDING_SEED}", f"--chapter={path}"],
+            subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 6", "-k", "process kill", "-k", "quit", "--", binary, f"--seed={STANDING_SEED}", f"--chapter={path}"],
                            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         subprocess.run(["pkill", "-9", "-f", f"^{binary} --seed={STANDING_SEED} --chapter="], capture_output=True)
         written = next((line.strip() for line in open(output, encoding="utf-8", errors="replace") if "a chapter of seed" in line), "NOT WRITTEN")

@@ -42,7 +42,7 @@ namespace pyco_script
             }
             bool memory = limit == _fold_limit_t::memory;
             uint64_t *spent = memory ? &checker->folded_bytes : &checker->folded_pairs;
-            uint64_t most = memory ? FOLD_MEMORY_MOST : FOLD_STEPS_MOST;
+            uint64_t most = memory ? vm::compile_time::MEMORY : FOLD_STEPS_MOST;
             if (count <= most - *spent)
             {
                 *spent += count;
@@ -56,6 +56,23 @@ namespace pyco_script
             return false;
         }
 
+        bool _fold_text_within(_checker_t *checker, uint64_t length, source::range_t range)
+        {
+            return _fold_within(checker, _fold_limit_t::memory, vm::compile_time::kept_text(length), range);
+        }
+
+        bool _fold_values_within(_checker_t *checker, uint64_t count, source::range_t range)
+        {
+            return _fold_within(checker, _fold_limit_t::memory, count * vm::compile_time::KEPT_VALUE, range);
+        }
+
+        uint64_t _fold_text_room(const _checker_t *checker)
+        {
+            uint64_t left = vm::compile_time::MEMORY - checker->folded_bytes;
+            uint64_t least = vm::compile_time::kept_text(0);
+            return left > least ? (left - least) / 2 : 0; // the longest text whose `kept_text` fits
+        }
+
         bool _fold_compared(_checker_t *checker, uint64_t bytes, source::range_t range)
         {
             uint64_t steps = vm::compile_time::steps_added(&checker->folded_compared, bytes, vm::compile_time::STEPS_PER_1024_BYTE);
@@ -64,14 +81,14 @@ namespace pyco_script
 
         value_t _string_value(_checker_t *checker, core::string_view_t text)
         {
-            // Its bytes appended to the model's pool, grown by doubling (AQ119), its bits their run (005/05 R1). A
-            // folded string is held to FOLD_MEMORY_MOST by its caller (R38) and a literal below 2^31 bytes by E9904,
-            // so the run's length fits its 32 bits; a pool past 2^32 bytes is refused, since its offset no longer
-            // fits.
+            // Its bytes appended to the model's pool, grown by half again (AQ119, AQ664), its bits their run (005/05
+            // R1). A folded string is held to the memory limit by its caller (R38) and a literal below 2^31 bytes by
+            // E9904, so the run's length fits its 32 bits; a pool past 2^32 bytes is refused, since its offset no
+            // longer fits.
             model_t *model = checker->model;
             PYCO_SCRIPT_ASSERT(text.length < (uint64_t{1} << 31), "a string constant below 2^31 bytes");
             uint64_t first = model->string_bytes.count;
-            if (first + text.length > UINT32_MAX || !core::reserve_grown(&model->string_bytes, first + text.length))
+            if (first + text.length > UINT32_MAX || !core::reserve_long(&model->string_bytes, first + text.length))
             {
                 _refused(checker);
                 return {0};

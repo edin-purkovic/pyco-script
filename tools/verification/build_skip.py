@@ -210,37 +210,48 @@ def record(row, base, originals, binary):
 def unbuilt(previous, row, base, binary):
     # Whether the row's binary is `previous`'s without building it, judged against the base's snapshot, and if not,
     # why: the first thing that differs, named. The source tree is the base's, no edit applied.
+    return unbuilt_over(previous, row, base, binary, ())[:2]
+
+
+def unbuilt_over(previous, row, base, binary, recorded):
+    # `unbuilt`, and the objects that differ by the files of `recorded` alone (paths from the source tree), which a
+    # recording of the charges wrote (recorded_only.py): an object the edit recompiles may read one that changed, and
+    # any other may differ when its depfile lists one. Every other thing is held as `unbuilt` holds it.
+    written = {os.path.realpath(os.path.join(base["source"], path)) for path in recorded}
+    over = set()
     stored = (previous or {}).get("build")
     if not stored:
-        return False, "an entry with no build record"
+        return False, "an entry with no build record", []
     edited = edited_files(row)
     if sorted(stored["edited_before"]) != edited:
-        return False, "the edited files differ"
+        return False, "the edited files differ", []
     for path in edited:
         full = os.path.join(base["source"], path)
         if not os.path.exists(full) or _sha256(full) != stored["edited_before"][path]:
-            return False, f"edited file: {path}"
+            return False, f"edited file: {path}", []
     try:
         now = recompiled_by(base, edited, binary)
     except Unknown as why:
-        return False, str(why)
+        return False, str(why), []
     if now != sorted(stored["recompiled"]):
         grown = sorted(set(now) ^ set(stored["recompiled"]))
-        return False, f"recompiled: {len(grown)} differ, first {grown[0]}"
+        return False, f"recompiled: {len(grown)} differ, first {grown[0]}", []
     for item, held in sorted(stored["recompiled"].items()):
         if base["commands"].get(item) != held["command"]:
-            return False, f"compile command: {item}"
+            return False, f"compile command: {item}", []
         for token, digest in sorted(held["depends"].items()):
             try:
                 path = _untoken(token, base)
             except Unknown as why:
-                return False, str(why)
+                return False, str(why), []
             if not os.path.exists(path):
-                return False, f"dependency missing: {token}"
+                return False, f"dependency missing: {token}", []
             if _sha256(path) != digest:
-                return False, f"dependency: {token}"
+                if os.path.realpath(path) not in written:
+                    return False, f"dependency: {token}", []
+                over.add(item)
         if _shadows(held["depends"], base) != held["shadows"]:
-            return False, f"a file named as a dependency of {item} added or removed"
+            return False, f"a file named as a dependency of {item} added or removed", []
     # The entry's objects are the members the binary loaded (carry.linked_objects, by the linker's map); the base's
     # `linked` is every member of its archives (AQ85, above). So a stored object must be a member the base links, and
     # alike there unless the edit recompiles it; a member the base has that the binary never loaded is no difference
@@ -248,11 +259,13 @@ def unbuilt(previous, row, base, binary):
     objects = {item for item, users in base["linked"].items() if binary in users}
     missing = sorted(item for item in previous.get("objects", {}) if item not in objects)
     if missing:
-        return False, f"the binary's objects differ: {missing[0]} is no member the base links"
+        return False, f"the binary's objects differ: {missing[0]} is no member the base links", []
     for item in sorted(previous.get("objects", {})):
         if item not in stored["recompiled"] and base["fingerprints"].get(item) != previous["objects"][item]:
-            return False, f"objects: {item}"
-    return True, "unbuilt"
+            if not written & set(base["depends"].get(item, ())):
+                return False, f"objects: {item}", []
+            over.add(item)
+    return True, "unbuilt", sorted(over)
 
 
 def self_test():
@@ -340,6 +353,20 @@ def self_test():
     judged("a header only another object reads, its code the same", "unbuilt", [("inc/other.h", "#pragma once\n// a comment\ninline int other(void) { return 2; }\ninline int unused(void) { return 9; }\n")])
     judged("another object's lines moved", "unbuilt", [("src/b.cpp", "\n\n" + files["src/b.cpp"])])
     judged("an older entry", "an entry with no build record", previous={"objects": entry["objects"]})
+    # A recording's files (recorded_only.py): an object that reads one may differ by it, whether the edit recompiles it
+    # or not, and is named; one that reads none may not, nor may the edited file itself.
+    def over(name, expected, changes, recorded, which=row, previous=None):
+        _, again = tree(name, changes)
+        result = unbuilt_over(previous or entry, which, again, "t", recorded)
+        if result != expected:
+            failures.append(f"{name}, over {recorded}, gave {result}, not {expected}")
+    a_object, b_object = "CMakeFiles/t.dir/src/a.cpp.o", "sub/CMakeFiles/t.dir/src/b.cpp.o"
+    recorded_header = [("inc/other.h", "#pragma once\ninline int other(void) { return 7; }\n")]
+    over("a recorded header another object reads", (True, "unbuilt", [b_object]), recorded_header, ["inc/other.h"])
+    over("a header not recorded beside it", (False, f"objects: {b_object}", []), recorded_header, ["inc/third.h"])
+    over("a recorded header the recompiled object reads", (True, "unbuilt", [a_object]), [("inc/third.h", "#pragma once\ninline int third(void) { return 8; }\n")], ["inc/third.h"])
+    over("the edited file recorded", (False, "edited file: inc/h.h", []), [("inc/h.h", header % 9)], ["inc/h.h"])
+    over("nothing recorded changed", (True, "unbuilt", []), [], ["inc/other.h"])
     # AQ219: an entry whose objects are the members the binary loaded, fewer than the base's archives hold, skips; one
     # naming an object the base does not link builds.
     loaded_entry = {"objects": {"CMakeFiles/t.dir/src/a.cpp.o": entry["objects"]["CMakeFiles/t.dir/src/a.cpp.o"]}, "build": entry["build"]}

@@ -1,0 +1,48 @@
+# A table made at compile time (006/05 X13): 4,096 entries, each 64 rounds of a small hash, made by one call. `baked`
+# reads the constant, whose call the compile ran; `unbaked` makes the same table by the same call for every 65,536 of
+# the same lookups, as an entry called that often without a constant does, so the two times show what baking saves.
+# Each looks up n entries, the place of each read out of the one before it, so no lookup is folded or reordered. The
+# C++ references are in baked.cpp: `baked`'s table is `constexpr`.
+
+COUNT :: 4096
+BLOCK :: 65536
+
+entry_of :: function(index int) uint32 {
+    value := uint32(index) ^ uint32(2166136261)
+    for _ in 0 ..< 64 {
+        value = wrapping_mul(value ^ (value >> 15), uint32(2654435769))
+    }
+    return value
+}
+
+table_of :: function() [COUNT]uint32 {
+    entries := [COUNT]uint32{}
+    for index in 0 ..< COUNT {
+        entries[index] = entry_of(index)
+    }
+    return entries
+}
+
+TABLE :: table_of()
+
+export baked :: function(n int) uint32 {
+    h := uint32(1)
+    for index in 0 ..< n {
+        h = wrapping_add(h, uint32(index)) ^ TABLE[int(h & 4095)]
+    }
+    return h
+}
+
+export unbaked :: function(n int) uint32 {
+    h := uint32(1)
+    first := 0
+    while first < n {
+        table := table_of()
+        last := if n - first < BLOCK then n else first + BLOCK
+        for index in first ..< last {
+            h = wrapping_add(h, uint32(index)) ^ table[int(h & 4095)]
+        }
+        first = last
+    }
+    return h
+}

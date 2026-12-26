@@ -152,7 +152,7 @@ for preset in debug dev release sanitize debug-switch fuzz; do
             continue
         fi
         # An hour on the clock, for a launch that hangs: a case past its limit is the runner's to end (run_suite.sh).
-        perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 3600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
+        perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 3600 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "build/$preset/bin/pyco-script-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
         line=$(grep -E "^FAIL|pyco-script-$suite-tests: [0-9]+ cases|pyco-script-$suite-tests: peak memory |pyco-script-$suite-tests: 464|stop reason|PYCO_SCRIPT_ASSERT|past its" "$LOGS/$preset-$suite.log" | head -9 | tr '\n' ' ')
         verdict=$(lldb_verdict "$LOGS/$preset-$suite.log" "pyco-script-$suite-tests")
         echo "  $suite: $verdict: $line"
@@ -186,13 +186,13 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     if [ -f "$LOGS/$preset-vm.log" ]; then
         grep -E "dispatches by|rows of|refusal sweep|stack from|fib\(30\)|float environment" "$LOGS/$preset-vm.log" | sed 's/^/  vm: /'
     fi
-    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-semantic-tests" checker_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "build/$preset/bin/pyco-script-semantic-tests" checker_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  stack: $stack"
-    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-ir-tests" builder_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "build/$preset/bin/pyco-script-ir-tests" builder_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  builder stack: $stack"
-    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-syntax-tests" parser_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "build/$preset/bin/pyco-script-syntax-tests" parser_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  parser stack: $stack"
-    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-codegen-tests" codegen_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason|FAIL' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "build/$preset/bin/pyco-script-codegen-tests" codegen_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason|FAIL' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  codegen stack: $stack"
     for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
     ctest_run "$preset" "" "$whole"

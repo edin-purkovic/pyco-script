@@ -1,33 +1,14 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 006-05-2 (AQ527): a constant's place is its bytes in the block, or a copy made when the program is verified.
-# bytecode.h declares `constant_placed`, the one rule of which constants have a place, for a constant and for the
-# builder's; `constant_cell` goes, `memory_constant` standing beside it; the rule `constant_cell` is `constant_place`;
-# the verified program keeps its copies' memory in place of the cells; the builder counts the bytes of its counted
-# constants. The handler of a constant's place reads the place it read before.
-# AQ644: each routine that moves a record's bytes asks once whether the record is counted, and holds, counts and lets
-# go only then: `_execute`'s copy and zero of a record, and the twelve routines named below from `_array_call` on.
-# AQ649: core/atomic.h, which vm.cpp includes, gains `raise_relaxed`, the test clock's; the VM calls it nowhere.
-# 006-05-2b changes none of the run's source past 006-05-2's.
-cut 006-05-2b
-constant_placed
-builder_t
-rule_t
-verified_program_t
-constant_cell
-memory_constant
-_execute
-_array_call
-_insert
-_load_element
-_load_fixed
-_map_part_at
-_pop_element
-_push_element
-_reverse_fixed
-_store_element
-_store_fixed
-_write_found
-_write_last
-raise_relaxed
-add_relaxed
+# 006-05-3 (AQ664): what a compile's memory limit counts of a block no longer depends on where the block comes from.
+# `_counted_allocate`, `_counted_reallocate` and `_counted_free` name their allocator through
+# PYCO_SCRIPT_VM_BLOCK_ALLOCATOR, in the run's VM the expression they had, in brackets now; the compile-time counter,
+# whose struct the run's VM compiles and never makes, gains `storing`, the allocator that counts nothing more.
+# core/containers.h, which vm.cpp includes, gains `reserve_long`, for the front end's lists and the program builder's;
+# the VM calls it nowhere.
+cut 006-05-3
+_counted_allocate
+_counted_reallocate
+_counted_free
+counter_t.storing
+reserve_long

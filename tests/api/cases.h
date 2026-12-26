@@ -38,6 +38,11 @@ void one_long_string_named_n_times_compiles_linearly(pyco_script::test::context_
 void a_compile_ends_refused_only_when_its_allocator_refuses(pyco_script::test::context_t *context);
 void one_text_compiles_as_its_files_do(pyco_script::test::context_t *context);
 void a_constants_steps_are_alike_under_every_option(pyco_script::test::context_t *context);
+// AQ664: what a compile holds for a constant it keeps, against what 18 counts for it.
+void a_kept_constant_costs_at_most_twice_what_it_counts(pyco_script::test::context_t *context);
+void a_kept_constant_ends_at_the_memory_limit(pyco_script::test::context_t *context);
+void a_compile_gives_every_byte_back_open(pyco_script::test::context_t *context);
+void the_kernels_constants_keep_their_margin(pyco_script::test::context_t *context);
 void diagnostics_read_back_as_structs_text_and_json(pyco_script::test::context_t *context);
 void an_unsupported_construct_is_named(pyco_script::test::context_t *context);
 void no_constant_is_run_beside_an_unsupported_construct(pyco_script::test::context_t *context);

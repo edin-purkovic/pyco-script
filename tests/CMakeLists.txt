@@ -153,6 +153,8 @@ target_compile_definitions(pyco-script-generator-tests PRIVATE "PYCO_SCRIPT_CORP
 add_test(NAME pyco-script-syntax-fuzzes-standing-seed COMMAND pyco-script-syntax-tests lexer_survives_random_input parser_survives_random_expressions --seed=20261027)
 add_test(NAME pyco-script-spec-fuzzes-standing-seed COMMAND pyco-script-spec-tests parser_survives_mutated_examples checker_survives_mutated_examples ir_survives_mutated_programs bytecode_survives_mutated_programs sources_fuzzed_by_coverage blocks_fuzzed_by_coverage --seed=20261027)
 add_test(NAME pyco-script-generator-standing-seed COMMAND pyco-script-generator-tests generated_programs_run_alike a_program_with_generics_ends_as_its_twin a_program_ends_alike_in_any_order --seed=20261027)
+# The kernels whose constants' steps the_kernels_constants_keep_their_margin counts, read where they lie.
+target_compile_definitions(pyco-script-api-tests PRIVATE "PYCO_SCRIPT_BENCHMARK_DIRECTORY=\"${PROJECT_SOURCE_DIR}/benchmarks\"")
 add_test(NAME pyco-script-api-fuzz-standing-seed COMMAND pyco-script-api-tests api_operations_fuzzed --seed=20261027)
 # One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
@@ -230,13 +232,6 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/handler_check.py"
                 "--stamp=${PYCO_SCRIPT_VM_STAMP}" "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc"
                 "${PROJECT_SOURCE_DIR}/tools/verification/handler_table.txt")
-        # Every row a benchmark kernel's inner loop runs is in that table, with the kernels that run it (AQ303,
-        # tools/verification/handler_rows.py over tools/kernel_listing.cpp's listing), so a kernel added or changed
-        # brings its rows into the table in the same cut.
-        add_test(NAME pyco-script-handler-rows
-            COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/handler_rows.py"
-                "--lldb=${PYCO_SCRIPT_LLDB}" "$<TARGET_FILE:pyco-script-kernel-listing>" "${PROJECT_SOURCE_DIR}/benchmarks"
-                "${PROJECT_SOURCE_DIR}/tools/verification/handler_table.txt")
     endif()
 endif()
 
@@ -244,6 +239,16 @@ endif()
 # the bytecode fuzz or named by a case of the bytecode suite, read from the sources at each run, so a rule added with
 # neither fails here; and the tool's self-test, a planted rule held by neither refused. Where Python is found.
 find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND AND PYCO_SCRIPT_LLDB)
+    # Every row a benchmark kernel's inner loop runs is in the hot handlers' table, with the kernels that run it (AQ303,
+    # tools/verification/handler_rows.py over tools/kernel_listing.cpp's listing), so a kernel added or changed brings
+    # its rows into the table in the same cut. The listing is the optimized bytecode, the same in every build, so every
+    # preset holds it (006/05-2: on release alone, two kernels' new bytecode was found by the cut).
+    add_test(NAME pyco-script-handler-rows
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/handler_rows.py"
+            "--lldb=${PYCO_SCRIPT_LLDB}" "$<TARGET_FILE:pyco-script-kernel-listing>" "${PROJECT_SOURCE_DIR}/benchmarks"
+            "${PROJECT_SOURCE_DIR}/tools/verification/handler_table.txt")
+endif()
 if(Python3_FOUND)
     add_test(NAME pyco-script-rules-held COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" "${PROJECT_SOURCE_DIR}")
     add_test(NAME pyco-script-rules-held-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" --self-test)
@@ -428,7 +433,7 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
             "-DEXPECTED_OUTPUT_1=PYCO_SCRIPT_ASSERT failed: [^:]*run_tests.cpp:[0-9]+: argument_count < 0: this assert fails on purpose"
             "-DEXPECTED_OUTPUT_2=stop reason = "
             "-DEXPECTED_OUTPUT_3=frame #1: .*_deliberate_assert" # frame #1 exists only once the backtrace has run
-            "-DFORBIDDEN_OUTPUT=exited with status"
+            -DEXPECTED_EXIT=stopped
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     set_tests_properties(pyco-script-assert-reports-and-traps PROPERTIES TIMEOUT 120)
 endif()
@@ -444,7 +449,7 @@ function(pyco_script_add_container_assert_row name what report caller)
             "-DEXPECTED_OUTPUT_1=${report}"
             "-DEXPECTED_OUTPUT_2=stop reason = "
             "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*${caller}"
-            "-DFORBIDDEN_OUTPUT=exited with status"
+            -DEXPECTED_EXIT=stopped
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     set_tests_properties(${name} PROPERTIES TIMEOUT 120)
 endfunction()
@@ -458,7 +463,7 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
             "-DEXPECTED_OUTPUT_1=PYCO_SCRIPT_ASSERT failed: [^:]*list.cpp:[0-9]+: .*: the edits of one fix never overlap"
             "-DEXPECTED_OUTPUT_2=stop reason = "
             "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*_deliberate_overlapping_edits"
-            "-DFORBIDDEN_OUTPUT=exited with status"
+            -DEXPECTED_EXIT=stopped
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     set_tests_properties(pyco-script-fix-edits-never-overlap PROPERTIES TIMEOUT 120)
     # The IR builder's assert that a suffix another follows has its type recorded (AQ294): a construction read through
@@ -472,7 +477,7 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
             "-DEXPECTED_OUTPUT_1=PYCO_SCRIPT_ASSERT failed: [^:]*builder.cpp:[0-9]+: last: a suffix another follows has its type recorded at its arguments \\(AQ294\\)"
             "-DEXPECTED_OUTPUT_2=stop reason = "
             "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*_vector_made_values"
-            "-DFORBIDDEN_OUTPUT=exited with status"
+            -DEXPECTED_EXIT=stopped
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     set_tests_properties(pyco-script-builder-asserts-a-recorded-suffix PROPERTIES TIMEOUT 120)
     pyco_script_add_container_assert_row(pyco-script-at-checks-bounds out-of-bounds
@@ -489,7 +494,7 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
                 "-DEXPECTED_OUTPUT_1=PYCO_SCRIPT_ASSERT failed: [^:]*(vm.cpp|opcodes.inc):[0-9]+: .*: ${report}"
                 "-DEXPECTED_OUTPUT_2=stop reason = "
                 "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*deliberate_vm_assert"
-                "-DFORBIDDEN_OUTPUT=exited with status"
+                -DEXPECTED_EXIT=stopped
                 -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
         set_tests_properties(${name} PROPERTIES TIMEOUT 120)
     endfunction()
@@ -518,7 +523,7 @@ if(PYCO_SCRIPT_LLDB)
             "-DEXPECTED_OUTPUT_1=pyco_script tracking allocator: break_at 2 reached"
             "-DEXPECTED_OUTPUT_2=stop reason = "
             "-DEXPECTED_OUTPUT_3=${PYCO_SCRIPT_BREAK_AT_FRAME}"
-            "-DFORBIDDEN_OUTPUT=exited with status"
+            -DEXPECTED_EXIT=stopped
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     set_tests_properties(pyco-script-break-at-traps PROPERTIES TIMEOUT 120)
 endif()

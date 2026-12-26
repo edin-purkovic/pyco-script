@@ -5,6 +5,7 @@
 #include "cases.h"
 
 #include <pyco-script/src/api/api.h>
+#include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/core/float_environment.h>
 #include <pyco-script/src/core/scalars.h>
 
@@ -496,6 +497,161 @@ void one_text_compiles_as_its_files_do(test::context_t *context)
 }
 
 // Constants whose runs take a loop, calls, a string's work and a map's (R30): each instruction a step at compile time.
+namespace
+{
+    // A kind of value a constant keeps many of: the function's body that makes them, `made` its value, and what 18
+    // counts for each (vm_compile_time.h).
+    struct _kept_t
+    {
+        const char *name;
+        const char *declared;
+        const char *type;
+        const char *body;
+        uint64_t each;
+        double most; // the most bytes the compile holds for each byte counted
+    };
+
+    // An allocator that adds up what is held, a block's old and new place both while one is copied.
+    struct _holding_t
+    {
+        const allocator_t *inner;
+        uint64_t held;
+        uint64_t most;
+    };
+
+    void *_holding_allocate(void *user_data, size_t size, size_t alignment)
+    {
+        auto *holding = static_cast<_holding_t *>(user_data);
+        void *block = core::allocate(holding->inner, size, alignment);
+        holding->held += block != nullptr ? size : 0;
+        holding->most = holding->held > holding->most ? holding->held : holding->most;
+        return block;
+    }
+
+    void *_holding_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
+    {
+        auto *holding = static_cast<_holding_t *>(user_data);
+        holding->most = holding->held + new_size > holding->most ? holding->held + new_size : holding->most;
+        void *block = core::reallocate(holding->inner, pointer, old_size, new_size, alignment);
+        holding->held = block != nullptr ? holding->held - old_size + new_size : holding->held;
+        return block;
+    }
+
+    void _holding_free(void *user_data, void *pointer, size_t size, size_t alignment)
+    {
+        auto *holding = static_cast<_holding_t *>(user_data);
+        core::free(holding->inner, pointer, size, alignment);
+        holding->held -= size;
+    }
+
+    // The most a compile of `text` holds from its allocator, or 0 when it did not compile.
+    uint64_t _compiled_most(test::context_t *context, const char *text)
+    {
+        _holding_t holding = {.inner = context->allocator, .held = 0, .most = 0};
+        const allocator_t allocator = {.allocate = _holding_allocate, .reallocate = _holding_reallocate, .free = _holding_free, .user_data = &holding};
+        compiler_t *compiler = create_compiler({.allocator = &allocator});
+        compiled_t compiled = compiled_t::none;
+        program_t *program = compiler != nullptr ? compile_printed(compiler, text, {}, &compiled) : nullptr;
+        uint64_t most = compiled == compiled_t::compiled && program != nullptr ? holding.most : 0;
+        destroy(program);
+        destroy(compiler);
+        PYCO_SCRIPT_CHECK(context, holding.held == 0);
+        return most;
+    }
+} // namespace
+
+void a_kept_constant_costs_at_most_twice_what_it_counts(test::context_t *context)
+{
+    // 18 counts 64 bytes for each value inside a constant's value, and for a string twice its bytes and 32 more
+    // (AQ664): what the compile holds for one, in the checker's model, the IR and the bytecode, is at most twice that.
+    // So a compile whose constant is the list is held to its twin's peak, whose constant is the list's length alone,
+    // at counts that fill the tables' room and pass it by a little. Many short strings, each a row of its own in every
+    // table, cost up to 2.4 times: held there, since a larger number for a string would be one no reader could use.
+    const _kept_t KINDS[] = {
+        {"numbers of a byte", "", "[]uint8", "made := []uint8{}", 64, 2.0},
+        {"numbers", "", "[]float64", "made := []float64{}", 64, 2.0},
+        {"structs of two fields", "pair :: struct { left int, right float }\n\n", "[]pair", "made := []pair{}", 3 * 64, 2.0},
+        {"vectors", "", "[]vec4", "made := []vec4{}", 5 * 64, 2.0},
+        {"optionals", "", "[]?int", "made := []?int{}", 3 * 64, 2.0},
+        {"an enum's cases with a payload", "shape :: enum { empty, sized(side int) }\n\n", "[]shape", "made := []shape{}", 3 * 64, 2.0},
+        {"a map", "", "[int: int]", "made := [int: int]{}", 2 * 64, 2.0},
+        {"short strings", "", "[]string", "made := []string{}", 64 + 32 + 2 * 6, 2.4},
+        {"strings of 1,024 bytes", "", "[]string", "made := []string{}", 64 + 32 + 2 * 1024, 2.0},
+    };
+    static const char *const VALUES[] = {"made.push(uint8(at % 200))", "made.push(float64(at) * 0.5)", "made.push(pair { .left = at, .right = 0.5 })", "made.push(vec4(float(at)))", "made.push(at)",
+                                         "made.push(shape.sized(at))", "made[at] = at", "made.push(\"{100000 + at}\")", "made.push(\"{100000 + at:01024}\")"};
+    static_assert(PYCO_SCRIPT_COUNT_OF(KINDS) == PYCO_SCRIPT_COUNT_OF(VALUES), "a value for each kind");
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(KINDS); index++)
+    {
+        const _kept_t &kind = KINDS[index];
+        const uint32_t COUNTS[] = {10000, 16384, 16400};
+        for (uint32_t count : COUNTS)
+        {
+            uint32_t made = kind.each > 1024 ? count / 8 : count;
+            uint64_t most[2] = {};
+            for (uint32_t kept = 0; kept < 2; kept++)
+            {
+                static char text[1024];
+                int written = snprintf(text, sizeof text, "%swork :: function(count int) %s {\n    %s\n    for at in 0 ..< count {\n        %s\n    }\n    return made%s\n}\n\nK :: work(%u)\n\nmain :: function() int {\n    return K%s\n}\n",
+                                       kind.declared, kept == 1 ? kind.type : "int", kind.body, VALUES[index], kept == 1 ? "" : ".length()", made, kept == 1 ? ".length()" : "");
+                PYCO_SCRIPT_REQUIRE(context, written > 0 && static_cast<size_t>(written) < sizeof text);
+                most[kept] = _compiled_most(context, text);
+            }
+            double ratio = static_cast<double>(most[1] - most[0]) / static_cast<double>(kind.each * made);
+            bool held = most[0] > 0 && most[1] > most[0] && ratio <= kind.most;
+            if (!held || count == COUNTS[2])
+            {
+                printf("a constant of %u %s: %llu bytes held past its twin's, %.2f for each counted\n", made, kind.name, static_cast<unsigned long long>(most[1] - most[0]), ratio);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+        }
+    }
+}
+
+void a_kept_constant_ends_at_the_memory_limit(test::context_t *context)
+{
+    // The edge of 18's 2^26 bytes for each count a kept value has (AQ664): 64 bytes a value, an optional's presence and
+    // a case's tag values of their own, and a string 32 more and twice its bytes. The most that fits compiles, and one
+    // more is E9903.
+    struct edge_t
+    {
+        const char *name;
+        const char *declared;
+        const char *type;
+        const char *made;
+        uint32_t most;
+    };
+    static const edge_t EDGES[] = {
+        {"numbers of a byte, 64 each", "import strings\n\n", "[]uint8", "    return strings.to_bytes(strings.repeat(\"x\", count))\n", 1048576},
+        {"optionals, 3 x 64 each", "", "[]?int", "    made := []?int{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(at)\n    }\n    return made\n", 349525},
+        {"an enum's cases with a payload, 3 x 64 each", "shape :: enum { empty, sized(side int) }\n\n", "[]shape", "    made := []shape{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(shape.sized(at))\n    }\n    return made\n", 349525},
+        {"strings of 1,024 bytes, 64 + 32 + 2 x 1,024 each", "import strings\n\n", "[]string", "    one := strings.repeat(\"x\", 1024)\n    made := []string{}\n    for at in 0 ..< count {\n        made.push(one)\n    }\n    return made\n", 31300},
+        {"a string, 32 + twice its bytes", "import strings\n\n", "string", "    return strings.repeat(\"x\", count)\n", 33554416},
+    };
+    for (const edge_t &edge : EDGES)
+    {
+        for (uint32_t past = 0; past < 2; past++)
+        {
+            static char text[1024];
+            int written = snprintf(text, sizeof text, "%skeep :: function(count int) %s {\n%s}\n\nK :: keep(%u)\n\nmain :: function() int {\n    return K.length()\n}\n", edge.declared, edge.type, edge.made, edge.most + past);
+            PYCO_SCRIPT_REQUIRE(context, written > 0 && static_cast<size_t>(written) < sizeof text);
+            compiler_t *compiler = create_compiler({.allocator = context->allocator});
+            PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+            program_t *program = nullptr;
+            compiled_t compiled = compile_text(compiler, text_of(text), {}, &program);
+            bool limited = _contains(diagnostics_text(compiler), "error E9903") && _contains(diagnostics_text(compiler), "memory limit");
+            bool held = past == 0 ? compiled == compiled_t::compiled && !limited : compiled == compiled_t::failed && limited;
+            if (!held)
+            {
+                printf("a constant of %u of %s: compiled_t %u%s\n", edge.most + past, edge.name, static_cast<uint32_t>(compiled), limited ? ", past the memory limit" : "");
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            destroy(program);
+            destroy(compiler);
+        }
+    }
+}
+
 static const char CONSTANT_WORK[] = "import strings\n\nsquare :: function(x int) int {\n    return x * x\n}\n\n"
                                     "work :: function(count int) int {\n    total := 0\n    held := [int: int]{}\n    for step in 0 ..< count {\n"
                                     "        total += square(step % 7)\n        held[step] = step\n    }\n"
@@ -522,6 +678,76 @@ void a_constants_steps_are_alike_under_every_option(test::context_t *context)
                    static_cast<unsigned long long>(steps), static_cast<unsigned long long>(first));
         }
         PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && steps > 0 && steps == first);
+        if (program != nullptr)
+        {
+            destroy(program);
+        }
+        destroy(compiler);
+    }
+}
+
+void a_compile_gives_every_byte_back_open(test::context_t *context)
+{
+    // With the address sanitizer the library closes what no value stands in: a container's room, an arena's gaps, the
+    // room between a program's copies of its constants. A block goes back to its allocator open whole, so a host that
+    // uses its memory again is never stopped there. The tests' own allocator opens every block itself; an arena_t keeps
+    // each as it was given back. Each constant read by a run stands in a growth of the compile-time program, whose
+    // copies past the first growth's are blocks of their own.
+    const char *const TEXT = "made :: function(seed int) [16]int {\n    cells := [16]int{}\n    for index in 0 ..< 16 {\n        cells[index] = seed * index\n    }\n    return cells\n}\n\n"
+                             "FIRST :: made(3)\nSECOND :: made(4)\nTHIRD :: made(5)\n\n"
+                             "first :: function(at int) int {\n    return FIRST[at]\n}\n\nsecond :: function(at int) int {\n    return SECOND[at]\n}\n\nthird :: function(at int) int {\n    return THIRD[at]\n}\n\n"
+                             "A :: first(5)\nB :: second(6)\nC :: third(7)\n\nexport sum :: function(at int) int {\n    return A + B + C + FIRST[at]\n}\n";
+    alignas(16) static uint8_t buffer[uint32_t{64} << 20];
+    for (uint32_t unoptimized = 0; unoptimized < 2; unoptimized++)
+    {
+        arena_t arena = {};
+        initialize(&arena, buffer, sizeof(buffer));
+        compiler_t *compiler = create_compiler({.allocator = allocator_of(&arena)});
+        PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+        program_t *program = nullptr;
+        compile_options_t options = {.root = {}, .files = {}, .required_entry = {}, .unoptimized = unoptimized == 1, .without_debug_info = false, .warnings_as_errors = false};
+        PYCO_SCRIPT_CHECK(context, compile_text(compiler, text_of(TEXT), options, &program) == compiled_t::compiled);
+        if (program != nullptr)
+        {
+            destroy(program);
+        }
+        destroy(compiler);
+        PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, arena.used, arena.used), arena.used);
+    }
+}
+
+void the_kernels_constants_keep_their_margin(test::context_t *context)
+{
+    // plans/006-abstraction 05 R7: a benchmark's constant far enough under the language's step limit that a rate of the
+    // charge that rises fails here, by its counted steps, before a compile is refused: `baked`'s table at a quarter of
+    // it at most, and the compile entry's charged work between a twentieth and a tenth, so its line stays a measure of
+    // the work.
+    struct _kernel_t
+    {
+        const char *path;
+        uint64_t least;
+        uint64_t most;
+    };
+    const _kernel_t KERNELS[] = {
+        {PYCO_SCRIPT_BENCHMARK_DIRECTORY "/baked/baked.pyco", 1, compile_time::STEPS / 4},
+        {PYCO_SCRIPT_BENCHMARK_DIRECTORY "/compiled/charged.pyco", compile_time::STEPS / 20, compile_time::STEPS / 10},
+    };
+    for (const _kernel_t &kernel : KERNELS)
+    {
+        FILE *file = test::open_input(kernel.path, "rb");
+        PYCO_SCRIPT_REQUIRE(context, file != nullptr);
+        static char text[8192];
+        size_t length = fread(text, 1, sizeof(text), file);
+        fclose(file);
+        PYCO_SCRIPT_REQUIRE(context, length > 0 && length < sizeof(text));
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+        program_t *program = nullptr;
+        compile_options_t options = {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false};
+        compiled_t compiled = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(length)}, options, &program);
+        uint64_t steps = compiler->constant_steps;
+        printf("pyco-script-api-tests: the constants of %s: %llu steps of the %llu it may take\n", kernel.path, static_cast<unsigned long long>(steps), static_cast<unsigned long long>(kernel.most));
+        PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && steps >= kernel.least && steps <= kernel.most);
         if (program != nullptr)
         {
             destroy(program);

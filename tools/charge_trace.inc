@@ -4,8 +4,8 @@
 // - every row its constant's run executes, with the operand that selects its fixed charge
 //   ("COUNT <kind> <iterations> <opcode> <operand or -> <times>");
 // - every fixed charge a routine pays itself ("FIXED <kind> <iterations> <opcode> <times>");
-// - every charge of a unit ("UNITS <kind> <iterations> <rate's name> <units> <blocks> <times>"). One operation's running
-//   count of a unit is one charge at its total, and what an operation owes is one, its turns and its blocks.
+// - every charge of a unit ("UNITS <kind> <iterations> <rate's name> <units> <blocks> <times>"). One operation's
+//   running count of a unit is one charge at its total, and what an operation owes is one, its turns and its blocks.
 // So a kind's statement in constant_kinds.inc is read off its run. The copy gives every rate a value of its own, by
 // which a charge is named: TRACE_RATES and its type, which the copy defines above this file.
 
@@ -102,6 +102,15 @@ void pyco_script_trace_owe(uint64_t units, uint64_t per_1024)
     if (trace_on)
     {
         (per_1024 == constant_rates::BLOCK_MADE.per_1024 ? trace_blocks : trace_turns) += units;
+    }
+}
+
+// Counts of elements charged by their number, whose owed turns the copy takes back.
+void pyco_script_trace_owed_back(uint64_t units)
+{
+    if (trace_on)
+    {
+        trace_turns -= units;
     }
 }
 

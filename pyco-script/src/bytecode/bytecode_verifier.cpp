@@ -8065,17 +8065,17 @@ namespace pyco_script
         // program's own copy's, or 0 for an empty one. An optional's value is walked only when present, since an
         // empty one's is zero (AQ152), and an enum's case's payload by its tag; on a walk of RECORD_DEPTH_MAXIMUM
         // entries (R21), never allocated.
-        // The equality's map from a translated word back to what it names (04 R19's equality): each program string's,
-        // array's and map's address to its index plus 1.
-        struct _named_t
+        // The equality's way from the whole program's words to the grown one's (04 R19): each array's and each map's
+        // place in the whole program's one allocation of them (`_standing_made`) to its index.
+        struct _standing_t
         {
-            core::hash_map_t<uint64_t, uint32_t> strings;
+            const verified_program_t *grown;
             core::hash_map_t<uint64_t, uint32_t> arrays;
             core::hash_map_t<uint64_t, uint32_t> maps;
         };
 
-        // With `named`, the walk goes back: each word's address made the index plus 1 it was translated from.
-        static void _translate_words(const verified_program_t *verified, uint32_t record, uint8_t *bytes, const _named_t *named = nullptr)
+        // With `standing`, `bytes` are translated already, and each array's and map's word is made the grown program's.
+        static void _translate_words(const verified_program_t *verified, uint32_t record, uint8_t *bytes, const _standing_t *standing = nullptr)
         {
             const program_t *program = &verified->_program;
             if (!record_counted(verified, record))
@@ -8106,14 +8106,14 @@ namespace pyco_script
                 {
                     uint64_t word = 0;
                     memcpy(&word, bytes + top.offset, sizeof(word));
-                    if (named != nullptr)
+                    if (standing != nullptr)
                     {
-                        // Back to its index plus 1, or UINT64_MAX for an address no program constant has.
-                        const uint32_t *found = word == 0                         ? nullptr
-                                                : row.kind == record_kind_t::string ? core::find(&named->strings, word)
-                                                : row.kind == record_kind_t::array  ? core::find(&named->arrays, word)
-                                                                                    : core::find(&named->maps, word);
-                        word = word == 0 ? 0 : found != nullptr ? *found : UINT64_MAX;
+                        // UINT64_MAX, no program's word, for one that is none of the whole program's.
+                        bool alike = word == 0 || row.kind == record_kind_t::string;
+                        bool array = row.kind == record_kind_t::array;
+                        uint64_t place = word - reinterpret_cast<uintptr_t>(array ? verified->_arrays : verified->_maps);
+                        const uint32_t *found = alike ? nullptr : core::find(array ? &standing->arrays : &standing->maps, place);
+                        word = alike ? word : found == nullptr ? UINT64_MAX : array ? array_word(standing->grown, *found) : map_word(standing->grown, *found);
                         memcpy(bytes + top.offset, &word, sizeof(word));
                         depth--;
                         continue;
@@ -9036,45 +9036,45 @@ namespace pyco_script
 
         // ---- the compile-time program's equality (plans/006-abstraction 04 R19) -------------------------------------
 
-        static bool _named_made(const verified_program_t *verified, _named_t *named)
+        // Where the whole program's arrays and maps stand, each kind in its one allocation, since it was verified from
+        // nothing (`_make_arrays`, `_make_maps`). By their places, never their addresses: an address's probes differ
+        // from one process to the next, and the fuzzer's coverage counts them, so its run would not be its seed's
+        // alone (AQ674). A string's word needs no place, both programs standing on one block.
+        static bool _standing_made(const verified_program_t *whole, _standing_t *standing)
         {
             bool kept = true;
-            for (uint32_t index = 0; index < verified->_string_count && kept; index++)
+            for (uint32_t index = 0; index < whole->_array_count && kept; index++)
             {
-                kept = core::insert(&named->strings, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(string(&verified->_program, index))), index + 1);
+                uint64_t word = array_word(whole, index);
+                kept = word == 0 || core::insert(&standing->arrays, word - reinterpret_cast<uintptr_t>(whole->_arrays), index);
             }
-            for (uint32_t index = 0; index < verified->_array_count && kept; index++)
+            for (uint32_t index = 0; index < whole->_map_count && kept; index++)
             {
-                kept = verified->_array_headers[index] == nullptr || core::insert(&named->arrays, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(verified->_array_headers[index])), index + 1);
-            }
-            for (uint32_t index = 0; index < verified->_map_count && kept; index++)
-            {
-                kept = verified->_map_words[index] == 0 || core::insert(&named->maps, verified->_map_words[index], index + 1);
+                uint64_t word = map_word(whole, index);
+                kept = word == 0 || core::insert(&standing->maps, word - reinterpret_cast<uintptr_t>(whole->_maps), index);
             }
             return kept;
         }
 
-        // Two runs of `count` values of `type` alike, each record's words named back first, in `scratch`.
-        static bool _values_alike(const verified_program_t *whole, const _named_t *whole_named, const uint8_t *one, const verified_program_t *grown, const _named_t *grown_named, const uint8_t *other, uint32_t type, uint64_t count,
-                                  core::array_t<uint8_t> *scratch)
+        // `count` values of `type` alike, the whole program's at `one` and the grown one's at `other`: the first's
+        // bytes, each word in them made the grown program's in `scratch`, are the second's.
+        static bool _values_alike(const verified_program_t *whole, const _standing_t *standing, const uint8_t *one, const uint8_t *other, uint32_t type, uint64_t count, core::array_t<uint8_t> *scratch)
         {
             uint64_t size = type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)).size : whole->_layouts[type - RECORD_BASE].size;
             if (count * size == 0)
             {
                 return true;
             }
-            if (!core::resize(scratch, static_cast<uint32_t>(2 * count * size)))
+            if (!core::resize(scratch, static_cast<uint32_t>(count * size)))
             {
                 return false;
             }
             memcpy(scratch->data, one, static_cast<size_t>(count * size));
-            memcpy(scratch->data + count * size, other, static_cast<size_t>(count * size));
             for (uint64_t at = 0; type >= RECORD_BASE && at < count; at++)
             {
-                _translate_words(whole, type - RECORD_BASE, scratch->data + at * size, whole_named);
-                _translate_words(grown, type - RECORD_BASE, scratch->data + (count + at) * size, grown_named);
+                _translate_words(whole, type - RECORD_BASE, scratch->data + at * size, standing);
             }
-            return memcmp(scratch->data, scratch->data + count * size, static_cast<size_t>(count * size)) == 0;
+            return memcmp(scratch->data, other, static_cast<size_t>(count * size)) == 0;
         }
 
         static bool _unlike(core::string_builder_t *message, const char *what, uint32_t index)
@@ -9122,17 +9122,16 @@ namespace pyco_script
                 }
             }
             const allocator_t *allocator = whole->_allocator;
-            _named_t whole_named = {.strings = {.allocator = allocator, .seed = 0}, .arrays = {.allocator = allocator, .seed = 0}, .maps = {.allocator = allocator, .seed = 0}};
-            _named_t grown_named = {.strings = {.allocator = allocator, .seed = 0}, .arrays = {.allocator = allocator, .seed = 0}, .maps = {.allocator = allocator, .seed = 0}};
+            _standing_t standing = {.grown = grown, .arrays = {.allocator = allocator, .seed = 0}, .maps = {.allocator = allocator, .seed = 0}};
             core::array_t<uint8_t> scratch = {.allocator = allocator};
-            bool alike = _named_made(whole, &whole_named) && _named_made(grown, &grown_named);
+            bool alike = _standing_made(whole, &standing);
             for (uint32_t index = 0; index < whole->_array_count && alike; index++)
             {
                 const array_header_t *one = whole->_array_headers[index];
                 const array_header_t *other = grown->_array_headers[index];
                 alike = (one == nullptr) == (other == nullptr);
                 alike = alike && (one == nullptr || (one->count == other->count && one->length == other->length && one->capacity == other->capacity && one->element == other->element && one->owner == other->owner &&
-                                                     _values_alike(whole, &whole_named, one->elements, grown, &grown_named, other->elements, one->element, one->length, &scratch)));
+                                                     _values_alike(whole, &standing, one->elements, other->elements, one->element, one->length, &scratch)));
                 alike = alike || _unlike(message, "array", index);
             }
             for (uint32_t index = 0; index < whole->_map_count && alike; index++)
@@ -9147,8 +9146,8 @@ namespace pyco_script
                 {
                     const uint8_t *first = reinterpret_cast<const uint8_t *>(one + 1) + uint64_t{entry} * one->entry_bytes;
                     const uint8_t *second = reinterpret_cast<const uint8_t *>(other + 1) + uint64_t{entry} * one->entry_bytes;
-                    alike = memcmp(first, second, MAP_KEY_OFFSET) == 0 && _values_alike(whole, &whole_named, first + MAP_KEY_OFFSET, grown, &grown_named, second + MAP_KEY_OFFSET, one->key, 1, &scratch) &&
-                            _values_alike(whole, &whole_named, first + one->value_offset, grown, &grown_named, second + one->value_offset, one->value, 1, &scratch);
+                    alike = memcmp(first, second, MAP_KEY_OFFSET) == 0 && _values_alike(whole, &standing, first + MAP_KEY_OFFSET, second + MAP_KEY_OFFSET, one->key, 1, &scratch) &&
+                            _values_alike(whole, &standing, first + one->value_offset, second + one->value_offset, one->value, 1, &scratch);
                 }
                 uint64_t index_at = one != nullptr ? uint64_t{one->capacity} * one->entry_bytes : 0;
                 alike = alike && (one == nullptr || memcmp(reinterpret_cast<const uint8_t *>(one + 1) + index_at, reinterpret_cast<const uint8_t *>(other + 1) + index_at, sizeof(uint64_t) << one->index_bits) == 0);
@@ -9156,21 +9155,17 @@ namespace pyco_script
             }
             for (uint32_t index = 0; index < whole->_constant_count && alike; index++)
             {
-                // Its place: the same bytes of the block, or in both a copy, its words named back, or in neither one.
-                // With the address sanitizer every place is a copy (`_PLACES_APART`).
+                // Its place: the same bytes of the block, or in both a copy, its words the grown program's, or in
+                // neither one. With the address sanitizer every place is a copy (`_PLACES_APART`).
                 uint32_t held = whole->_constant_entries[5 * index];
                 const uint8_t *one = whole->_constant_places[index];
                 const uint8_t *other = grown->_constant_places[index];
                 bool copied = one != nullptr && other != nullptr && (_PLACES_APART || record_counted(whole, held));
-                alike = copied ? _values_alike(whole, &whole_named, one, grown, &grown_named, other, RECORD_BASE + held, 1, &scratch) : one == other;
+                alike = copied ? _values_alike(whole, &standing, one, other, RECORD_BASE + held, 1, &scratch) : one == other;
                 alike = alike || _unlike(message, "struct constant", index);
             }
-            core::destroy(&whole_named.strings);
-            core::destroy(&whole_named.arrays);
-            core::destroy(&whole_named.maps);
-            core::destroy(&grown_named.strings);
-            core::destroy(&grown_named.arrays);
-            core::destroy(&grown_named.maps);
+            core::destroy(&standing.arrays);
+            core::destroy(&standing.maps);
             core::destroy(&scratch);
             return alike;
         }

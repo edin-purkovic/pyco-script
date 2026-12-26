@@ -420,6 +420,7 @@ static const test::case_t CASES[] = {
     {"early_checks_are_judged_as_late_ones", early_checks_are_judged_as_late_ones},
     {"an_instance_in_a_cycle_is_e0210", an_instance_in_a_cycle_is_e0210},
     {"module_constants_run_their_calls", module_constants_run_their_calls},
+    {"a_growth_in_the_blocks_room_names_what_it_adds", a_growth_in_the_blocks_room_names_what_it_adds},
     {"a_growth_not_whole_spends_the_compile_time_program", a_growth_not_whole_spends_the_compile_time_program},
     {"a_member_past_the_figure_in_a_growth_is_e9913", a_member_past_the_figure_in_a_growth_is_e9913},
     {"a_constants_expression_meets_a_functions_limits", a_constants_expression_meets_a_functions_limits},

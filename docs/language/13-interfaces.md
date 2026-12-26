@@ -30,11 +30,10 @@ too, so a `string` and a `[]int` satisfy `sized :: interface { length :: functio
 [09](09-arrays-and-maps.md#operations)'s and [10](10-strings.md)'s, an index or a count of any integer type meeting
 whichever one the member writes, and `contains`, `index_of`, `sort` and `sort_by` satisfying only where their elements
 or keys have what they need. *Pending user review (plans/006-abstraction 02 R19):* a value converts to an interface
-wherever a `T` converts to a `?T` ([08](08-optionals-and-results.md)), and nowhere else: a definition with a written
-type, an assignment, an argument, a returned value, a literal's field and element, a map's value, `push` and `insert`, a
-default, the right side of `??`, and an `if` or a `match` expression's arms where the expected type reaches them. A
-`square` given for a `?shape` or a `shape or E` converts and then wraps. A `[]square` is not a `[]shape` (E0506): its
-elements convert one by one.
+wherever a `T` converts to a `?T` ([08](08-optionals-and-results.md)), and nowhere else: an assignment, an argument, a
+returned value, a literal's field and element, a map's value, `push` and `insert`, a default, the right side of `??`,
+and an `if` or a `match` expression's arms where the expected type reaches them. A `square` given for a `?shape` or a
+`shape or E` converts and then wraps. A `[]square` is not a `[]shape` (E0506): its elements convert one by one.
 
 ## Interface values
 

@@ -29,6 +29,9 @@ add_library(pyco-script-benchmark-objects OBJECT
     sorted/sorted.cpp
     built/built.cpp
     states/states.cpp
+    sorted_by/sorted_by.cpp
+    shapes/shapes.cpp
+    baked/baked.cpp
     boundary/boundary.cpp)
 target_include_directories(pyco-script-benchmark-objects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/tests")
 target_link_libraries(pyco-script-benchmark-objects PRIVATE pyco_script)

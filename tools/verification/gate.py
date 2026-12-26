@@ -654,7 +654,7 @@ def self_test():
             failures.append(f"a claim with room and a flat swap must be made within a minute's readings: {said[-3:]}")
         expect(1, "one claim")
         # Its holder's test binary under lldb, as the tools run them: held by the claim, so still one.
-        lldb = start(["/bin/sh", "-c", f"perl -e 'alarm 50; exec @ARGV' lldb --batch -o 'process launch -X false' -k quit -- {test} < /dev/null > /dev/null 2>&1"])
+        lldb = start(["/bin/sh", "-c", f"perl -e 'alarm 50; exec @ARGV' lldb --batch -o 'process launch -X false' -k 'process kill' -k quit -- {test} < /dev/null > /dev/null 2>&1"])
         deadline = time.time() + 20
         while time.time() < deadline and subprocess.run(["pgrep", "-f", f"^{test}$"], capture_output=True).returncode != 0:
             time.sleep(0.5)

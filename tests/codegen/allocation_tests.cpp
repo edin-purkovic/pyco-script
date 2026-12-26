@@ -168,6 +168,7 @@ static const _in_place_t IN_PLACE[] = {
     {"a loop over a row", TILES LOOPED("        for one in GRID[i % 2] {\n            total += one.height\n        }\n"), 1, 0, 1},
     {"a span of a fixed array's constant", "primes :: function() [3]int {\n    return [2, 3, 5]\n}\n\nPRIMES :: primes()\n\nat :: function(&values span[int], index int) int {\n    return values[index]\n}\n\n" LOOPED("        total += at(PRIMES, i)\n"), 2, 1, 1}, // and `primes`' result
     {"a match on an element that holds a string", "phase :: enum { waiting, running(count int, text string) }\n\nphases :: function() [3]phase {\n    return [phase.waiting, phase.running(5, \"five\"), phase.running(6, \"\")]\n}\n\nPHASES :: phases()\n\n" LOOPED("        total += match PHASES[i] {\n            .waiting => 1\n            .running(count, text) => count + text.length()\n        }\n"), 2, 1, 1}, // and `phases`' result, written whole
+    // A type of no byte, though its element is past the inline bytes: its node leaves nothing out (AQ653).
     {"a variable made from a constant, which is a copy", TILES LOOPED("        mine := GRID\n        mine[1][i].height = i\n        total += mine[i % 2][i].height\n"), 1, 1, 0},
 };
 

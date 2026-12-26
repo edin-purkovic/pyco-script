@@ -17,6 +17,7 @@
 
 #include <pyco-script/pyco_script.h>
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,9 +50,10 @@ namespace
 
     // One benchmark: its directory and program under benchmarks/, its entry, the sizes it runs at, the results checked
     // in at the two small ones (from its references at the build that added it, and the auditor's run of them for the
-    // ctest size), and its references. A full size is the least at which the plain C++ reference takes 10 ms at
-    // least and Pyco Script optimized 1 s at most, on release at 11-1 (Apple M4 Pro): tak's 24, 16, 8 took 1.54 ms, so
-    // it runs at 32, 16, 8 (30.8 ms); loops, primes, hash and mandelbrot were raised the same way from the preview's.
+    // ctest size), and its references. A full size is set to give the plain C++ reference 15 ms or more and Pyco Script
+    // optimized 1 s at most, on release (Apple M4 Pro), and set again once a baseline's or a window's launch has read
+    // the reference under 10.5 ms (006/05 R8). A size set before that rule, for 10 ms, that never read so is kept, so
+    // its line stays held against older baselines.
     struct _benchmark_t
     {
         const char *name;
@@ -83,16 +85,16 @@ namespace
         // first run (C++ 6.70 ms at 9,000,000, Pyco Script 192 ms, 12 R1), so 15,000,000 as the others.
         {"appended", "appended", {_ONE_INT, 1, _INT32_RESULT, 1}, {40000000}, {5000000}, {1000}, {500}, 1000, 500, benchmarks::appended, benchmarks::appended_checked, nullptr, "counted/counted.pyco"},
         {"passed", "passed", {_ONE_INT, 1, _INT32_RESULT, 1}, {9000000}, {1125000}, {1000}, {500}, 3000, 1500, benchmarks::passed, benchmarks::passed_checked, nullptr, "counted/counted.pyco"},
-        {"calls_0", "calls_0", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
-        {"calls_1", "calls_1", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
-        {"calls_4", "calls_4", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
-        {"calls_16", "calls_16", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_0", "calls_0", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_1", "calls_1", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_4", "calls_4", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_16", "calls_16", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
         // R7's array kernels (06 R7, R26), sized from R7's design figures (snapshots/005-06-measure/run.log) until the
         // stage's run alone measures the shipped VM's.
         {"sum_index", "sum_index", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
         {"sum_for", "sum_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
-        {"pushed", "pushed", {_ONE_INT, 1, _INT32_RESULT, 1}, {20000}, {2500}, {20}, {10}, 20190, 10045, benchmarks::pushed, benchmarks::pushed_checked, nullptr, "arrays/arrays.pyco"},
-        {"sieve", "sieve", {_ONE_INT, 1, _INT32_RESULT, 1}, {6000000}, {750000}, {2000}, {1000}, 303, 168, benchmarks::sieve, benchmarks::sieve_checked, nullptr, "arrays/arrays.pyco"},
+        {"pushed", "pushed", {_ONE_INT, 1, _INT32_RESULT, 1}, {32000}, {4000}, {20}, {10}, 20190, 10045, benchmarks::pushed, benchmarks::pushed_checked, nullptr, "arrays/arrays.pyco"},
+        {"sieve", "sieve", {_ONE_INT, 1, _INT32_RESULT, 1}, {9000000}, {1125000}, {2000}, {1000}, 303, 168, benchmarks::sieve, benchmarks::sieve_checked, nullptr, "arrays/arrays.pyco"},
         // A fixed array's (005/06-2c), sum_index's sizes until the stage's run alone measures them; its reference.
         {"fixed_index", "fixed_index", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
         {"fixed_for", "fixed_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
@@ -102,7 +104,7 @@ namespace
         // Q6's kernel on 08-1's rows (plans/005-data 08): 10,000 particles, the full size by README's rule from Q6's
         // C++ figure (2.84 ms for 500 steps, snapshots/005-08-1-plan.md), so 2,000 steps; its results from the C++
         // references.
-        {"particles", "particles", {_ONE_INT, 1, _UINT32_RESULT, 1}, {2000}, {250}, {4}, {2}, 941628277, 2892580877u, benchmarks::particles, benchmarks::particles_checked, nullptr},
+        {"particles", "particles", {_ONE_INT, 1, _UINT32_RESULT, 1}, {3100}, {388}, {4}, {2}, 941628277, 2892580877u, benchmarks::particles, benchmarks::particles_checked, nullptr},
         // Q6's matrix kernels on 08-2's rows: `m * v` over 1,000 points and `m * r` over 100 frames, the full sizes by
         // README's rule from 12-1's first run (C++ 3.22 ms at 3,000 and 6.72 ms at 21,000 rounds, 12 R1), so 11,000 and
         // 35,000; their results from the C++ references.
@@ -110,15 +112,23 @@ namespace
         {"compositions", "compositions", {_ONE_INT, 1, _UINT32_RESULT, 1}, {35000}, {4375}, {4}, {2}, 129708389, 1681600869, benchmarks::compositions, benchmarks::compositions_checked, nullptr, "matrices/matrices.pyco"},
         // W13's kernels (plans/005-data 12 R2), their full sizes by README's rule from 12-1's first run (12 R1, the
         // README's set gives each figure), their guard sizes an eighth of that, their results from the C++ references.
-        {"nbody", "nbody", {_ONE_INT, 1, _UINT32_RESULT, 1}, {2200}, {275}, {4}, {2}, 3489524275u, 2534046579u, benchmarks::nbody, benchmarks::nbody_checked, nullptr},
+        {"nbody", "nbody", {_ONE_INT, 1, _UINT32_RESULT, 1}, {3500}, {438}, {4}, {2}, 3489524275u, 2534046579u, benchmarks::nbody, benchmarks::nbody_checked, nullptr},
         {"words", "words", {_ONE_INT, 1, _UINT32_RESULT, 1}, {230000}, {28750}, {100}, {50}, 4130638859u, 333478230, benchmarks::words, benchmarks::words_checked, nullptr},
-        {"sorted_structs", "sorted_structs", {_ONE_INT, 1, _UINT32_RESULT, 1}, {220000}, {27500}, {100}, {50}, 1586736692, 2442673782u, benchmarks::sorted_structs, benchmarks::sorted_structs_checked, nullptr, "sorted/sorted.pyco"},
-        {"sorted_keys", "sorted_keys", {_ONE_INT, 1, _UINT32_RESULT, 1}, {220000}, {27500}, {100}, {50}, 3265865914u, 3521170469u, benchmarks::sorted_keys, benchmarks::sorted_keys_checked, nullptr, "sorted/sorted.pyco"},
+        {"sorted_structs", "sorted_structs", {_ONE_INT, 1, _UINT32_RESULT, 1}, {330000}, {41250}, {100}, {50}, 1586736692, 2442673782u, benchmarks::sorted_structs, benchmarks::sorted_structs_checked, nullptr, "sorted/sorted.pyco"},
+        {"sorted_keys", "sorted_keys", {_ONE_INT, 1, _UINT32_RESULT, 1}, {340000}, {42500}, {100}, {50}, 3265865914u, 3521170469u, benchmarks::sorted_keys, benchmarks::sorted_keys_checked, nullptr, "sorted/sorted.pyco"},
         {"built", "built", {_ONE_INT, 1, _UINT32_RESULT, 1}, {80000}, {10000}, {100}, {50}, 2120311223, 3552820392u, benchmarks::built, benchmarks::built_checked, nullptr},
-        {"states", "states", {_ONE_INT, 1, _UINT32_RESULT, 1}, {2700}, {338}, {4}, {2}, 3458304882u, 806186045, benchmarks::states, benchmarks::states_checked, nullptr},
+        {"states", "states", {_ONE_INT, 1, _UINT32_RESULT, 1}, {4200}, {525}, {4}, {2}, 3458304882u, 806186045, benchmarks::states, benchmarks::states_checked, nullptr},
         // calls_1's loop through a function value (plans/006-abstraction 01 R2), its sizes calls_1's, held to 1.12 of
         // it in the stage's window.
-        {"calls_through", "calls_through", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
+        {"calls_through", "calls_through", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
+        // M4b's kernels (plans/006-abstraction 05 X13), their sizes by the same rule, their results from the C++
+        // references.
+        {"sorted_by", "sorted_by", {_ONE_INT, 1, _UINT32_RESULT, 1}, {240000}, {30000}, {100}, {50}, 3214509021u, 1437346885, benchmarks::sorted_by, benchmarks::sorted_by_checked, nullptr, "sorted_by/sorted_by.pyco"},
+        {"sorted_by_captured", "sorted_by_captured", {_ONE_INT, 1, _UINT32_RESULT, 1}, {240000}, {30000}, {100}, {50}, 3214509021u, 1437346885, benchmarks::sorted_by_captured, benchmarks::sorted_by_captured_checked, nullptr, "sorted_by/sorted_by.pyco"},
+        {"shapes", "shapes", {_ONE_INT, 1, _UINT32_RESULT, 1}, {20000}, {2500}, {4}, {2}, 1207093320, 1203910816, benchmarks::shapes, benchmarks::shapes_checked, nullptr, "shapes/shapes.pyco"},
+        {"shapes_grown", "shapes_grown", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000}, {1250}, {4}, {2}, 1215368976, 1212209216, benchmarks::shapes_grown, benchmarks::shapes_grown_checked, nullptr, "shapes/shapes.pyco"},
+        {"baked", "baked", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::baked, benchmarks::baked_checked, nullptr, "baked/baked.pyco"},
+        {"unbaked", "unbaked", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::unbaked, benchmarks::unbaked_checked, nullptr, "baked/baked.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -338,19 +348,24 @@ namespace
         return plain_guard > 0 && pyco_guard > 0 && plain_full / plain_guard >= pyco_full / pyco_guard / 4;
     }
 
-    // Whether Pyco Script optimized is 100 times its reference or more (005/06 R32), where no size meets both floors
-    // and the ceiling alone sets it.
-    bool _past_100x(double plain_least, double pyco_least)
+    // What a full size gives the plain reference at least when it is set, and what Pyco Script optimized takes at most
+    // (006/05 R8, R2), both in nanoseconds. Past their ratio no size meets both, and the ceiling alone sets it.
+    constexpr double _SIZING_FLOOR = 15e6;
+    constexpr double _CEILING = 1e9;
+    constexpr double _CEILING_RATIO = _CEILING / _SIZING_FLOOR;
+
+    // Whether Pyco Script optimized takes that many times its reference's time or more (005/06 R32).
+    bool _past_the_ratio(double plain_least, double pyco_least)
     {
-        return plain_least > 0 && pyco_least >= 100 * plain_least;
+        return plain_least > 0 && pyco_least >= _CEILING_RATIO * plain_least;
     }
 
     // Whether a size times well: the plain reference 10 ms at least, so the clock is no part of it, and Pyco Script
-    // optimized 1 s at most (R2); past 100 times its reference, the ceiling alone, the reference 1 ms at least, since a
+    // optimized its ceiling at most (R2); past the ratio, the ceiling alone, the reference 1 ms at least, since a
     // measurement repeats it until 50 ms have passed (005/06 R32).
     bool _within_floors(double plain_least, double pyco_least)
     {
-        return plain_least >= (_past_100x(plain_least, pyco_least) ? 1e6 : 10e6) && pyco_least <= 1e9;
+        return plain_least >= (_past_the_ratio(plain_least, pyco_least) ? 1e6 : 10e6) && pyco_least <= _CEILING;
     }
 
     // Whether the boundary's cost of one call is under 1% of a benchmark's time, so the call is no part of it.
@@ -424,9 +439,13 @@ namespace
         PYCO_SCRIPT_CHECK(context, timing.returned);
         bool grows = _grows_alike(plain_guard.least, plain.least, pyco_guard.least, o0.least);
         bool floors = _within_floors(plain.least, best.least);
+        char outside[128];
+        snprintf(outside, sizeof(outside), ", WARNING: outside the floors, C++ 10 ms at least (1 ms past %.0fx) and Pyco Script 1 s at most", _CEILING_RATIO);
+        char past[64];
+        snprintf(past, sizeof(past), ", past %.0fx: the ceiling alone sets its size (R32)", _CEILING_RATIO);
         printf("pyco-script-benchmark-tests: %s's guards: from its guard size to its full, C++ grew %.1fx and Pyco Script at O0 %.1fx%s; C++ %.2f ms, Pyco Script %.2f ms%s\n", benchmark.name, plain.least / plain_guard.least, o0.least / pyco_guard.least,
                grows ? "" : ", WARNING: the reference grew by less than a quarter of Pyco Script's growth, as one the compiler folded would", plain.least / 1e6, best.least / 1e6,
-               !floors ? ", WARNING: outside the floors, C++ 10 ms at least (1 ms past 100x) and Pyco Script 1 s at most" : _past_100x(plain.least, best.least) ? ", past 100x: the ceiling alone sets its size (R32)" : "");
+               !floors ? outside : _past_the_ratio(plain.least, best.least) ? past : "");
         if (_measured_count < sizeof(_measured) / sizeof(_measured[0]))
         {
             _measured[_measured_count++] = {.name = benchmark.name, .plain = plain.least, .pyco = best.least, .plain_median = plain.median, .pyco_median = best.median, .timed = true};
@@ -656,10 +675,154 @@ namespace
     }
 } // namespace
 
+// The compile entry's own programs (006/05 Q4 as amended), beside the set's. Each is written here at a count, since
+// what it measures is how a compile grows with it: a constant's run is a growth of the compile-time program, and a run
+// that did work anew over every instance or struct so far would make n of them quadratic (AQ477, AQ483, AQ487). A
+// growth case holds each already; a line here shows a slowdown that keeps its ratio.
+
+enum struct _shape_kind_t
+{
+    runs,      // n constants, each a run of a function of its own
+    structs,   // the same, each function making a struct of its own
+    instances, // the same, each making an instance of one generic struct at a struct of its own
+    chain,     // one constant whose function asks for a chain of n instances, each of the one before
+    shared,    // n constants whose functions each name one struct of n fields
+};
+
+struct _compiled_shape_t
+{
+    const char *name;
+    _shape_kind_t kind;
+    uint32_t count;
+};
+
+// `chain`'s count is under E9923's 64.
+static const _compiled_shape_t _COMPILED_SHAPES[] = {
+    {"500 constants, a run each", _shape_kind_t::runs, 500},
+    {"500 constants, a struct each", _shape_kind_t::structs, 500},
+    {"500 constants, an instance each", _shape_kind_t::instances, 500},
+    {"a chain of 60 instances", _shape_kind_t::chain, 60},
+    {"a struct of 500 fields named by 500 bodies", _shape_kind_t::shared, 500},
+};
+
+// A program's text, written into a buffer of its size, which the first pass over it counts.
+struct _text_out_t
+{
+    char *data;
+    size_t room;
+    size_t length;
+};
+
+// Its format is checked against its arguments as printf's is, at every call.
+__attribute__((format(printf, 2, 3))) static void _out(_text_out_t *out, const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    size_t left = out->length < out->room ? out->room - out->length : 0;
+    int wrote = vsnprintf(left > 0 ? out->data + out->length : nullptr, left, format, arguments);
+    va_end(arguments);
+    out->length += wrote > 0 ? static_cast<size_t>(wrote) : 0;
+}
+
+static void _write_shape(_text_out_t *out, const _compiled_shape_t &shape)
+{
+    uint32_t count = shape.count;
+    switch (shape.kind)
+    {
+        case _shape_kind_t::runs:
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _out(out, "f%u :: function() int {\n    return %u + 1\n}\nK%u :: f%u()\n", index, index, index, index);
+            }
+            break;
+        case _shape_kind_t::structs:
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _out(out, "s%u :: struct { a int }\nf%u :: function() int {\n    made := s%u{ .a = %u }\n    return made.a + 1\n}\nK%u :: f%u()\n", index, index, index, index, index, index);
+            }
+            break;
+        case _shape_kind_t::instances:
+            _out(out, "box[T] :: struct { held T }\n");
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _out(out, "s%u :: struct { a int }\nf%u :: function() int {\n    made := box[s%u]{ .held = s%u{ .a = %u } }\n    return made.held.a + 1\n}\nK%u :: f%u()\n", index, index, index, index, index, index, index);
+            }
+            break;
+        case _shape_kind_t::chain:
+            // Each function's result is an instance of the generic at the one before's.
+            _out(out, "box[T] :: struct { held T }\nwrap :: function[T](value T) box[T] {\n    return box[T]{ .held = value }\n}\nf0 :: function() int {\n    v0 := 1\n");
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _out(out, "    v%u := wrap(v%u)\n", index + 1, index);
+            }
+            _out(out, "    return v%u", count);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _out(out, ".held");
+            }
+            _out(out, "\n}\nK0 :: f0()\n");
+            count = 1;
+            break;
+        case _shape_kind_t::shared:
+            _out(out, "big :: struct {");
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _out(out, "%s f%u int", index == 0 ? "" : ",", index);
+            }
+            _out(out, " }\n");
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _out(out, "g%u :: function() int {\n    items := []big{}\n    return items.length() + %u\n}\nK%u :: g%u()\n", index, index, index, index);
+            }
+            break;
+    }
+    // Every constant read, so none is reported unused (W0203).
+    _out(out, "export main :: function() int {\n    total := 0\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _out(out, "    total += K%u\n", index);
+    }
+    _out(out, "    return total\n}\n");
+}
+
+// One program compiled at both levels, checked always and timed with `--benchmark`: a line of its own, and each level's
+// least added to `least`.
+static void _compile_is_timed(test::context_t *context, const char *name, const char *text, uint32_t length, double least[2])
+{
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_CHECK(context, compiler != nullptr);
+    _compiling_t compiling = {.compiler = compiler, .text = text, .length = length, .unoptimized = false, .compiled = compiler != nullptr};
+    _times_t times[2] = {};
+    for (uint32_t level = 0; level < 2 && compiler; level++)
+    {
+        compiling.unoptimized = level == 0;
+        _compile_once(&compiling);
+        if (_benchmarking && compiling.compiled)
+        {
+            times[level] = _time(_compile_once, &compiling);
+            least[level] += times[level].least;
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, compiling.compiled);
+    if (!compiling.compiled)
+    {
+        printf("pyco-script-benchmark-tests: %s did not compile at both levels\n", name);
+    }
+    if (_benchmarking && compiling.compiled)
+    {
+        printf("pyco-script-benchmark-tests: the compile of %s (%u bytes):", name, length);
+        _print_times("O0", times[0]);
+        _print_times("optimized", times[1]);
+        printf("\n");
+    }
+    destroy(compiler);
+}
+
 // The compile time (plans/005-data 12 R7): each program of the set, read once, compiled at O0 and optimized as the
 // runner compiles it, a compiler made once for it as a host keeps one; then the set's bytes a millisecond at each
-// level. Checked always, every program compiling at both levels; timed with `--benchmark`, a line each, the least and
-// the median of 5 measurements of 50 ms at least, a compile's.
+// level; then the entry's own programs, each at its count, and the constant of charged work, which the set's figure
+// leaves out. Checked always, every program compiling at both levels; timed with `--benchmark`, a line each, the
+// least and the median of 5 measurements of 50 ms at least, a compile's.
 void the_compile_is_timed(test::context_t *context)
 {
     char paths[sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 1][256] = {};
@@ -692,40 +855,40 @@ void the_compile_is_timed(test::context_t *context)
     {
         uint32_t length = 0;
         char *text = _read_program(paths[index], &length);
-        compiler_t *compiler = text ? create_compiler({.allocator = context->allocator}) : nullptr;
-        PYCO_SCRIPT_CHECK(context, compiler != nullptr);
-        _compiling_t compiling = {.compiler = compiler, .text = text, .length = length, .unoptimized = false, .compiled = compiler != nullptr};
-        _times_t times[2] = {};
-        for (uint32_t level = 0; level < 2 && compiler; level++)
+        PYCO_SCRIPT_CHECK(context, text != nullptr);
+        if (text)
         {
-            compiling.unoptimized = level == 0;
-            _compile_once(&compiling);
-            if (_benchmarking && compiling.compiled)
-            {
-                times[level] = _time(_compile_once, &compiling);
-                least[level] += times[level].least;
-            }
-        }
-        PYCO_SCRIPT_CHECK(context, compiling.compiled);
-        if (!compiling.compiled)
-        {
-            printf("pyco-script-benchmark-tests: %s did not compile at both levels\n", paths[index]);
-        }
-        if (_benchmarking && compiling.compiled)
-        {
-            printf("pyco-script-benchmark-tests: the compile of %s (%u bytes):", paths[index], length);
-            _print_times("O0", times[0]);
-            _print_times("optimized", times[1]);
-            printf("\n");
+            _compile_is_timed(context, paths[index], text, length, least);
         }
         bytes += length;
-        destroy(compiler);
         free(text);
     }
     if (_benchmarking && least[0] > 0 && least[1] > 0)
     {
         printf("pyco-script-benchmark-tests: the compile of the set's %u programs, %llu bytes: O0 %.0f bytes a ms, optimized %.0f bytes a ms (each program's least)\n", count, static_cast<unsigned long long>(bytes), static_cast<double>(bytes) / (least[0] / 1e6),
                static_cast<double>(bytes) / (least[1] / 1e6));
+    }
+    double apart[2] = {}; // these programs' times, which are no part of the set's
+    uint32_t length = 0;
+    char *charged = _read_program("compiled/charged.pyco", &length);
+    PYCO_SCRIPT_CHECK(context, charged != nullptr);
+    if (charged)
+    {
+        _compile_is_timed(context, "a constant copying 4 MiB 1,020 times", charged, length, apart);
+    }
+    free(charged);
+    for (const _compiled_shape_t &shape : _COMPILED_SHAPES)
+    {
+        _text_out_t out = {};
+        _write_shape(&out, shape);
+        out = {.data = static_cast<char *>(malloc(out.length + 1)), .room = out.length + 1, .length = 0};
+        PYCO_SCRIPT_CHECK(context, out.data != nullptr);
+        if (out.data)
+        {
+            _write_shape(&out, shape);
+            _compile_is_timed(context, shape.name, out.data, static_cast<uint32_t>(out.length), apart);
+        }
+        free(out.data);
     }
 }
 
@@ -758,9 +921,11 @@ void the_runner_reports_a_wrong_benchmark(test::context_t *context)
     // short benchmark.
     PYCO_SCRIPT_CHECK(context, _grows_alike(1e6, 8e6, 1e7, 8e7));
     PYCO_SCRIPT_CHECK(context, !_grows_alike(1e6, 1.1e6, 1e7, 8e7));
-    PYCO_SCRIPT_CHECK(context, _within_floors(2e7, 5e8) && !_within_floors(5e6, 4e8) && !_within_floors(2e7, 2e9)); // under 100x
-    // R32: past 100x the reference's floor is 1 ms, the ceiling unchanged; under 100x, 10 ms still.
-    PYCO_SCRIPT_CHECK(context, _past_100x(2e6, 5e8) && _within_floors(2e6, 5e8) && !_within_floors(5e5, 5e8) && !_within_floors(2e6, 2e9) && !_past_100x(6e6, 5e8) && !_within_floors(6e6, 5e8));
+    PYCO_SCRIPT_CHECK(context, _within_floors(2e7, 5e8) && !_within_floors(5e6, 3e8) && !_within_floors(2e7, 2e9)); // under the ratio
+    // R32: past the ratio the reference's floor is 1 ms, the ceiling unchanged; under it, 10 ms still. The ratio is met
+    // at 500 ms to 7.5 ms, held a hundredth of a millisecond to each side.
+    PYCO_SCRIPT_CHECK(context, _past_the_ratio(2e6, 5e8) && _within_floors(2e6, 5e8) && !_within_floors(5e5, 5e8) && !_within_floors(2e6, 2e9));
+    PYCO_SCRIPT_CHECK(context, _past_the_ratio(7.49e6, 5e8) && _within_floors(7.49e6, 5e8) && !_past_the_ratio(7.51e6, 5e8) && !_within_floors(7.51e6, 5e8));
     PYCO_SCRIPT_CHECK(context, _boundary_negligible(50, 1e7) && !_boundary_negligible(50, 1e3));
 }
 
@@ -924,6 +1089,36 @@ void calls_through_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[31]);
 }
 
+void sorted_by_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[32]);
+}
+
+void sorted_by_captured_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[33]);
+}
+
+void shapes_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[34]);
+}
+
+void shapes_grown_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[35]);
+}
+
+void baked_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[36]);
+}
+
+void unbaked_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[37]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -959,6 +1154,12 @@ static const test::case_t CASES[] = {
     {"built_is_benchmarked", built_is_benchmarked, false},
     {"states_is_benchmarked", states_is_benchmarked, false},
     {"calls_through_is_benchmarked", calls_through_is_benchmarked, false},
+    {"sorted_by_is_benchmarked", sorted_by_is_benchmarked, false},
+    {"sorted_by_captured_is_benchmarked", sorted_by_captured_is_benchmarked, false},
+    {"shapes_is_benchmarked", shapes_is_benchmarked, false},
+    {"shapes_grown_is_benchmarked", shapes_grown_is_benchmarked, false},
+    {"baked_is_benchmarked", baked_is_benchmarked, false},
+    {"unbaked_is_benchmarked", unbaked_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_compile_is_timed", the_compile_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},

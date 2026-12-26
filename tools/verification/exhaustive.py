@@ -161,7 +161,7 @@ def _kept_text(log, sha, root=None):
 
 
 def _under_lldb(limit, tool, arguments):
-    return ["perl", "-e", f"alarm {limit}; exec @ARGV", "lldb", "--batch", "-o", "run", "-k", "bt 8", "-k", "quit", "--", tool] + arguments
+    return ["perl", "-e", f"alarm {limit}; exec @ARGV", "lldb", "--batch", "-o", "run", "-k", "bt 8", "-k", "process kill", "-k", "quit", "--", tool] + arguments
 
 
 def run(build, logs, names):

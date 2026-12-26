@@ -120,7 +120,7 @@ for target in $TARGETS; do
         # The process and its slot's return in one background job, so the next process's claim waits for this one's end;
         # while the hold has its end mark, the process is ended and rerun whole, its seed the same (AQ305).
         (while true; do
-             perl -e 'setpgrp(0,0); alarm 10800; exec @ARGV' lldb --batch -o "process launch -o $base.stdout -e $base.stderr" -k "bt 32" -k quit -- $BIN ${target}_fuzzed_by_coverage --iterations=$inputs --case-seconds=0 --seed=$seed --fuzz-progress=$every --fuzz-mapped=$base.mapped --fuzz-corpus=$base.corpus < /dev/null > $base.lldb 2>&1 &
+             perl -e 'setpgrp(0,0); alarm 10800; exec @ARGV' lldb --batch -o "process launch -o $base.stdout -e $base.stderr" -k "bt 32" -k "process kill" -k quit -- $BIN ${target}_fuzzed_by_coverage --iterations=$inputs --case-seconds=0 --seed=$seed --fuzz-progress=$every --fuzz-mapped=$base.mapped --fuzz-corpus=$base.corpus < /dev/null > $base.lldb 2>&1 &
              job=$!
              ended=0
              while kill -0 $job 2>/dev/null; do
@@ -159,7 +159,7 @@ for target in $TARGETS; do
     if [ -n "$corpora" ]; then
         out=$W/${target}_merge.log
         claim=$(python3 -I $GATE acquire "coverage merge $target" long-fuzz $(python3 -I $GATE long-limit-of $LIMIT) $$ $LOG)
-        perl -e 'setpgrp(0,0); alarm 3600; exec @ARGV' lldb --batch -o "process launch -o $W/${target}_merge.stdout -e $W/${target}_merge.stderr" -k "bt 32" -k quit -- $BIN ${target}_fuzzed_by_coverage --case-seconds=0 --fuzz-merge=${corpora#,} --fuzz-corpus=$W/${target}_merged.corpus < /dev/null > $W/${target}_merge.lldb 2>&1
+        perl -e 'setpgrp(0,0); alarm 3600; exec @ARGV' lldb --batch -o "process launch -o $W/${target}_merge.stdout -e $W/${target}_merge.stderr" -k "bt 32" -k "process kill" -k quit -- $BIN ${target}_fuzzed_by_coverage --case-seconds=0 --fuzz-merge=${corpora#,} --fuzz-corpus=$W/${target}_merged.corpus < /dev/null > $W/${target}_merge.lldb 2>&1
         cat $W/${target}_merge.stdout $W/${target}_merge.stderr | stamp > $out
         python3 -I $GATE release $claim
         pkill -f "^$BIN" && echo "$(date '+%Y-%m-%d %H:%M:%S') survivors killed" >> $LOG

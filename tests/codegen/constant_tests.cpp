@@ -525,14 +525,15 @@ void a_programs_bound_holds_parts_of_no_scalar(test::context_t *context)
     // AQ136, AQ653: a program's block is within codegen's bound of its bytes, which decides whether a plain form is
     // generated to be judged by the limits. A constant of many parts with no scalar, for which the IR holds no leaf and
     // no reference: past the inline bytes each a run of zeros of its node, within them the node's own bytes. Nothing is
-    // held whole beside the nodes, so nothing else is counted for them.
-    constexpr uint32_t FIELDS = 1500;
+    // held whole beside the nodes, so nothing else is counted for them. As many parts as take the bound well past what
+    // it allows for the rest of a program, and no more, so that a walk that reads them over again still ends.
+    const uint32_t FIELDS[] = {1500, 40};
     const char *const TYPES[] = {"[1100][0]int", "[1000][0]int"};
-    const uint32_t LEAST[] = {12 * FIELDS, 1000 * FIELDS};
+    const uint32_t LEAST[] = {12 * FIELDS[0], 1000 * FIELDS[1]};
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
     for (uint32_t which = 0; which < 2; which++)
     {
-        PYCO_SCRIPT_REQUIRE(context, _holder_of(&text, FIELDS, TYPES[which], "main :: function() int {\n    return of(HELD)\n}\n"));
+        PYCO_SCRIPT_REQUIRE(context, _holder_of(&text, FIELDS[which], TYPES[which], "main :: function() int {\n    return of(HELD)\n}\n"));
         built_program_t built = {};
         build_text(context->allocator, text.bytes.data, &built, {.alone = 1, .base = 1, .total = 1, .walk = 0});
         PYCO_SCRIPT_REQUIRE(context, built.built && built.ir._whole_bytes == 0);
@@ -541,7 +542,7 @@ void a_programs_bound_holds_parts_of_no_scalar(test::context_t *context)
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         bool generated = generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated;
         uint32_t block = generated ? bytecode::program(&program)->size : 0;
-        printf("a constant of %u parts of %s: a block of %u bytes, within %llu\n", FIELDS, TYPES[which], block, static_cast<unsigned long long>(bound));
+        printf("a constant of %u parts of %s: a block of %u bytes, within %llu\n", FIELDS[which], TYPES[which], block, static_cast<unsigned long long>(bound));
         PYCO_SCRIPT_CHECK(context, generated && block > LEAST[which] && block <= bound);
         bytecode::destroy(&program);
         core::destroy(&message.bytes);

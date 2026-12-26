@@ -24,7 +24,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = self-test ]; then
         local name=$1 body=$2 expected=$3
         printf '#include <stdio.h>\nint main(void) { %s }\n' "$body" > $D/$name.c
         cc -o $D/$name $D/$name.c 2>/dev/null || { echo "lldb_verdict self-test: FAILED: $name did not build"; failed=1; return; }
-        perl -e 'setpgrp(0,0); alarm 60; exec @ARGV' lldb --batch -o run -k "bt 6" -k quit -- $D/$name < /dev/null > $D/$name.log 2>&1
+        perl -e 'setpgrp(0,0); alarm 60; exec @ARGV' lldb --batch -o run -k "bt 6" -k "process kill" -k quit -- $D/$name < /dev/null > $D/$name.log 2>&1
         local verdict
         verdict=$(lldb_verdict $D/$name.log $name)
         [ "${verdict%% *}" = "$expected" ] || { echo "lldb_verdict self-test: FAILED: $name gave $verdict, not $expected"; failed=1; }

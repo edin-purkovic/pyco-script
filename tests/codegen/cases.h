@@ -29,6 +29,7 @@ void distinct_types_run_alike_on_bytecode(pyco_script::test::context_t *context)
 void types_holding_arrays_of_themselves_run_alike(pyco_script::test::context_t *context);
 // vector_tests.cpp (plans/005-data 08)
 void vector_programs_run_alike(pyco_script::test::context_t *context);
+void a_math_literals_live_components_leave_the_identity(pyco_script::test::context_t *context);
 // math_tests.cpp: 21's `math` on bytecode (plans/005-data 09 R6, R17, AQ306, AQ307).
 void math_programs_run_alike(pyco_script::test::context_t *context);
 // strings_tests.cpp: 22's numbers from text through the language on every engine (plans/005-data 10 R6, R7, R8).

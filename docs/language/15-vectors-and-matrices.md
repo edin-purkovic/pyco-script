@@ -121,6 +121,19 @@ main :: function() (quat, mat3, vec2) {
 # expect: quat(0.5, 0.0, 0.0, 1.0), mat3(vec3(2.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0)), vec2(0.0, 3.0)
 ```
 
+What a literal leaves out is the identity's also when a value it gives is known only as it runs:
+
+```pyco
+tilted :: function(amount float) (quat, mat3) {
+    return quat { .x = amount }, mat3 { .c1 = vec3(0.0, amount, 0.0) }
+}
+
+main :: function() (quat, mat3) {
+    return tilted(0.5)
+}
+# expect: quat(0.5, 0.0, 0.0, 1.0), mat3(vec3(1.0, 0.0, 0.0), vec3(0.0, 0.5, 0.0), vec3(0.0, 0.0, 1.0))
+```
+
 ```pyco
 main :: function() quat {
     q := quat{}

@@ -17,12 +17,14 @@
 #     charge in a routine given the steps and the budget, VALUE_CHARGE in a call's entry, ENTRY_HOLD in a row's
 #     out-of-line entry, ORDER_COUNT in a comparator, the order's members and fields in the sort's order alone,
 #     INSTRUCTION at the dispatch alone (each row's handler as `_execute` makes it), STEP_GIVEN_BACK in a handler or a
-#     call's entry (R30), OWED_UNITS and OWE in a routine given no steps (AQ517);
+#     call's entry (R30), OWED_UNITS and OWE in a routine given no steps (AQ517), OWED_BEFORE and OWED_CHARGED around
+#     the counts of elements a routine or its caller has charged by their number (AQ660);
+#   - AQ664's counts and the allocator of a counted block in a routine, each the run's own expression in the run's VM;
 #   - the forms' own locals (`pyco_script_charged_steps`, `pyco_script_settled_<name>`) named outside the forms'
 #     definitions (R28 item 1);
-#   - R30's block made and AQ517's walks: a write to the count's members (counter_t's `owed`, `inner`, `counting`)
-#     anywhere but the one routine that owes (`_owe`), its one settle (`_charge_owed`) and `run`, where the counting
-#     allocator is put in front of the run's allocator and nothing is owed yet (MEMBER_WRITES); an allocation in
+#   - R30's block made and AQ517's walks: a write to the count's members (counter_t's `owed`, `inner`, `counting`,
+#     `storing`) anywhere but the one routine that owes (`_owe`), its one settle (`_charge_owed`) and `run`, where the
+#     counting allocator is put in front of the run's allocator and nothing is owed yet (MEMBER_WRITES); an allocation in
 #     vm.cpp through another allocator than the run's, which the counting allocator sees, but the context's own storage
 #     in the routines KEPT_ROUTINES names; and, in every file that defines a function vm.cpp hands the run's allocator
 #     to (an argument, or a string builder made on it), an allocation from the heap (`heap_allocator()`, a null
@@ -76,10 +78,19 @@ FORMS = {
     # AQ517: what a routine with no steps owes the next dispatch.
     'PYCO_SCRIPT_VM_OWED_UNITS': {'unstepped'},
     'PYCO_SCRIPT_VM_OWE': {'unstepped'},
+    # AQ660: the counts of elements charged by their number, owed no second time.
+    'PYCO_SCRIPT_VM_OWED_BEFORE': {'routine', 'unstepped'},
+    'PYCO_SCRIPT_VM_OWED_CHARGED': {'routine', 'unstepped'},
+    # AQ664: what a value's block counts toward the memory limit, and the allocator it comes from.
+    'PYCO_SCRIPT_VM_STRING_COUNT': {'routine', 'unstepped'},
+    'PYCO_SCRIPT_VM_ARRAY_COUNT': {'routine', 'unstepped'},
+    'PYCO_SCRIPT_VM_MAP_COUNT': {'routine', 'unstepped'},
+    'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR': {'routine', 'unstepped'},
 }
 # The forms that declare and do not run (`--coverage`), and those that stand among a call's arguments.
 DECLARING = ('PYCO_SCRIPT_VM_STEPS_PARAMETERS', 'PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS')
-AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_STEPS_ARGUMENTS', 'PYCO_SCRIPT_VM_STEPS_PASSED', 'PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS')
+AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_STEPS_ARGUMENTS', 'PYCO_SCRIPT_VM_STEPS_PASSED', 'PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS',
+                   'PYCO_SCRIPT_VM_STRING_COUNT', 'PYCO_SCRIPT_VM_ARRAY_COUNT', 'PYCO_SCRIPT_VM_MAP_COUNT', 'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR')
 # The compile-time object's namespace in a mangled name.
 COMPILE_TIME_RECORD = 'N11pyco_script2vm12compile_time'
 # llvm-cov's region: its start's line and column, its end's, its count, its file's index in the record's files, the
@@ -91,18 +102,18 @@ CODE_REGION, EXPANSION_REGION = 0, 1
 MACRO_PLACES = {('PYCO_SCRIPT_OPCODE', '_execute'): ('dispatch', '_execute'), ('PYCO_SCRIPT_VM_VECTOR_CASE_extended', None): ('routine', '_vector_rows')}
 # The forms whose arguments may name a helper.
 CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_COUNT', 'PYCO_SCRIPT_VM_VALUE_CHARGE', 'PYCO_SCRIPT_VM_UNITS_ADD',
-            'PYCO_SCRIPT_VM_ORDER_COUNT')
+            'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE')
 # R25's statement blocks under `#if PYCO_SCRIPT_VM_COMPILE_TIME`, by the routine each stands in.
 KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)", '_map_row_counted': "the map row's budget (R25)",
                 'run': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
 # R30's counting allocator, a compile-time block of these functions alone.
-COUNTING = {'_owe', '_block_made', '_counting_allocate', '_counting_reallocate', '_counting_free'}
+COUNTING = {'_owe', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
 # The one directive its block may hold, and its end (AQ596): moving storage (core/containers.h) asks again for the size a
 # block has, and that move is none of the run's.
 COUNTING_DIRECTIVES = ['#if PYCO_SCRIPT_MOVED_BELOW', '#endif']
 # The writes to the count's members R30 allows, each (member, routine) once.
-MEMBER_WRITES = {('owed', '_owe'), ('owed', '_charge_owed'), ('owed', 'run'), ('inner', 'run'), ('counting', 'run')}
-MEMBER_WRITE = re.compile(r'(?:->|\.)\s*(owed|inner|counting)\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?:\+\+|--)\s*[\w>.\-]*?(?:->|\.)(owed|inner|counting)\b')
+MEMBER_WRITES = {('owed', '_owe'), ('owed', '_owed_charged'), ('owed', '_charge_owed'), ('owed', 'run'), ('inner', 'run'), ('counting', 'run'), ('storing', 'run')}
+MEMBER_WRITE = re.compile(r'(?:->|\.)\s*(owed|inner|counting|storing)\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?:\+\+|--)\s*[\w>.\-]*?(?:->|\.)(owed|inner|counting|storing)\b')
 # The routines that allocate the context's own storage, its stacks, its frames' memory and a trap's message, which no
 # constant's value lives in (frames' words are charged as R24's frame word); every other allocation in vm.cpp goes
 # through the run's allocator.
@@ -112,7 +123,7 @@ KEPT_ROUTINES = {'_take_message': "a trap's message", '_next_chunk': "the frames
 # free and destroy, which only give back, and the C library's copies.
 NOT_ALLOCATING = {'allocate', 'reallocate', 'free', 'destroy', 'memcpy', 'memmove', 'memset', 'static_cast', 'if', 'while', 'return'}
 ALLOCATION = re.compile(r'\bcore::(allocate|reallocate)\s*\(\s*([^,]+?)\s*,')
-COUNTED_ALLOCATORS = {'context->run_allocator', 'kept ? context->allocator : context->run_allocator', 'counter->inner'}
+COUNTED_ALLOCATORS = {'context->run_allocator', 'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept)', 'counter->inner'}
 HEAP = re.compile(r'\bheap_allocator\s*\(\s*\)|\b(?:allocate|reallocate)\s*\(\s*(?:nullptr|0)\s*,|\.allocator\s*=\s*(?:nullptr|0)\b')
 # The functions the run's object alone defines, each under `#if !PYCO_SCRIPT_VM_COMPILE_TIME`.
 RUN_ONLY = ('interrupt', 'dispatch_name')

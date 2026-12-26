@@ -137,6 +137,7 @@ OPEN_SITES = {
     ("tests/generator/generator_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_CORPUS_DIRECTORY, ".pyco", &names));'): "input: PYCO_SCRIPT_CORPUS_DIRECTORY",
     ("tests/generator/generator_tests.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_CORPUS_DIRECTORY's files",
     ("benchmarks/runner/run_benchmarks.cpp", 'FILE *file = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_BENCHMARK_DIRECTORY's programs",
+    ("tests/api/compile_tests.cpp", 'FILE *file = test::open_input(kernel.path, "rb");'): "input: PYCO_SCRIPT_BENCHMARK_DIRECTORY's programs, baked's and charged's",
     ("benchmarks/runner/run_benchmarks.cpp", 'FILE *file = fopen(path, "rb");'): "an argument: --against's file",
     # The long runs' corpora and the coverage tool's counts: arguments and the environment, never a table's suite run.
     ("tests/spec/coverage_runs.cpp", "if (!fuzzer::read_corpus(path, bytes, sizes))"): "an argument: the merge's corpora",

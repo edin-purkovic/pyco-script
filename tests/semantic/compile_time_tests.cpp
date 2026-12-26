@@ -250,6 +250,53 @@ void module_constants_run_their_calls(test::context_t *context)
     PYCO_SCRIPT_CHECK_EQUAL(context, rows, 2 * PYCO_SCRIPT_COUNT_OF(RUNS));
 }
 
+void a_growth_in_the_blocks_room_names_what_it_adds(test::context_t *context)
+{
+    // plans/006-abstraction 04 R19, AQ674: the words a growth adds, of strings, arrays, maps and constants used where
+    // the program holds them, name the entries that growth added, held equal to the program's verified from nothing.
+    // The first run's constants give every section its room, so the two later runs are written into it, each with two
+    // constants or more, so that a growth's word can be taken for the one's before it.
+    const char *text = "cell :: struct { name string, items []int, marks [string: int] }\n\n"
+                       "sum :: function(items []int) int {\n    total := 0\n    for item in items {\n        total += item\n    }\n    return total\n}\n\n"
+                       "marked :: function(marks [string: int]) int {\n    total := 0\n    for _, mark in marks {\n        total += mark\n    }\n    return total\n}\n\n"
+                       "weight :: function(held cell) int {\n    return held.name.length() + 10 * sum(held.items) + 100 * marked(held.marks)\n}\n\n"
+                       "HELD0 :: cell{ .name = \"eighteen\", .items = [0, 1], .marks = [\"eighteen\": 0] }\n\n"
+                       "HELD1 :: cell{ .name = \"seventh\", .items = [1, 2], .marks = [\"seventh\": 1] }\n\n"
+                       "HELD2 :: cell{ .name = \"sixths\", .items = [2, 3], .marks = [\"sixths\": 2] }\n\n"
+                       "HELD3 :: cell{ .name = \"fifth\", .items = [3, 4], .marks = [\"fifth\": 3] }\n\n"
+                       "HELD4 :: cell{ .name = \"four\", .items = [4, 5], .marks = [\"four\": 4] }\n\n"
+                       "HELD5 :: cell{ .name = \"six\", .items = [5, 6], .marks = [\"six\": 5] }\n\n"
+                       "HELD6 :: cell{ .name = \"no\", .items = [6, 7], .marks = [\"no\": 6] }\n\n"
+                       "HELD7 :: cell{ .name = \"a\", .items = [7, 8], .marks = [\"a\": 7] }\n\n"
+                       "one :: function() int {\n    return weight(HELD0) + 2 * weight(HELD1) + 3 * weight(HELD2) + 4 * weight(HELD3)\n}\n\n"
+                       "two :: function() int {\n    return weight(HELD4) + 2 * weight(HELD5)\n}\n\n"
+                       "three :: function() int {\n    return weight(HELD6) + 2 * weight(HELD7)\n}\n\n"
+                       "A :: one()\n\nB :: two()\n\nC :: three()\n\nmain :: function() int {\n    return A + B + C\n}\n";
+    const program_file_t files[] = {{"main.pyco", text}};
+    const struct
+    {
+        const char *name;
+        uint64_t bits;
+    } constants[] = {{"A", 2560}, {"B", 1720}, {"C", 2434}};
+    compiled_program_t compiled = {};
+    grown_counts_t counts = {};
+    compile_grown(context->allocator, files, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, &compiled, &counts);
+    PYCO_SCRIPT_CHECK(context, compiled.checked && lists_as(context, &compiled, "", "a growth in the block's room") && compiled.model.status == semantic::status_t::compiled);
+    // Both later growths in the block's room, or the case holds nothing of them.
+    PYCO_SCRIPT_CHECK_EQUAL(context, counts.laid_out, 1u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, counts.extended, 2u);
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(constants); index++)
+    {
+        semantic::symbol_t constant = _constant_named(&compiled, constants[index].name);
+        PYCO_SCRIPT_CHECK(context, constant._value != 0);
+        if (constant._value != 0)
+        {
+            PYCO_SCRIPT_CHECK_EQUAL(context, semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits, constants[index].bits);
+        }
+    }
+    destroy_program(&compiled);
+}
+
 void a_growth_not_whole_spends_the_compile_time_program(test::context_t *context)
 {
     // plans/006-abstraction 04 R3 (b): a growth that does not end whole, here a fault planted at the first, spends the
@@ -440,17 +487,17 @@ void runs_end_at_their_limits(test::context_t *context)
     static char texts[9][1024];
     _grow_text(texts[0], sizeof texts[0], "[made, made]", 60);
     // The memory limit's edge (AQ476): `reserve(count)` takes exactly `count` elements' room (09), and the first state,
-    // its first chunk of frames' memory among it, counts nothing, so 2^24 elements fit and one more does not; the same
-    // two numbers after a run that grew the context's stacks and frames' memory, which each run gives back, so the
-    // limit is the program's alone. Past the first chunk, frames holding more than 64 KiB take 65,536 a chunk, and
-    // the frame records' growth from 16 to 512 its 496: a reserve at the bottom of 300 frames each holding a `[64]int`
-    // fits 2^24 - 66,032.
-    _edge_text(texts[3], sizeof texts[3], 16777216, false);
-    _edge_text(texts[4], sizeof texts[4], 16777217, false);
-    _edge_text(texts[5], sizeof texts[5], 16777216, true);
-    _edge_text(texts[6], sizeof texts[6], 16777217, true);
-    _step_text(texts[7], sizeof texts[7], 16711184);
-    _step_text(texts[8], sizeof texts[8], 16711185);
+    // its first chunk of frames' memory among it, counts nothing, so 16,777,208 ints fit, whose bytes and their block's
+    // 32 are 2^26 (AQ664), and one more does not; the same two numbers after a run that grew the context's stacks and
+    // frames' memory, which each run gives back, so the limit is the program's alone. Past the first chunk, frames
+    // holding more than 64 KiB take 65,536 a chunk, and the frame records' growth from 16 to 512 its 496: a reserve at
+    // the bottom of 300 frames each holding a `[64]int` fits the ints of 2^26 - 66,064 bytes, 16,760,700.
+    _edge_text(texts[3], sizeof texts[3], 16777208, false);
+    _edge_text(texts[4], sizeof texts[4], 16777209, false);
+    _edge_text(texts[5], sizeof texts[5], 16777208, true);
+    _edge_text(texts[6], sizeof texts[6], 16777209, true);
+    _step_text(texts[7], sizeof texts[7], 16760700);
+    _step_text(texts[8], sizeof texts[8], 16760701);
     _grow_text(texts[1], sizeof texts[1], "[made]", 128);
     _grow_text(texts[2], sizeof texts[2], "[made]", 127);
     const program_case_t PROGRAMS[] = {
@@ -466,7 +513,7 @@ void runs_end_at_their_limits(test::context_t *context)
         _one("a trap in the expression", "zero :: function() int {\n    return 0\n}\n\nN :: 5 / zero()\n\nmain :: function() int {\n    return N\n}\n", "E1802 main.pyco:5 `/`\n"),
         _one("the steps", "count_up :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += 1\n    }\n    return total\n}\n\nN :: count_up(10000000)\n\nmain :: function() int {\n    return N\n}\n", "E9903 main.pyco:9 `count_up(10000000)`\n"),
         _one("the depth", "forever :: function(value int) int {\n    return forever(value + 1)\n}\n\nENDLESS :: forever(0)\n\nmain :: function() int {\n    return ENDLESS\n}\n", "E9903 main.pyco:5 `forever(0)`\n"),
-        _one("a string under the limit returned, its copy counted once (AQ481)", "import strings\n\nbig :: function() string {\n    return strings.repeat(\"ab\", 4250000)\n}\n\nBIG :: big()\n\nmain :: function() int {\n    return BIG.length()\n}\n", ""),
+        _one("a list under the limit returned, what is kept of it counted once (AQ481)", "import strings\n\nbig :: function() []uint8 {\n    return strings.to_bytes(strings.repeat(\"x\", 1045000))\n}\n\nBIG :: big()\n\nmain :: function() int {\n    return BIG.length()\n}\n", ""),
         _one("the memory, made by the run", "big :: function() int {\n    made := []int{}\n    made.reserve(20000000)\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n", "E9903 main.pyco:7 `big()`\n"),
         _one("a run's own out_of_memory, a length past R1's bound", "big :: function() int {\n    made := []int{}\n    made.reserve(int64(3000000000))\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n", "E1802 main.pyco:7 `big()`\n  label main.pyco:3 `made.reserve(int64(3000000000))` trapped here, in `big`\n"),
         _one("the memory, shared storage unfolded", texts[0], "E9903 main.pyco:11 `grow(60)`\n"),
@@ -479,6 +526,12 @@ void runs_end_at_their_limits(test::context_t *context)
         _one("the memory limit's edge after a deep run, past", texts[6], "E9903 main.pyco:18 `big()`\n"),
         _one("the memory limit's edge past the first chunk, within", texts[7], ""),
         _one("the memory limit's edge past the first chunk, past", texts[8], "E9903 main.pyco:12 `deep(300)`\n"),
+        // A list's and a map's room counts its elements' bytes, not their number (AQ664): 1,024 structs of 64 KiB pass
+        // the limit, and so does the least room of a map to structs of 8 MiB, eight entries.
+        _one("a list of large structs, within", "cell :: struct { rest [16384]int }\n\nroom :: function(count int) int {\n    cells := []cell{}\n    cells.reserve(count)\n    return cells.length()\n}\n\nN :: room(1023)\n\nmain :: function() int {\n    return N\n}\n", ""),
+        _one("a list of large structs, past", "cell :: struct { rest [16384]int }\n\nroom :: function(count int) int {\n    cells := []cell{}\n    cells.reserve(count)\n    return cells.length()\n}\n\nN :: room(1024)\n\nmain :: function() int {\n    return N\n}\n", "E9903 main.pyco:9 `room(1024)`\n"),
+        _one("a map to large structs, within", "cell :: struct { rest [1048576]int }\n\nkeep :: function(key int) int {\n    cells := [int: cell]{}\n    cells[key] = cell{}\n    return cells.length()\n}\n\nN :: keep(3)\n\nmain :: function() int {\n    return N\n}\n", ""),
+        _one("a map to large structs, past", "cell :: struct { rest [2097152]int }\n\nkeep :: function(key int) int {\n    cells := [int: cell]{}\n    cells[key] = cell{}\n    return cells.length()\n}\n\nN :: keep(3)\n\nmain :: function() int {\n    return N\n}\n", "E9903 main.pyco:9 `keep(3)`\n"),
         _one("a closure holding an error", "area :: function(side int) int {\n    return side * missing\n}\n\nAREA :: area(3)\n\nmain :: function() int {\n    return AREA\n}\n", "E0202 main.pyco:2 `missing`\n"),
         // An error that leaves no error type behind, E0316 at a `return`: the body's check reported it, so the run is
         // not made (R1, AQ89), and nothing else is reported.
@@ -832,7 +885,7 @@ void a_generic_types_defaults_and_cases_are_its_own(test::context_t *context)
     // Folded and charged once: a default's fold at compile-time evaluation's memory limit has the same verdict with
     // no instance, one and two, under the limit and past it.
     static char text[8192];
-    for (uint32_t levels = 11; levels <= 12; levels++)
+    for (uint32_t levels = 12; levels <= 13; levels++)
     {
         for (uint32_t instances = 0; instances <= 2; instances++)
         {
@@ -854,7 +907,7 @@ void a_generic_types_defaults_and_cases_are_its_own(test::context_t *context)
             compiled_program_t compiled = {};
             compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
             bool past = diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::e9903;
-            bool verdict = levels == 11 ? compiled.model.status == semantic::status_t::compiled && diagnostics::count(&compiled.diagnostics) == (instances == 0 ? 1u : 0u) : past;
+            bool verdict = levels == 12 ? compiled.model.status == semantic::status_t::compiled && diagnostics::count(&compiled.diagnostics) == (instances == 0 ? 1u : 0u) : past;
             if (!verdict)
             {
                 printf("%u levels, %u instances: ends %u with %u diagnostics\n", levels, instances, static_cast<uint32_t>(compiled.model.status), diagnostics::count(&compiled.diagnostics));

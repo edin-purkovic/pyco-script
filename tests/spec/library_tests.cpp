@@ -1765,7 +1765,9 @@ static bool _one_file_read(void *user_data, core::string_view_t path, core::stri
     return core::equal(path, core::text("main.pyco"));
 }
 
-// How a host's compile of `text` ended at one level.
+// How a host's compile of `text` ended at one level, at the tests' step limit (R30's test mode), as the checker's own
+// step runs (_check_one): at the language's, a mutated constant that runs or grows to its end took an input past its
+// hang bound (AQ675).
 static pyco_script::compiled_t _compiled_by_the_api(core::string_view_t text, bool unoptimized)
 {
     pyco_script::compiler_t *compiler = pyco_script::create_compiler();
@@ -1774,7 +1776,7 @@ static pyco_script::compiled_t _compiled_by_the_api(core::string_view_t text, bo
         return pyco_script::compiled_t::refused;
     }
     pyco_script::program_t *program = nullptr;
-    pyco_script::compiled_t compiled = pyco_script::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    pyco_script::compiled_t compiled = pyco_script::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS}, &program);
     if (program != nullptr)
     {
         pyco_script::destroy(program);
@@ -1786,8 +1788,8 @@ static pyco_script::compiled_t _compiled_by_the_api(core::string_view_t text, bo
 bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
 {
     // The bytes are main.pyco, alone: the checker's fuzz's step (_check_one), and then a host's compile through
-    // pyco_script.h at O0 and optimized, neither refused nor faulted and the two ending alike. False with the failure
-    // printed.
+    // pyco_script.h at O0 and optimized, neither refused nor faulted, the two ending alike, and neither compiling what
+    // the checker did not, whose limits are theirs (AQ675). False with the failure printed.
     test::context_t *context = static_cast<test::context_t *>(user_data);
     _one_file_t file = {.text = {.data = reinterpret_cast<const char *>(data), .length = static_cast<uint32_t>(size)}};
     semantic::resolver_source_t source = {.user_data = &file, .list = _one_file_list, .read = _one_file_read, .is_host_module = _example_host};
@@ -1802,12 +1804,38 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
         pyco_script::compiled_t optimized = _compiled_by_the_api(file.text, false);
         sound = unoptimized == optimized && unoptimized != pyco_script::compiled_t::refused && unoptimized != pyco_script::compiled_t::faulted;
         what = unoptimized != optimized ? "compiled through pyco_script.h unlike at the two levels" : "was refused or faulted through pyco_script.h";
+        if (sound && !compiled && optimized == pyco_script::compiled_t::compiled)
+        {
+            sound = false;
+            what = "did not compile it and pyco_script.h did";
+        }
     }
     if (!sound || !accounted)
     {
         printf("fuzz failure: the source target: the checker %s\nmain.pyco:\n%.*s\n", what, static_cast<int>(file.text.length), file.text.data);
     }
     return sound && accounted;
+}
+
+void a_source_input_is_compiled_at_the_checkers_limit(test::context_t *context)
+{
+    // AQ675: a constant past the tests' step limit and far inside the language's, which the checker's step refuses
+    // (E9903): a host's compile at another limit, this file's or the refusals' (tests/differential), would compile it,
+    // and fuzz_source then fails, whatever the time.
+    const core::string_view_t past = core::text("total :: function(count int) int {\n    sum := 0\n    for index in 0 ..< count {\n        sum = (sum + index) % 1000\n    }\n    return sum\n}\n\nTOTAL :: total(1000000)\n\n"
+                                                "main :: function() int {\n    return TOTAL\n}\n");
+    PYCO_SCRIPT_CHECK(context, _compiled_by_the_api(past, false) == pyco_script::compiled_t::failed);
+    const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = past};
+    differential::hosted_input_t hosted = {.files = {.data = &file, .count = 1}, .calls = false, .results = {}, .result_count = 0, .judged = false, .trap = {}, .result_bits = {}};
+    differential::refusal_report_t refusal = {};
+    PYCO_SCRIPT_CHECK(context, differential::refuses_cleanly(context->allocator, &hosted, 0, &refusal));
+    PYCO_SCRIPT_CHECK(context, refusal.whole == static_cast<uint32_t>(pyco_script::compiled_t::failed));
+    PYCO_SCRIPT_CHECK(context, fuzz_source(context, reinterpret_cast<const uint8_t *>(past.data), past.length));
+    // The same constant within both limits compiles both ways.
+    const core::string_view_t within = core::text("total :: function(count int) int {\n    sum := 0\n    for index in 0 ..< count {\n        sum = (sum + index) % 1000\n    }\n    return sum\n}\n\nTOTAL :: total(1000)\n\n"
+                                                  "main :: function() int {\n    return TOTAL\n}\n");
+    PYCO_SCRIPT_CHECK(context, _compiled_by_the_api(within, false) == pyco_script::compiled_t::compiled);
+    PYCO_SCRIPT_CHECK(context, fuzz_source(context, reinterpret_cast<const uint8_t *>(within.data), within.length));
 }
 
 size_t mutate_source(void *user_data, test::random_t *random, uint8_t *data, size_t size, size_t capacity)

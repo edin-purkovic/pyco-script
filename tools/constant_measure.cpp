@@ -812,7 +812,9 @@ int main(int argc, char **argv)
             failed++;
             continue;
         }
-        while (static_cast<double>(probe.nanoseconds) / 1e9 < seconds && count <= UINT32_MAX / 2)
+        // A chain takes two fifths of that: its iteration is long, and there are as many chains as other kinds.
+        double enough = strncmp(kind.name, "chain-", 6) == 0 ? seconds * 0.4 : seconds;
+        while (static_cast<double>(probe.nanoseconds) / 1e9 < enough && count <= UINT32_MAX / 2)
         {
             char larger_what[96];
             snprintf(larger_what, sizeof(larger_what), "%s, doubled to %u iterations, the doubling's end", kind.name, count * 2);
@@ -843,8 +845,9 @@ int main(int argc, char **argv)
         printf("                  %.2f page faults an iteration, from %llu and %llu a compile\n", (static_cast<double>(second.faults) - static_cast<double>(first.faults)) / (count - kind.first),
                static_cast<unsigned long long>(first.faults), static_cast<unsigned long long>(second.faults));
         const constant_charge_t &deciding = kind.charges[0];
-        if (deciding.rate == nullptr)
+        if (&kind == CONSTANT_KINDS)
         {
+            // The loop, whose own rows may be charged too: its time is the unit, over its instructions alone (AQ660).
             loop = iteration;
             instruction = iteration / static_cast<double>(kind.instructions);
             printf("                  %.4f ns an instruction, the loop's iteration over its %llu\n", instruction * 1e9, static_cast<unsigned long long>(kind.instructions));
@@ -852,10 +855,11 @@ int main(int argc, char **argv)
         else if (deciding.rate == &constant_rates::FIXED && instruction > 0)
         {
             // R30: the row's work past its own instruction, in instructions, is the iteration's less its other
-            // instructions', each the loop's; it pays ceil(cost / instruction) - 1 when its cost passes 4, else none.
+            // instructions', each the loop's; it pays that rounded up when it is more than 1 a row (AQ660).
             // A kind of two rows (a push and its pop) states both rows' fixed charges, held as their sum; its other
             // charges' steps, each about its units' time, are taken out first.
             uint64_t stated = 0;
+            uint64_t rows = 0;
             double others = 0;
             char entries[256] = "";
             for (uint32_t index = 0; index < CONSTANT_CHARGES && kind.charges[index].rate != nullptr; index++)
@@ -864,6 +868,7 @@ int main(int argc, char **argv)
                 if (charge.rate == &constant_rates::FIXED)
                 {
                     stated += uint64_t{charge.times} * charge.units;
+                    rows += charge.times;
                     char name[64];
                     constant_fixed_name(charge, name, sizeof name);
                     size_t used = strlen(entries);
@@ -875,7 +880,7 @@ int main(int argc, char **argv)
                 }
             }
             double past = iteration / instruction - static_cast<double>(kind.instructions) - others;
-            uint64_t needed = past > 3.0 ? static_cast<uint64_t>(ceil(past)) : 0;
+            uint64_t needed = past > static_cast<double>(rows) ? static_cast<uint64_t>(ceil(past)) : 0;
             bool held = stated >= needed;
             under += held ? 0 : 1;
             printf("                  its row %.2f instructions past its own, so a fixed charge of %llu; the table's %llu (%s): %s\n", past, static_cast<unsigned long long>(needed),

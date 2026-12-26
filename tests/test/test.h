@@ -207,7 +207,7 @@ namespace pyco_script
         };
 
         // A case's limit when `--case-seconds=N` is not given: the preset's, compiled in by CMake
-        // (PYCO_SCRIPT_CASE_SECONDS, CMakePresets.json), at least twice the slowest case's processor time on it, as
+        // (PYCO_SCRIPT_CASE_SECONDS, CMakePresets.json), at least thrice the slowest case's processor time on it, as
         // docs/claude/verification.md sizes it (AQ220; from 003-09-2 one 60 served every preset, three times the
         // slowest case then, until two fuzz-preset cases passed it at 005-06-3d).
 #ifndef PYCO_SCRIPT_CASE_SECONDS

@@ -10,6 +10,10 @@
 // whose setup alone passes the limit reaches it at one iteration, and the case says so: its E9903 is its setup's. Each
 // kind's steps an iteration are held to what it states (constant_kind_check), as the measure holds them.
 //
+// A chain (AQ662) runs rows that other kinds run, each line on the last one's result, to measure how long one waits for
+// the next, and a fork (AQ667) a branch by a random bit, to measure one that can't be foreseen: their statements are
+// held as the others', and the limit's edge by the others alone.
+//
 // R30's reading is held in code (AQ515): every row and every table's selecting value has its kinds or its reason
 // (tools/constant_rows.inc), so a row added without a measure fails here.
 
@@ -122,6 +126,10 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
                    static_cast<unsigned long long>(check.charged), static_cast<unsigned long long>(kind.instructions), static_cast<long long>(kind.instructions) + static_cast<long long>(check.rest));
         }
         PYCO_SCRIPT_CHECK(context, check.held);
+        if (strncmp(kind.name, "chain-", 6) == 0 || strncmp(kind.name, "fork-", 5) == 0)
+        {
+            continue;
+        }
         // Its setup's steps, and the iterations past the limit: within at `within`, past at one more.
         uint64_t setup = counted[0] - iteration;
         bool setup_passes = setup >= compile_time::TEST_STEPS;
@@ -135,7 +143,7 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
                static_cast<unsigned long long>(within + 1), limited ? "E9903" : "NOT E9903", setup_passes ? ", by its setup alone" : "");
         PYCO_SCRIPT_CHECK(context, limited);
         // The loop's edge: within the limit by its last iteration, it compiles.
-        if (kind.charges[0].rate == nullptr)
+        if (&kind == CONSTANT_KINDS)
         {
             PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, static_cast<uint32_t>(within), false, _text, sizeof _text));
             _compiled_t edge = _compile(compiler, _text);
@@ -154,7 +162,7 @@ void the_step_option_at_the_languages_limit_is_the_language(test::context_t *con
     compiler_t *compiler = create_compiler();
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     const constant_kind_t &kind = CONSTANT_KINDS[0];
-    PYCO_SCRIPT_REQUIRE(context, kind.charges[0].rate == nullptr);
+    PYCO_SCRIPT_REQUIRE(context, strcmp(kind.name, "loop") == 0);
     uint64_t others = constant_kind_steps(compiler, kind, 0, true, _text, sizeof _text);
     uint64_t one = constant_kind_steps(compiler, kind, 1, false, _text, sizeof _text);
     uint64_t two = constant_kind_steps(compiler, kind, 2, false, _text, sizeof _text);
@@ -244,7 +252,7 @@ namespace
 } // namespace
 
 // AQ515: every row a compile-time run dispatches, and every value that selects a fixed table's entry, has the kinds
-// that measure it or the reason it costs at most 4 instructions (tools/constant_rows.inc), each at its value's index;
+// that measure it or the reason it costs at most 2 instructions (tools/constant_rows.inc), each at its value's index;
 // its kinds are exactly those whose FIXED charges name it, and a row with a reason pays no fixed charge.
 void every_row_has_its_kind_or_its_reason(test::context_t *context)
 {

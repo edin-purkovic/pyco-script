@@ -64,6 +64,7 @@ static const test::case_t CASES[] = {
     {"judgements_visit_nodes_within_their_limit", judgements_visit_nodes_within_their_limit},
     {"the_verifier_holds_large_constants", the_verifier_holds_large_constants},
     {"the_dump_shows_large_constants", the_dump_shows_large_constants},
+    {"a_types_parts_apart_are_what_it_holds", a_types_parts_apart_are_what_it_holds},
     {"the_verifier_judges_dominance_on_random_graphs", the_verifier_judges_dominance_on_random_graphs},
     {"the_verifier_holds_an_elements_pin", the_verifier_holds_an_elements_pin},
     {"the_verifier_holds_a_calls_references_apart", the_verifier_holds_a_calls_references_apart},

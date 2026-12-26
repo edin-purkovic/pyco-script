@@ -226,6 +226,21 @@ namespace benchmarks
     bool built_checked(const int32_t *arguments, uint64_t *result);
     uint64_t states(const int32_t *arguments);
     bool states_checked(const int32_t *arguments, uint64_t *result);
+    // M4b's kernels (plans/006-abstraction 05 X13): records sorted by keys computed once an element, by a plain
+    // function and by one with a captured value; member calls over an array of three types, each object a counted block
+    // of its own; and a table made by the compiler, or once a run.
+    uint64_t sorted_by(const int32_t *arguments);
+    bool sorted_by_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t sorted_by_captured(const int32_t *arguments);
+    bool sorted_by_captured_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t shapes(const int32_t *arguments);
+    bool shapes_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t shapes_grown(const int32_t *arguments);
+    bool shapes_grown_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t baked(const int32_t *arguments);
+    bool baked_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t unbaked(const int32_t *arguments);
+    bool unbaked_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

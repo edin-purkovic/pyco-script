@@ -5595,7 +5595,7 @@ namespace pyco_script
             }
             // Its elements counted against compile-time evaluation's memory before any is kept (R38), a fixed array's
             // repeated form's of any length among them (R35).
-            if (!_fold_within(checker, _fold_limit_t::memory, static_cast<uint64_t>(end - first), indexed))
+            if (!_fold_values_within(checker, static_cast<uint64_t>(end - first), indexed))
             {
                 return ERROR_OPERAND;
             }
@@ -5664,7 +5664,7 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("string_boundary"));
                 return ERROR_OPERAND;
             }
-            if (!_fold_within(checker, _fold_limit_t::memory, static_cast<uint64_t>(end - first), indexed))
+            if (!_fold_text_within(checker, static_cast<uint64_t>(end - first), indexed))
             {
                 return ERROR_OPERAND; // E9903 (R38)
             }

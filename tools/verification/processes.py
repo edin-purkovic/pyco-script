@@ -132,7 +132,7 @@ def self_test():
             if subprocess.run(["cc", "-o", binary, source], capture_output=True).returncode != 0:
                 failures.append(f"the planted {name} did not build")
                 continue
-            ran = subprocess.run(["perl", "-e", "setpgrp(0,0); alarm 60; exec @ARGV", "lldb", "--batch", "-o", "run", "-k", "bt 6", "-k", "quit", "--", binary], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            ran = subprocess.run(["perl", "-e", "setpgrp(0,0); alarm 60; exec @ARGV", "lldb", "--batch", "-o", "run", "-k", "bt 6", "-k", "process kill", "-k", "quit", "--", binary], stdin=subprocess.DEVNULL, capture_output=True, text=True)
             subprocess.run(["pkill", "-9", "-f", f"^{binary}( |$)"])
             judged = lldb_verdict(ran.stdout + ran.stderr, name)
             if judged.split(" ")[0] != expected:

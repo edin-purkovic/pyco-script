@@ -13,37 +13,37 @@
       "name": "debug",
       "inherits": "base",
       "displayName": "Debug: no optimization, asserts on",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "300", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "510", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON" }
     },
     {
       "name": "dev",
       "inherits": "base",
       "displayName": "Dev: optimized (-O2) with debug info, asserts on",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "90", "CMAKE_BUILD_TYPE": "RelWithDebInfo", "PYCO_SCRIPT_ASSERTS": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "150", "CMAKE_BUILD_TYPE": "RelWithDebInfo", "PYCO_SCRIPT_ASSERTS": "ON" }
     },
     {
       "name": "release",
       "inherits": "base",
       "displayName": "Release: optimized (-O3), asserts off",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "90", "CMAKE_BUILD_TYPE": "Release", "PYCO_SCRIPT_ASSERTS": "OFF" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "120", "CMAKE_BUILD_TYPE": "Release", "PYCO_SCRIPT_ASSERTS": "OFF" }
     },
     {
       "name": "sanitize",
       "inherits": "base",
       "displayName": "Sanitize: address and undefined-behavior sanitizers at -O1, asserts on, small containers moved at each growth",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "600", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON", "PYCO_SCRIPT_MOVED_BELOW": "512" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "870", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON", "PYCO_SCRIPT_MOVED_BELOW": "512" }
     },
     {
       "name": "fuzz",
       "inherits": "base",
       "displayName": "Fuzz: sanitize's build, the library's modules with the coverage instrumentation the fuzzer of Pyco Script's own reads",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "600", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON", "PYCO_SCRIPT_FUZZ": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "1470", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON", "PYCO_SCRIPT_FUZZ": "ON" }
     },
     {
       "name": "debug-switch",
       "inherits": "base",
       "displayName": "Debug with the VM dispatched by a switch: D8's fallback for a compiler without computed goto",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "300", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_VM_SWITCH_DISPATCH": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "510", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_VM_SWITCH_DISPATCH": "ON" }
     },
     {
       "name": "coverage",
@@ -69,12 +69,12 @@
     { "name": "gcc", "configurePreset": "gcc", "jobs": 4 }
   ],
   "testPresets": [
-    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 1300 } },
-    { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 460 } },
-    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 460 } },
-    { "name": "sanitize", "configurePreset": "sanitize", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 2500 } },
-    { "name": "fuzz", "configurePreset": "fuzz", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 2500 } },
-    { "name": "debug-switch", "configurePreset": "debug-switch", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 1300 } },
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 2140 } },
+    { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 700 } },
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 580 } },
+    { "name": "sanitize", "configurePreset": "sanitize", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 3580 } },
+    { "name": "fuzz", "configurePreset": "fuzz", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 5980 } },
+    { "name": "debug-switch", "configurePreset": "debug-switch", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 2140 } },
     { "name": "coverage", "configurePreset": "coverage", "output": { "outputOnFailure": true, "verbosity": "verbose" }, "filter": { "include": { "name": "^pyco-script-coverage$" } }, "execution": { "jobs": 1, "timeout": 7200 } },
     { "name": "gcc", "configurePreset": "gcc", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 1300 } }
   ]

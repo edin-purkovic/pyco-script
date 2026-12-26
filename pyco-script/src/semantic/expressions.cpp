@@ -1313,7 +1313,7 @@ namespace pyco_script
             core::string_view_t second = string_constant(checker->model, right.operand.value);
             // Its bytes counted against compile-time evaluation's memory before any is made (R38): past it E9903, so no
             // folded string nears 2^31 bytes (E9920, retired).
-            if (!_fold_within(checker, _fold_limit_t::memory, uint64_t{first.length} + second.length, range))
+            if (!_fold_text_within(checker, uint64_t{first.length} + second.length, range))
             {
                 return ERROR_OPERAND;
             }

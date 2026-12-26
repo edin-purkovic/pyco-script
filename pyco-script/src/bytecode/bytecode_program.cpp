@@ -1075,20 +1075,17 @@ namespace pyco_script
             uint32_t before = builder->strings.count;
             uint32_t first = (before + 7) & ~7u;
             const string_header_t header = {.count = STRING_PROGRAMS, .length = bytes.length, .capacity = bytes.length};
-            uint8_t written[sizeof(header)];
-            memcpy(written, &header, sizeof(header));
-            bool kept = true;
-            while (builder->strings.count < first && kept)
+            // Its room taken at once, half again of the pool's when that is more, so a long string costs its own bytes
+            // and many short ones linear time in all (AQ664); the bytes before it, to its alignment, zero.
+            uint64_t end = uint64_t{first} + sizeof(header) + bytes.length;
+            bool kept = core::reserve_long(&builder->strings, end) && core::resize(&builder->strings, static_cast<uint32_t>(end));
+            if (kept)
             {
-                kept = core::push(&builder->strings, uint8_t{0});
-            }
-            for (uint32_t byte = 0; byte < sizeof(header) && kept; byte++)
-            {
-                kept = core::push(&builder->strings, written[byte]);
-            }
-            for (uint32_t byte = 0; byte < bytes.length && kept; byte++)
-            {
-                kept = core::push(&builder->strings, static_cast<uint8_t>(bytes.data[byte]));
+                memcpy(builder->strings.data + first, &header, sizeof(header));
+                if (bytes.length > 0)
+                {
+                    memcpy(builder->strings.data + first + sizeof(header), bytes.data, bytes.length);
+                }
             }
             kept = kept && core::push(&builder->string_directory, first);
             if (kept && !core::find(&builder->_string_pool, key))

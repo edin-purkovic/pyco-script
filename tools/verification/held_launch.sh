@@ -49,7 +49,7 @@ say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 # One launch: lldb in a process group of its own; 0 once a process of the program is seen and the launch has ended, 1
 # when none was seen within START_SECONDS (the group and the program's processes then ended).
 attempt() {
-    perl -e 'setpgrp(0,0); alarm shift; exec @ARGV' "$ALARM" lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "$PROGRAM" "$@" < /dev/null > "$OUT" 2>&1 &
+    perl -e 'setpgrp(0,0); alarm shift; exec @ARGV' "$ALARM" lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "$PROGRAM" "$@" < /dev/null > "$OUT" 2>&1 &
     local job=$! waited=0
     while ! pgrep -f "^$PROGRAM( |$)" > /dev/null; do
         if ! kill -0 $job 2>/dev/null; then

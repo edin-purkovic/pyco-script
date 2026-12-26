@@ -26,9 +26,11 @@
 #   run_tokens.py --self-test <tree> <scratch directory>
 #     plants, in copies of the tree's vm.cpp: a line added above an assert (held), the tree at another root (held), a
 #     form's argument changed (held), a token changed outside the forms (refused), a declaration changed with and
-#     without an allowance naming it (held, refused), an allowance for another cut (refused), and a struct's member
-#     added in bytecode.h with an allowance naming that member (held), naming another (refused), and with another
-#     member of its struct changed too (refused).
+#     without an allowance naming it (held, refused), an allowance for another cut (refused), the function after one
+#     with a default argument changed, with an allowance naming the first alone (refused) and its own (held), and a
+#     struct's member added in bytecode.h with an allowance naming that member (held), naming another (refused), and
+#     with another member of its struct changed too (refused). And each form of a declaration whose head could end it in
+#     the wrong place (AQ676), its owner read alone.
 import os
 import re
 import shutil
@@ -68,6 +70,49 @@ def _tokens(text, tree):
     return tokens
 
 
+NAMED = re.compile(r"[A-Za-z_]\w*$")
+NO_PARAMETER_LIST = ("alignas", "decltype", "__attribute__", "noexcept", "requires", "static_assert")
+
+
+def _past_templates(head):
+    # A declaration's head past its `template <...>` headers, whose parameters may hold `class`, `struct` or `=`.
+    at = 0
+    while head[at:at + 2] == ["template", "<"]:
+        angles = 0
+        rounds = 0
+        for at in range(at + 1, len(head)):
+            token = head[at]
+            rounds += (token in ("(", "[")) - (token in (")", "]"))
+            if rounds == 0:
+                angles += (token == "<") - (token == ">") - 2 * (token == ">>")
+                if angles <= 0:
+                    break
+        at += 1
+    return head[at:]
+
+
+def _kind(head):
+    # What the declaration whose head this is (its tokens before a `{` outside every bracket) is: an `initializer`, by a
+    # `=` outside every bracket, a `function`, by a parameter list, a `type`, by its keyword, or else a `variable`, its
+    # initializer in braces alone. A default argument's `=` is inside its parameter list, and a template's parameters
+    # are its header's, so neither says anything of the declaration (AQ676).
+    depth = 0
+    kind = "variable"
+    for index, token in enumerate(head):
+        before = head[index - 1] if index > 0 else ""
+        if token in ("(", "["):
+            if token == "(" and depth == 0 and (head[max(index - 2, 0):index - 1] == ["operator"] or (NAMED.match(before) and before not in NO_PARAMETER_LIST)):
+                return "function"
+            depth += 1
+        elif token in (")", "]"):
+            depth -= 1
+        elif depth == 0 and token == "=" and before != "operator":
+            return "initializer"
+        elif depth == 0 and token in KEYWORDS_OF_TYPES:
+            kind = "type"
+    return kind
+
+
 def _matching(tokens, at):
     # The index of the brace closing the one at `at`.
     depth = 0
@@ -94,7 +139,7 @@ def _name(head):
             depth += 1
         elif token in (")", "]"):
             depth -= 1
-        elif token == "=" and depth == 0:
+        elif token == "=" and depth == 0 and head[max(index - 1, 0)] != "operator":
             break
     for index, token in enumerate(head[:-1]):
         if token in KEYWORDS_OF_TYPES:
@@ -113,48 +158,44 @@ def _name(head):
 
 def _owners(tokens):
     # Each token's owner: the namespace-level declaration it belongs to, by name. A namespace's or a linkage block's
-    # braces own nothing; everything inside a body is its declaration's.
+    # braces own nothing; everything inside a body is its declaration's. A function ends with its body; an initializer,
+    # a type and a variable go on to their `;`. A brace inside a head's brackets, a default argument's, opens no body.
     owners = ["<none>"] * len(tokens)
     index = 0
     start = 0
+    depth = 0
     while index < len(tokens):
         token = tokens[index]
-        head = tokens[start:index]
-        if token == "{":
-            if head and (head[0] == "namespace" or (head[0] == "extern" and len(head) == 2 and head[1].startswith('"'))):
-                for at in range(start, index + 1):
-                    owners[at] = "<namespace>"
-                index += 1
-                start = index
-                continue
-            end = _matching(tokens, index)
-            initializer = "=" in head or (head and head[0] in KEYWORDS_OF_TYPES) or (head and head[0] in ("typedef", "template") and any(word in KEYWORDS_OF_TYPES for word in head))
-            if initializer or (end + 1 < len(tokens) and tokens[end + 1] == ";" and head and head[-1] != ")"):
-                while end + 1 < len(tokens) and tokens[end] != ";":
-                    end += 1
-                    if tokens[end] == "{":
-                        end = _matching(tokens, end)
-            name = _name(head)
-            for at in range(start, end + 1):
-                owners[at] = name
-            index = end + 1
-            start = index
-            continue
-        if token == "}":
+        if token in ("(", "["):
+            depth += 1
+        elif token in (")", "]"):
+            depth -= 1
+        elif token == "{" and depth > 0:
+            index = _matching(tokens, index)
+        elif token == "{":
+            head = tokens[start:index]
+            if "namespace" in head[:2] or (len(head) == 2 and head[0] == "extern" and head[1].startswith('"')):
+                owners[start:index + 1] = ["<namespace>"] * (index + 1 - start)
+            else:
+                end = _matching(tokens, index)
+                head = _past_templates(head)
+                if _kind(head) != "function":
+                    while end + 1 < len(tokens) and tokens[end] != ";":
+                        end += 1
+                        if tokens[end] == "{":
+                            end = _matching(tokens, end)
+                owners[start:end + 1] = [_name(head)] * (end + 1 - start)
+                index = end
+            start = index + 1
+        elif token == "}":
             owners[index] = "<namespace>"
-            index += 1
-            start = index
-            continue
-        if token == ";":
-            name = _name(head)
-            for at in range(start, index + 1):
-                owners[at] = name
-            index += 1
-            start = index
-            continue
+            start = index + 1
+        elif token == ";" and depth == 0:
+            owners[start:index + 1] = [_name(_past_templates(tokens[start:index]))] * (index + 1 - start)
+            start = index + 1
         index += 1
-    for at in range(start, len(tokens)):
-        owners[at] = _name(tokens[start:])
+    if start < len(tokens):
+        owners[start:] = [_name(tokens[start:])] * (len(tokens) - start)
     return owners
 
 
@@ -322,6 +363,35 @@ def _edit(tree, old, new, path=VM, count=1):
     open(full, "w", encoding="utf-8").write(text.replace(old, new, count))
 
 
+# Every form of a declaration whose head could end it in the wrong place (AQ676), each with its name: `_owners` gives it
+# every token of its own and the function that follows it every one of its own.
+FORMS = (("static void *first(int a, bool kept = false) { return 0; }", "first"),
+         ("static bool first(options_t options = {}) { return options.kept; }", "first"),
+         ("static bool first(struct node_t *node = nullptr) { return node; }", "first"),
+         ("static struct node_t *first(int a) { return 0; }", "first"),
+         ("template <class T> static bool first(T *at) { return at; }", "first"),
+         ("template <typename T, typename U = pair_t<T, list_t<T>>> static bool first(T *at) { return at; }", "first"),
+         ("inline first_t &operator=(first_t &to, int from) { return to; }", "operator="),
+         ("static const first_t first[] = {{1}, {2}};", "first"),
+         ("static first_t first{1};", "first"),
+         ("struct first { int a = 0; void b(int c = 1) { a = c; } } shown;", "first"),
+         ("template <typename T> struct first { T a; };", "first"),
+         ("template <int N = 3> inline constexpr int first = N;", "first"),
+         ("inline namespace one { static void first(int a = 1) { } }", "first"))
+
+
+def _forms_held():
+    # The forms `_owners` gives a wrong owner.
+    wrong = []
+    for form, name in FORMS:
+        own = TOKEN.findall(form)
+        after = TOKEN.findall("static void after(int b) { b = 0; }")
+        owners = _owners(own + after)
+        if owners[len(own):] != ["after"] * len(after) or set(owners[:len(own)]) - {"<namespace>"} != {name}:
+            wrong.append(form)
+    return wrong
+
+
 def _quiet(base, cut, name):
     saved = sys.stdout
     sys.stdout = open(os.devnull, "w")
@@ -344,7 +414,8 @@ def self_test(tree, scratch):
     sort = re.search(r"\n        static bool _sort_elements\(", text)
     if not assert_line or not form or not sort:
         sys.exit("self-test: an anchor of the plants is not in vm.cpp")
-    failures = []
+    failures = _forms_held()
+    print(f"self-test: {len(FORMS)} forms of a declaration, each owning its own tokens alone: {len(FORMS) - len(failures)}{', WRONG' if failures else ''}")
 
     def plant(label, expected, edits, allowance=None, name="self-test", other_root=False):
         cut = os.path.join(scratch, "cut-other-root" if other_root else "cut")
@@ -374,6 +445,12 @@ def self_test(tree, scratch):
     plant("a declaration changed, another cut's allowance", False, sort_edit, allowance="cut another\n_sort_elements\n")
     plant("a declaration changed, its allowance, and a token outside", False, sort_edit + [("return bytecode::trap_t::none;", "return bytecode::trap_t::out_of_memory;")],
           allowance="cut self-test\n_sort_elements\n")
+    # A function after one with a default argument is its own (AQ676).
+    if text.count("PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, old_bytes, new_bytes") != 1 or not re.search(r"_counted_allocate\([^)]*= false\)", text):
+        sys.exit("self-test: an anchor of the default argument's plants is not in vm.cpp")
+    after = [("PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, old_bytes, new_bytes", "PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, new_bytes, old_bytes")]
+    plant("the function after one with a default argument changed, an allowance naming the first", False, after, allowance="cut self-test\n_counted_allocate\n")
+    plant("the function after one with a default argument changed, its allowance", True, after, allowance="cut self-test\n_counted_reallocate\n")
     header = os.path.join("pyco-script", "src", "bytecode", "bytecode.h")
     member = re.search(r"\n( *)bool every_row;", open(os.path.join(base, header), encoding="utf-8").read())
     other = open(os.path.join(base, header), encoding="utf-8").read().count("bool debug;") == 1

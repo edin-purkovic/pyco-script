@@ -1,0 +1,88 @@
+# Member calls through an interface (006/05 X13): 1,000 values of three types in one array, each converted to the
+# interface as it is pushed, then `rounds` rounds over them. `shapes` sums `area()`; `shapes_grown` first calls the
+# `mutable` member `grow` on each, by 2 in one round and by 0.5 in the next, so every value stays exact and comes back.
+# Each value is held once, so no `grow` copies one. The sum's bits are the result: every engine adds in one order. The
+# C++ references, each object in a counted block of its own and called through a virtual function, are in shapes.cpp.
+
+shape :: interface {
+    area :: function() float,
+    grow :: mutable function(factor float),
+}
+
+square :: struct { side float }
+
+square.area :: function() float {
+    return this.side * this.side
+}
+
+square.grow :: mutable function(factor float) {
+    this.side *= factor
+}
+
+rectangle :: struct { width float, height float }
+
+rectangle.area :: function() float {
+    return this.width * this.height
+}
+
+rectangle.grow :: mutable function(factor float) {
+    this.width *= factor
+    this.height *= factor
+}
+
+drop :: distinct float
+
+drop.area :: function() float {
+    return float(this) * 0.5
+}
+
+drop.grow :: mutable function(factor float) {
+    this = drop(float(this) * factor)
+}
+
+COUNT :: 1000
+
+shapes_of :: function() []shape {
+    items := []shape{}
+    for index in 0 ..< COUNT {
+        size := float(index % 16 + 1)
+        if index % 3 == 0 {
+            items.push(square { .side = size })
+        } else if index % 3 == 1 {
+            items.push(rectangle { .width = size, .height = size + 1.0 })
+        } else {
+            items.push(drop(size))
+        }
+    }
+    return items
+}
+
+export shapes :: function(rounds int) uint32 {
+    items := shapes_of()
+    total := 0.0
+    for round in 0 ..< rounds {
+        sum := 0.0
+        for &item in items {
+            sum += item.area()
+        }
+        total = total * 0.5 + sum + float(round % 4)
+    }
+    return bit_cast[uint32](total)
+}
+
+export shapes_grown :: function(rounds int) uint32 {
+    items := shapes_of()
+    total := 0.0
+    for round in 0 ..< rounds {
+        factor := if round % 2 == 0 then 2.0 else 0.5
+        for &mutable item in items {
+            item.grow(factor)
+        }
+        sum := 0.0
+        for &item in items {
+            sum += item.area()
+        }
+        total = total * 0.5 + sum + float(round % 4)
+    }
+    return bit_cast[uint32](total)
+}

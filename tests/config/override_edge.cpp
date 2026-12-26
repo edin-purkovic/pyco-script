@@ -20,9 +20,9 @@ int main()
         bool step;
         bool compiles;
     };
-    // 2^24 alone and after a deep run; past the first chunk of frames' memory, 2^24 - 66,032 (one more chunk, 65,536,
-    // and the frame records' growth from 16 to 512, 496).
-    const edge_t EDGES[] = {{16777216, false, false, true}, {16777217, false, false, false}, {16777216, true, false, true}, {16777217, true, false, false}, {16711184, false, true, true}, {16711185, false, true, false}};
+    // The ints of 2^26 bytes less the array's 32 (AQ664), alone and after a deep run; past the first chunk of frames'
+    // memory, those of 66,032 bytes less (one more chunk, 65,536, and the frame records' growth from 16 to 512, 496).
+    const edge_t EDGES[] = {{16777208, false, false, true}, {16777209, false, false, false}, {16777208, true, false, true}, {16777209, true, false, false}, {16760700, false, true, true}, {16760701, false, true, false}};
     bool held = true;
     for (const edge_t &edge : EDGES)
     {

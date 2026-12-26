@@ -1393,9 +1393,9 @@ namespace pyco_script
         // A string constant of `text`'s bytes (005/05 R1), below 2^31 of them.
         value_t _string_value(_checker_t *checker, core::string_view_t text);
 
-        // Compile-time evaluation's limits on folding (18, R38): the bytes of strings and elements of arrays the
-        // constant expressions of a compile make, together, and the pairs of elements their comparisons compare.
-        constexpr uint64_t FOLD_MEMORY_MOST = uint64_t{1} << 24;
+        // Compile-time evaluation's limits on folding (18, R38): what the strings and arrays that a compile's constant
+        // expressions make count together, held to the runs' own limit (vm::compile_time::MEMORY, AQ664), and the
+        // pairs of elements their comparisons compare.
         constexpr uint64_t FOLD_STEPS_MOST = uint64_t{1} << 20;
 
         enum class _fold_limit_t : uint8_t
@@ -1404,11 +1404,16 @@ namespace pyco_script
             steps,
         };
 
-        // Whether a fold may make `count` more bytes or elements (memory), or compare `count` more pairs (steps),
+        // Whether a fold may make what counts `count` more bytes (memory), or compare `count` more pairs (steps),
         // within compile-time evaluation's limits, asked before it makes or compares anything: counted when it may;
         // past a limit E9903 at `range`, naming the limit, once a compile, and false. Once E9903 is reported every
         // later ask is false and reports nothing, so the compile's memory stops at the limit (R38, AQ182).
         bool _fold_within(_checker_t *checker, _fold_limit_t limit, uint64_t count, source::range_t range);
+        // The same of a string of `length` bytes and of an array of `count` values, each by what 18 counts for it
+        // (AQ664), and the longest string the memory left holds.
+        bool _fold_text_within(_checker_t *checker, uint64_t length, source::range_t range);
+        bool _fold_values_within(_checker_t *checker, uint64_t count, source::range_t range);
+        uint64_t _fold_text_room(const _checker_t *checker);
         // A fold's `bytes` compared, its steps those the compile's running count of compared bytes makes whole at the
         // compile-time VM's byte rate (R24, R26), asked as `_fold_within` asks; none asked when they make none.
         bool _fold_compared(_checker_t *checker, uint64_t bytes, source::range_t range);

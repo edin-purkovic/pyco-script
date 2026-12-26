@@ -270,6 +270,7 @@ void long_reports_scale_linearly(pyco_script::test::context_t *context);
 void early_checks_are_judged_as_late_ones(pyco_script::test::context_t *context);
 void an_instance_in_a_cycle_is_e0210(pyco_script::test::context_t *context);
 void module_constants_run_their_calls(pyco_script::test::context_t *context);
+void a_growth_in_the_blocks_room_names_what_it_adds(pyco_script::test::context_t *context);
 void a_growth_not_whole_spends_the_compile_time_program(pyco_script::test::context_t *context);
 void a_member_past_the_figure_in_a_growth_is_e9913(pyco_script::test::context_t *context);
 void a_constants_expression_meets_a_functions_limits(pyco_script::test::context_t *context);

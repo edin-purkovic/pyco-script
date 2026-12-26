@@ -150,7 +150,7 @@ namespace
         char written[1024];
         snprintf(written, sizeof(written), "%s.reduced", _long_run.reduce);
         char command[4096];
-        snprintf(command, sizeof(command), "'%s' --batch -o 'process launch -X false' -k 'bt 32' -k quit -- '%s' %s --fuzz-replay=", _long_run.debugger, _long_run.program, case_name);
+        snprintf(command, sizeof(command), "'%s' --batch -o 'process launch -X false' -k 'bt 32' -k 'process kill' -k quit -- '%s' %s --fuzz-replay=", _long_run.debugger, _long_run.program, case_name);
         fuzzer::reduction_result_t result = {};
         bool made = read && fuzzer::reduce_in_processes(context->allocator, input.data, input.count, command, candidate, &reduced, &result);
         const fuzzer::seed_t kept = {.data = reduced.data, .size = reduced.count};

@@ -179,7 +179,7 @@ namespace pyco_script
                                                        "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
                                                        "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing", "constants stepping through optionals", "tables of rows in constants", "tables of wide rows in constants", "tables of several filled rows in constants", "tables of one row repeated in constants",
                                                        "declarations reversed", "declarations shuffled",
-                                                       "uses of a place", "uses of a place run as constants", "texts of a type that holds itself"};
+                                                       "uses of a place", "uses of a place run as constants", "texts of a type that holds itself", "operations of a type in constants", "families in constants"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -3472,14 +3472,19 @@ namespace pyco_script
             _write(state, other);
             _write(state, "(n))\n    spun := ");
             _write_name(state, "g_", state->vector_number);
-            _write(state, "_spin(t) * s\n    plain := quat{}\n    frames := [");
+            // A literal of each by some of its components, their values known only as it runs, the others the
+            // identity's (AQ666), and one that reads the place it is written to.
+            _write(state, "_spin(t) * s\n    plain := quat{}\n    part := quat { .z = u.x, .x = s }\n    part = quat { .y = part.x, .x = part.z }\n    sides := ");
+            _write(state, matrix);
+            _write(state, " { .c1 = k }\n    frames := [");
             _write_name(state, "g_", state->vector_number);
             _write(state, "_frame { .turn = t, .frame = n }, ");
             _write_name(state, "g_", state->vector_number);
             _write(state, "_frame{}]\n    frames[1].turn = frames[1].turn * u\n    frames[1].frame.c1 += k\n    keyed := [1: t]\n    keyed[2] = u\n"
                           "    return bit_cast[int](t.x) ^ bit_cast[int](u.w) ^ bit_cast[int](p.y) ^ bit_cast[int](w.x) ^ bit_cast[int](k.x) ^ bit_cast[int](n.c1.y) ^ bit_cast[int](back.c0.x) ^ "
                           "bit_cast[int](quat(spun).z) ^ bit_cast[int](frames[1].turn.x) ^ bit_cast[int](frames[1].frame.c1.x) ^ bit_cast[int]((keyed[2] ?? plain).w) ^ "
-                          "(if t == u then 1 else 0) ^ (if n != m then 2 else 0) ^ bit_cast[int](frames[0].frame.c2.z) ^ bit_cast[int](o.c2.x)\n}\n\n");
+                          "(if t == u then 1 else 0) ^ (if n != m then 2 else 0) ^ bit_cast[int](frames[0].frame.c2.z) ^ bit_cast[int](o.c2.x) ^ "
+                          "bit_cast[int](part.y) ^ bit_cast[int](part.w) ^ bit_cast[int](sides.c1.x) ^ bit_cast[int](sides.c2.z)\n}\n\n");
         }
 
         static void _write_vectors(_state_t *state)
@@ -4042,6 +4047,8 @@ namespace pyco_script
             if ((parts & _REACH_MAPS) != 0)
             {
                 _write_name(state, "r_", r);
+                // `spare` keeps three entries of forty, so `remove` compacts it and `==` walks past the dead; `few`
+                // loses all it held while too small for that, so the insert that finds it full compacts it (AQ670).
                 _write(state, "_maps :: function(s int) int {\n    grid := [int: [int: int]]{}\n    grid[1] = [2: s, 3: s ^ 1]\n"
                               "    inner := grid[1] ?? [int: int]{}\n    inner[4] = s ^ 5\n    grid[s & 7] = inner\n"
                               "    layers := [[1: s], [int: int]{}]\n    layers.push([s & 3: 2])\n    layers[1] = [5: 6]\n"
@@ -4056,6 +4063,10 @@ namespace pyco_script
                               "    for key in kinds.keys() {\n        total = total ^ int(key)\n    }\n"
                               "    for value in flags.values() {\n        total = total ^ value\n    }\n"
                               "    for layer in layers {\n        total = total ^ layer.length()\n    }\n"
+                              "    spare := [1: s, 2: 3]\n    spare.clear()\n"
+                              "    for step in 0 ..< 40 {\n        spare[step] = s\n        _ = spare.remove(step - 3)\n    }\n    total = total ^ (if spare == [37: s, 38: s, 39: s] then 1 else 0)\n"
+                              "    few := [int: int]{}\n    for step in 0 ..< 7 {\n        few[step] = s\n    }\n    for step in 0 ..< 7 {\n        _ = few.remove(step)\n    }\n"
+                              "    few[7] = s\n    few[8] = s\n    total = total ^ few.length()\n"
                               "    return total ^ (lists[1] ?? []int{}).length() ^ (grid[s & 7] ?? [int: int]{}).length() ^ (kinds[r_");
                 _write_unsigned(state, r);
                 _write(state, "_kind.mid] ?? 0)\n}\n\n");
@@ -4118,7 +4129,7 @@ namespace pyco_script
                 _write(state, "_read(rows[1]) ^ rows[2].a\n");
                 _write(state, methods ? "    total = total ^ rows[0].part()\n" : "");
                 _write(state, "    values := [s, 2]\n    values.reserve(4)\n    if values.length() >= 2 {\n        values.insert(1, s ^ 9)\n    }\n"
-                              "    return total ^ values[1] ^ values.length()\n}\n\n");
+                              "    total = total ^ values.pop()\n    return total ^ values[1] ^ values.length()\n}\n\n");
             }
             if ((parts & _REACH_VALUES) != 0)
             {
@@ -4433,6 +4444,13 @@ namespace pyco_script
                 _write(state, floats ? "    total = total ^ bit_cast[int](strings.parse_float[float32](\"{s & 63}.5\") ?? 0.0)\n"
                                        "    total = total ^ int(bit_cast[int64](strings.parse_float[float64](\"{s & 63}.25e3\") ?? 0.0) >> 32)\n"
                                      : "");
+                // The module's other calls and a string's own, each once: 28 to 47 of 5,000 programs drew one
+                // elsewhere.
+                _write(state, "    text := \"{s & 63},Ab\"\n    total = total ^ (if text.starts_with(\"1\") then 1 else 0) ^ (if text.ends_with(\"b\") then 2 else 0) ^ int(text.byte(0))\n"
+                              "    for char in text {\n        total = total ^ int(char)\n    }\n"
+                              "    total = total ^ strings.to_upper(text).length() ^ strings.to_lower(text).length() ^ strings.repeat(text, s & 3).length() ^ strings.join([text, \"x\"], \"-\").length()\n"
+                              "    total = total ^ strings.pad_left(text, s & 7, '0').length() ^ strings.pad_right(text, 9, '.').length() ^ (strings.from_bytes(strings.to_bytes(text)) ?? \"\").length()\n"
+                              "    names := [3]string{}\n    names[0] = text\n    names[1] = \"b\"\n    back := names.reversed()\n    total = total ^ back[2].length() ^ back[1].length()\n");
                 _write(state, "    return total\n}\n\n");
             }
             if ((parts & _REACH_MATH) != 0)
@@ -10121,6 +10139,281 @@ namespace pyco_script
             }
         }
 
+        // ---- work run at compile time (plans/006-abstraction 05 R1, AQ670) ------------------------------------------
+        //
+        // The compile-time VM runs a program's constants alone, so what those compute is all it meets of the program.
+        // Two functions, each called by a constant and by the run and held one value, do there what a run does
+        // elsewhere:
+        // - `o_<n>`, every operation on operands of one drawn scalar type, its operators, its comparisons as values and
+        //   as branches, and its conversions to every other, so each typed row is met by one program in a few hundred;
+        // - `x_<n>`, the statements of the program's own families, which the root's declarations are already written
+        //   for.
+        // Each is of a size fixed by construction, its loops the families' own, far under the tests' step limit
+        // (the_drawn_work_ends_far_under_the_limit). Only where no trap is planted, as every constant's call.
+
+        // A scalar type `o_<n>` is written for, by the name it writes, which draws no alias.
+        struct _worked_t
+        {
+            const char *name;
+            type_t type;
+        };
+
+        static const _worked_t _WORKED[] = {{"int8", ir::TYPE_INT8},     {"uint8", ir::TYPE_UINT8},   {"int16", ir::TYPE_INT16},     {"uint16", ir::TYPE_UINT16},   {"int", ir::TYPE_INT32},   {"uint32", ir::TYPE_UINT32},
+                                            {"int64", ir::TYPE_INT64},   {"uint64", ir::TYPE_UINT64}, {"float32", ir::TYPE_FLOAT32}, {"float64", ir::TYPE_FLOAT64}, {"bool", ir::TYPE_BOOL}};
+        constexpr uint32_t _WORKED_COUNT = PYCO_SCRIPT_COUNT_OF(_WORKED);
+
+        // A line of `o_<n>` that folds the value `text` gives, of the type `given`, into its `int`: an integer wrapped,
+        // a float by its bits, a bool as 0 or 1. `$T` in the text is the operands' type and `$U` the value's.
+        static void _write_folded(_state_t *state, const char *text, const _worked_t &operands, const _worked_t &given)
+        {
+            bool truth = ir::same(given.type, ir::TYPE_BOOL);
+            bool wide = ir::same(given.type, ir::TYPE_FLOAT64);
+            _write(state, "    total = rotate_left(total, 5) ^ ");
+            _write(state, truth ? "(if " : wide ? "int(bit_cast[int64](" : ir::is_float(given.type) ? "bit_cast[int](" : ir::same(given.type, ir::TYPE_INT32) ? "(" : "wrapping_convert[int](");
+            for (const char *at = text; *at != 0; at++)
+            {
+                if (at[0] == '$')
+                {
+                    at++;
+                    _write(state, *at == 'T' ? operands.name : given.name);
+                    continue;
+                }
+                state->kept = state->kept && core::append_byte(&state->out, *at);
+            }
+            _write(state, truth ? " then 1 else 0)\n" : wide ? ") >> 32)\n" : ")\n");
+        }
+
+        // `o_<number>` over `worked`: each operation on `a` and `b` guarded as its production is, so none traps
+        // whatever they hold; a count is `n`'s.
+        static void _write_operations(_state_t *state, uint32_t number, const _worked_t &worked)
+        {
+            static const char *const INTEGER[] = {"(a & 15) + (b & 15)", "(a & 15) * (b & 7)", "(a | 16) - (b & 15)", "a / ((b & 7) | 1)", "a % ((b & 7) | 1)", "(a & 63) + 3", "(a | 16) - 3", "a & b", "a | b", "a ^ b", "~a",
+                                                  "a << (n & 7)", "a >> (n & 7)", "rotate_left(a, n)", "rotate_right(b, n)", "wrapping_add(a, b)", "wrapping_sub(a, b)", "wrapping_mul(a, b)", "wrapping_neg(a)",
+                                                  "saturating_add(a, b)", "saturating_sub(a, b)", "saturating_mul(a, b)", "saturating_neg(a)"};
+            static const char *const SIGNED[] = {"-(a & 63)", "abs(-(b & 63))"};
+            static const char *const FLOATS[] = {"a + b", "a - b", "a * b", "a / (abs(b) + 0.5)", "a % (abs(b) + 0.5)", "-a", "abs(a)"};
+            static const char *const NUMERIC[] = {"min(a, b)", "max(a, b)", "clamp(a, min(b, $T(9)), max(b, $T(9)))"};
+            static const char *const TRUTHS[] = {"!a", "a && b", "a || b", "a == b", "a != b"};
+            static const char *const COMPARISONS[6] = {"==", "!=", "<", "<=", ">", ">="};
+            const _worked_t &truth = _WORKED[_WORKED_COUNT - 1];
+            bool integer = ir::is_integer(worked.type);
+            bool numeric = integer || ir::is_float(worked.type);
+            _write_name(state, "o_", number);
+            _write(state, " :: function(a ");
+            _write(state, worked.name);
+            _write(state, ", b ");
+            _write(state, worked.name);
+            _write(state, ", n int) int {\n    total := n\n");
+            for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(INTEGER) && integer; at++)
+            {
+                _write_folded(state, INTEGER[at], worked, worked);
+            }
+            for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(SIGNED) && ir::is_signed(worked.type); at++)
+            {
+                _write_folded(state, SIGNED[at], worked, worked);
+            }
+            for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(FLOATS) && ir::is_float(worked.type); at++)
+            {
+                _write_folded(state, FLOATS[at], worked, worked);
+            }
+            for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(NUMERIC) && numeric; at++)
+            {
+                _write_folded(state, NUMERIC[at], worked, worked);
+            }
+            for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(TRUTHS) && !numeric; at++)
+            {
+                _write_folded(state, TRUTHS[at], worked, truth);
+            }
+            // Each comparison as a value, as a branch, and as one jumped on by its true edge under `||`, by its false
+            // one under `&&`.
+            for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(COMPARISONS) && numeric; at++)
+            {
+                char text[192];
+                snprintf(text, sizeof(text), "a %s b", COMPARISONS[at]);
+                _write_folded(state, text, worked, truth);
+                // And against a constant, which the instruction holds.
+                snprintf(text, sizeof(text), "    if a %s %s(9) {\n        total = total ^ %u\n    }\n    if b %s %s(9) || n > 100 {\n        total = total ^ %u\n    }\n", COMPARISONS[at], worked.name, 5 + at, COMPARISONS[at], worked.name, 32 << at);
+                _write(state, text);
+                snprintf(text, sizeof(text), "    if a %s b {\n        total = total ^ %u\n    }\n    if a %s b || n > 100 {\n        total = total ^ %u\n    }\n    if n < 100 && b %s a {\n        total = total ^ %u\n    }\n", COMPARISONS[at], 3 + at,
+                         COMPARISONS[at], 64 << at, COMPARISONS[at], 1024 << at);
+                _write(state, text);
+            }
+            // To each other type, by each conversion there is, one that may trap from what fits any type.
+            for (uint32_t at = 0; at < _WORKED_COUNT; at++)
+            {
+                const _worked_t &to = _WORKED[at];
+                opcode_t plain = conversion_of(worked.type, to.type);
+                if (plain == opcode_t::convert)
+                {
+                    _write_folded(state, "$U(a)", worked, to);
+                }
+                if (plain == opcode_t::convert_checked)
+                {
+                    _write_folded(state, integer ? "$U(a & 63)" : "$U(clamp(a, 0.0, 63.0))", worked, to);
+                    _write_folded(state, "checked_convert[$U](a) ?? $U(1)", worked, to);
+                }
+                if (deliberate_of(opcode_t::saturating_convert, worked.type, to.type))
+                {
+                    _write_folded(state, "saturating_convert[$U](a)", worked, to);
+                }
+                if (deliberate_of(opcode_t::wrapping_convert, worked.type, to.type))
+                {
+                    _write_folded(state, "wrapping_convert[$U](a)", worked, to);
+                }
+                if (deliberate_of(opcode_t::bit_cast, worked.type, to.type))
+                {
+                    _write_folded(state, "bit_cast[$U](a)", worked, to);
+                }
+            }
+            _write(state, "    return total\n}\n\n");
+        }
+
+        // `o_<n>` over a drawn type, its call's operands literals of it, at its type's edges one time in five.
+        static void _write_operations_constant(_state_t *state, core::string_builder_t *held)
+        {
+            uint32_t before = state->out.bytes.count;
+            const _worked_t &worked = _WORKED[_below(state, _WORKED_COUNT)];
+            uint32_t number = _name(state);
+            _exchange_held(state, held);
+            _write_operations(state, number, worked);
+            _exchange_held(state, held);
+            // The call written once, then taken back, so the constant and the run are given the same text.
+            uint32_t mark = _here(state);
+            _write_name(state, "o_", number);
+            _write(state, "(");
+            _literal(state, worked.type);
+            _write(state, ", ");
+            _literal(state, worked.type);
+            _write(state, ", ");
+            _write_unsigned(state, _below(state, 64));
+            _write(state, ")");
+            char call[128] = {};
+            uint32_t length = _here(state) - mark;
+            PYCO_SCRIPT_ASSERT(!state->kept || length < sizeof(call), "a call of two literals within its buffer");
+            if (state->kept)
+            {
+                memcpy(call, state->out.bytes.data + mark, length);
+                state->kept = core::resize(&state->out.bytes, mark);
+            }
+            _write_held_assertion(state, held, "", " == ", "", call);
+            _count(state, construct_t::constant_operations);
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
+        static_assert(_WORKED_COUNT == OPERATION_TYPES, "a function of every operation for each scalar type");
+
+        const char *operation_type_name(uint32_t which)
+        {
+            return which < _WORKED_COUNT ? _WORKED[which].name : "?";
+        }
+
+        bool operations_at_the_edges(uint32_t which, uint32_t pair, core::string_builder_t *out)
+        {
+            const _worked_t &worked = _WORKED[which];
+            bool numeric = !ir::same(worked.type, ir::TYPE_BOOL);
+            bool integer = ir::is_integer(worked.type);
+            const char *least = !numeric ? "false" : integer ? _SMALLEST[worked.type._value] : "-3.0e30";
+            const char *most = !numeric ? "true" : integer ? _LARGEST[worked.type._value] : "1.0e-40";
+            const char *a = (pair & 1) != 0 ? most : least;
+            const char *b = (pair & 2) != 0 ? most : least;
+            uint32_t n = (pair & 1) != 0 ? 63 : 5;
+            char call[128];
+            snprintf(call, sizeof(call), "o_1(%s(%s), %s(%s), %u)", worked.name, a, worked.name, b, n);
+            if (!numeric)
+            {
+                snprintf(call, sizeof(call), "o_1(%s, %s, %u)", a, b, n);
+            }
+            _state_t state = {};
+            state.kept = true;
+            state.receiver = UINT32_MAX;
+            state.out = *out;
+            _write_operations(&state, 1, worked);
+            _write(&state, "R_2 :: ");
+            _write(&state, call);
+            _write(&state, "\n\nmain :: function() bool {\n    return R_2 == ");
+            _write(&state, call);
+            _write(&state, "\n}\n");
+            *out = state.out;
+            return state.kept;
+        }
+
+        // `x_<n>`: the statements of each of the root's families in `drawn`, a bit each, over an `int` parameter and an
+        // `int` local, the local returned.
+        typedef bool (*_family_statement_t)(_state_t *);
+        static const _family_statement_t _FAMILY_STATEMENTS[CONSTANT_FAMILIES] = {_fixed_statement, _tree_statement, _wide_statement, _counter_statement, _span_statement, _vector_statement, _reach_statement};
+
+        const char *constant_family_name(uint32_t which)
+        {
+            static const char *const NAMES[CONSTANT_FAMILIES] = {"fixed", "tree", "wide", "counter", "span", "vector", "reach"};
+            return which < CONSTANT_FAMILIES ? NAMES[which] : "?";
+        }
+
+        static void _write_families_constant(_state_t *state, core::string_builder_t *held)
+        {
+            const bool here[CONSTANT_FAMILIES] = {_fixed_here(state), _tree_here(state), _wide_here(state), _counter_here(state), _spans_here(state), _vectors_here(state), _reach_here(state)};
+            uint32_t drawn = 0;
+            uint32_t asked = state->options.constant_families;
+            for (uint32_t family = 0; family < CONSTANT_FAMILIES; family++)
+            {
+                bool taken = asked != 0 ? (asked & (1u << family)) != 0 : _below(state, 2) == 0;
+                drawn |= here[family] && taken ? 1u << family : 0;
+            }
+            if (drawn == 0)
+            {
+                return;
+            }
+            uint32_t before = state->out.bytes.count;
+            uint32_t number = _name(state);
+            // Its text goes after `main`: no ranges, as its kin have none, and none of it the budget's.
+            uint32_t ranges = state->program->ranges.count;
+            uint64_t unbudgeted = state->unbudgeted;
+            uint32_t marked = state->scope.count;
+            _exchange_held(state, held);
+            _write_name(state, "x_", number);
+            _write_name(state, " :: function(v_", _declare(state, ir::TYPE_INT32, false));
+            _write_name(state, " int) int {\n    v_", _declare(state, ir::TYPE_INT32, true));
+            _write_name(state, " := v_", state->scope.data[marked].number);
+            _write(state, "\n");
+            for (uint32_t family = 0; family < CONSTANT_FAMILIES && state->kept; family++)
+            {
+                if ((drawn & (1u << family)) != 0)
+                {
+                    _write_indent(state);
+                    PYCO_SCRIPT_UNUSED(_FAMILY_STATEMENTS[family](state));
+                    _write(state, "\n");
+                }
+            }
+            _write_name(state, "    return v_", state->kept ? state->scope.data[marked + 1].number : 0);
+            _write(state, "\n}\n\n");
+            _exchange_held(state, held);
+            state->scope.count = marked;
+            state->unbudgeted = unbudgeted;
+            state->program->ranges.count = ranges;
+            char call[32];
+            snprintf(call, sizeof(call), "x_%u(%u)", number, _below(state, 200));
+            _write_held_assertion(state, held, "", " == ", "", call);
+            _count(state, construct_t::constant_families);
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
+        // Each of the two, one time in two, where no trap is planted and a leaf may be other than a literal; in `main`
+        // before any local, as every constant's call.
+        static void _run_work(_state_t *state, core::string_builder_t *held)
+        {
+            if (_has(state, FEATURE_TRAPS) || state->options.literal_leaves)
+            {
+                return;
+            }
+            if (state->kept && _below(state, 2) == 0)
+            {
+                _write_operations_constant(state, held);
+            }
+            if (state->kept && _below(state, 2) == 0)
+            {
+                _write_families_constant(state, held);
+            }
+        }
+
         // Each declaration written since `first`, a blank line after it, a range of its own: a range is within one
         // declaration, so the reducer deletes them one by one and `_order_declarations` moves them so.
         static void _record_declarations(_state_t *state, uint32_t first)
@@ -10333,6 +10626,7 @@ namespace pyco_script
             // Calls run as constants (04 Q11), before any local.
             core::string_builder_t held = {.bytes = {.allocator = state->out.bytes.allocator}};
             _run_constants(state, &held);
+            _run_work(state, &held);
             // The recursive function, by its guarded call, and the pressure function, whose values are all read.
             for (uint32_t index = 0; index < state->functions.count && state->kept; index++)
             {

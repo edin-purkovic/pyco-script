@@ -3067,6 +3067,30 @@ namespace pyco_script
             core::array_t<_held_step_t> steps;
         };
 
+        // Room for the values a run's tree becomes, one a node and an optional's presence or a case's tag besides,
+        // taken at once: the tables that hold them would grow by doubling, and a long list's old and new rooms beside
+        // each other are most of what it costs the compile (AQ664). A sixteenth more is taken with them, since the
+        // values of what comes after the constant would otherwise double the full tables at once. False, the checker's
+        // refusal set, when it was refused.
+        static bool _run_values_room(_checker_t *checker, const run_values_t &values)
+        {
+            model_t *model = checker->model;
+            uint64_t count = values.nodes.count;
+            for (uint32_t node = 0; node < values.nodes.count; node++)
+            {
+                run_kind_t kind = values.nodes.data[node].kind;
+                count += kind == run_kind_t::optional || kind == run_kind_t::variant ? 1 : 0;
+            }
+            count += count / 16 + 64;
+            if (!core::reserve_long(&model->constants, model->constants.count + count) || !core::reserve_long(&checker->floats, checker->floats.count + count) || !core::reserve_long(&model->members, model->members.count + count) ||
+                (values.bytes.count > 0 && !core::reserve_long(&model->string_bytes, uint64_t{model->string_bytes.count} + values.bytes.count)))
+            {
+                _refused(checker);
+                return false;
+            }
+            return true;
+        }
+
         // The model's value of a run's (R4's way back, R18 (1)): the tree held to the type it expects, its kind, its
         // count and a case's or an optional's presence, a mismatch a fault of ours behind an assert (false,
         // `way->faulted` set). The first interface value it meets, in the value's order, ends it (`way->interface`). A
@@ -3166,7 +3190,7 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(!*faulted, "a run's value comes back as its type is (04 R18 (1))");
             // A case's tag is its position, made here and not read from the case, whose own value is its tag only where
             // it has a payload (AQ518) and which nothing may have asked for (AQ521).
-            bool kept = !*faulted && (expected != run_kind_t::variant || core::push(&members, _typed_value(checker, TYPE_UINT32, made.bits)));
+            bool kept = !*faulted && core::reserve(&members, count + (expected == run_kind_t::variant ? 1u : 0u)) && (expected != run_kind_t::variant || core::push(&members, _typed_value(checker, TYPE_UINT32, made.bits)));
             for (uint32_t index = 0; index < count && kept; index++)
             {
                 type_t member = TYPE_NONE;
@@ -3369,6 +3393,10 @@ namespace pyco_script
             source::range_t expression = _range(context, run_expression(context.tree, defined));
             _run_way_t way = {.faulted = false, .interface = TYPE_NONE, .steps = {.allocator = checker->allocator}};
             value_t value = {0};
+            if (end == run_end_t::ran && !_run_values_room(checker, values))
+            {
+                end = run_end_t::refused;
+            }
             if (end == run_end_t::ran && !_run_value(checker, _run_type(checker, constant), values, 0, &value, &way))
             {
                 bool held = !same(way.interface, TYPE_NONE) && !checker->refused;

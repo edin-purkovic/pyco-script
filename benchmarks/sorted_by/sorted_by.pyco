@@ -1,0 +1,48 @@
+# Sorts by a key function (006/05 X13): n records, a draw of a linear congruential generator, their index and a payload,
+# sorted by `sort_by`, which computes each record's key once and keeps the order of records of one key (09).
+# `sorted_by`'s key is a module function; `sorted_by_captured`'s an inline function that captures a local, so a
+# function's call and a captured value's stand apart. Each returns FNV-1a over the sorted records' indices and payloads,
+# so an order off by one pair is seen, and the two give one result. The C++ references are in sorted_by.cpp.
+
+record :: struct { draw uint32, index int, payload int64 }
+
+next_state :: function(state uint32) uint32 {
+    return wrapping_add(wrapping_mul(state, uint32(1664525)), uint32(1013904223))
+}
+
+# A draw's top 24 bits below 100,000, so among 240,000 records most keys are held twice or more and stability shows.
+key_of :: function(&item record) int {
+    return int(item.draw >> 8) % 100000
+}
+
+records_of :: function(n int) []record {
+    items := []record{}
+    state := uint32(12345)
+    for index in 0 ..< n {
+        state = next_state(state)
+        items.push(record { .draw = state, .index = index, .payload = int64(index) * 3 })
+    }
+    return items
+}
+
+hash_of :: function(&items []record) uint32 {
+    h := uint32(2166136261)
+    for &item in items {
+        h = wrapping_mul(h ^ uint32(item.index), uint32(16777619))
+        h = wrapping_mul(h ^ uint32(item.payload & 0xFFFFFFFF), uint32(16777619))
+    }
+    return h
+}
+
+export sorted_by :: function(n int) uint32 {
+    items := records_of(n)
+    items.sort_by(key_of)
+    return hash_of(items)
+}
+
+export sorted_by_captured :: function(n int) uint32 {
+    items := records_of(n)
+    keys := 100000 + n * 0
+    items.sort_by(function(&item record) int { return int(item.draw >> 8) % keys })
+    return hash_of(items)
+}

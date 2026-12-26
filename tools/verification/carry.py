@@ -27,7 +27,8 @@
 # (design §9.2), only when the judging code of the old tools and of these is the same; with `alone:`, the entries that
 # log's run alone caught by load marks alone flagged `alone` (AQ78).
 # carry.py root <directory> <name>: the path of a tree at ROOT_LENGTH characters there (AQ76), for a frozen copy.
-# carry.py merge <store> <store> <out>: two stores as one, the second's entry standing where both have one.
+# carry.py merge <store>... <out>: several stores as one, each row's entry whole from one of them; refused, with nothing
+# written, where the stores were made otherwise than each other or hold one row's run otherwise (`merge`).
 import ast
 import hashlib
 import json
@@ -62,7 +63,7 @@ JUDGING = {"reversions.py": ("suite", "suite_arguments", "row_running", "fuzz", 
            "carry.py": ("caught", "CAUGHT", "_GREW", "growth_lines", "ENVIRONMENT")}
 # The module-level names the judging code reaches that shape no result, each with its reason. The self-test holds that
 # every name it reaches is in one list or the other, so a helper `suite` comes to call is classified before it carries.
-NOT_JUDGING = {"reversions.py": {"record_times": "writes the case-times file alone", "TIMES": "the case-times file", "who": "a log line's worker tag",
+NOT_JUDGING = {"reversions.py": {"record_times": "writes the case-times file, and the lines a run names a charge in (`charged`), alone", "TIMES": "the case-times file", "who": "a log line's worker tag",
                                  "mode": "which process this is", "work": "the worker's tree, set per worker",
                                  "subprocess": "launches a suite, with longer hang guards under load: only a limit's result hangs on them, a load mark",
                                  "_GuardedLaunch": "that launch", "guarded_launch": "that launch's command", "_SUITE_LAUNCH": "how it knows a suite's", "GUARD_LOAD": "the load it begins at"},
@@ -455,17 +456,41 @@ def load(path):
     return {(entry["key"], entry["kind"]): entry for entry in stored["entries"]}
 
 
-def merge(first, second, out):
-    # Two stores as one (the auditor, at 02-1b: a `rows:` run's store beside its table's): every entry of both by key
-    # and kind, the second's standing where both hold one; the header the second's.
-    entries = {}
-    header = {}
-    for path in (first, second):
-        stored = json.load(open(path, encoding="utf-8"))
-        header = {name: value for name, value in stored.items() if name != "entries"}
-        entries.update({(entry["key"], entry["kind"]): entry for entry in stored["entries"]})
-    json.dump(dict(header, entries=[entries[key] for key in sorted(entries)]), open(out, "w", encoding="utf-8"))
-    print(f"carry merge: {len(entries)} entries, {first} and {second}, into {out}")
+# What every entry of stores merged as one shares: none of it is a row's, so one that differs was made by other tools or
+# on another machine, and no result beside it may stand for a table here. `arguments` are shared by a kind of run.
+MADE_ALIKE = ("harness", "seed", "environment", "toolchain")
+
+
+def merge(paths, out):
+    # Several stores as one, for a table that carries rows tried in more runs than one (the auditor, at 006/05-3): each
+    # row's entry is whole from one store, never a field of two. Refused, and nothing written, where an entry was not
+    # made as the first one was (MADE_ALIKE, and its kind's arguments), and where two stores hold one row's run with
+    # anything its result hangs on differing (`decide`) or with another verdict (`catching`), since neither store says
+    # which a table may take. Two that hold it alike give the later's.
+    entries, held_by, first, arguments, refused = {}, {}, None, {}, []
+    for path in paths:
+        for entry in json.load(open(path, encoding="utf-8"))["entries"]:
+            run = (entry["key"], entry["kind"])
+            said = f"{entry['key']} ({entry['kind']}) in {path}"
+            first = first or (entry, path)
+            refused += [f"{said}: its {field} is not {first[1]}'s" for field in MADE_ALIKE if entry.get(field) != first[0].get(field)]
+            if arguments.setdefault(entry["kind"], entry.get("arguments")) != entry.get("arguments"):
+                refused.append(f"{said}: its arguments are not those of its kind's first entry")
+            if run in entries:
+                alike, why = decide(entries[run], entry)
+                if not alike:
+                    refused.append(f"{said}: {why} from {held_by[run]}'s")
+                elif catching(entries[run]["result"]) != catching(entry["result"]):
+                    refused.append(f"{said}: its verdict is not {held_by[run]}'s")
+            entries[run], held_by[run] = entry, path
+    if refused or not entries:
+        for line in refused[:20]:
+            print(f"carry merge: refused: {line}")
+        print(f"carry merge: REFUSED, {len(refused)} in all, nothing written" if refused else "carry merge: REFUSED: no entry in any store")
+        return 1
+    json.dump({"table": "merged of " + ", ".join(paths), "built_from": sorted({entry.get("built_from", "unnamed") for entry in entries.values()}),
+               "entries": [entries[run] for run in sorted(entries)]}, open(out, "w", encoding="utf-8"))
+    print(f"carry merge: {len(entries)} entries of {len(paths)} stores into {out}")
     return 0
 
 
@@ -714,18 +739,41 @@ def self_test():
         failures.append("a carried catch recorded alone was listed again")
     if recordable(limited, False) or not recordable(limited, True) or not recordable(failed, False):
         failures.append("a catch by load marks alone was recorded while sharing, or not when alone, or a FAIL was not")
-    # merge: an entry in both takes the second's, and one in either alone stays.
+    # merge: a row in one store stays whole, one that two hold alike is there once, the later's; and each thing the
+    # stores may not differ in is planted alone and refused, nothing written.
+    import contextlib
+    import io
     import tempfile
     directory = tempfile.mkdtemp(prefix="carry_merge_test_")
     try:
-        paths = [os.path.join(directory, name) for name in ("first.json", "second.json", "out.json")]
-        json.dump({"table": "a", "entries": [dict(base, key="A", result="old"), dict(base, key="B", result="b")]}, open(paths[0], "w"))
-        json.dump({"table": "b", "entries": [dict(base, key="A", result="new"), dict(base, key="C", result="c")]}, open(paths[1], "w"))
-        merge(*paths)
-        merged = load(paths[2])
-        results = {key: entry["result"] for (key, _), entry in merged.items()}
-        if results != {"A": "new", "B": "b", "C": "c"} or json.load(open(paths[2]))["table"] != "b":
-            failures.append(f"the merged store held {results}")
+        paths = [os.path.join(directory, name) for name in ("first.json", "second.json", "third.json", "out.json")]
+
+        def merged(*stores):
+            # Each store's entries written and merged: whether it was taken, what it wrote, and what it said.
+            for path, held in zip(paths, stores):
+                json.dump({"table": path, "built_from": "x", "entries": held}, open(path, "w"))
+            if os.path.exists(paths[-1]):
+                os.remove(paths[-1])
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                status = merge(paths[: len(stores)], paths[-1])
+            return status, load(paths[-1]) if os.path.exists(paths[-1]) else None, said.getvalue()
+
+        def of(key, result=passed, **changed):
+            return dict(base, **{"key": key, "result": result, "table": "t", **changed})
+        status, held, said = merged([of("A", failed, table="one"), of("B", result=failed)], [of("A", failed + " (26 s)", table="two"), of("C")], [of("D")])
+        if status != 0 or held is None or sorted(key for key, _ in held) != ["A", "B", "C", "D"] or held[("A", base["kind"])]["table"] != "two" or held[("B", base["kind"])] != of("B", result=failed):
+            failures.append(f"three stores alike were not merged whole: {status}, {said}")
+        other_objects = {name: "0" * 64 for name in base["objects"]}
+        plants = {"another verdict": of("A", passed), "another case's catch": of("A", "FAIL another_case (1 s)"), "other objects": of("A", failed, objects=other_objects), "another edit": of("A", failed, edit="0"),
+                  "another toolchain": of("E", toolchain={"clang": "another"}), "another seed": of("E", seed=base["seed"] + 1), "other arguments": of("E", arguments=["--another"]),
+                  "another harness": of("E", harness="0"), "another environment": of("E", environment={})}
+        for name, planted in plants.items():
+            status, held, said = merged([of("A", failed)], [of("B"), planted])
+            if status == 0 or held is not None or "REFUSED, 1 in all" not in said:
+                failures.append(f"a store with {name} was merged, or not refused for it alone: {status}, {said}")
+        if merged([], [])[0] == 0:
+            failures.append("stores of no entry were merged")
     finally:
         shutil.rmtree(directory)
     # The fixed-length root (AQ76): two directories of other lengths give roots of one length; one too long is refused,
@@ -749,7 +797,9 @@ if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
     sys.exit(self_test())
 if __name__ == "__main__" and sys.argv[1:2] == ["restamp"] and len(sys.argv) in (5, 6):
     sys.exit(restamp(*sys.argv[2:5], *[argument[6:] for argument in sys.argv[5:] if argument.startswith("alone:")]))
-if __name__ == "__main__" and sys.argv[1:2] == ["merge"] and len(sys.argv) == 5:
-    sys.exit(merge(*sys.argv[2:5]))
+if __name__ == "__main__" and sys.argv[1:2] == ["merge"] and len(sys.argv) >= 5:
+    if os.path.realpath(sys.argv[-1]) in [os.path.realpath(path) for path in sys.argv[2:-1]]:
+        sys.exit("carry merge: the store it writes is one it reads")
+    sys.exit(merge(sys.argv[2:-1], sys.argv[-1]))
 if __name__ == "__main__" and sys.argv[1:2] == ["root"] and len(sys.argv) == 4:
     print(fixed_root(sys.argv[2], sys.argv[3]))

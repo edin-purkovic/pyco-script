@@ -131,12 +131,13 @@ namespace pyco_script
             uint32_t pressure_past_per_hundred; // its chance of more than its frame holds, so E9909 is met (AQ25)
             uint32_t trap_per_thousand;         // a planted trap's chance at each guard, with FEATURE_TRAPS
             bool literal_leaves;                // every leaf a literal, each expression over constants (AQ52's case)
+            uint32_t constant_families;         // the families whose statements a constant runs, a bit each, where the root has them; 0 draws each (AQ670)
         };
 
         // A pressure function keeps more values live than its frame holds 5 times in 100, so in about 2.5% of
         // programs, the feature being drawn half the time; 70 times in 100 it keeps 129 to 254, past r127 (AQ25), and
         // else 1 to 128.
-        constexpr options_t DEFAULT_OPTIONS = {.features = 0, .byte_budget = 6000, .expression_depth = 4, .statement_depth = 3, .function_most = 6, .module_most = 2, .pressure_most = 300, .pressure_past_per_hundred = 5, .trap_per_thousand = 5, .literal_leaves = false};
+        constexpr options_t DEFAULT_OPTIONS = {.features = 0, .byte_budget = 6000, .expression_depth = 4, .statement_depth = 3, .function_most = 6, .module_most = 2, .pressure_most = 300, .pressure_past_per_hundred = 5, .trap_per_thousand = 5, .literal_leaves = false, .constant_families = 0};
 
         // ---- the productions ----------------------------------------------------------------------------------------
 
@@ -453,6 +454,8 @@ namespace pyco_script
             place_use,              // one use of one place or value, `pairs` counting which (006/05)
             place_constant,         // one of those run as a constant too
             cycle_text,             // the text of a type that holds itself, `cycles` counting which (AQ625)
+            constant_operations,    // a constant that does every operation of one scalar type (006/05 R1, AQ670)
+            constant_families,      // one that does the work of the root's own families
             count,
         };
 
@@ -525,6 +528,16 @@ namespace pyco_script
         };
         constexpr uint32_t WORK_SHAPES = static_cast<uint32_t>(work_shape_t::step) + 1;
         bool work_at_its_bound(work_shape_t shape, bool other, core::string_builder_t *out);
+        // The function that does every operation of the scalar type `which` (006/05 R1, AQ670), under OPERATION_TYPES,
+        // called by a constant and by `main` with the type's edges as its operands, the first the largest where `pair`
+        // has bit 0 and the second where it has bit 1; `main` returns whether the two are one value.
+        constexpr uint32_t OPERATION_TYPES = 11;
+        constexpr uint32_t EDGE_PAIRS = 4;
+        // The families whose statements a constant runs, in `constant_families`' bits.
+        constexpr uint32_t CONSTANT_FAMILIES = 7;
+        const char *constant_family_name(uint32_t which);
+        const char *operation_type_name(uint32_t which);
+        bool operations_at_the_edges(uint32_t which, uint32_t pair, core::string_builder_t *out);
         // `program` copied into `copy`, which the caller destroys; false when the allocator refused.
         bool copy(const program_t *program, program_t *copy);
 

@@ -138,7 +138,7 @@ namespace
         char candidate[1024];
         snprintf(candidate, sizeof(candidate), "%s.candidate", path);
         char command[4096];
-        snprintf(command, sizeof(command), "'%s' --batch -o 'process launch -X false' -k 'bt 32' -k quit -- '%s' %s", _debugger, _program, replay_option);
+        snprintf(command, sizeof(command), "'%s' --batch -o 'process launch -X false' -k 'bt 32' -k 'process kill' -k quit -- '%s' %s", _debugger, _program, replay_option);
         core::array_t<uint8_t> reduced = {.allocator = heap_allocator()};
         fuzzer::reduction_result_t result = {};
         bool made = fuzzer::reduce_in_processes(heap_allocator(), input.data, input.count, command, candidate, &reduced, &result);

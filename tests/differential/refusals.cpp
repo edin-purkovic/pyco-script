@@ -6,6 +6,7 @@
 #include "differential/differential.h"
 
 #include <pyco-script/pyco_script.h>
+#include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/core/numbers.h>
 
 #include <string.h>
@@ -119,8 +120,9 @@ namespace
         return pyco_script::ir::same(type, pyco_script::ir::TYPE_FLOAT64) && (bits & 0x7FF0000000000000ull) == 0x7FF0000000000000ull && (bits & 0x000FFFFFFFFFFFFFull) != 0;
     }
 
-    // `input` compiled, `main` found by its signature and called under the oracle's limits when the input gives it,
-    // everything from `tracking`, then destroyed.
+    // `input` compiled at the tests' compile-time step limit, as the oracle's compile is (AQ675), `main` found by its
+    // signature and called under the oracle's limits when the input gives it, everything from `tracking`, then
+    // destroyed.
     hosted_t _host(pyco_script::core::tracking_allocator_t *tracking, const pyco_script::differential::hosted_input_t *input)
     {
         const pyco_script::allocator_t *allocator = pyco_script::core::allocator_of(tracking);
@@ -132,7 +134,7 @@ namespace
         {
             pyco_script::source_files_t files = {.user_data = const_cast<pyco_script::differential::hosted_input_t *>(input), .list = _list, .read = _read};
             pyco_script::text_t root = {.data = input->files.data[0].path.data, .length = input->files.data[0].path.length};
-            hosted.compiled = pyco_script::compile(compiler, {.root = root, .files = files, .required_entry = {.data = "main", .length = 4}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &compiled);
+            hosted.compiled = pyco_script::compile(compiler, {.root = root, .files = files, .required_entry = {.data = "main", .length = 4}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = pyco_script::compile_time::TEST_STEPS}, &compiled);
             hosted.listed = hosted.compiled == pyco_script::compiled_t::refused && (pyco_script::diagnostic_count(compiler) != 0 || pyco_script::diagnostics_text(compiler).length != 0);
         }
         hosted.program = compiled != nullptr;
@@ -199,6 +201,7 @@ bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, co
     counting.counts_moves = true;
 #endif
     hosted_t whole = _host(&counting, input);
+    report->whole = static_cast<uint32_t>(whole.compiled);
     report->allocations = pyco_script::core::allocation_count(&counting);
     bool clean = pyco_script::core::live_count(&counting) == 0 && pyco_script::core::error_count(&counting) == 0;
     pyco_script::core::destroy(&counting);

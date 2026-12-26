@@ -342,7 +342,7 @@ for list in $V/presets/rest/rerun_alone.txt $V/presets/rest-b/rerun_alone.txt; d
     [ -s "$list" ] || continue
     while read -r preset suite; do
         binary=$TREE/build/$preset/bin/pyco-script-$suite-tests
-        bash $TOOLS/gated.sh $V/presets/alone-gate.log "$preset's $suite suite alone (AQ339)" presets 1 perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 1200 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "$binary" --case-times < /dev/null > $V/presets/alone-$preset-$suite.log 2>&1
+        bash $TOOLS/gated.sh $V/presets/alone-gate.log "$preset's $suite suite alone (AQ339)" presets 1 perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 1200 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "$binary" --case-times < /dev/null > $V/presets/alone-$preset-$suite.log 2>&1
         pkill -9 -f "^$binary" 2>/dev/null
         echo "$preset $suite $(lldb_verdict $V/presets/alone-$preset-$suite.log pyco-script-$suite-tests)" >> $ALONE
         say "AQ339: $preset's $suite suite, failed while sharing by a load mark or a growth ratio alone, run alone: $(tail -1 $ALONE)"

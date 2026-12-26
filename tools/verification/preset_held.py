@@ -15,9 +15,11 @@ import os
 import sys
 import tempfile
 
-# A compiler named by the preset is held in the cache by the path CMake found it at.
+# The preset is the one of the tree the directory was configured from (CMAKE_HOME_DIRECTORY in its cache), never of the
+# tree these tools stand in: a frozen copy built by later tools is held to its own presets (006/05-3: a measure's tree
+# with a limit of 60 s was refused by the 90 s its tools' tree had since). A compiler named by the preset is held in
+# the cache by the path CMake found it at.
 _FOUND_BY_PATH = ('CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER')
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def _presets(path):
@@ -49,14 +51,19 @@ def _cache(path):
     return values
 
 
-def held(directory, presets_path):
+def held(directory):
     """The differences between `directory`'s cache and its preset, as lines; none when it is held or is no preset's."""
     name = os.path.basename(os.path.normpath(directory))
     cache_path = os.path.join(directory, 'CMakeCache.txt')
-    presets = _presets(presets_path)
-    if name not in presets or not os.path.isfile(cache_path):
+    if not os.path.isfile(cache_path):
         return []
     cache = _cache(cache_path)
+    presets_path = os.path.join(cache.get('CMAKE_HOME_DIRECTORY', ''), 'CMakePresets.json')
+    if not os.path.isfile(presets_path):
+        return ['%s: configured from no tree with presets (%s)' % (directory, cache.get('CMAKE_HOME_DIRECTORY', 'none named'))]
+    presets = _presets(presets_path)
+    if name not in presets:
+        return []
     differences = []
     for key, wanted in sorted(_variables(presets, name).items()):
         wanted = str(wanted)
@@ -85,13 +92,25 @@ def _self_test():
             ('a compiler found at its path', 'gcc', 'CMAKE_CXX_COMPILER:FILEPATH=/opt/homebrew/bin/g++-15\n', 0),
             ('another compiler', 'gcc', 'CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++\n', 1),
         ]
+        # A second tree whose limit is another: its own cache is held to it, and the first tree's limit there is a
+        # difference.
+        frozen = os.path.join(scratch, 'frozen')
+        os.makedirs(frozen)
+        with open(os.path.join(frozen, 'CMakePresets.json'), 'w', encoding='utf-8') as file:
+            json.dump({'configurePresets': [{'name': 'fuzz', 'cacheVariables': {'PYCO_SCRIPT_CASE_SECONDS': '60'}}]}, file)
+        homes = {"a frozen tree's own limit": frozen, "another tree's limit in a frozen one": frozen, 'a tree gone': os.path.join(scratch, 'gone')}
+        cases += [
+            ("a frozen tree's own limit", 'fuzz', 'PYCO_SCRIPT_CASE_SECONDS:STRING=60\n', 0),
+            ("another tree's limit in a frozen one", 'fuzz', 'PYCO_SCRIPT_CASE_SECONDS:STRING=300\n', 1),
+            ('a tree gone', 'fuzz', 'PYCO_SCRIPT_CASE_SECONDS:STRING=60\n', 1),
+        ]
         failed = 0
         for label, name, text, expected in cases:
             directory = os.path.join(scratch, label.replace(' ', '-'), name)
             os.makedirs(directory)
             with open(os.path.join(directory, 'CMakeCache.txt'), 'w', encoding='utf-8') as file:
-                file.write('# CMake cache\n//A comment\n' + text)
-            found = len(held(directory, presets_path))
+                file.write('# CMake cache\n//A comment\nCMAKE_HOME_DIRECTORY:INTERNAL=%s\n' % homes.get(label, scratch) + text)
+            found = len(held(directory))
             if (found > 0) != (expected > 0):
                 print('preset_held self-test: %s: %d differences, expected %s' % (label, found, 'some' if expected else 'none'))
                 failed += 1
@@ -105,10 +124,9 @@ def main(arguments):
     if not arguments:
         print('usage: preset_held.py <build directory>... | --self-test')
         return 2
-    presets_path = os.path.join(_ROOT, 'CMakePresets.json')
     differences = []
     for directory in arguments:
-        differences.extend(held(directory, presets_path))
+        differences.extend(held(directory))
     for line in differences:
         print(line)
     return 1 if differences else 0

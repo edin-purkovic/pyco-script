@@ -5,14 +5,15 @@
 #   pyco_script_lldb_run(<prefix> TIMEOUT <seconds> [RANDOMIZED] [STDOUT <file>] [ENVIRONMENT <name>=<value>...]
 #                        COMMAND <program> [<argument>...])
 #
-# With DEBUGGER set (the script's -DDEBUGGER=<lldb>) the program runs as `lldb --batch -o run -k "bt 6" -k quit`, with
-# no stdin and the time limit. It runs from a copy of its own beside it, so the processes a run leaves (lldb's
-# debugserver starts the program in a process group of its own, which the time limit's kill does not reach) are killed
-# afterwards by that copy's path, which no other run shares (CLAUDE.md). lldb turns address randomization off, and
-# RANDOMIZED turns it back on, for a run that must be loaded as a plain one is. STDOUT sends the program's standard
-# output alone to a file, which lldb's own lines never reach, for a run whose output is compared byte for byte.
-# ENVIRONMENT sets variables for the run, which the program inherits through lldb. Without DEBUGGER the program runs as
-# it is, for a platform without lldb.
+# With DEBUGGER set (the script's -DDEBUGGER=<lldb>) the program runs as `lldb --batch -o run -k "bt 6" -k "process
+# kill" -k quit`, with no stdin and the time limit: after a stop the program is ended first, and has ended before lldb
+# and its server do, so a trap isn't left to the system's crash reporter. It runs from a copy of its own beside it, so
+# the processes a run leaves (lldb's debugserver starts the program in a process group of its own, which the time
+# limit's kill does not reach) are killed afterwards by that copy's path, which no other run shares (CLAUDE.md). lldb
+# turns address randomization off, and RANDOMIZED turns it back on, for a run that must be loaded as a plain one is.
+# STDOUT sends the program's standard output alone to a file, which lldb's own lines never reach, for a run whose
+# output is compared byte for byte. ENVIRONMENT sets variables for the run, which the program inherits through lldb.
+# Without DEBUGGER the program runs as it is, for a platform without lldb.
 #
 # It sets, in the caller's scope:
 #   <prefix>_OUTPUT  stdout and stderr together, with lldb's carriage returns removed (with STDOUT, stderr and lldb's
@@ -67,7 +68,7 @@ function(pyco_script_lldb_run prefix)
         if(run_STDOUT)
             set(launch "process launch -o '${run_STDOUT}'") # lldb refuses `-X` beside `-o`
         endif()
-        execute_process(COMMAND ${environment} "${DEBUGGER}" --batch ${settings} -o "${launch}" -k "bt 6" -k quit -- "${copy}" ${run_COMMAND} INPUT_FILE "${no_input}"
+        execute_process(COMMAND ${environment} "${DEBUGGER}" --batch ${settings} -o "${launch}" -k "bt 6" -k "process kill" -k quit -- "${copy}" ${run_COMMAND} INPUT_FILE "${no_input}"
                         OUTPUT_VARIABLE output ERROR_VARIABLE output RESULT_VARIABLE lldb_result TIMEOUT ${run_TIMEOUT})
         execute_process(COMMAND pgrep -f "^${copy}" OUTPUT_VARIABLE left RESULT_VARIABLE none_left)
         if(none_left EQUAL 0)

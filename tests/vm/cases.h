@@ -57,6 +57,9 @@ void appends_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 void pushes_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 // charge_tests.cpp: the compile-time VM's charges counted by hand (plans/006-abstraction 04 R24 to R28).
 void a_struct_keys_bytes_are_its_parts(pyco_script::test::context_t *context);
+void a_lone_counted_value_owes_its_count(pyco_script::test::context_t *context);
+void elements_charged_by_their_number_owe_no_count(pyco_script::test::context_t *context);
+void a_run_holds_at_most_twice_what_it_counts(pyco_script::test::context_t *context);
 void a_lookup_among_keys_of_one_place_is_charged_its_probes(pyco_script::test::context_t *context);
 void a_walk_past_dead_entries_is_charged_them(pyco_script::test::context_t *context);
 void a_compactions_placements_are_charged_their_probes(pyco_script::test::context_t *context);

@@ -3,3 +3,5 @@
 # (R11) is `none:`, no source reaches the name at compile time, so no process of the run may dispatch it, or `gap:`,
 # the generator does not draw it, so some process must. pyco-script-coverage-codes fails on such a name not listed
 # here, on a mark that does not hold, and on a listed name that 5 programs reach.
+trap gap: a constant that a trap ends is E1802, and the program it stands in doesn't run, so the generator plants no trap where a constant is; the semantic suite's a_trap_labels_its_stack dispatches it in every coverage run
+trap_message gap: a trap with a message, as trap above; the semantic suite's a_trap_labels_its_stack dispatches it, by an `assert` and by a `must` with a message

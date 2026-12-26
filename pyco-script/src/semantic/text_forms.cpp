@@ -464,7 +464,7 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            uint64_t left = FOLD_MEMORY_MOST - checker->folded_bytes;
+            uint64_t left = _fold_text_room(checker);
             core::string_builder_t text = {};
             text.bytes.allocator = checker->allocator;
             text_form_t result = text_form_t::written;
@@ -502,10 +502,10 @@ namespace pyco_script
                 result = append_text_form(&text, checker->model, checker->program, checker->interner, type, value, formatted ? &specifier : nullptr, left);
             }
             _operand_t folded = ERROR_OPERAND;
-            if (result == text_form_t::too_long || (result == text_form_t::written && !_fold_within(checker, _fold_limit_t::memory, text.bytes.count, _range(context, node))))
+            if (result == text_form_t::too_long || (result == text_form_t::written && !_fold_text_within(checker, text.bytes.count, _range(context, node))))
             {
                 // Past the memory left: E9903 at the string, once a compile (R38).
-                PYCO_SCRIPT_UNUSED(result == text_form_t::too_long && _fold_within(checker, _fold_limit_t::memory, left + 1, _range(context, node)));
+                PYCO_SCRIPT_UNUSED(result == text_form_t::too_long && _fold_text_within(checker, left + 1, _range(context, node)));
                 result = text_form_t::too_long;
             }
             else if (result == text_form_t::refused)

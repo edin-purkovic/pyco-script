@@ -353,28 +353,40 @@ main :: function() string {
 - **Compile-time evaluation has limits of its own, fixed by the language version.** They are the same for every host
   and every machine, and no host can change them, since whether a program compiles must not depend on where it is
   compiled. Depth and steps are counted as the source writes the program, as at run time
-  ([20](20-the-host.md#steps-and-depth)). Memory is counted in the language's own terms, not an allocator's bytes: the
-  elements of arrays and maps and the bytes of strings alive at once. Going past one is an error (E9903) whose message
-  names the limit, so a constant whose computation never ends is an error, not a compiler that hangs.
-  - **Memory: 16,777,216 (2^24) bytes and elements,** summed over a compile, since a constant lives until the compile
-    ends: the bytes of every string a constant expression makes (a join, an interpolation, a text form, a slice) and
-    the elements of every array one makes (a slice). A literal's own bytes and elements are the source's and count
-    nothing. With calls, an array counts its room: `reserve` takes the room asked, or twice the array's room when that
-    is more, and a push's growth up to twice its elements; a string counts its room and a map its entries' room; the
-    calls in progress count their frames' memory past the first 64 KiB, in steps of 64 KiB, and their stacks' growth
-    past their first state (*pending user review, plans/006-abstraction 04 R6, AQ476, AQ483*).
+  ([20](20-the-host.md#steps-and-depth)). Memory is counted in the language's own terms, not an allocator's bytes: what
+  is alive at once, by the layout of its type ([06](06-structs-and-methods.md)) and a fixed number for each value.
+  Going past one is an error (E9903) whose message names the limit, so a constant whose computation never ends is an
+  error, not a compiler that hangs.
+  - **Memory: 67,108,864 (2^26) bytes,** in two parts (*pending user review, plans/006-abstraction 04 R6, AQ476, AQ483,
+    AQ664*):
+    - **What the compile's constants keep,** summed over a compile, since a constant lives until the compile ends: 64
+      bytes for each value inside a constant's value (an element, a field, a map's key and its entry's value, an
+      optional's presence, a case's tag), and for each string twice its bytes and 32 more. A string or an array a
+      constant expression makes without a call (a join, an interpolation, a slice) counts the same. A literal's own
+      values are the source's and count nothing.
+    - **What a constant's calls hold while they run,** given back as they let go of it:
+      - an array counts its room times its element's size, and 32 bytes. `reserve` takes the room asked, or twice the
+        array's room when that is more, and a push's growth up to twice its elements. A slice that shares its array's
+        elements counts the 32 alone;
+      - a map counts, for each entry of its room, its key's size, its value's size and 24 bytes, and 32 for the map;
+      - a string counts its room and 16 bytes, an interface value the size of the value it holds and 16;
+      - the calls in progress count their frames' memory past the first 64 KiB, in steps of 64 KiB, and their stacks'
+        growth past their first state;
+      - an operation counts what it needs while it runs: a sort's copy of its elements, and an interpolation's text
+        while it is written.
   - **Steps: 2,147,483,648 (2^31),** each pair of elements a constant comparison compares, as a run counts them, a fixed
     array's too (a repeated form's pair once), stopping at the first difference.
-    - *Pending user review (plans/006-abstraction 04 R24, R27, R28, R30; the limit pending 04-3's measure):* **with
-      calls, a step is an operation executed, and the steps count work as well.** Each operation of the compiled
-      computation is a step, and one whose own work costs more than a few operations even at its smallest (a math
-      function, a matrix's inverse, a call, a map's lookup) pays a fixed number more. Each operation whose work grows
-      with its data or its type is charged the units it does besides, in the language's terms: the bytes and
+    - *Pending user review (plans/006-abstraction 04 R24, R27, R28, R30):* **with calls, a step is an operation
+      executed, and the steps count work as well.** Each operation of the compiled computation is a step, and one
+      whose own work costs more than a few operations even at its smallest (a math function, a matrix's inverse, a
+      call, a map's lookup) pays a fixed number more. Each operation whose work grows with its data or its type is
+      charged the units it does besides, in the language's terms: the bytes and
       elements it copies, moves, makes, hashes, compares or searches, the fields, elements and keys a comparison
       visits, the parts of a struct key, the room `reserve` takes, the slots a map's lookup passes, the removed
       entries a walk passes, and the words of a call's frame that hold counted values. Each block of memory a
       computation takes, for a string, an array, a map or an operation's own scratch, new or grown, is a unit too,
-      and so is each field visited to share or let go of what a struct, an enum or an optional holds.
+      and so is each field visited to share or let go of what a struct, an enum or an optional holds, and each
+      string, array, map or interface value shared or let go of by itself.
       Each unit has a fixed rate, measured against an operation, and an operation pays floor(units × rate / 1024)
       steps for its whole work. The computation is compiled the same way whatever a host asks of its own program,
       so the count is the same for every host, option, machine and optimization level.

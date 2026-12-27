@@ -18,6 +18,16 @@ storage until one side changes it. Any type can be an element, and any hashable 
   `[2.5, 1]` are each a `[]float`); elements of different types are an error (E0903). An empty `[]` has no element to
   give it a type and is an error (E0912) whose fix writes `[]T{}`, with `T` from the context where there is one.
 - **A map literal** `["ana": 3, "bo": 5]` lists keys and values. A constant key written twice is an error (E0906).
+- *Pending user review (plans/007-boundary, AQ685, AQ690):* **a literal of untyped constants alone** takes its type from
+  where it is used, as each of them does ([03](03-scalars-and-operators.md#constants-that-wait-for-a-type)): beside a
+  typed array or map in `==` and `!=`, as a ternary's or a `match`'s arm, as an argument and as another literal's
+  element. So `scores == [9, 8]` compares two `[]uint8`s where `scores` is one, and `[scores, [9, 8]]` is a `[][]uint8`.
+  Where an optional or a result is expected, any literal takes the type of the value it holds: `return [9, 8]` in a
+  function that returns `?[]uint8`.
+- *Pending user review (plans/007-boundary, AQ691):* **an array literal's length takes its type from the same places,**
+  whatever its elements are: a literal is a `[N]T` beside a `[N]T`, and a `[]T` where nothing says otherwise. So with
+  `spot` a `[2]int` and `x` an `int`, `spot == [x, 8]` and `[spot, [x, 8]]` are right, and `spot == [x]` is E0902. A
+  typed element keeps its own type there, so `[x, 8]` beside a `[2]uint8` is an error, as `x` beside a `uint8` is.
 - **A fixed array's length** is a constant of any integer type, an untyped one taking `int`; one below 0, or one
   that is no integer (a distinct type's among them, [16](16-type-definitions.md)), is an error (E0913). `[0]T` is
   allowed: it holds nothing and is one byte, as an empty struct is ([20](20-the-host.md#host-layouts)). A length may

@@ -175,7 +175,7 @@ namespace pyco_script
                                                        "member calls through ?.", "held scalars", "interface captures", "two held types of one lowered type",
                                                        "generics over ordered", "generics over numeric", "generics over integer", "generics over comparable",
                                                        "generics over hashable", "generics over defaulted", "generics over printable", "generics over an interface",
-                                                       "generic structs", "functions as instances", "shifts by constants", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
+                                                       "generic structs", "functions as instances", "shifts by constants", "constants that wait beside a value", "constants that wait converted", "constants before a vector", "literals beside a fixed array", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
                                                        "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
                                                        "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing", "constants stepping through optionals", "tables of rows in constants", "tables of wide rows in constants", "tables of several filled rows in constants", "tables of one row repeated in constants",
                                                        "declarations reversed", "declarations shuffled",
@@ -1654,6 +1654,74 @@ namespace pyco_script
             state->conditional--;
             _write(state, ")");
             _count(state, construct_t::ternary);
+            return varying;
+        }
+
+        // Constants that wait for a type (03, AQ685): an `if`'s arms or a constant shifted by one, and operations on
+        // them, from 0 to 120, so every type holds them and nothing they meet by `+`, `*`, `min` or a wrapping
+        // operation traps. `floating`: for a float's place, which takes no integer's division, shift or bits (AQ686),
+        // and whose values are whole quarters, so a side that folds them rounds nothing. Whether they vary.
+        static bool _waits(_state_t *state, bool floating, uint32_t depth)
+        {
+            static const char *const FLOATS[] = {"0.5", "2.5", "4.0", "3"};
+            struct form_t
+            {
+                const char *before;
+                const char *after;
+            };
+            static const form_t INTEGERS[] = {{"(", " + 2)"}, {"(3 + 1 + ", ")"}, {"(", " * 2)"}, {"(9 - ", " % 4)"}, {"(", " / 2)"}, {"(", " & 5)"}, {"(8 | ", ")"}, {"(", " ^ 1)"}, {"(", " >> 1)"}};
+            static const form_t NUMBERS[] = {{"(", " + 2)"}, {"(0.5 + ", ")"}, {"(", " * 0.5)"}, {"(2 * ", ")"}, {"(1 + 1 + ", ")"}, {"(60.0 + -", ")"}, {"(", " / 2.0)"}};
+            if (depth > 0 && _below(state, 2) == 0)
+            {
+                const form_t &form = floating ? NUMBERS[_below(state, PYCO_SCRIPT_COUNT_OF(NUMBERS))] : INTEGERS[_below(state, PYCO_SCRIPT_COUNT_OF(INTEGERS))];
+                _write(state, form.before);
+                bool varying = _waits(state, floating, depth - 1);
+                _write(state, form.after);
+                return varying;
+            }
+            bool shifted = !floating && _below(state, 3) == 0;
+            _write(state, shifted ? "(1 << (if " : "(if ");
+            bool varying = _expression(state, ir::TYPE_BOOL, 1);
+            for (uint32_t arm = 0; arm < 2; arm++)
+            {
+                _write(state, arm == 0 ? " then " : " else ");
+                if (floating && _below(state, 2) == 0)
+                {
+                    _write(state, FLOATS[_below(state, PYCO_SCRIPT_COUNT_OF(FLOATS))]);
+                }
+                else
+                {
+                    _write_unsigned(state, _below(state, shifted ? 3 : 8));
+                }
+            }
+            _write(state, shifted ? "))" : ")");
+            return varying;
+        }
+
+        // What waits given its type by an operand of `type` beside it, on either side, or by a conversion, whose type
+        // an operation of the other kind is no part of. Whether it varies.
+        static bool _waiting(_state_t *state, type_t type, uint32_t depth)
+        {
+            bool floating = ir::is_float(type);
+            if (_below(state, 3) == 0)
+            {
+                _write(state, _type_name(state, type));
+                _write(state, "(");
+                bool varying = _waits(state, _below(state, 2) == 0, 2);
+                _write(state, ")");
+                _count(state, construct_t::waiting_conversion);
+                return varying;
+            }
+            static const char *const INTEGERS[] = {"wrapping_add(", "wrapping_mul(", "min(", "max("};
+            uint32_t form = _below(state, 4);
+            bool called = !floating || form > 1;
+            bool first = _below(state, 2) == 0;
+            _write(state, called ? INTEGERS[form] : "(");
+            bool varying = first ? _waits(state, floating, 2) : _expression(state, type, depth - 1);
+            _write(state, called ? ", " : form == 0 ? " + " : " * ");
+            varying = (first ? _expression(state, type, depth - 1) : _waits(state, floating, 2)) || varying;
+            _write(state, ")");
+            _count(state, construct_t::waiting_operand);
             return varying;
         }
 
@@ -5403,6 +5471,10 @@ namespace pyco_script
             {
                 varying = _ternary(state, type, depth);
             }
+            else if (_has(state, FEATURE_TERNARY) && !ir::same(type, ir::TYPE_BOOL) && _below(state, 16) == 0)
+            {
+                varying = _waiting(state, type, depth);
+            }
             else if (ir::same(type, ir::TYPE_BOOL) && _structures_here(state) && _below(state, 6) == 0)
             {
                 varying = _structure_comparison(state, depth);
@@ -6766,6 +6838,24 @@ namespace pyco_script
             _write(state, " ^ (");
         }
 
+        // Four elements, each a small constant or an `int` of the program's: no type but a `[]int` by itself.
+        static void _fixed_literal(_state_t *state)
+        {
+            for (uint32_t element = 0; element < 4; element++)
+            {
+                _write(state, element == 0 ? "[" : ", ");
+                if (_below(state, 3) == 0)
+                {
+                    _write_unsigned(state, _below(state, 9));
+                }
+                else
+                {
+                    _expression(state, ir::TYPE_INT32, 0);
+                }
+            }
+            _write(state, "]");
+        }
+
         // A fixed statement (005/06-2b): a block of its own whose locals no other production sees, its reads folded
         // into an assignable `int` local by `^`, so a run that reads an element wrong returns another value. One of:
         // - a `[4]int` written at run-time indexes, an element read back, measured, looped, and as text where strings
@@ -6779,7 +6869,9 @@ namespace pyco_script
         // - an `f_H` of fields of no leaves past and under the inline bytes beside an `int` (AQ190, AQ191), copied, the
         //   copy's `int` written, the two compared, and their lengths read.
         // - a `[4]int`'s and an `f_R`'s methods: `reversed`, `swap`, `index_of`, `contains` and the int array's `sort`
-        //   (005/06-2c).
+        //   (005/06-2c);
+        // - a listed `[4]int` from `f_L` beside a literal, compared, as an element and as an arm, the literal a
+        //   `[4]int` by that alone (AQ691).
         // False when there is no `int` local to fold into.
         static bool _fixed_statement(_state_t *state)
         {
@@ -6789,7 +6881,7 @@ namespace pyco_script
                 return false;
             }
             const uint32_t *fixed = state->fixed;
-            uint32_t form = _below(state, 7);
+            uint32_t form = _below(state, 8);
             _write(state, "{\n");
             state->indent++;
             if (form == 0)
@@ -6969,6 +7061,34 @@ namespace pyco_script
                 _write_name(state, ".contains(v_", flipped);
                 _write(state, "[0]) then 1 else 2))\n");
                 _count(state, construct_t::fixed_method);
+            }
+            else if (form == 7)
+            {
+                uint32_t array = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_LISTED]);
+                _write(state, "(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ", ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ")\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "(if v_", array);
+                _write(state, " == ");
+                _fixed_literal(state);
+                _write_name(state, " then 1 else 2) ^ [v_", array);
+                _write(state, ", ");
+                _fixed_literal(state);
+                _write(state, "][1]");
+                _fixed_index(state, 3);
+                _write(state, " ^ (if ");
+                _expression(state, ir::TYPE_BOOL, 0);
+                _write(state, " then ");
+                _fixed_literal(state);
+                _write_name(state, " else v_", array);
+                _write(state, ")");
+                _fixed_index(state, 3);
+                _write(state, ")\n");
+                _count(state, construct_t::fixed_literal);
             }
             else if (form == 4)
             {
@@ -7414,6 +7534,19 @@ namespace pyco_script
             _write_name(state, " = v_", sink.number);
             _write_name(state, " ^ g_", state->vector_number);
             _write(state, "(");
+            // One time in three after a chain's constants, or after them and what waits, which take its component's
+            // type (AQ687, AQ685).
+            uint32_t chained = _below(state, 6);
+            _write(state, chained == 0 ? "2 * 0.5 * " : chained == 1 ? "0.5 * 2 * " : "");
+            if (chained == 1 && _has(state, FEATURE_TERNARY))
+            {
+                _waits(state, true, 1);
+                _write(state, " * ");
+            }
+            if (chained < 2)
+            {
+                _count(state, construct_t::vector_prefix);
+            }
             _vector_argument(state, false, state->vector_length, false);
             _write(state, ", ");
             _vector_argument(state, false, state->vector_length, false);

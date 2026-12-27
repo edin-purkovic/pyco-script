@@ -101,7 +101,9 @@ E0315, as in any type's place. `>` on two values of a `T` needs `[T: ordered]`.
 - **Inferred from the arguments.** A call's type arguments are found by matching each argument's type with its
   parameter's, exactly: there are no conversions. An untyped constant argument takes its kind's default type
   (`identity(42)` is `identity[int]`) unless another argument fixes the type; untyped constants of the two kinds give
-  `float`, as beside an operator.
+  `float`, as beside an operator. What waits for a type is inferred as a constant is
+  ([03](03-scalars-and-operators.md#constants-that-wait-for-a-type)), a literal of constants wherever a parameter
+  stands in its type: `count([9, 8], score)`, of a `[]T` and a `T`, is `count[uint8]` where `score` is a `uint8`.
 - **Written explicitly** after the name: `default_of[int]()`, needed when a type parameter appears in no parameter.
   `name[...]` after a generic function is a type-argument list and after an array an index; one syntax node serves both
   and the checker decides from what the name denotes: `default_of[[int: int]]()` is an empty map.

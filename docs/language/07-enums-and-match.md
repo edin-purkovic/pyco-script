@@ -215,8 +215,8 @@ On an enum that will grow, prefer listing every case to writing `_`: when a case
 reports it until it is handled, where a `_` would take the new case silently.
 
 **As an expression,** a `match` gives the value of the arm that ran. Every arm is then an expression, and all have one
-type (untyped constants adapt, as with the ternary); an arm of another type, or one with no value, is an error
-(E0708). **As a statement,** each arm is a statement or a block.
+type (untyped constants adapt, and wait where every arm is one, as with the ternary); an arm of another type, or one
+with no value, is an error (E0708). **As a statement,** each arm is a statement or a block.
 
 ```pyco
 PI :: 3.14159

@@ -909,6 +909,63 @@ void fallback_chains_scale_linearly(test::context_t *context)
     _scales_linearly(context, "fallback chains", _phase_t::check, _write_fallback_chain, _compiled_clean, 100000);
 }
 
+// ---- constants that wait for a type (AQ685) ------------------------------------------------------------------------
+
+// `before`, `count` pieces with `between` after each but the last, then `after`, in a function of a bool `c`.
+static void _write_waiting(_written_t *written, uint32_t count, const char *before, const char *piece, const char *between, const char *after)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "export at :: function(c bool, x int8) bool {\n    _ = c\n    return ");
+    _put(written, before);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, piece);
+        _put(written, index + 1 < count ? between : "");
+    }
+    _put(written, after);
+    _put(written, "\n}\n\nmain :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+static void _write_waiting_chain(_written_t *written, uint32_t count)
+{
+    _write_waiting(written, count, "", "(if c then 0 else 1)", " + ", " + x > 5");
+}
+
+static void _write_waiting_arms(_written_t *written, uint32_t count)
+{
+    _write_waiting(written, count, "(", "if c then 1 + (if c then 2 else 3) else ", "", "4) == x");
+}
+
+static void _write_waiting_literal(_written_t *written, uint32_t count)
+{
+    _write_waiting(written, count, "[", "if c then 0 else 1", ", ", "] == [x]");
+}
+
+static void _write_waiting_length(_written_t *written, uint32_t count)
+{
+    _write_waiting(written, count, "[", "0", ", ", ", x] == [x]");
+}
+
+// Each piece a literal 32 deep, its one value typed.
+static void _write_waiting_depth(_written_t *written, uint32_t count)
+{
+    _write_waiting(written, count, "[", "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[x]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]", ", ", "].length() > 5");
+}
+
+void what_waits_scales_linearly(test::context_t *context)
+{
+    // Each part of what waits is typed once, when the place gives the type: an operand of a chain and never the prefix
+    // before it again, an arm of an `else if` chain, an element of a literal beside a typed one, or before one, and
+    // each of a literal's literals.
+    _scales_linearly(context, "a chain that waits", _phase_t::check, _write_waiting_chain, _compiled_clean, 40000);
+    _scales_linearly(context, "arms that wait", _phase_t::check, _write_waiting_arms, _compiled_clean, 40000);
+    _scales_linearly(context, "a literal that waits", _phase_t::check, _write_waiting_literal, _compiled_clean, 40000);
+    _scales_linearly(context, "a literal whose last element is typed", _phase_t::check, _write_waiting_length, _compiled_clean, 100000);
+    _scales_linearly(context, "deep literals", _phase_t::check, _write_waiting_depth, _compiled_clean, 4000);
+}
+
 // `s0` holds `s{count - 1}`, and each other `s{i}` holds `s{i - 1}`, each by `held` (`?` before its type for an
 // optional's): a cycle through every struct.
 static void _write_cycle(_written_t *written, uint32_t count, const char *held)

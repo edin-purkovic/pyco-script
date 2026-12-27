@@ -792,7 +792,8 @@ namespace pyco_script
             kept = kept && _function_value_types(types, &function_values);
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
             {
-                kept = _type_rows(model, ir, type, &function_values, used.vectors);
+                // A literal's while it waited is no value's (AQ691).
+                kept = semantic::mentions_untyped(types, {type}) || _type_rows(model, ir, type, &function_values, used.vectors);
             }
             core::destroy(&function_values);
             for (uint32_t at = 0; at < model->conversions.count && kept; at++)
@@ -1583,6 +1584,7 @@ namespace pyco_script
             // The node the checker converted to an interface (006/02 R19) whose value is being built as its own type's,
             // inside its conversion, or 0.
             uint32_t unconverted;
+            uint32_t uncast; // the node whose number is being computed in its own type, before its conversion (AQ685)
             // Variables: by symbol, each one's type, the depth of the block that declares it, and its current value.
             core::hash_map_t<uint32_t, uint32_t> variables;
             core::array_t<type_t> variable_types;
@@ -1725,9 +1727,10 @@ namespace pyco_script
         // the value a wrapping takes (005/04 R2), and the value a conversion takes, inside it (006/02 R19).
         static type_t _type(const _builder_t *builder, uint32_t node)
         {
-            semantic::type_t type = node != 0 && node == builder->unconverted ? semantic::converted_of(builder->model, builder->file, node).type
-                                    : node != 0 && node == builder->unwrapped ? semantic::wrapped_of(builder->model, builder->file, node)
-                                                                              : semantic::type_of(builder->model, builder->file, node);
+            semantic::type_t type = node != 0 && node == builder->uncast        ? semantic::cast_of(builder->model, builder->file, node)
+                                    : node != 0 && node == builder->unconverted ? semantic::converted_of(builder->model, builder->file, node).type
+                                    : node != 0 && node == builder->unwrapped   ? semantic::wrapped_of(builder->model, builder->file, node)
+                                                                                : semantic::type_of(builder->model, builder->file, node);
             // An instance's types are its arguments', never a parameter (plans/006-abstraction 03 R11).
             PYCO_SCRIPT_ASSERT(!semantic::mentions_parameter(&builder->model->types, type), "no type parameter reaches the builder");
             return _lowered(builder->model, builder->ir, type);
@@ -7010,6 +7013,25 @@ namespace pyco_script
             return _suffix_last(builder, node, arguments) ? semantic::type_of(builder->model, builder->file, node) : semantic::type_t{};
         }
 
+        // A number of `from` as one of `to`, trapping where it does not fit (03), the checker's types of the two
+        // `written` and `target`.
+        static value_t _converted_number(_builder_t *builder, value_t value, type_t from, type_t to, semantic::type_t written, semantic::type_t target, source::range_t range)
+        {
+            if (!same(from, to))
+            {
+                opcode_t opcode = converts(opcode_t::convert, from, to) ? opcode_t::convert : opcode_t::convert_checked;
+                value = _unary_operation(builder, opcode, value, to, range);
+            }
+            // An integer to an enum: in its underlying type first, then one of its cases' values (005/03 R3).
+            const semantic::type_table_t *types = &builder->model->types;
+            target = semantic::representation(types, target);
+            if (semantic::is_enumeration(types, target) && !semantic::is_enumeration(types, semantic::representation(types, written)))
+            {
+                _enumeration_check(builder, value, target, range);
+            }
+            return value;
+        }
+
         static value_t _conversion(_builder_t *builder, uint32_t node, uint32_t arguments)
         {
             uint32_t argument = _child(builder, arguments, 0);
@@ -7020,19 +7042,22 @@ namespace pyco_script
             {
                 return value;
             }
-            if (!same(from, to))
+            return _converted_number(builder, value, from, to, semantic::type_of(builder->model, builder->file, argument), _suffix_semantic_type(builder, node, arguments), _range(builder, node));
+        }
+
+        // A node's number computed in a type of its own, then converted to the one it records (03, AQ685).
+        PYCO_SCRIPT_NOINLINE static value_t _cast(_builder_t *builder, uint32_t node)
+        {
+            uint32_t outer = builder->uncast;
+            builder->uncast = node;
+            type_t from = _type(builder, node);
+            value_t value = _value(builder, node);
+            builder->uncast = outer;
+            if (_stopped(builder))
             {
-                opcode_t opcode = converts(opcode_t::convert, from, to) ? opcode_t::convert : opcode_t::convert_checked;
-                value = _unary_operation(builder, opcode, value, to, _range(builder, node));
+                return value;
             }
-            // An integer to an enum: in its underlying type first, then one of its cases' values (005/03 R3).
-            const semantic::type_table_t *types = &builder->model->types;
-            semantic::type_t target = semantic::representation(types, _suffix_semantic_type(builder, node, arguments));
-            if (semantic::is_enumeration(types, target) && !semantic::is_enumeration(types, semantic::representation(types, semantic::type_of(builder->model, builder->file, argument))))
-            {
-                _enumeration_check(builder, value, target, _range(builder, node));
-            }
-            return value;
+            return _converted_number(builder, value, from, _type(builder, node), semantic::cast_of(builder->model, builder->file, node), semantic::type_of(builder->model, builder->file, node), _range(builder, node));
         }
 
 
@@ -10622,6 +10647,11 @@ namespace pyco_script
                 *value = _model_constant(builder, folded);
                 return false;
             }
+            if (node != builder->uncast && !semantic::same(semantic::cast_of(builder->model, builder->file, node), semantic::TYPE_NONE))
+            {
+                *value = _cast(builder, node);
+                return false;
+            }
             return true;
         }
 
@@ -13133,6 +13163,7 @@ namespace pyco_script
                 .destination = {.slot = 0, .first = 0, .count = 0},
                 .unwrapped = 0,
                 .unconverted = 0,
+                .uncast = 0,
                 .variables = {.allocator = allocator, .seed = ir->map_seed},
                 .variable_types = {.allocator = allocator},
                 .variable_depths = {.allocator = allocator},

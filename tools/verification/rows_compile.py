@@ -6,9 +6,9 @@
 # edited source that another includes, by that one too, as vm.cpp by vm_compile_time.cpp, which turns on code the run's
 # VM has not (006/05-3: MBC5 left a variable unused there alone, and its build failed in the milestone's table). The edit
 # reaches the compiler through an overlay file (clang's -ivfsoverlay), so the tree is only read, and a run may share it.
-# Usage: python3 -I rows_compile.py <tree with a configured debug build> <rows file> [<row>...|chain]
-#   With no row named, the rows the file itself defines; with `chain`, every row of the files it reads too. An edit of a file no C++ source reads (a
-#   script, a document) is counted and not compiled. It prints each row refused with its first errors, and ends 1.
+# Usage: python3 -I rows_compile.py <tree with a configured debug build> <rows file> [<row>...]
+#   With no row named, every row of the file. An edit of a file no C++ source reads (a script, a document) is counted
+#   and not compiled. It prints each row refused with its first errors, and ends 1.
 #        python3 -I rows_compile.py --self-test <tree with a configured debug build>
 #   five planted rows: one that compiles, one that compares a value with itself, one that leaves a parameter unused, one in
 #   a header whose sources refuse it, and one in the VM's source that only the compile-time VM's refuses.
@@ -16,26 +16,22 @@ import concurrent.futures, json, os, re, shlex, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 flag_line = re.search(r'^FLAG = (".*")$', open(os.path.join(HERE, "reversions.py"), encoding="utf-8").read(), re.M)
-renamed_line = re.search(r"^    renamed = (\{.*\})$", open(os.path.join(HERE, "preflight.py"), encoding="utf-8").read(), re.M)
-if flag_line is None or renamed_line is None:
-    raise SystemExit("rows_compile: the harness's FLAG or the preflight's renames are not where this reads them")
-FLAG, RENAMED = eval(flag_line[1]), eval(renamed_line[1])
+if flag_line is None:
+    raise SystemExit("rows_compile: the harness's FLAG is not where this reads it")
+FLAG = eval(flag_line[1])
 
 def read(path):
     return open(path, encoding="utf-8").read()
 
 def rows_of(tree, rows_file):
-    """Every row of the file and its chain, by key: its edits, and whether it is flagged; and the file's own keys."""
+    """Every row of the file, by key: its edits, and whether it is flagged."""
     rows = {}
-    def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debug", rewritten=False, ctest=None, also=()):
-        rows[name.split(" ")[0]] = ([(RENAMED.get(edit[0], edit[0]), *edit[1:]) for edit in ((path, old, new), *also)], flagged)
+    def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debug", ctest=None, also=()):
+        rows[name.split(" ")[0]] = ([(path, old, new), *also], flagged)
     rows_file = os.path.abspath(rows_file)
-    retired = {}
     os.chdir(tree) # some rows read the tree as they are defined
-    environment = {"os": os, "row": row, "RETIRED": retired, "WITHDRAWN": {}, "ROWS_FILE": rows_file, "__name__": "rows", "open": lambda path, *rest, **named: open(RENAMED.get(path, path), *rest, **named)}
-    exec(read(rows_file), environment)
-    own = [key for key in re.findall(r"^row\(\s*[\"'](\w+)", read(rows_file), re.M) if key not in retired]
-    return {key: row for key, row in rows.items() if key not in retired}, list(dict.fromkeys(own))
+    exec(read(rows_file), {"os": os, "row": row, "COST": set(), "ROWS_FILE": rows_file, "__name__": "rows"})
+    return rows
 
 def _including(tree, commands, path):
     """The sources beside `path` that include it, a source themselves."""
@@ -100,10 +96,10 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--self-test"] and len(sys.argv) == 3:
         raise SystemExit(self_test(os.path.realpath(sys.argv[2])))
     if len(sys.argv) < 3:
-        raise SystemExit("usage: rows_compile.py <tree> <rows file> [<row>...|chain] | --self-test <tree>")
+        raise SystemExit("usage: rows_compile.py <tree> <rows file> [<row>...] | --self-test <tree>")
     tree = os.path.realpath(sys.argv[1])
-    rows, own = rows_of(tree, sys.argv[2])
-    named = list(rows) if sys.argv[3:] == ["chain"] else sys.argv[3:] or own
+    rows = rows_of(tree, sys.argv[2])
+    named = sys.argv[3:] or list(rows)
     missing = [key for key in named if key not in rows]
     if missing:
         raise SystemExit("rows_compile: no such row: " + " ".join(missing))

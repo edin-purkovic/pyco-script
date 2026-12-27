@@ -41,6 +41,9 @@ namespace pyco_script
             return 0;
         }
 
+        // A literal's array whose length waits has a second operand, so it is a type of its own (AQ691).
+        constexpr uint32_t _LITERAL_OPERANDS = 2;
+
         // Whether a row's operand `index` of `count` is a type's handle, not a symbol, a mode or a length.
         static bool _type_operand(type_kind_t kind, uint32_t index, uint32_t count)
         {
@@ -48,11 +51,11 @@ namespace pyco_script
             {
             case type_kind_t::optional:
             case type_kind_t::result:
-            case type_kind_t::array:
             case type_kind_t::map:
             case type_kind_t::span:
             case type_kind_t::results:
                 return true;
+            case type_kind_t::array:
             case type_kind_t::fixed:
                 return index == 0;
             case type_kind_t::distinct:
@@ -159,8 +162,13 @@ namespace pyco_script
             {
                 mentions = _type_operand(kind, index, operands.count) && operands.data[index] < handle && core::at(&table->rows, operands.data[index]).mentions;
             }
+            bool untyped = kind == type_kind_t::array && operands.count == _LITERAL_OPERANDS;
+            for (uint32_t index = 0; index < operands.count && !untyped; index++)
+            {
+                untyped = _type_operand(kind, index, operands.count) && mentions_untyped(table, {operands.data[index]});
+            }
             uint8_t levels = _levels(table, kind, operands);
-            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count, .mentions = mentions, .levels = levels}) || !core::push(&table->_same_hash, previous))
+            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count, .mentions = mentions, .untyped = untyped, .levels = levels}) || !core::push(&table->_same_hash, previous))
             {
                 return false; // reserved above, so never
             }
@@ -306,6 +314,12 @@ namespace pyco_script
             return _intern(table, type_kind_t::array, {.data = operands, .count = 1}, array);
         }
 
+        bool intern_literal(type_table_t *table, type_t element, type_t *literal)
+        {
+            const uint32_t operands[_LITERAL_OPERANDS] = {element._value, 0};
+            return _intern(table, type_kind_t::array, {.data = operands, .count = _LITERAL_OPERANDS}, literal);
+        }
+
         bool intern_span(type_table_t *table, type_t element, type_t *span)
         {
             const uint32_t operands[] = {element._value};
@@ -371,7 +385,7 @@ namespace pyco_script
             }
             for (uint32_t kind = 0; kind < BUILT_IN_TYPE_COUNT; kind++)
             {
-                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0, .mentions = false, .levels = 0}) || !core::push(&table->_same_hash, 0u))
+                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0, .mentions = false, .untyped = false, .levels = 0}) || !core::push(&table->_same_hash, 0u))
                 {
                     return false; // reserved above, so never
                 }
@@ -798,6 +812,11 @@ namespace pyco_script
             // assert.
             PYCO_SCRIPT_UNUSED(table);
             return same(type, TYPE_UNTYPED_INTEGER) || same(type, TYPE_UNTYPED_FLOAT);
+        }
+
+        bool mentions_untyped(const type_table_t *table, type_t type)
+        {
+            return is_untyped(table, type) || (type._value >= BUILT_IN_TYPE_COUNT && type._value < table->rows.count && core::at(&table->rows, type._value).untyped);
         }
 
         uint32_t bit_width(const type_table_t *table, type_t type)

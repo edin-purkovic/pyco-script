@@ -5,13 +5,13 @@
 #   ended: ProcessLookupError when none of it is left, and PermissionError when only its leader is, an unreaped zombie,
 #   which macOS's killpg refuses with EPERM. 03-2d's worker 1 died of that EPERM after a pause by SIGSTOP, whose wall
 #   clock ran on and fired its suite's timeout on resume.
-# - **The pause file:** while `<scratch directory>/pause` exists, a worker or the table's main starts no row; it waits
+# - **The pause file:** while `<scratch directory>/pause` exists, a trial starts no row; it waits
 #   at the row's boundary, said once with the time it waited when it goes on. Nothing running is stopped, so no time
 #   limit runs on through a pause: a quiet window is `touch <scratch>/pause`, its end `rm <scratch>/pause`, and the row
 #   in flight ends first. Never SIGSTOP (CLAUDE.md, the user's amendment of 2026-11-03).
 # - `lldb_verdict(text, name)`: a run's verdict from its output under lldb, `passed` or `FAILED (...)`, by
 #   lldb_verdict.sh's one rule (AQ118): an exit of status 0 that lldb printed, nothing stopped, and `name`'s summary.
-# Usage: imported by reversions.py, fuzz_run.py, long_fuzzes.py and pass2_alone.py; `python3 -I processes.py self-test`
+# Usage: imported by reversions.py, fuzz_run.py and long_fuzzes.py; `python3 -I processes.py self-test`
 # prints `processes self-test: passed` and exits 0, or names each failure and exits 1.
 import os, signal, subprocess, sys, tempfile, time
 

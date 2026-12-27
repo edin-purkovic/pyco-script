@@ -1,40 +1,22 @@
 #!/bin/bash
-# tools/verification/verify.sh: a snapshot's verification, once, after every fix (CLAUDE.md): first the preflight (the
-# rows' edits); then the checks, the debug and sanitize presets (presets.sh: debug from empty, every suite, the stacks
-# and ctest in full; then sanitize's), every snapshot's (CLAUDE.md, the amendment of 2026-11-04, evening). Given table
-# options, a stage's last half: the reversion table (reversions.py) starts with the checks, its second worker held
-# (`held:1`, added unless the options give one), and stopped when the checks fail. The slot the checks free goes to the
-# other presets (dev, release, debug-switch the suites linking vm::run, fuzz and coverage), which share the machine
-# with the table (CLAUDE.md, the second amendment of 2026-11-03: a growth failure or a limit hit while sharing reruns
-# alone before it counts; the table's catches are judged by their marks). When they end, their slot goes to the
-# table's held worker (`join_1`), only if pass 1's rows left would take worker 0 longer than a base build, or for the
-# columns once pass 1 has ended (AQ148: a join at the checks' end ran three of our heavy runs beside the presets, and
-# its worker's base build ended as pass 1 did). Every heavy run takes its slot through pyco-script's gate (gate.py,
-# AQ159): the presets each preset, the table each worker, so the count beside every run of ours, development work's
-# included, is the gate's; every start logs it and our processes' footprint. A stage's last half runs the fuzz preset's
-# seeded entries first (FIRST_ENTRY), beside the checks and before the table, since a fault it finds is the library's and
-# changes what every other run judges (006/05-3: AQ674, found by the last of three presets, after debug, sanitize and
-# two hours of the table had run on bytes its fix replaced). Its failure stops the checks, and no table starts; its
-# timeout, a load mark, is said and leaves the entry to the fuzz preset's own ctest. It ends with the results; a table
-# with a row unapplied, unbuilt or unrun, or a base failing, or a preset failing, is said. The long fuzzes are not run here: they run on the committed
-# bytes, after the commit, by long_fuzzes.py.
-# Usage: bash tools/verification/verify.sh <scratch directory> <title> [table option...]
-#   e.g. bash tools/verification/verify.sh /tmp/s/verify "005-04-2's verification" rows:A1,A2 workers:2
-#   With no table option, the checks alone: an ordinary snapshot's verification.
-#   `checks+rows:<keys>` (AQ173): the preflight, the checks and those rows alone (the table's `rows:<keys>`), and then
-#   it stops, starting no other preset: a half's own checks with its new rows run alone, as `rows:` alone keeps a stage's
-#   last half's meaning (the table and every preset).
-# The scratch directory holds verify.log, the table's trees, builds and log (table/), the presets' logs
-# (presets/checks/, and the other presets' two halves, presets/rest/ and presets/rest-b/, with presets/alone.log),
-# the entry run first (presets/first/), and the watchdog's list of logs in flight (runs_in_flight.txt).
-# AQ339: the other presets run in two halves at once (fuzz, the longest, in one; the rest in the other), each half's
-# presets holding the `presets` group at limit 2, so beside the table one runs and once it ends two do, within
-# pyco-script's two slots. A suite either half failed while sharing by a load mark or a growth ratio alone
-# (presets.sh's rerun_alone.txt) runs again alone once both halves end, and counts by that run.
-# Every preset records its suites' entries and verdicts (presets_carry.py), merged at the end into presets/store.json,
-# which a later verification gives as PRESETS_CARRY=<store> to carry each suite whose code is the same (11 R13).
-# pyco-script's heavy runs in use, by its one gate (gate.py, AQ159), which every driver, the table's workers and
-# development work take their slots through: its count and what makes it.
+# tools/verification/verify.sh: a tree's verification, once, after every fix (CLAUDE.md): first the preflight, the cut's
+# own rows' edits among it; then the checks, the debug and sanitize presets (presets.sh: debug from empty, every suite,
+# the stacks and ctest in full; then sanitize's). Given `presets`, a milestone's, the other presets after them: dev,
+# release, debug-switch the suites linking vm::run, fuzz and coverage, in two halves at once (AQ339: fuzz, the longest,
+# in one, at the gate first; the rest in the other). Every preset takes its slot through pyco-script's gate (gate.py,
+# AQ159), so the count beside every run of ours is the gate's; every start logs it and our processes' footprint. A suite
+# either half failed while sharing by a load mark or a growth ratio alone (presets.sh's rerun_alone.txt) runs again
+# alone once both halves end, and counts by that run. It ends with the results; a preset failing is said. The long
+# fuzzes are not run here: they run on the committed bytes, after the commit, by long_fuzzes.py.
+# Usage: bash tools/verification/verify.sh <scratch directory> <title> [presets]
+# The scratch directory holds verify.log, the presets' logs (presets/checks/, and the other presets' two halves,
+# presets/rest/ and presets/rest-b/, with presets/alone.log), and the watchdog's list of logs in flight
+# (runs_in_flight.txt). Every preset records its suites' entries and verdicts (presets_carry.py), merged at the end into
+# presets/store.json, which a later verification gives as PRESETS_CARRY=<store> to carry each suite whose code is the
+# same (11 R13).
+
+# pyco-script's heavy runs in use, by its one gate (gate.py, AQ159), which every driver, a rows' trial and development
+# work take their slots through: its count and what makes it.
 in_use() {
     python3 -I "$(python3 -I "$TOOLS/installed_gate.py")" used
 }
@@ -74,30 +56,6 @@ checks_passed() {
         echo no
     fi
 }
-# AQ148 (b): whether a second pass-1 worker is worth its slot, from the table's log: `yes` when the rows pass 1 has
-# left would take worker 0, at its pace so far, longer than worker 0's base build took; `no` once pass 1 has ended
-# or before any row has run; `columns` when pass 1 ended and the table runs on (a column's second worker may join).
-second_worker() {
-    python3 -I - "$1" <<'PYTHON'
-import datetime, re, sys
-lines = [line.rstrip("\n") for line in open(sys.argv[1], encoding="utf-8", errors="replace")]
-def when(line):
-    return datetime.datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
-if any(re.match(r"^\S+ \S+ RUN ENDED$", line) for line in lines):
-    print("no"); sys.exit()
-if any(re.match(r"^\S+ \S+ pass 1 ended: ", line) for line in lines):
-    print("columns"); sys.exit()
-begun = [line for line in lines if re.match(r"^\S+ \S+ pass 1 begins: \d+ rows$", line)]
-base = [line for line in lines if re.match(r"^\S+ \S+ \[worker 0\] pass 1 base build: ", line)]
-rows = [line for line in lines if re.match(r"^\S+ \S+ \[worker \d+\] ROW \S+ .*\(pass 1\)", line)]
-if not begun or not base or not rows:
-    print("no"); sys.exit()
-total = int(re.search(r"pass 1 begins: (\d+) rows", begun[0]).group(1))
-build = (when(base[0]) - when(begun[0])).total_seconds()
-pace = (when(rows[-1]) - when(base[0])).total_seconds() / len(rows)
-print("yes" if (total - len(rows)) * pace > build else "no")
-PYTHON
-}
 # Our processes' footprint (phys_footprint, as `footprint` gives it; never resident memory, AQ101), in MB: each process
 # whose command line holds the verification's scratch directory or the tree it verifies.
 ours_footprint() {
@@ -114,32 +72,8 @@ ours_footprint() {
 at_the_gate() {
     if grep -qE ' gate: the [a-z-]+ preset (waits|claims)| RUN ENDED' "$1" 2>/dev/null; then echo yes; else echo no; fi
 }
-# The entries a stage's verification runs first, by ctest's names: one a target.
-FIRST_ENTRY='^pyco-script-fuzzer-runs-are-the-seeds-'
-# What the first entries' run says, from its presets log and its ctest log: `passed` (the entries, or their carried runs,
-# and the run's end), `load` (ctest's timeout and no other failure) or `failed` (anything else, a build's failure and a
-# run without its end included).
-first_said() {
-    local log=$1 ctest_log=$2
-    if ! tail -1 "$log" 2>/dev/null | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' || grep -qE ': (configure|build) failed' "$log"; then
-        echo failed
-    elif grep -qE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-4] ?$' "$log"; then
-        echo passed
-    elif grep -qE '^ *[0-9]+/[0-9]+ Test +#[0-9]+: .*\*\*\*Timeout' "$ctest_log" 2>/dev/null && ! grep -E '^ *[0-9]+/[0-9]+ Test +#[0-9]+: .*\*\*\*' "$ctest_log" | grep -qv '\*\*\*Timeout'; then
-        echo load
-    else
-        echo failed
-    fi
-}
-# The presets run after the checks, beside the table: none in `checks+rows:` (AQ173), every other preset otherwise.
-rest_presets() {
-    case "$1" in
-        checks+rows:*) echo "";;
-        *) echo "dev release debug-switch fuzz coverage";;
-    esac
-}
-# `verify.sh self-test`: checks_passed on checks' logs made for it, and second_worker on tables' logs made for it (the
-# gate's count is gate.py's self-test); prints `verify self-test: passed` or what failed.
+# `verify.sh self-test`: checks_passed, rest_passed and at_the_gate on logs made for it (the gate's count is gate.py's
+# self-test); prints `verify self-test: passed` or what failed.
 if [ "${1:-}" = self-test ]; then
     D=$(mktemp -d)
     failed=0
@@ -174,35 +108,6 @@ if [ "${1:-}" = self-test ]; then
     echo 'fuzz core passed' > $D/alone
     head -1 $D/half_b > $D/half_c
     [ "$(rest_passed $D/alone $D/half_a $D/half_c)" = no ] || { echo "verify self-test: FAILED: a half that did not end must not pass"; failed=1; }
-    # AQ148 (b): 100 rows, a base build of 8 minutes, 10 rows in 2 minutes: 90 left at 12 s are 18 minutes, worth a
-    # worker; with 90 done in the same pace's time, 10 left are 2 minutes, not worth one; pass 1 ended is the columns'.
-    { echo '2026-11-10 12:00:00 pass 1 begins: 100 rows'; echo '2026-11-10 12:08:00 [worker 0] pass 1 base build: passed'
-      for i in $(seq 1 10); do echo "2026-11-10 12:$(printf %02d $((8 + i / 5))):$(printf %02d $(( (i * 12) % 60 ))) [worker 0] ROW R$i a row (pass 1): FAIL x"; done; } > $D/pace
-    [ "$(second_worker $D/pace)" = yes ] || { echo "verify self-test: FAILED: 90 rows left at 12 s each must be worth a worker beside an 8-minute build"; failed=1; }
-    { echo '2026-11-10 12:00:00 pass 1 begins: 100 rows'; echo '2026-11-10 12:08:00 [worker 0] pass 1 base build: passed'
-      for i in $(seq 1 90); do echo "2026-11-10 $(printf %02d $((12 + (480 + i * 12) / 3600))):$(printf %02d $(( ((480 + i * 12) % 3600) / 60 ))):$(printf %02d $(( (i * 12) % 60 ))) [worker 0] ROW R$i a row (pass 1): FAIL x"; done; } > $D/pace
-    [ "$(second_worker $D/pace)" = no ] || { echo "verify self-test: FAILED: 10 rows left at 12 s each must not be worth a worker beside an 8-minute build"; failed=1; }
-    echo '2026-11-10 12:30:00 pass 1 ended: 100 rows, 99 caught' >> $D/pace
-    [ "$(second_worker $D/pace)" = columns ] || { echo "verify self-test: FAILED: pass 1 ended must give the columns"; failed=1; }
-    # AQ173: `checks+rows:` starts no other preset; `rows:` starts every other one.
-    [ -z "$(rest_presets checks+rows:A1,A2)" ] || { echo "verify self-test: FAILED: checks+rows: must start no other preset"; failed=1; }
-    [ "$(rest_presets rows:A1,A2)" = "dev release debug-switch fuzz coverage" ] || { echo "verify self-test: FAILED: rows: must start every other preset"; failed=1; }
-    # The entry run first: passed, passed by a carried run, timed out, failed, not built, and a run with no end.
-    ended='2026-11-05 04:31:00 RUN ENDED'
-    printf '2026-11-05 04:30:00   ctest: 100%% tests passed, 0 tests failed out of 4 \n%s\n' "$ended" > $D/first
-    : > $D/first-ctest
-    [ "$(first_said $D/first $D/first-ctest)" = passed ] || { echo "verify self-test: FAILED: the first entry's pass must be passed"; failed=1; }
-    printf '2026-11-05 04:30:00   ctest: 100%% tests passed, 0 tests failed out of 0 \n%s\n' "$ended" > $D/first
-    [ "$(first_said $D/first $D/first-ctest)" = passed ] || { echo "verify self-test: FAILED: the first entry carried must be passed"; failed=1; }
-    printf '2026-11-05 04:30:00   ctest: 0%% tests passed, 1 tests failed out of 1 \n%s\n' "$ended" > $D/first
-    echo '4/4 Test #31: pyco-script-fuzzer-runs-are-the-seeds-sources ....***Timeout 3150.05 sec' > $D/first-ctest
-    [ "$(first_said $D/first $D/first-ctest)" = load ] || { echo "verify self-test: FAILED: the first entry's timeout must be a load mark"; failed=1; }
-    echo '3/4 Test #30: pyco-script-fuzzer-runs-are-the-seeds-blocks ....***Failed   32.01 sec' > $D/first-ctest
-    [ "$(first_said $D/first $D/first-ctest)" = failed ] || { echo "verify self-test: FAILED: the first entry's failure must be failed"; failed=1; }
-    printf '2026-11-05 04:30:00 fuzz: build failed: x.cpp:1: error: y\n%s\n' "$ended" > $D/first
-    [ "$(first_said $D/first $D/no_such_log)" = failed ] || { echo "verify self-test: FAILED: a first entry not built must be failed"; failed=1; }
-    printf '2026-11-05 04:30:00   ctest: 100%% tests passed, 0 tests failed out of 1 \n' > $D/first
-    [ "$(first_said $D/first $D/first-ctest)" = failed ] || { echo "verify self-test: FAILED: a first entry whose run did not end must be failed"; failed=1; }
     # The fuzz half at the gate first: a waiting or claiming line, or its end, is at the gate; its start alone is not.
     echo '2026-11-24 07:24:58 RUN BEGINS: the presets, fuzz' > $D/half
     [ "$(at_the_gate $D/half)" = no ] || { echo "verify self-test: FAILED: a half that only began must not be at the gate"; failed=1; }
@@ -222,11 +127,9 @@ shift 2
 TOOLS=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$TOOLS/../.." && pwd)
 L=$V/verify.log
-T=$V/table/reversions.log
 P1=$V/presets/checks/presets.log
 P2=$V/presets/rest/presets.log
 P2B=$V/presets/rest-b/presets.log
-PF=$V/presets/first/presets.log
 ALONE=$V/presets/alone.log
 FLIGHT=$V/runs_in_flight.txt
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $L; }
@@ -235,16 +138,14 @@ say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $L; }
 ours() {
     ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-'
 }
-mkdir -p $V/table $V/presets/checks $V/presets/first $V/presets/rest $V/presets/rest-b
+mkdir -p $V/presets/checks $V/presets/rest $V/presets/rest-b
 source "$TOOLS/lldb_verdict.sh"
-with_table=$([ $# -gt 0 ] && echo yes || echo no)
-# AQ173: `checks+rows:<keys>` is the table's `rows:<keys>` with no other preset after the checks.
-mode="${1:-}"
-REST=$(rest_presets "$mode")
-if [ "${mode#checks+rows:}" != "$mode" ]; then
-    set -- "rows:${mode#checks+rows:}" "${@:2}"
+OTHERS="${1:-}"
+if [ $# -gt 1 ] || { [ -n "$OTHERS" ] && [ "$OTHERS" != presets ]; }; then
+    echo "verify.sh: not an option: $*; it takes \`presets\` alone" >&2
+    exit 1
 fi
-say "RUN BEGINS: $TITLE: the preflight, then the checks (debug and sanitize)$([ $with_table = yes ] && echo ' with the table, then the other presets'); this log; table options: ${*:-none}; crash reports (ours) before: $(ours)"
+say "RUN BEGINS: $TITLE: the preflight, then the checks (debug and sanitize)$([ -n "$OTHERS" ] && echo ', then the other presets'); this log; crash reports (ours) before: $(ours)"
 # AQ360: a sanitize object holds its tree's root, so a store's sanitize suites carry only to a tree whose root has
 # carry.py's fixed length (AQ76), as `carry.py root` makes one. Said at the start, where it can still be fixed.
 root_length=$(python3 -I -c 'import os, sys; print(len(os.path.realpath(sys.argv[1])))' "$TREE")
@@ -265,53 +166,9 @@ if [ $preflight -ne 0 ] || ! grep -qE '^[0-9-]+ [0-9:]+ the preflight: .*PREFLIG
     exit 1
 fi
 say "$(grep -E '^[0-9-]+ [0-9:]+ the preflight: ' $V/preflight/reversions.log | sed 's/^[0-9-]* [0-9:]* //')"
-# The checks, in a process group of their own, beside the entry a stage runs first (when the fuzz preset is one of its
-# presets), the fuzz build with it, both in the `presets` group at limit 2.
-first=none
-built=""
-[ $with_table = yes ] && [[ " $REST " == *" fuzz "* ]] && first=due
 say "the checks: the debug preset from empty, then sanitize, every suite and ctest (presets/checks/presets.log), through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
-PRESETS="debug sanitize" PRESETS_LIMIT=2 PRESETS_STORE=$V/presets/checks/store.json perl -e 'setpgrp(0,0); exec @ARGV' bash $TOOLS/presets.sh $V/presets/checks "$TITLE: the checks" > $V/presets/checks/stdout.log 2>&1 &
-checks=$!
-if [ $first = due ]; then
-    printf '%s\n%s\n' $P1 $PF > $FLIGHT
-    while [ "$(at_the_gate $P1)" = no ] && kill -0 $checks 2>/dev/null; do
-        sleep 2
-    done
-    say "the seeded entry first, beside the checks, no table before it ends: the fuzz preset from empty and $FIRST_ENTRY (presets/first/presets.log)"
-    SUITES=" " CTEST_REGEX="$FIRST_ENTRY" PRESETS=fuzz PRESETS_LIMIT=2 PRESETS_STORE=$V/presets/first/store.json bash $TOOLS/presets.sh $V/presets/first "$TITLE: the entry run first" > $V/presets/first/stdout.log 2>&1
-    for second in $(seq 1 60); do
-        tail -1 $PF 2>/dev/null | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' && break
-        sleep 1
-    done
-    first=$(first_said $PF $V/presets/first/fuzz-ctest.log)
-    say "the seeded entry: $first: $(grep -E '  ctest: |failed: ' $PF | sed 's/^[0-9-]* [0-9:]* *//' | tr '\n' ';')"
-    if [ $first = failed ]; then
-        # The checks' group ends with its shell; a suite debugserver started is in another, ended by this tree's path.
-        kill -TERM -- -$checks 2>/dev/null
-        wait $checks
-        pkill -9 -f "^$TREE/build/(debug|sanitize)/bin/pyco-script-" 2>/dev/null
-        say "so the checks are stopped and no table starts: the library's fault is fixed first"
-        say "crash reports (ours) after: $(ours)"
-        say "THE VERIFICATION DID NOT PASS"
-        say "RUN ENDED"
-        : > $FLIGHT
-        exit 1
-    fi
-    built=fuzz
-fi
-# The table, in a process group of its own, beside the checks, its second worker held until they end.
-if [ $with_table = yes ]; then
-    options=("$@")
-    printf '%s\n' "$@" | grep -q '^held:' || options+=("held:1")
-    printf '%s\n%s\n' $P1 $T > $FLIGHT
-    perl -e 'setpgrp(0,0); exec @ARGV' python3 -I $TOOLS/reversions.py $TREE $V/table "${options[@]}" > $V/table/main.out 2>&1 &
-    table=$!
-    say "the table begins beside the checks (pid $table, its own group), its second worker held: ${options[*]}; our footprint $(ours_footprint)"
-else
-    echo $P1 > $FLIGHT
-fi
-wait $checks
+echo $P1 > $FLIGHT
+PRESETS="debug sanitize" PRESETS_LIMIT=2 PRESETS_STORE=$V/presets/checks/store.json bash $TOOLS/presets.sh $V/presets/checks "$TITLE: the checks" > $V/presets/checks/stdout.log 2>&1
 # The presets driver stamps its lines through a process of its own, which may still be writing when it exits
 # (003-10-3-3b): wait for its last line.
 for second in $(seq 1 60); do
@@ -319,11 +176,7 @@ for second in $(seq 1 60); do
     sleep 1
 done
 if [ "$(checks_passed $P1)" != yes ]; then
-    say "the checks failed: $(grep -E 'build failed|configure failed|  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')$([ $with_table = yes ] && echo ', so the table is stopped')"
-    if [ $with_table = yes ]; then
-        kill -TERM $table 2>/dev/null
-        wait $table
-    fi
+    say "the checks failed: $(grep -E 'build failed|configure failed|  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')"
     say "crash reports (ours) after: $(ours)"
     say "THE VERIFICATION DID NOT PASS"
     say "RUN ENDED"
@@ -331,78 +184,27 @@ if [ "$(checks_passed $P1)" != yes ]; then
     exit 1
 fi
 say "the checks passed: $(grep -E '  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* *//' | tr '\n' ';') cases nearing their limit: $(grep -c 'NEARING ITS LIMIT' $P1) (AQ220)"
-if [ $with_table = no ]; then
+if [ -z "$OTHERS" ]; then
     say "crash reports (ours) after: $(ours)"
     say "RUN ENDED"
     : > $FLIGHT
     exit 0
 fi
-# AQ148 (b): the checks' slot goes to the other presets first; the table's held worker joins only after them (below).
-printf '%s\n%s\n%s\n' $T $P2 $P2B > $FLIGHT
-# The other presets take their slots through the gate, preset by preset, beside the table's workers and any other heavy
-# run of ours (AQ88: they had waited on the long fuzzes' end at 02-1, when the table's end had freed a slot two hours
-# before; AQ159: one count for every run of ours).
-(
-    if [ -z "$REST" ]; then
-        say "no other preset: checks+rows: (AQ173)"
-        exit 0
-    fi
-    REST_A=$(echo $REST | tr ' ' '\n' | grep -vx fuzz | tr '\n' ' ')
-    REST_B=$(echo $REST | tr ' ' '\n' | grep -x fuzz | tr '\n' ' ')
-    say "the other presets begin in two halves at once (AQ339), ${REST_B:-nothing}first, at the gate before ${REST_A}start, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
-    half_b=""
-    if [ -n "$REST_B" ]; then
-        done_first=""
-        [ $first = passed ] && done_first=$FIRST_ENTRY
-        PRESETS="$REST_B" PRESETS_BUILT=$built CTEST_DONE=$done_first PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest-b/store.json bash $TOOLS/presets.sh $V/presets/rest-b "$TITLE: the other presets (${REST_B% }), beside the table" > $V/presets/rest-b/stdout.log 2>&1 &
-        half_b=$!
-        # The half that sets the end first in the gate's line (2026-11-24): the other starts once it is there.
-        while [ "$(at_the_gate $P2B)" = no ] && kill -0 $half_b 2>/dev/null; do
-            sleep 2
-        done
-        say "the fuzz half is at the gate: $(grep -E ' gate: the [a-z-]+ preset (waits|claims)' $P2B | head -1 | sed 's/^[0-9-]* [0-9:]* //' | cut -c1-120)"
-    fi
-    PRESETS="$REST_A" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest/store.json bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets (${REST_A% }), beside the table" > $V/presets/rest/stdout.log 2>&1 &
-    half_a=$!
-    wait $half_a
-    [ -n "$half_b" ] && wait $half_b
-    # Their slot to the table's held worker, when the table still has work a second worker can shorten (AQ148 (b)).
-    case "$(second_worker $T)" in
-        yes) touch $V/table/join_1; say "join_1 made after the presets: pass 1's rows left outlast a base build; in use: $(in_use); our footprint $(ours_footprint)";;
-        columns) touch $V/table/join_1; say "join_1 made after the presets, for the table's columns; in use: $(in_use); our footprint $(ours_footprint)";;
-        *) say "no second worker after the presets: the table's rows left don't outlast a base build, or it has ended";;
-    esac
-) &
-presets=$!
-wait $table
-# Every gate reads the harness's or the presets driver's own lines, by their whole form after the timestamp: a row's
-# catch can hold any words (003-10-3-3: DC3's "a loop body's entry does not start with its step" read as the table not
-# starting, as at 10-3-2's first run, whose fix an earlier copy of this driver lacked).
-edits=$(grep -cE ': EDIT DID NOT APPLY \([0-9]+ matches( in [^)]*)?\), so the row is not shown' $T)
-builds=$(grep -cE ': BUILD FAILED, so the row is not shown: ' $T)
-relinks=$(grep -cE ': BUILD DID NOT RELINK [^,]*(, [^,]*)*, so the row is not shown \(AQ323\)' $T)
-unrun=$(grep -cE '^[0-9-]+ [0-9:]+ ROW [A-Za-z0-9]+: NOT RUN ' $T)
-# The harness's own summary lines alone, by their whole form after the timestamp: a row's name can hold the same words
-# (AQ62: DV3's "not carried to its block's successors").
-said=$(grep -E "^[0-9-]+ [0-9:]+ (pass 1 ended: |not in the passes: |carried, not run here: |the fuzz column (ended: |carries)|the generator's column (ended: |carries))" $T | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')
-say "the table: $said EDIT $edits BUILD $builds RELINK $relinks NOT RUN $unrun; $(tail -1 $T)"
-say "$(grep -E '^[0-9-]+ [0-9:]+ catches by load marks alone, to rerun alone \(AQ78\): ' $T | sed 's/^[0-9-]* [0-9:]* //')"
+# The other presets, preset by preset through the gate, beside any other heavy run of ours; the half that sets the end
+# goes first in the gate's line (2026-11-24): the other starts once it is there.
 clean=yes
-if grep -qE '^[0-9-]+ [0-9:]+ (the preflight failed, so the table does not start|the rows do not load|preflight: .*PREFLIGHT FAILED|(\[[a-z]+ [0-9]+\] )?THE (GENERATOR.S |FUZZ.S )?BASE DOES NOT PASS|(fuzz |generator )?worker [0-9]+.s base failed)' $T || ! tail -1 $T | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' || [ "$edits" != "0" ] || [ "$builds" != "0" ] || [ "$relinks" != "0" ] || [ "$unrun" != "0" ]; then
-    say "the table did not run clean"
-    clean=no
-fi
-wait $presets
-if [ -z "$REST" ]; then
-    say "crash reports (ours) after: $(ours)"
-    [ "$clean" = yes ] || say "THE VERIFICATION DID NOT PASS"
-    say "RUN ENDED"
-    : > $FLIGHT
-    [ "$clean" = yes ]
-    exit $?
-fi
-halves=$P2
-[ -s $P2B ] && halves="$P2 $P2B"
+printf '%s\n%s\n' $P2 $P2B > $FLIGHT
+say "the other presets begin in two halves at once (AQ339), fuzz first, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
+PRESETS="fuzz" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest-b/store.json bash $TOOLS/presets.sh $V/presets/rest-b "$TITLE: the other presets (fuzz)" > $V/presets/rest-b/stdout.log 2>&1 &
+half_b=$!
+while [ "$(at_the_gate $P2B)" = no ] && kill -0 $half_b 2>/dev/null; do
+    sleep 2
+done
+say "the fuzz half is at the gate: $(grep -E ' gate: the [a-z-]+ preset (waits|claims)' $P2B | head -1 | sed 's/^[0-9-]* [0-9:]* //' | cut -c1-120)"
+PRESETS="dev release debug-switch coverage" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest/store.json bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets (dev release debug-switch coverage)" > $V/presets/rest/stdout.log 2>&1 &
+half_a=$!
+wait $half_a $half_b
+halves="$P2 $P2B"
 for log in $halves; do
     for second in $(seq 1 60); do
         tail -1 $log | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' && break
@@ -423,7 +225,7 @@ for list in $V/presets/rest/rerun_alone.txt $V/presets/rest-b/rerun_alone.txt; d
     done < "$list"
 done
 # The presets' stores as one, for a later run's PRESETS_CARRY (11 R13).
-python3 -I - $V/presets/store.json $V/presets/checks/store.json $V/presets/first/store.json $V/presets/rest/store.json $V/presets/rest-b/store.json <<'PYTHON'
+python3 -I - $V/presets/store.json $V/presets/checks/store.json $V/presets/rest/store.json $V/presets/rest-b/store.json <<'PYTHON'
 import json, os, sys
 merged = {}
 for path in sys.argv[2:]:

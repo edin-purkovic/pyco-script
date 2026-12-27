@@ -75,6 +75,8 @@ An untyped constant takes its type from where it is used:
   float32 widened.
 - **As the left operand of a shift whose count is not constant**, it takes the type it would take if the shift were
   replaced by its left operand alone.
+- **As an arm of a ternary or of a `match` whose arms are all untyped**, it takes the type it would take in the whole
+  expression's place ([below](#constants-that-wait-for-a-type)).
 - **Where nothing gives it a type**, as in `count := 5`, it takes its default type: `int` for an integer constant,
   `float` for a float constant.
 
@@ -106,6 +108,61 @@ main :: function() int {
 ```pyco
 main :: function() int {
     return 2.5   # expect error E0305 at "2.5"
+}
+```
+
+### Constants that wait for a type
+
+*Pending user review (plans/007-boundary, AQ685, AQ686).* An expression of untyped constants can have no single value,
+when a condition or a count is known only as the program runs. It then **waits**: it takes its type wherever an untyped
+constant does, and each constant in it takes that type as if it stood there itself. These wait:
+
+- a ternary or a `match` whose arms are all untyped constants or wait;
+- an untyped constant shifted by a count that is not constant;
+- an operation on one of these and untyped constants, or on two of these;
+- an array or a map literal whose elements, or keys and values, are all untyped constants or wait
+  ([09](09-arrays-and-maps.md#types-and-literals)).
+
+So in `speed * (if left then -1 else 1)`, with `speed` a `float`, both arms are `float`s, and in `small + (1 << n)`,
+with `small` a `uint8`, the `1` is a `uint8`. The rules above hold at each constant: `small + (if left then -4 else 5)`
+is an error at the `-4` (E0304).
+
+- **Its kind** is a constant expression's: float where a float constant is in it, else integer. Two that wait with
+  nothing else to give them a type take the default type of the two together, `float` where either is one.
+- **An operation on two integers is integer arithmetic,** whatever type they are given. Of integers that wait, `/`,
+  `%`, a shift, `&`, `|`, `^` and `~` can't be computed in a float type, so where a `float` is expected each is an error
+  (E0302): write a constant as a float (`7.0`), or convert the result. `+`, `-` and `*` give one value either way.
+- **A conversion reaches the arms:** `int(if left then 2.75 else 1.5)` is `if left then int(2.75) else int(1.5)`. An
+  operation that waits is computed in the conversion's type where that is of its own kind, and else in its default
+  type, then converted: `float((if left then 7 else 3) / 2)` is 3.0 or 1.0. A distinct type's conversion gives it the
+  base's type ([16](16-type-definitions.md#distinct-types)).
+- **A shift's count that waits** is an `int`, or of the left operand's type where that is a distinct type or a type
+  parameter.
+
+```pyco
+direction :: function(speed float, left bool) float {
+    return speed * (if left then -1 else 1)
+}
+
+flag :: function(flags uint8, n int) uint8 {
+    return flags | (1 << n)
+}
+
+main :: function() (float, float, uint8, float, int) {
+    odd := 7 > 3
+    halved := float((if odd then 7 else 3) / 2)
+    return direction(2.5, true), direction(2.5, false), flag(1, 3), halved, int(if odd then 2.75 else 1.5)
+}
+# expect: -2.5, 2.5, 9, 3.0, 2
+```
+
+```pyco
+half :: function(more bool) float {
+    return (if more then 7 else 3) / 2   # expect error E0302 at "(if more then 7 else 3) / 2"
+}
+
+main :: function() int {
+    return int(half(true))
 }
 ```
 
@@ -498,7 +555,8 @@ Floats compare as IEEE 754 says: NaN is unordered, so every comparison with NaN 
 
 Two untyped constants compared give no type to each other. Two integer constants compare exactly, as their arithmetic
 is exact, so `BIG > 0` is `true` for `BIG :: 1 << 100`. With a float constant on either side, both are computed in the
-default type, `float`, as the expression would run: `0.1 + 0.2 == 0.3` is `true`, because it compares `float`s.
+default type, `float`, as the expression would run: `0.1 + 0.2 == 0.3` is `true`, because it compares `float`s. Where
+either waits for a type ([above](#constants-that-wait-for-a-type)), both take the default type of the two together.
 
 ```pyco
 BIG :: 1 << 100

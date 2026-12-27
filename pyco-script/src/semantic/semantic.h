@@ -135,13 +135,15 @@ namespace pyco_script
         // nominal (005/01 R1): its fields are the model's, after its symbol. A distinct type's operands are its
         // definition's symbol and its base, nominal by the symbol (005/02 R4). An enum's are its definition's symbol
         // and its underlying integer type, nominal by the symbol (005/03 R1). An optional's is its value's type,
-        // structural (005/04 R1). M4 adds kinds, interned by their operands, not a redesign.
+        // structural (005/04 R1). An array's is its element's type, and a second, a 0, where it is a literal's whose
+        // length waits (AQ691). M4 adds kinds, interned by their operands, not a redesign.
         struct type_row_t
         {
             type_kind_t kind;
             uint32_t first;
             uint32_t count;
             bool mentions;  // a parameter, or a type mentioning one, among its operands (03 R2): set when interned
+            bool untyped;   // a literal's that waits (AQ685, AQ691): a part of it untyped, or an array's length
             uint8_t levels; // the least it nests, as E9918 counts it, a record in it counted as none; 255 for more
         };
 
@@ -242,6 +244,9 @@ namespace pyco_script
         uint32_t math_members(const type_table_t *table, type_t type);
         // `[]T` of `element`, interned: one type however it is spelled (005/06 R1).
         [[nodiscard]] bool intern_array(type_table_t *table, type_t element, type_t *array);
+        // An array literal's type while its length waits (AQ691): an array of `element` to every question here, and a
+        // type of its own, which `mentions_untyped`.
+        [[nodiscard]] bool intern_literal(type_table_t *table, type_t element, type_t *literal);
         // `?value`, when the checker interned it (an array method's result, 005/06-2c); false otherwise.
         bool find_optional(const type_table_t *table, type_t value, type_t *optional);
         // `[]element`, when the checker interned it (a fixed array's slice's, 09); false otherwise.
@@ -299,6 +304,10 @@ namespace pyco_script
         bool is_scalar(const type_table_t *table, type_t type);     // numeric or bool
         bool is_string(const type_table_t *table, type_t type);     // `string`, or a distinct type over it
         bool is_untyped(const type_table_t *table, type_t type);    // an untyped integer or float constant
+        // Whether a type is an untyped constant's, or a literal's that waits for its own: a part of it untyped (AQ685),
+        // or an array's length not known yet (AQ691).
+        // No node, symbol or constant of a program that compiled has one but a constant's own node.
+        bool mentions_untyped(const type_table_t *table, type_t type);
         uint32_t bit_width(const type_table_t *table, type_t type); // a scalar's bits; bool's 8
 
         // A type as diagnostics and the dump write it: `int`, `float`, `untyped integer`,
@@ -679,6 +688,10 @@ namespace pyco_script
             // interface value's, which no constant is (E1803). The interface is the node's type, or the optional's or
             // the result's value when the node is wrapped too, the conversion first.
             core::hash_map_t<uint32_t, converted_t> conversions;
+            // A node whose number is converted to the type it records (03, AQ685): its own type, by the node. An arm
+            // that is an operation on constants, under a conversion of another kind:
+            // `int(if c then (1 << n) * 2.5 else 3)`.
+            core::hash_map_t<uint32_t, type_t> casts;
             // An instance's table's (plans/006-abstraction 03 AQ453): the call or type that asked for the instance,
             // where a limit its function passes is reported, and its name as a diagnostic writes it, `largest[int]`,
             // `name_length` bytes at `name_first` in the model's `instance_names`. Empty in a file's.
@@ -1034,6 +1047,8 @@ namespace pyco_script
         // A converted node's value before its conversion to an interface (02 R19): its type, TYPE_NONE for a node that
         // is not converted, and its constant value or 0.
         converted_t converted_of(const model_t *model, uint32_t file, uint32_t node);
+        // The type a node's number is computed in before it is converted to the node's own; TYPE_NONE when it is not.
+        type_t cast_of(const model_t *model, uint32_t file, uint32_t node);
         // The expression a compile-time run of `constant` computes (18, plans/006-abstraction 04 R4): a length's own
         // node; a constant's, a field's default's and a case's value, its definition's last child.
         uint32_t run_expression(const syntax::tree_t *tree, const symbol_row_t &constant);

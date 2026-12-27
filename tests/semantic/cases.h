@@ -175,6 +175,12 @@ void interface_programs_compile_with_their_conversions(pyco_script::test::contex
 void satisfaction_is_checked_where_a_value_converts(pyco_script::test::context_t *context);
 void member_calls_are_checked_as_method_calls(pyco_script::test::context_t *context);
 void a_type_holding_an_interface_has_no_default(pyco_script::test::context_t *context);
+// waiting_tests.cpp: constants that wait for a type (03, AQ685, AQ686)
+void what_waits_is_refused_where_its_type_refuses_it(pyco_script::test::context_t *context);
+void integers_that_wait_are_no_floats_division(pyco_script::test::context_t *context);
+void what_waits_meets_its_own_kind_alone(pyco_script::test::context_t *context);
+void a_literals_length_waits(pyco_script::test::context_t *context);
+
 // generic_tests.cpp (14, plans/006-abstraction 03-1)
 void generic_definitions_are_collected(pyco_script::test::context_t *context);
 void a_generics_parameters_are_its_definitions_limit(pyco_script::test::context_t *context);
@@ -248,6 +254,7 @@ void map_keys_of_one_hash_meet_as_neighbours(pyco_script::test::context_t *conte
 void map_literal_keys_scale_linearly(pyco_script::test::context_t *context);
 void struct_chains_scale_linearly(pyco_script::test::context_t *context);
 void fallback_chains_scale_linearly(pyco_script::test::context_t *context);
+void what_waits_scales_linearly(pyco_script::test::context_t *context);
 void optional_cycles_scale_linearly(pyco_script::test::context_t *context);
 void struct_cycles_scale_linearly(pyco_script::test::context_t *context);
 void enum_cases_scale_linearly(pyco_script::test::context_t *context);

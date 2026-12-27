@@ -37,6 +37,13 @@ void a_compound_write_reads_its_target_before_its_value(pyco_script::test::conte
 void a_generics_constants_are_its_instances(pyco_script::test::context_t *context);
 void a_generics_increment_is_its_instances(pyco_script::test::context_t *context);
 
+// ir/waiting_tests.cpp: constants that wait for a type, by every place that gives one (AQ685).
+void what_waits_takes_its_places_type(pyco_script::test::context_t *context);
+void a_conversion_reaches_what_waits(pyco_script::test::context_t *context);
+void a_literal_takes_its_places_type(pyco_script::test::context_t *context);
+void a_literal_is_a_fixed_array_beside_one(pyco_script::test::context_t *context);
+void a_literal_converts_to_a_distinct_type(pyco_script::test::context_t *context);
+
 // ir/string_tests.cpp: strings run as values (005/05), every count released.
 void strings_run_as_values(pyco_script::test::context_t *context);
 void an_append_reads_its_target_before_its_piece(pyco_script::test::context_t *context);

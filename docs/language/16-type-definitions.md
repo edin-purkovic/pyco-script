@@ -76,11 +76,13 @@ seconds added to frames, a local position passed where a world position belongs.
   writes the conversion through the base, `int(float(distance))`. A distinct type of a distinct type converts to and
   from the type it was defined over. A typed argument is of the base's type, or of a distinct type the chain reaches;
   nothing is wrapped for it, so a `float` value is not a `?float`. An argument with no type of its own takes the base
-  as its type, as `meters(2.5)` does, and is never converted through it: an untyped constant, `none`, and an array
-  literal of untyped constants. So over `?float` a constant holds its value and `none` is empty; a constant the base
-  can't hold is the error at the constant that giving it to the base is (E0304 for 300 over `int8`, E0305 for 2.5
-  over an integer type); one of a kind the base takes none of, an integer over an enum, is E0310. The deliberate
-  conversions to a distinct type take a constant alike.
+  as its type, as `meters(2.5)` does, and is never converted through it: an untyped constant, `none`, and an array or a
+  map literal, and what waits for a type as they do
+  ([03](03-scalars-and-operators.md#constants-that-wait-for-a-type), *pending user review, plans/007-boundary, AQ693*).
+  So over `?float` a constant holds its value and `none` is empty; a constant the base can't hold is the error at the
+  constant that giving it to the base is (E0304 for 300 over `int8`, E0305 for 2.5 over an integer type); one of a
+  kind the base takes none of, an integer over an enum, is E0310. The deliberate conversions to a distinct type take a
+  constant alike.
 - **Operators** are the base type's, between two values of the distinct type, and give the distinct type:
   `meters + meters` is `meters`. An untyped constant adapts like beside any typed operand (`distance * 2.0`); a value of
   the base type does not, and mixing them is an error (E0301) with a conversion as its fix.

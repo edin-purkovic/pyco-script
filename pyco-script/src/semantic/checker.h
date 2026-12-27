@@ -16,6 +16,8 @@
 //                         deliberate conversions, and an enum's cases through its name
 //   patterns.cpp          `match` and `is`: patterns, the cover of a subject's values (E0704, W0701), and `match` as
 //                         an expression
+//   waiting.cpp           constants that wait for a type: what an arm, a shift, an operation or a literal of untyped
+//                         constants alone takes where it is used
 //   folding.cpp           values: making them, and 03's operations on them through core/scalars.h
 //   universe.cpp          the universe scope
 //   types.cpp             the type table
@@ -494,6 +496,9 @@ namespace pyco_script
             core::hash_map_t<uint64_t, uint32_t> built_in_values;
             // Each conversion's pair's place in the model's `conversions`, by its held type and its interface (02 R3).
             core::hash_map_t<uint64_t, uint32_t> conversions;
+            // A `match` whose arms wait for a type (AQ685): the arm its constant subject takes, UINT32_MAX for none, by
+            // its file and its node.
+            core::hash_map_t<uint64_t, uint32_t> arms_taken;
             core::array_t<symbol_t> misplaced;     // functions defined in a body (E0212), whose bodies wait their turn
             // The bindings of the arms open in constant expressions' matches (R23), innermost last. `_lookup` finds
             // those from `arms_from` on, so a check a need opens inside an arm (a callee's body) sees none of them. A
@@ -666,7 +671,8 @@ namespace pyco_script
             _operand_t operand;
             uint32_t node;
             source::range_t range;
-            uint32_t chain; // a chain's folded prefix's: the chain's node, where its adaptation is recorded; or 0
+            uint32_t chain;    // a chain's prefix's, two operands or more: the chain's node, where its value is recorded; or 0
+            uint32_t operands; // how many of the chain's operands it is
         };
 
         enum class _operator_t : uint32_t
@@ -876,10 +882,13 @@ namespace pyco_script
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
         void _record_symbol(const _context_t &context, uint32_t node, symbol_t symbol);
         void _record_resolution(const _context_t &context, uint32_t node, resolution_t resolution);
-        // A chain's folded untyped prefix, given its type where the chain's first typed operand meets it.
+        // A chain's folded untyped prefix: as it is where an operand that waits meets it (AQ685), and in its type where
+        // the chain's first typed operand does.
         void _record_prefix(_checker_t *checker, const _context_t &context, uint32_t chain, value_t value);
         // A node's `T` wrapped into the `?T` recorded as its type (005/04 R2), `value` its own type.
         void _record_wrap(_checker_t *checker, const _context_t &context, uint32_t node, type_t value);
+        // A node's number computed in `own` and then converted to the type recorded at it (AQ685).
+        void _record_cast(_checker_t *checker, const _context_t &context, uint32_t node, type_t own);
         // The first construct beyond M3's subset decides the status; checking goes on past every one (R5).
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
         // A construct checked whole but not yet built below the checker (`unbuilt`, above), the earliest kept.
@@ -1118,11 +1127,14 @@ namespace pyco_script
 
         // Checks an expression and folds it when its operands are constant. `expected` is the type its context gives
         // an untyped constant (03's five rules), or TYPE_NONE; the caller adapts the result. A call that gives several
-        // results or none is no value (E0514).
-        _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        // results or none is no value (E0514). An array or a map literal of untyped constants takes its default type,
+        // unless `waits`, where the caller gives it one as it gives a constant one (AQ685): a comparison's side, an
+        // arm, another literal's element, an argument a type parameter is inferred from, and what stands in
+        // parentheses.
+        _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected, bool waits = false);
         // An expression where a call's several results or none are allowed: a call statement, a discard, a
         // destructuring, a forwarding `return` and a ternary's arm, each of which says what it does with them.
-        _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected, bool waits = false);
         // Whether a type is a call's several results or none, which is no value.
         bool _is_results(const _checker_t *checker, type_t type);
         // What `??`, `try` and `must` take out of an optional or a result (08, 005/04 R3): its value's type, a result's
@@ -1170,21 +1182,75 @@ namespace pyco_script
         };
 
         // Gives an untyped operand the type `target` where it is used, recording the type and value at `node` (0 for
-        // a chain's prefix, which has none), with any error at `range`. A typed operand is left as it is.
+        // a chain's prefix, which has none), with any error at `range`; one that waits (waiting.cpp) gives it to its
+        // parts, each error at the part. A literal that waits takes `target` where it is of its form and its default
+        // elsewhere, so it is never left waiting. A typed operand is left as it is.
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target);
         // Whether a place of `type` takes untyped constants (03): a number, a distinct one's too, and a type parameter
         // by its constraint, which gives it no float constant (14, AQ683); one of an optional, or of a result with one
         // success value, takes what the value it wraps does (08). `floating` for a float constant among them.
         bool _takes_constants(const _checker_t *checker, type_t type, bool floating);
-        // The type of constants that wait for one, a ternary's or a `match`'s arms and a shift's left operand (03, 04,
-        // 07): what a place of `expected` gives them, an optional's or a result's being its value's, which is wrapped
-        // where it is given (08), else `otherwise`. A type parameter whose constraint does not give it `needed`
-        // (CONSTRAINT_NUMERIC, CONSTRAINT_INTEGER) is E1404 at `range` and TYPE_ERROR (14, AQ683).
-        type_t _waiting_type(_checker_t *checker, type_t expected, uint32_t needed, type_t otherwise, source::range_t range);
-        // An untyped constant given to a distinct type `target` takes its root's type, as an assignment's value would,
-        // and is never converted through the base (16, R30): `operand` then of the base's type; a constant of a kind
-        // the root takes none of left as it is, for the conversion's E0310; false when the root can't hold it (03's
-        // error reported at `node`). Anything else is left as it is.
+        // What a constant given to a place of `type` becomes before it is wrapped: an optional's value, a result's one
+        // success (08), else `type`. One layer, as `_wrap` wraps once.
+        type_t _unwrapped(const type_table_t *types, type_t type);
+
+        // ---- constants that wait for a type (waiting.cpp) -----------------------------------------------------------
+
+        // Whether a type is a literal's that waits: an array's, whose length waits whatever its elements are (AQ691),
+        // or a map's with a part that waits.
+        bool _literal_waits(const type_table_t *types, type_t type);
+        // An array literal's type of these elements while its length waits (AQ691), or TYPE_ERROR, as `_array_type`.
+        type_t _literal_type(_checker_t *checker, type_t element);
+        // Whether a place of `target` takes what waits with type `waiting`: by its form alone, a number for a constant,
+        // an array or a fixed array for an array's, a map for a map's, or, when `kinds`, by its kinds too, no float
+        // constant for an integer.
+        bool _takes_waiting(const _checker_t *checker, type_t target, type_t waiting, bool kinds);
+        // The type two parts take together where one waits or both do: the typed one's when it takes the other, a float
+        // constant's for one of each kind, a literal's part by part; TYPE_ERROR when they have none.
+        type_t _joined_waiting(_checker_t *checker, type_t first, type_t second);
+        // The type what waits takes where nothing gives it one (03): `int`, `float`, and a literal's of them.
+        type_t _default_type(_checker_t *checker, type_t type);
+        // What waits where nothing gives it a type, in its default (03); a constant, and any other operand, as it is.
+        _operand_t _settled(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand);
+        // A node's type and value as recorded, in the table of what is being checked.
+        _operand_t _recorded(const _context_t &context, uint32_t node);
+        // Whether an operation on integers that wait, at `range`, can be given `target`: E0302 for a float, `division`
+        // in its note, and E1404 for a type parameter without `integer` (AQ686).
+        bool _integers_taken(_checker_t *checker, type_t target, source::range_t range, bool division);
+
+        // How a type reaches the parts of what waits: given to each, or by the conversion written around the whole.
+        enum class _giving_t : uint32_t
+        {
+            given = 0,
+            converted,
+        };
+
+        // What is recorded at `node`, a part of what waits, once it has the type `target`; ERROR_OPERAND when that is
+        // reported.
+        _operand_t _typed_part(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _giving_t taken);
+        // What waits at `node` once each of its parts has `target`, recorded there.
+        _operand_t _typed_waiting(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _giving_t taken);
+        // The argument of a conversion to `target`, when it waits: each arm of a ternary's or a `match`'s converted as
+        // it stands, and an operation in `target` where that is of its kind, else in its default type. Any other
+        // operand is left as it is.
+        _operand_t _converted_waiting(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _operand_t operand);
+        // An arm of a ternary or a `match` whose type `arm` waits, met after those of `*waiting`: the type they wait
+        // with together, or, where they have none, `*type` the default of the literal among them, when no arm has given
+        // one.
+        void _arm_waits(_checker_t *checker, type_t arm, type_t *waiting, type_t *type);
+        // One form's part of `_typed_waiting`: a ternary's and a `match`'s arms, an operation's operands, a literal's
+        // elements.
+        _operand_t _typed_ternary(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _giving_t taken);
+        _operand_t _typed_match(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _giving_t taken);
+        _operand_t _typed_operation(_checker_t *checker, const _context_t &context, uint32_t node, type_t target);
+        _operand_t _typed_array(_checker_t *checker, const _context_t &context, uint32_t node, type_t target);
+        _operand_t _typed_map(_checker_t *checker, const _context_t &context, uint32_t node, type_t target);
+
+        // An untyped constant given to a distinct type `target`, or a literal that waits (AQ693), takes its root's
+        // type, as an assignment's value would, and is never converted through the base (16, R30): `operand` then of
+        // the base's type; one of a kind the root takes none of left as it is, a literal in its default type, for the
+        // conversion's E0310; false when the root can't hold it (03's error reported at `node`). Anything else is left
+        // as it is.
         bool _constant_to_distinct(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _operand_t *operand);
         // A type written in a type's place: a name of a scalar type, E0315 for one that is not, and `unsupported` for
         // the types beyond M3's subset.
@@ -1246,6 +1312,9 @@ namespace pyco_script
         // An argument's type matched against its parameter's, structurally and exactly (14, R5): each parameter in it
         // binds, each operand of a shape its own, and nothing converts or wraps. False at the first that disagrees.
         bool _match(_checker_t *checker, _inference_t *inference, type_t pattern, type_t actual);
+        // What waits in `actual` where the generic's parameter at `place` stands in `pattern`, added to `*waiting` and
+        // `*type` as `_arm_waits` adds an arm's (AQ685): `count([1, 2], x)` gives a `[]T`'s `T` an integer.
+        void _match_waiting(_checker_t *checker, symbol_t generic, uint32_t place, type_t pattern, type_t actual, type_t *waiting, type_t *type);
         // The instance of `generic` at `arguments` (03 R3, R12): the one the program has, or a new one, its function's
         // row made and queued to be checked; `asked` the call that asked, through its arguments, or a value's name
         // through its type arguments. Either way a use of it by the definition being checked, so what the instance

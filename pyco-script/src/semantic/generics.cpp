@@ -337,6 +337,10 @@ namespace pyco_script
             uint32_t at = _parameter_place(checker, inference->generic, pattern);
             if (at != UINT32_MAX && at < inference->count)
             {
+                if (mentions_untyped(types, actual))
+                {
+                    return true; // it waits for what another argument binds (`_match_waiting`)
+                }
                 if (same(inference->bound[at], TYPE_NONE))
                 {
                     inference->bound[at] = actual;
@@ -351,7 +355,8 @@ namespace pyco_script
             // nothing here, and the argument's own check against the signature, once bound, reports it.
             type_kind_t kind = kind_of(types, pattern);
             bool span_given = kind == type_kind_t::span && (is_array(types, actual) || is_fixed(types, actual) || is_span(types, actual));
-            if (kind != kind_of(types, actual) && !span_given)
+            bool length_waits = kind == type_kind_t::fixed && is_array(types, actual) && mentions_untyped(types, actual); // a literal's (AQ691)
+            if (kind != kind_of(types, actual) && !span_given && !length_waits)
             {
                 return true;
             }
@@ -362,6 +367,10 @@ namespace pyco_script
             case type_kind_t::array:
                 return _match(checker, inference, array_element(types, pattern), array_element(types, actual));
             case type_kind_t::fixed:
+                if (length_waits)
+                {
+                    return _match(checker, inference, fixed_element(types, pattern), array_element(types, actual));
+                }
                 return fixed_length(types, pattern) != fixed_length(types, actual) || _match(checker, inference, fixed_element(types, pattern), fixed_element(types, actual));
             case type_kind_t::span:
             {
@@ -414,6 +423,34 @@ namespace pyco_script
             }
             default:
                 return true;
+            }
+        }
+
+        void _match_waiting(_checker_t *checker, symbol_t generic, uint32_t place, type_t pattern, type_t actual, type_t *waiting, type_t *type)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (!mentions_untyped(types, actual) || !mentions_parameter(types, pattern))
+            {
+                return;
+            }
+            if (is_parameter(types, pattern))
+            {
+                if (_parameter_place(checker, generic, pattern) == place)
+                {
+                    _arm_waits(checker, actual, waiting, type);
+                }
+                return;
+            }
+            // By shape, as `_match`: a literal of constants is an array or a map.
+            if (is_map(types, pattern) && is_map(types, actual))
+            {
+                _match_waiting(checker, generic, place, map_key(types, pattern), map_key(types, actual), waiting, type);
+                _match_waiting(checker, generic, place, map_value(types, pattern), map_value(types, actual), waiting, type);
+            }
+            else if (is_array(types, actual) && (is_array(types, pattern) || is_fixed(types, pattern) || is_span(types, pattern)))
+            {
+                type_t element = is_array(types, pattern) ? array_element(types, pattern) : is_fixed(types, pattern) ? fixed_element(types, pattern) : span_element(types, pattern);
+                _match_waiting(checker, generic, place, element, array_element(types, actual), waiting, type);
             }
         }
 

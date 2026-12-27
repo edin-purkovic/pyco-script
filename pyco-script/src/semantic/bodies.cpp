@@ -266,12 +266,11 @@ namespace pyco_script
         // An untyped constant where nothing gives it a type takes its default, `int` or `float` (03).
         _operand_t _defaulted(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
         {
-            if (!is_untyped(&checker->model->types, operand.type))
+            if (!mentions_untyped(&checker->model->types, operand.type))
             {
                 return operand;
             }
-            type_t type = same(operand.type, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : TYPE_INT32;
-            return _adapt(checker, context, node, _range(context, node), &operand, type) == _adapted_t::adapted ? operand : ERROR_OPERAND;
+            return _adapt(checker, context, node, _range(context, node), &operand, _default_type(checker, operand.type)) == _adapted_t::adapted ? operand : ERROR_OPERAND;
         }
 
         // A value given to something of `type`, an assigned or returned one: an untyped constant takes the type (03),
@@ -280,6 +279,7 @@ namespace pyco_script
         {
             if (same(operand.type, TYPE_ERROR) || same(type, TYPE_ERROR) || same(type, TYPE_NONE))
             {
+                PYCO_SCRIPT_UNUSED(_settled(checker, context, node, operand)); // discarded, `_ = 1 << n`, or beside an error
                 return;
             }
             _adapted_t adapted = _adapt(checker, context, node, _range(context, node), &operand, type);
@@ -963,7 +963,7 @@ namespace pyco_script
             {
                 // A discard (04 "Discarding a result").
                 uint32_t value = syntax::child(context.tree, values, 0);
-                _operand_t operand = _results_or_value(checker, context, value, TYPE_NONE);
+                _operand_t operand = _settled(checker, context, value, _results_or_value(checker, context, value, TYPE_NONE));
                 if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0514, _range(context, value));
@@ -1758,7 +1758,7 @@ namespace pyco_script
                     return TYPE_ERROR;
                 }
                 const type_table_t *types = &checker->model->types;
-                if (same(by.type, TYPE_UNTYPED_INTEGER) && !is_signed(types, type) && _constant(checker, by.value).integer.negative)
+                if (same(by.type, TYPE_UNTYPED_INTEGER) && by.value._value != 0 && !is_signed(types, type) && _constant(checker, by.value).integer.negative)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0304, _range(context, step));
                     diagnostics::note(checker->diagnostics, core::text("an unsigned range does not count down: count a signed range down instead"));
@@ -2731,6 +2731,7 @@ namespace pyco_script
             core::destroy(&table->prefixes);
             core::destroy(&table->wraps);
             core::destroy(&table->conversions);
+            core::destroy(&table->casts);
         }
 
         // An instance's table at its place, its index in the queue (03 R3), boxed while the check runs: an instance is
@@ -2904,6 +2905,7 @@ namespace pyco_script
                                  .prefixes = {.allocator = model->allocator, .seed = seed},
                                  .wraps = {.allocator = model->allocator, .seed = seed},
                                  .conversions = {.allocator = model->allocator, .seed = seed},
+                                 .casts = {.allocator = model->allocator, .seed = seed},
                                  .asked = instance.asked,
                                  .name_first = name_first,
                                  .name_length = model->instance_names.count - name_first};

@@ -1169,7 +1169,7 @@ static const test::case_t CASES[] = {
 constexpr uint32_t CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]);
 static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 4, "a case for each benchmark, the boundary's, the compile's and the two self-tests");
 
-// R4: the machine's load waited on before timing, as the reversion table's second pass waits, 5 minutes at most:
+// R4: the machine's load waited on before timing, 5 minutes at most:
 // under 3 for a minute, on a machine of 14 cores where this run holds one. Printed either way.
 static void _wait_for_quiet()
 {

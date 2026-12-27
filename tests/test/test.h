@@ -16,7 +16,7 @@
 // The table is written by hand: no static constructors register cases behind the reader's back. On the command line,
 // each argument is a case name, or a prefix ending in `*` (quote it in the shell); with none, every case runs.
 // `--list` prints the names. `--without-growth` leaves out the long-input cases, marked `growth` in the table, which a
-// reversion table's first pass skips (CLAUDE.md, "Test time goes only where it can tell something"). The exit code is
+// row's first run skips (tools/verification/reversions.py), as they are most of a suite's time. The exit code is
 // 0 when every case passed, 1 when one failed, and 2 for a usage error, a filter that matches no case included, so a
 // misspelt name never passes.
 //
@@ -193,7 +193,7 @@ namespace pyco_script
         // fopen of a file a run reads as its input (a corpus's file, a benchmark's program, the spec's chapters),
         // recorded first. A run records every input it opens and every directory it lists (list_files) in
         // `<program>.inputs` beside its binary, a line each, then `complete` once its summary is written, so the
-        // reversion carry keys a row on what its last run read (AQ95, tools/verification/carry.py). The preflight holds
+        // suite's carry holds what its last run read (AQ95, tools/verification/carry.py). The preflight holds
         // every open of an input to this, list_files or a reader built on them.
         FILE *open_input(const char *path, const char *mode);
 
@@ -217,7 +217,7 @@ namespace pyco_script
 
         // A case's allocation limit when `--case-bytes=N` is not given: half again the highest resident peak of any
         // suite on any preset at 005-02-2b (1,991 MB, codegen's on sanitize), which bounds what a case holds of its
-        // allocator, and under the 4 GB at which a reversion table's guard ends a process.
+        // allocator, and under the 4 GB at which a run's guard ends a process.
         constexpr uint64_t CASE_BYTES = 3ull << 30;
 
         // The processor time, in seconds, each of a case's phases takes on `count` items, each timed alone, into

@@ -386,6 +386,11 @@ namespace pyco_script
             {
                 written = core::append(out, core::text(" prefix = ")) && append_constant(out, dump->model, prefix);
             }
+            type_t cast = cast_of(dump->model, dump->file, node);
+            if (written && !same(cast, TYPE_NONE))
+            {
+                written = core::append(out, core::text(" from ")) && append_type_name(out, &dump->model->types, cast);
+            }
             return written;
         }
 

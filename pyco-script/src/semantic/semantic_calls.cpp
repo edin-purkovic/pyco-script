@@ -37,7 +37,7 @@ namespace pyco_script
 
         // Each frame that stays live across a recursion keeps little, and what follows the recursion is a function of
         // its own (K3, as the expression checker's are).
-        static _operand_t _argument(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        static _operand_t _argument(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected, bool waits = false)
         {
             syntax::node_kind_t kind = _kind(context, node);
             if (kind == syntax::node_kind_t::named_argument)
@@ -46,11 +46,11 @@ namespace pyco_script
             }
             if (kind != syntax::node_kind_t::mutable_argument && kind != syntax::node_kind_t::reference_argument)
             {
-                return _expression(checker, context, node, expected);
+                return _expression(checker, context, node, expected, waits);
             }
             uint32_t inner = syntax::child(context.tree, node, 0);
             _marked_argument(checker, context, node, kind, inner);
-            return _expression(checker, context, inner, expected);
+            return _expression(checker, context, inner, expected, waits);
         }
 
         // ---- conversions --------------------------------------------------------------------------------------------
@@ -83,10 +83,11 @@ namespace pyco_script
         bool _constant_to_distinct(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _operand_t *operand)
         {
             const type_table_t *types = &checker->model->types;
-            if (!is_distinct(types, target) || !is_untyped(types, operand->type))
+            if (!is_distinct(types, target) || !mentions_untyped(types, operand->type))
             {
                 return true;
             }
+            bool literal = _literal_waits(types, operand->type); // typed from here on, by its default where not the root's
             type_t root = _distinct_root(types, target);
             _operand_t constant = *operand;
             _adapted_t adapted = _adapt(checker, context, node, _range(context, node), operand, root);
@@ -94,7 +95,8 @@ namespace pyco_script
             {
                 return false;
             }
-            *operand = adapted == _adapted_t::adapted && same(operand->type, root) ? _operand_t{.type = distinct_base(types, target), .value = operand->value} : constant;
+            bool taken = adapted == _adapted_t::adapted && same(operand->type, root);
+            *operand = taken ? _operand_t{.type = distinct_base(types, target), .value = operand->value} : literal ? *operand : constant;
             return true;
         }
 
@@ -649,14 +651,28 @@ namespace pyco_script
             uint32_t argument = syntax::child(context.tree, arguments, 0);
             const type_table_t *types = &checker->model->types;
             // R22: an argument with no type of its own takes the base's, a distinct type over a record's root giving
-            // it: `none` (08) and an array literal, which take theirs from where they go (09).
-            syntax::node_kind_t form = _kind(context, argument);
-            bool given = is_distinct(types, target) && _record_rooted(types, target) && (form == syntax::node_kind_t::none || form == syntax::node_kind_t::array_literal);
-            _operand_t operand = _argument(checker, context, argument, given ? _distinct_root(types, target) : target);
-            if (given && same(operand.type, _distinct_root(types, target)))
+            // it: `none` (08) and a literal, which take theirs from where they go (09). A literal that is a part of the
+            // argument, an arm's, waits for it (AQ693).
+            uint32_t plain = argument;
+            while (_kind(context, plain) == syntax::node_kind_t::parenthesized)
             {
-                operand.type = distinct_base(types, target);
+                plain = syntax::child(context.tree, plain, 0);
             }
+            syntax::node_kind_t form = _kind(context, plain);
+            bool typeless = form == syntax::node_kind_t::none || form == syntax::node_kind_t::array_literal || form == syntax::node_kind_t::map_literal;
+            bool given = typeless && is_distinct(types, target) && _record_rooted(types, target);
+            type_t root = given ? _distinct_root(types, target) : target;
+            _operand_t operand = _argument(checker, context, argument, root, is_distinct(types, target));
+            if (given && !same(operand.type, TYPE_ERROR))
+            {
+                // Over an optional a literal is the value it holds, as a constant is.
+                if (_adapt(checker, context, argument, _range(context, argument), &operand, root) == _adapted_t::failed)
+                {
+                    return ERROR_OPERAND;
+                }
+                operand.type = same(operand.type, root) ? distinct_base(types, target) : operand.type;
+            }
+            operand = _converted_waiting(checker, context, argument, target, operand);
             if (!_constant_to_distinct(checker, context, argument, target, &operand))
             {
                 return ERROR_OPERAND;
@@ -1380,6 +1396,7 @@ namespace pyco_script
             uint32_t argument = syntax::child(context.tree, arguments, 0);
             uint32_t value_node = _kind(context, argument) == syntax::node_kind_t::mutable_argument || _kind(context, argument) == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
             _operand_t operand = _argument(checker, context, argument, TYPE_NONE);
+            operand = _settled(checker, context, value_node, operand); // what waits takes its default first (AQ685)
             if (same(operand.type, TYPE_ERROR) || same(target, TYPE_ERROR))
             {
                 return ERROR_OPERAND;
@@ -2495,7 +2512,9 @@ namespace pyco_script
                 // and its own type matched as a named function's is (AQ449).
                 bool written_signature = _kind(context, inner) == syntax::node_kind_t::inline_function && is_signature(types, substituted);
                 checker->current->in_place = mode == parameter_mode_t::reference ? inner : 0;
-                _operand_t operand = _expression(checker, context, inner, _names_open(checker, generic, {.data = bound.data, .count = bound.count}, pattern) && !written_signature ? TYPE_NONE : substituted);
+                bool open = _names_open(checker, generic, {.data = bound.data, .count = bound.count}, pattern);
+                type_t expected = open && !written_signature ? TYPE_NONE : is_span(types, substituted) ? _array_type(checker, span_element(types, substituted)) : substituted;
+                _operand_t operand = _expression(checker, context, inner, expected, open);
                 if (same(operand.type, TYPE_ERROR))
                 {
                     failed = true;
@@ -2510,36 +2529,27 @@ namespace pyco_script
                     failed = true;
                     continue;
                 }
-                if (is_untyped(types, operand.type))
-                {
-                    states.data[index] = 2;
-                    continue;
-                }
-                states.data[index] = 1;
-                bind(index, pattern, operand.type, argument);
+                states.data[index] = mentions_untyped(types, operand.type) ? 2 : 1;
+                bind(index, pattern, operand.type, argument); // a map's typed keys, where its values wait
             }
-            // Untyped constants: a parameter they alone give takes their kind's default, `int`, or `float` where they
-            // are of the two kinds (14).
-            for (uint32_t index = 0; index < count && !failed; index++)
+            // Untyped constants, and what waits as they do (AQ685): a parameter they alone give takes their kind's
+            // default, `int`, or `float` where they are of the two kinds (14), and a literal's of them.
+            for (uint32_t place = 0; place < parameters && !failed; place++)
             {
-                uint32_t place = UINT32_MAX;
-                type_t pattern = parameter_type(types, row.type, index);
-                if (states.data[index] != 2 || !is_parameter(types, pattern))
+                type_t waiting = TYPE_NONE;
+                type_t type = TYPE_NONE;
+                for (uint32_t index = 0; index < count && same(bound.data[place], TYPE_NONE); index++)
                 {
-                    continue;
+                    if (states.data[index] == 2)
+                    {
+                        _match_waiting(checker, generic, place, parameter_type(types, row.type, index), operands.data[index].type, &waiting, &type);
+                        origins.data[place] = same(waiting, TYPE_NONE) || origins.data[place] != 0 ? origins.data[place] : syntax::child(context.tree, arguments, index);
+                    }
                 }
-                place = parameter_symbol(types, pattern) - row.first_field;
-                if (place >= parameters || !same(bound.data[place], TYPE_NONE))
+                if (!same(waiting, TYPE_NONE))
                 {
-                    continue;
+                    bound.data[place] = same(type, TYPE_NONE) ? _default_type(checker, waiting) : type;
                 }
-                bool any_float = false;
-                for (uint32_t other = 0; other < count; other++)
-                {
-                    any_float = any_float || (states.data[other] == 2 && same(parameter_type(types, row.type, other), pattern) && same(operands.data[other].type, TYPE_UNTYPED_FLOAT));
-                }
-                bound.data[place] = any_float ? TYPE_FLOAT32 : TYPE_INT32;
-                origins.data[place] = syntax::child(context.tree, arguments, index);
             }
             // The arguments that take their type from where they go, a built-in's form from what is bound (01 R21).
             for (uint32_t index = 0; index < count && !failed && !checker->refused; index++)
@@ -2630,6 +2640,11 @@ namespace pyco_script
                 _operand_t operand = operands.data[index];
                 if (is_span(types, substituted))
                 {
+                    if (mentions_untyped(types, operand.type) && !is_untyped(types, operand.type) && _adapt(checker, context, inner, _range(context, inner), &operand, _array_type(checker, span_element(types, substituted))) == _adapted_t::failed)
+                    {
+                        failed = true;
+                        continue;
+                    }
                     if (!_binds_span(types, substituted, operand.type))
                     {
                         _wrong_argument(checker, generic, index, substituted, operand.type, _range(context, inner));

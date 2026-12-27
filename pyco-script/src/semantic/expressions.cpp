@@ -636,7 +636,8 @@ namespace pyco_script
             {
                 return untyped ? _adapted_t::mismatch : _adapted_t::adapted;
             }
-            _adapted_t adapted = untyped ? _adapt(checker, context, 0, range, operand, value) : _adapted_t::adapted;
+            // What waits is typed at its parts, and a constant's value is the wrapped one's alone.
+            _adapted_t adapted = untyped ? _adapt(checker, context, operand->value._value == 0 ? node : 0, range, operand, value) : _adapted_t::adapted;
             if (adapted != _adapted_t::adapted)
             {
                 return adapted;
@@ -677,7 +678,7 @@ namespace pyco_script
             {
                 return untyped ? _adapted_t::mismatch : _adapted_t::adapted; // the caller's E0316, once only (R2)
             }
-            _adapted_t adapted = untyped ? _adapt(checker, context, 0, range, operand, success) : _adapted_t::adapted;
+            _adapted_t adapted = untyped ? _adapt(checker, context, operand->value._value == 0 ? node : 0, range, operand, success) : _adapted_t::adapted;
             if (adapted != _adapted_t::adapted)
             {
                 return adapted;
@@ -697,39 +698,48 @@ namespace pyco_script
             return _adapted_t::adapted;
         }
 
-        // What a constant given to a place of `type` becomes before it is wrapped: an optional's value, a result's one
-        // success (08), else `type`. One layer, as `_wrap` wraps once.
-        static type_t _unwrapped(const type_table_t *types, type_t type)
-        {
-            return is_optional(types, type) ? optional_value(types, type) : is_result(types, type) ? result_success(types, type) : type;
-        }
-
-        bool _takes_constants(const _checker_t *checker, type_t type, bool floating)
+        // Whether what waits, no literal, can be given `target`, a number's or a type parameter's: E1404 at `range` for
+        // a parameter that takes no constant (14), once for all its parts.
+        static _adapted_t _waiting_taken(_checker_t *checker, source::range_t range, type_t target)
         {
             const type_table_t *types = &checker->model->types;
-            type = _unwrapped(types, type);
-            if (is_parameter(types, type))
+            if (is_parameter(types, target))
             {
-                return !floating && _parameter_has(checker, type, CONSTRAINT_NUMERIC);
+                return _parameter_allows(checker, target, CONSTRAINT_NUMERIC, range) ? _adapted_t::adapted : _adapted_t::failed;
             }
-            type_t held = operand_representation(types, type);
-            return floating ? is_float(types, held) : is_numeric(types, held);
+            return is_numeric(types, operand_representation(types, target)) ? _adapted_t::adapted : _adapted_t::mismatch;
         }
 
-        type_t _waiting_type(_checker_t *checker, type_t expected, uint32_t needed, type_t otherwise, source::range_t range)
+        // `_adapt` of what waits at `node` (AQ685).
+        PYCO_SCRIPT_NOINLINE static _adapted_t _adapt_waiting(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
+            PYCO_SCRIPT_ASSERT(node != 0, "what waits stands at a node, or is a chain's prefix (`_adapt_side`)");
             const type_table_t *types = &checker->model->types;
-            type_t type = _unwrapped(types, expected);
-            if (is_parameter(types, type))
+            if (_literal_waits(types, operand->type))
             {
-                return _parameter_allows(checker, type, needed, range) ? type : TYPE_ERROR;
+                target = _unwrapped(types, target);
+                target = _takes_waiting(checker, target, operand->type, false) ? target : _default_type(checker, operand->type);
             }
-            type_t held = operand_representation(types, type);
-            return (needed == CONSTRAINT_INTEGER ? is_integer(types, held) : is_numeric(types, held)) ? type : otherwise;
+            else
+            {
+                _adapted_t taken = _waiting_taken(checker, range, target);
+                if (taken != _adapted_t::adapted)
+                {
+                    *operand = taken == _adapted_t::failed ? ERROR_OPERAND : *operand;
+                    return taken;
+                }
+            }
+            *operand = same(target, TYPE_ERROR) ? ERROR_OPERAND : _typed_waiting(checker, context, node, target, _giving_t::given);
+            return same(operand->type, TYPE_ERROR) ? _adapted_t::failed : _adapted_t::adapted;
         }
 
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
+            // A literal takes its type first, the value's where it is wrapped, and is a typed operand from here on.
+            if (_literal_waits(&checker->model->types, operand->type) && _adapt_waiting(checker, context, node, range, operand, target) == _adapted_t::failed)
+            {
+                return _adapted_t::failed;
+            }
             _converted_t converted = _converted(checker, context, node, range, operand, target);
             if (converted != _converted_t::none)
             {
@@ -746,6 +756,10 @@ namespace pyco_script
             if (!is_untyped(&checker->model->types, operand->type) || same(target, TYPE_NONE) || same(target, TYPE_ERROR))
             {
                 return _adapted_t::adapted;
+            }
+            if (operand->value._value == 0)
+            {
+                return _adapt_waiting(checker, context, node, range, operand, target);
             }
             // An untyped constant given to a type parameter (14, plans/006-abstraction 03 R4) takes every type its
             // constraint admits, so it is checked here, at the generic, never in an instance: under `numeric` or
@@ -1114,6 +1128,32 @@ namespace pyco_script
         static uint32_t _flat_bits(_checker_t *checker, type_t type, value_t value, uint64_t bits[core::VECTOR_COMPONENTS_MAXIMUM]);
         static value_t _from_flat_bits(_checker_t *checker, type_t type, const uint64_t *bits);
 
+        // `_adapt` of one side of an operator: a chain's prefix has no node of its own, so its value is recorded at the
+        // chain, folded, and what waits in it is typed operand by operand (AQ685).
+        static _operand_t _typed_chain(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t operands, type_t target);
+
+        PYCO_SCRIPT_NOINLINE static _adapted_t _adapt_side(_checker_t *checker, const _context_t &context, _side_t *side, type_t target)
+        {
+            if (side->chain == 0 || !is_untyped(&checker->model->types, side->operand.type))
+            {
+                return _adapt(checker, context, side->node, side->range, &side->operand, target);
+            }
+            bool waits = side->operand.value._value == 0;
+            _adapted_t adapted = waits ? _waiting_taken(checker, side->range, target) : _adapt(checker, context, 0, side->range, &side->operand, target);
+            if (adapted != _adapted_t::adapted)
+            {
+                side->operand = adapted == _adapted_t::failed ? ERROR_OPERAND : side->operand;
+                return adapted;
+            }
+            if (!waits)
+            {
+                _record_prefix(checker, context, side->chain, side->operand.value);
+                return adapted;
+            }
+            side->operand = _typed_chain(checker, context, side->chain, side->operands, target);
+            return same(side->operand.type, TYPE_ERROR) ? _adapted_t::failed : _adapted_t::adapted;
+        }
+
         // The operator of `node` on its operand, checked and folded.
         PYCO_SCRIPT_NOINLINE static _operand_t _unary_operation(_checker_t *checker, const _context_t &context, uint32_t node, syntax::token_kind_t written, uint32_t inner, _operand_t operand)
         {
@@ -1187,6 +1227,10 @@ namespace pyco_script
             }
             if (same(operand.type, TYPE_UNTYPED_INTEGER))
             {
+                if (operand.value._value == 0)
+                {
+                    return operand; // it waits, and so does its negation (AQ685)
+                }
                 const constant_t constant = _constant(checker, operand.value);
                 core::exact_integer_t result = {};
                 if (written == syntax::token_kind_t::minus)
@@ -1206,6 +1250,10 @@ namespace pyco_script
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0302, range);
                     return ERROR_OPERAND;
+                }
+                if (operand.value._value == 0)
+                {
+                    return operand;
                 }
                 // A sign flip is exact in both types, and keeps a literal's exact value (C1).
                 const constant_t constant = _constant(checker, operand.value);
@@ -1540,15 +1588,10 @@ namespace pyco_script
             if (scalar && is_untyped(types, scalar->operand.type) && scaling)
             {
                 // An untyped constant beside a vector takes the component's type (R8), a chain's constants before it
-                // recorded as `_arithmetic` records them, for the builder's chain (AQ687).
-                _adapted_t adapted = _adapt(checker, context, scalar->node, scalar->range, &scalar->operand, component);
-                if (adapted == _adapted_t::failed)
+                // recorded in it for the builder's chain (AQ687).
+                if (_adapt_side(checker, context, scalar, component) == _adapted_t::failed)
                 {
                     return ERROR_OPERAND;
-                }
-                if (scalar->chain != 0)
-                {
-                    _record_prefix(checker, context, scalar->chain, scalar->operand.value);
                 }
             }
             // A `quat`'s and a matrix's rows: `+` and `-` of two, `*` with a scalar on either side, `/` by one on the
@@ -1628,27 +1671,37 @@ namespace pyco_script
             bool right_untyped = is_untyped(&checker->model->types, right.operand.type);
             if (left_untyped && right_untyped)
             {
-                const constant_t first = _constant(checker, left.operand.value);
-                const constant_t second = _constant(checker, right.operand.value);
-                bool integers = same(first.type, TYPE_UNTYPED_INTEGER) && same(second.type, TYPE_UNTYPED_INTEGER);
-                if (!integers)
+                bool integers = same(left.operand.type, TYPE_UNTYPED_INTEGER) && same(right.operand.type, TYPE_UNTYPED_INTEGER);
+                if (!integers && bitwise)
                 {
-                    if (bitwise)
+                    diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                    if (operation == _operator_t::bit_xor)
                     {
-                        diagnostics::report(checker->diagnostics, code_t::e0302, range);
-                        if (operation == _operator_t::bit_xor)
-                        {
-                            diagnostics::note(checker->diagnostics, core::text("`^` is exclusive or, of integers: `math.pow` raises to a power"));
-                        }
-                        return ERROR_OPERAND;
+                        diagnostics::note(checker->diagnostics, core::text("`^` is exclusive or, of integers: `math.pow` raises to a power"));
                     }
-                    return _untyped_float_binary(checker, context, operation, left, right, range);
+                    return ERROR_OPERAND;
                 }
-                if (division && core::is_zero(second.integer))
+                if (integers && division && right.operand.value._value != 0 && core::is_zero(_constant(checker, right.operand.value).integer))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0306, right.range);
                     return ERROR_OPERAND;
                 }
+                if (left.operand.value._value == 0 || right.operand.value._value == 0)
+                {
+                    // One side waits, and so does what they make, an integer or a float as two constants make one
+                    // (AQ685). The constants before it, folded, are kept for when the chain takes its type.
+                    if (left.chain != 0 && left.operand.value._value != 0)
+                    {
+                        _record_prefix(checker, context, left.chain, left.operand.value);
+                    }
+                    return {.type = integers ? TYPE_UNTYPED_INTEGER : TYPE_UNTYPED_FLOAT, .value = {0}};
+                }
+                if (!integers)
+                {
+                    return _untyped_float_binary(checker, context, operation, left, right, range);
+                }
+                const constant_t first = _constant(checker, left.operand.value);
+                const constant_t second = _constant(checker, right.operand.value);
                 core::exact_integer_t result = {};
                 bool kept = true;
                 switch (operation)
@@ -1695,17 +1748,13 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             // An untyped zero divisor, read before it takes a type parameter's type, which leaves it no value (03 R4).
-            bool zero_divisor = right_untyped && same(_constant(checker, right.operand.value).type, TYPE_UNTYPED_INTEGER) && core::is_zero(_constant(checker, right.operand.value).integer);
+            bool zero_divisor = same(right.operand.type, TYPE_UNTYPED_INTEGER) && right.operand.value._value != 0 && core::is_zero(_constant(checker, right.operand.value).integer);
             // An untyped side that can't take the other's type, a struct's (06), is no error of its own: the typed
             // side's type is then the operands', which E0302 refuses below (AQ104: it ended in an error unreported).
-            _adapted_t left_adapted = left_untyped ? _adapt(checker, context, left.node, left.range, &left.operand, right.operand.type) : _adapted_t::adapted;
+            _adapted_t left_adapted = left_untyped ? _adapt_side(checker, context, &left, right.operand.type) : _adapted_t::adapted;
             if (left_adapted == _adapted_t::failed)
             {
                 return ERROR_OPERAND;
-            }
-            if (left_untyped && left_adapted == _adapted_t::adapted && left.chain != 0)
-            {
-                _record_prefix(checker, context, left.chain, left.operand.value);
             }
             _adapted_t right_adapted = right_untyped ? _adapt(checker, context, right.node, right.range, &right.operand, left.operand.type) : _adapted_t::adapted;
             if (right_adapted == _adapted_t::failed)
@@ -1826,7 +1875,7 @@ namespace pyco_script
             source::range_t right_range = _range(context, operand_node);
             // Operands before this one that are all untyped constants folded into one, which no node holds, so the
             // chain keeps it for the IR builder when this operand gives it a type.
-            _side_t left_side = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1))), .chain = index == 1 ? 0 : node};
+            _side_t left_side = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1))), .chain = index == 1 ? 0 : node, .operands = index};
             _side_t right_side = {.operand = right, .node = operand_node, .range = right_range};
             source::range_t whole = _span(start, right_range);
             if (operation == _operator_t::logic_and || operation == _operator_t::logic_or)
@@ -1853,7 +1902,7 @@ namespace pyco_script
         }
 
         // A shift: its count of any integer type, constant out of range E0307, and on untyped constants exact (03).
-        PYCO_SCRIPT_NOINLINE static _operand_t _shift_step(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t count, source::range_t range, type_t expected)
+        PYCO_SCRIPT_NOINLINE static _operand_t _shift_step(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t count, source::range_t range)
         {
             if (same(count.operand.type, TYPE_UNTYPED_FLOAT))
             {
@@ -1861,13 +1910,19 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             const type_table_t *types = &checker->model->types;
-            // An untyped constant shifted by a count that is not one, which only a body's shift has, takes the type it
-            // would take if the shift were its left operand alone (03's fifth rule), so the count is judged beside it.
-            bool counts = is_parameter(types, count.operand.type) || is_integer(types, operand_representation(types, count.operand.type));
-            if (same(left.operand.type, TYPE_UNTYPED_INTEGER) && count.operand.value._value == 0 && counts)
+            // An untyped constant shifted by a count that is not one takes the type it would take if the shift were its
+            // left operand alone (03's fifth rule), so the shift waits for it (AQ685), its count judged beside it then.
+            bool counts = same(count.operand.type, TYPE_UNTYPED_INTEGER) || is_parameter(types, count.operand.type) || is_integer(types, operand_representation(types, count.operand.type));
+            if (same(left.operand.type, TYPE_UNTYPED_INTEGER) && (left.operand.value._value == 0 || count.operand.value._value == 0) && counts)
             {
-                type_t type = _waiting_type(checker, expected, CONSTRAINT_INTEGER, TYPE_INT32, range);
-                if (same(type, TYPE_ERROR) || _adapt(checker, context, left.node, left.range, &left.operand, type) != _adapted_t::adapted)
+                return {.type = TYPE_UNTYPED_INTEGER, .value = {0}};
+            }
+            // A count that waits is an `int` as a constant one is, and beside a distinct type or a type parameter,
+            // whose counts are its own (R4a, R21), of that type.
+            if (same(count.operand.type, TYPE_UNTYPED_INTEGER) && count.operand.value._value == 0)
+            {
+                type_t taken = is_parameter(types, left.operand.type) || is_distinct(types, left.operand.type) ? left.operand.type : TYPE_INT32;
+                if (_adapt(checker, context, count.node, count.range, &count.operand, taken) != _adapted_t::adapted)
                 {
                     return ERROR_OPERAND;
                 }
@@ -1990,13 +2045,13 @@ namespace pyco_script
         {
             if (operation == _operator_t::shift_left || operation == _operator_t::shift_right)
             {
-                return _shift_step(checker, context, operation, left, right, range, TYPE_NONE);
+                return _shift_step(checker, context, operation, left, right, range);
             }
             return _arithmetic(checker, context, operation, left, right, range);
         }
 
         // A shift's count `index` applied to what came before it (_chain_step's rule).
-        PYCO_SCRIPT_NOINLINE static _operand_t _shift_next(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, _operand_t accumulated, _operand_t by, type_t expected)
+        PYCO_SCRIPT_NOINLINE static _operand_t _shift_next(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, _operand_t accumulated, _operand_t by)
         {
             if (same(accumulated.type, TYPE_ERROR) || same(by.type, TYPE_ERROR))
             {
@@ -2008,7 +2063,7 @@ namespace pyco_script
             source::range_t start = _range(context, first);
             _side_t left = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1)))};
             _side_t right = {.operand = by, .node = count_node, .range = _range(context, count_node)};
-            return _shift_step(checker, context, operation, left, right, _span(start, right.range), expected);
+            return _shift_step(checker, context, operation, left, right, _span(start, right.range));
         }
 
         PYCO_SCRIPT_NOINLINE static _operand_t _shift(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
@@ -2021,9 +2076,92 @@ namespace pyco_script
             {
                 uint32_t part = syntax::child(context.tree, node, index);
                 _operand_t by = _valued(checker, context, part, _expression(checker, context, part, TYPE_NONE));
-                accumulated = _shift_next(checker, context, node, index, accumulated, by, expected);
+                accumulated = _shift_next(checker, context, node, index, accumulated, by);
             }
             return accumulated;
+        }
+
+        // ---- an operation that waits, given its type (AQ685) -------------------------------------------------------
+
+        // A chain's first `operands` operands: the constants it starts with, folded, then each operand after them typed
+        // as beside a value of `target`, which what is before it is by then. An integer operation is held to what
+        // integers that wait can be given (AQ686) while both its sides are integers.
+        static _operand_t _typed_chain(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t operands, type_t target)
+        {
+            uint32_t first = syntax::child(context.tree, node, 0);
+            _operand_t accumulated = _recorded(context, first);
+            uint32_t next = 1;
+            while (accumulated.value._value != 0 && next < operands && _recorded(context, syntax::child(context.tree, node, next)).value._value != 0)
+            {
+                next++;
+            }
+            source::range_t start = _range(context, first);
+            const value_t *folded = next > 1 ? core::find(&context.side->prefixes, node) : nullptr;
+            if (folded != nullptr)
+            {
+                accumulated = {.type = _constant(checker, *folded).type, .value = *folded};
+            }
+            bool integers = same(accumulated.type, TYPE_UNTYPED_INTEGER);
+            if (folded != nullptr)
+            {
+                source::range_t range = _span(start, _range(context, syntax::child(context.tree, node, next - 1)));
+                if (_adapt(checker, context, 0, range, &accumulated, target) != _adapted_t::adapted)
+                {
+                    return ERROR_OPERAND;
+                }
+                _record_prefix(checker, context, node, accumulated.value);
+            }
+            else
+            {
+                accumulated = _typed_part(checker, context, first, target, _giving_t::given);
+            }
+            for (uint32_t index = next; index < operands && !same(accumulated.type, TYPE_ERROR); index++)
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                _operand_t right = _recorded(context, part);
+                _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, index))));
+                bool division = operation == _operator_t::divide || operation == _operator_t::remainder;
+                bool any = operation == _operator_t::add || operation == _operator_t::subtract || operation == _operator_t::multiply;
+                integers = integers && same(right.type, TYPE_UNTYPED_INTEGER);
+                if (integers && !any && !_integers_taken(checker, target, _span(start, _range(context, part)), division))
+                {
+                    return ERROR_OPERAND;
+                }
+                accumulated = _chain_step(checker, context, node, index, accumulated, right);
+            }
+            return accumulated;
+        }
+
+        _operand_t _typed_operation(_checker_t *checker, const _context_t &context, uint32_t node, type_t target)
+        {
+            syntax::node_kind_t kind = _kind(context, node);
+            uint32_t first = syntax::child(context.tree, node, 0);
+            uint32_t count = syntax::child_count(context.tree, node);
+            if (kind != syntax::node_kind_t::unary && kind != syntax::node_kind_t::shift)
+            {
+                PYCO_SCRIPT_ASSERT(count > 1, "a chain of operands, the last form that can wait");
+                return _typed_chain(checker, context, node, count, target);
+            }
+            syntax::token_kind_t written = syntax::kind(_first_token(context, node));
+            bool integers = kind == syntax::node_kind_t::shift || written == syntax::token_kind_t::tilde;
+            if (integers && !_integers_taken(checker, target, _range(context, node), false))
+            {
+                return ERROR_OPERAND;
+            }
+            _operand_t operand = _typed_part(checker, context, first, target, _giving_t::given);
+            if (same(operand.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            if (kind == syntax::node_kind_t::unary)
+            {
+                return _unary_operation(checker, context, node, written, first, operand);
+            }
+            for (uint32_t index = 1; index < count; index++)
+            {
+                operand = _shift_next(checker, context, node, index, operand, _recorded(context, syntax::child(context.tree, node, index)));
+            }
+            return operand;
         }
 
         // Whether two struct values are equal (11 "Equality"): field by field in declaration order, each float as IEEE
@@ -2206,14 +2344,32 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            bool left_untyped = is_untyped(&checker->model->types, left.operand.type);
-            bool right_untyped = is_untyped(&checker->model->types, right.operand.type);
+            // Two with no type between them take the default of the two together (03, AQ685): `float` where one is a
+            // float, and a literal's so, part by part. Two of two forms are of two types: a literal's default is its
+            // own.
+            type_t joined = TYPE_NONE;
+            if (mentions_untyped(&checker->model->types, left.operand.type) && mentions_untyped(&checker->model->types, right.operand.type))
+            {
+                joined = _joined_waiting(checker, left.operand.type, right.operand.type);
+                for (uint32_t index = 0; index < 2 && same(joined, TYPE_ERROR); index++)
+                {
+                    _side_t *side = index == 0 ? &left : &right;
+                    side->operand = _literal_waits(&checker->model->types, side->operand.type) ? _defaulted(checker, context, side->node, side->operand) : side->operand;
+                    if (same(side->operand.type, TYPE_ERROR))
+                    {
+                        return ERROR_OPERAND;
+                    }
+                }
+            }
+            bool left_untyped = mentions_untyped(&checker->model->types, left.operand.type);
+            bool right_untyped = mentions_untyped(&checker->model->types, right.operand.type);
             if (left_untyped && right_untyped)
             {
-                const constant_t first_value = _constant(checker, left.operand.value);
-                const constant_t second_value = _constant(checker, right.operand.value);
-                if (same(first_value.type, TYPE_UNTYPED_INTEGER) && same(second_value.type, TYPE_UNTYPED_INTEGER))
+                bool constants = left.operand.value._value != 0 && right.operand.value._value != 0;
+                if (constants && same(left.operand.type, TYPE_UNTYPED_INTEGER) && same(right.operand.type, TYPE_UNTYPED_INTEGER))
                 {
+                    const constant_t first_value = _constant(checker, left.operand.value);
+                    const constant_t second_value = _constant(checker, right.operand.value);
                     int32_t order = core::compare(first_value.integer, second_value.integer);
                     bool result = false;
                     switch (operation)
@@ -2242,8 +2398,8 @@ namespace pyco_script
                     }
                     return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
                 }
-                if (_adapt(checker, context, first, left.range, &left.operand, TYPE_FLOAT32) != _adapted_t::adapted ||
-                    _adapt(checker, context, second, right.range, &right.operand, TYPE_FLOAT32) != _adapted_t::adapted)
+                type_t type = _default_type(checker, joined);
+                if (_adapt(checker, context, first, left.range, &left.operand, type) != _adapted_t::adapted || _adapt(checker, context, second, right.range, &right.operand, type) != _adapted_t::adapted)
                 {
                     return ERROR_OPERAND;
                 }
@@ -2257,7 +2413,7 @@ namespace pyco_script
                 {
                     return ERROR_OPERAND;
                 }
-                if (adapted == _adapted_t::mismatch)
+                if (adapted == _adapted_t::mismatch || !same(untyped->operand.type, target))
                 {
                     _different_types(checker, left, right, range);
                     return ERROR_OPERAND;
@@ -2450,8 +2606,10 @@ namespace pyco_script
             }
             else
             {
-                left.operand = _expression(checker, context, first, TYPE_NONE);
-                right.operand = _expression(checker, context, second, _kind(context, second) == syntax::node_kind_t::none ? left.operand.type : TYPE_NONE);
+                // A literal waits for the other side's type (AQ685), but beside `none`, which takes the literal's.
+                bool none = _kind(context, second) == syntax::node_kind_t::none;
+                left.operand = _expression(checker, context, first, TYPE_NONE, !none);
+                right.operand = _expression(checker, context, second, none ? left.operand.type : TYPE_NONE, !none);
             }
             return _compared(checker, context, node, operation, left, right);
         }
@@ -2493,10 +2651,21 @@ namespace pyco_script
             }
         }
 
+        // Whether every one of a ternary's parts is constant, its conditions and its arms.
+        static bool _all_constant(const core::array_t<_operand_t> &parts)
+        {
+            bool constant = true;
+            for (uint32_t index = 0; index < parts.count && constant; index++)
+            {
+                constant = parts.data[index].value._value != 0;
+            }
+            return constant;
+        }
+
         // What a ternary's checked parts make: the arms take the first typed arm's type, and with none they stay an
-        // untyped constant when the ternary is constant; a constant ternary is its chosen arm. Untyped arms of a
-        // ternary that is not constant take the type its place gives, or their default (03).
-        PYCO_SCRIPT_NOINLINE static _operand_t _ternary_value(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *parts, type_t type, bool any_float, bool constant, bool failed, type_t expected)
+        // untyped constant when the ternary is constant, a constant ternary being its chosen arm, and wait for a type
+        // when it is not (03, AQ685).
+        PYCO_SCRIPT_NOINLINE static _operand_t _ternary_value(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *parts, type_t type, type_t waiting, bool failed, type_t expected, _giving_t taken)
         {
             uint32_t count = parts->count;
             // An interface expected reaches the arms (plans/006-abstraction 02 R19): each converts to it as an argument
@@ -2505,10 +2674,10 @@ namespace pyco_script
             {
                 type = expected;
             }
+            bool constant = _all_constant(*parts);
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
-                type = _waiting_type(checker, expected, CONSTRAINT_NUMERIC, any_float ? TYPE_FLOAT32 : TYPE_INT32, _range(context, node));
-                failed = same(type, TYPE_ERROR);
+                return {.type = waiting, .value = {0}}; // arms of untyped constants alone wait for a type (AQ685)
             }
             for (uint32_t index = 1; index < count && !same(type, TYPE_NONE) && !same(type, TYPE_ERROR); index += (index + 2 < count ? 2 : 1))
             {
@@ -2516,6 +2685,12 @@ namespace pyco_script
                 _operand_t *arm = &core::at(parts, index);
                 if (same(arm->type, TYPE_ERROR))
                 {
+                    continue;
+                }
+                if (taken == _giving_t::converted)
+                {
+                    *arm = _typed_part(checker, context, part, type, taken);
+                    failed = failed || same(arm->type, TYPE_ERROR);
                     continue;
                 }
                 _adapted_t adapted = _adapt(checker, context, part, _range(context, part), arm, type);
@@ -2533,8 +2708,8 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            _operand_t result = {.type = same(type, TYPE_NONE) ? (any_float ? TYPE_UNTYPED_FLOAT : TYPE_UNTYPED_INTEGER) : type, .value = {0}};
-            if (constant)
+            _operand_t result = {.type = same(type, TYPE_NONE) ? waiting : type, .value = {0}};
+            if (_all_constant(*parts)) // a literal's arm is one once it has its type
             {
                 uint32_t chosen = count - 1;
                 for (uint32_t index = 0; index + 1 < count; index += 2)
@@ -2562,11 +2737,25 @@ namespace pyco_script
             return _kind(context, arm) == syntax::node_kind_t::none && !is_optional(&checker->model->types, expected) && !same(expected, TYPE_ERROR);
         }
 
+        void _arm_waits(_checker_t *checker, type_t arm, type_t *waiting, type_t *type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t joined = same(*waiting, TYPE_NONE) ? arm : _joined_waiting(checker, *waiting, arm);
+            if (same(joined, TYPE_ERROR))
+            {
+                // A number beside a literal, or two of two forms: the literal's own type, the first one's, and the
+                // other arm is the one of another type.
+                *type = same(*type, TYPE_NONE) ? _default_type(checker, is_untyped(types, *waiting) ? arm : *waiting) : *type;
+                return;
+            }
+            *waiting = joined;
+        }
+
         // A ternary's arm, which is a value: a call that returns nothing is E0419 (04), and one of several results
         // E0514.
         PYCO_SCRIPT_NOINLINE static _operand_t _arm(_checker_t *checker, const _context_t &context, uint32_t part, type_t expected)
         {
-            _operand_t operand = _results_or_value(checker, context, part, expected);
+            _operand_t operand = _results_or_value(checker, context, part, expected, true);
             if (!_is_results(checker, operand.type))
             {
                 return operand;
@@ -2586,10 +2775,9 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             bool failed = false;
-            bool constant = true;
             type_t type = TYPE_NONE;
             type_t optional = TYPE_NONE; // the first arm's type that is an optional, which the others take (005/04 R2)
-            bool any_float = false;
+            type_t waiting = TYPE_NONE;  // the arms' that wait for one, together (AQ685)
             bool deferred = false;
             bool unknown = false; // an arm is in error, whose type might have been a `none`'s
             for (uint32_t index = 0; index < count; index++)
@@ -2612,15 +2800,14 @@ namespace pyco_script
                     unknown = unknown || !condition;
                     continue;
                 }
-                constant = constant && operand.value._value != 0;
                 if (condition && !same(operand.type, TYPE_BOOL))
                 {
                     _not_a_condition(checker, context, part, operand);
                     failed = true;
                 }
-                else if (!condition && is_untyped(&checker->model->types, operand.type))
+                else if (!condition && mentions_untyped(&checker->model->types, operand.type))
                 {
-                    any_float = any_float || same(operand.type, TYPE_UNTYPED_FLOAT);
+                    _arm_waits(checker, operand.type, &waiting, &type);
                 }
                 else if (!condition && same(type, TYPE_NONE))
                 {
@@ -2628,6 +2815,7 @@ namespace pyco_script
                 }
             }
             type = same(optional, TYPE_NONE) ? type : optional;
+            type = deferred && same(type, TYPE_NONE) && _literal_waits(&checker->model->types, waiting) ? _default_type(checker, waiting) : type; // what a `none` beside it takes
             for (uint32_t index = 1; index < count && deferred; index += (index + 2 < count ? 2 : 1))
             {
                 uint32_t part = syntax::child(context.tree, node, index);
@@ -2635,10 +2823,26 @@ namespace pyco_script
                 {
                     core::at(&parts, index) = _expression(checker, context, part, same(type, TYPE_NONE) && unknown ? TYPE_ERROR : type);
                     failed = failed || same(core::at(&parts, index).type, TYPE_ERROR);
-                    constant = constant && core::at(&parts, index).value._value != 0;
                 }
             }
-            _operand_t result = _ternary_value(checker, context, node, &parts, type, any_float, constant, failed, expected);
+            _operand_t result = _ternary_value(checker, context, node, &parts, type, waiting, failed, expected, _giving_t::given);
+            core::destroy(&parts);
+            return result;
+        }
+
+        _operand_t _typed_ternary(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _giving_t taken)
+        {
+            core::array_t<_operand_t> parts = {.allocator = checker->allocator};
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, node); index++)
+            {
+                if (!core::push(&parts, _recorded(context, syntax::child(context.tree, node, index))))
+                {
+                    _refused(checker);
+                    core::destroy(&parts);
+                    return ERROR_OPERAND;
+                }
+            }
+            _operand_t result = _ternary_value(checker, context, node, &parts, target, TYPE_NONE, false, TYPE_NONE, taken);
             core::destroy(&parts);
             return result;
         }
@@ -3699,45 +3903,32 @@ namespace pyco_script
         // `[1, x]` of an `int8` `x` is `[]int8`; else, with untyped constants alone, theirs as an operator's operands
         // take one (03), so `[1, 2.5]` and `[2.5, 1]` are `[]float`; else the first element's own, an untyped one's
         // default, so `[1, "two"]` is `[]int`, its E0903 at `"two"` (09). A map literal's keys take theirs so, and its
-        // values theirs (005/07). TYPE_ERROR when every element is in error.
-        static type_t _common_type(const _checker_t *checker, core::view_t<const _operand_t> operands)
+        // values theirs (005/07). An element that is a literal itself is untyped as its own elements are (AQ685), and
+        // with untyped elements alone the type is theirs, which waits. TYPE_ERROR when every element is in error.
+        static type_t _common_type(_checker_t *checker, core::view_t<const _operand_t> operands)
         {
             const type_table_t *types = &checker->model->types;
-            type_t element = TYPE_NONE;
-            bool floating = false;
-            bool typed = false;
-            bool untyped = false;
-            for (uint32_t index = 0; index < operands.count && same(element, TYPE_NONE); index++)
+            type_t waiting = TYPE_NONE;
+            for (uint32_t index = 0; index < operands.count; index++)
             {
                 type_t type = operands.data[index].type;
                 if (same(type, TYPE_ERROR))
                 {
                     continue;
                 }
-                if (is_untyped(types, type))
+                bool waits = mentions_untyped(types, type);
+                type_t joined = same(waiting, TYPE_NONE) ? type : _joined_waiting(checker, waiting, type);
+                if (!waits && (index == 0 || (same(waiting, TYPE_NONE) ? _takes_constants(checker, type, false) : same(joined, type))))
                 {
-                    floating = floating || same(type, TYPE_UNTYPED_FLOAT);
-                    untyped = true;
-                    continue;
+                    return type;
                 }
-                typed = true;
-                element = index == 0 || _takes_constants(checker, type, floating) ? type : TYPE_ERROR;
-                if (same(element, TYPE_ERROR))
+                if (!waits || same(joined, TYPE_ERROR))
                 {
-                    element = TYPE_NONE;
-                    break;
+                    return _default_type(checker, operands.data[0].type); // the first's, and this one is not of it
                 }
+                waiting = joined;
             }
-            if (same(element, TYPE_NONE) && !typed)
-            {
-                element = !untyped ? TYPE_ERROR : floating ? TYPE_FLOAT32 : TYPE_INT32;
-            }
-            if (same(element, TYPE_NONE))
-            {
-                type_t first = operands.data[0].type;
-                element = same(first, TYPE_ERROR) ? TYPE_ERROR : same(first, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : same(first, TYPE_UNTYPED_INTEGER) ? TYPE_INT32 : first;
-            }
-            return element;
+            return same(waiting, TYPE_NONE) ? TYPE_ERROR : waiting;
         }
 
         // An array literal (09, 005/06): `[a, b, c]` is a `[]T` of the expected array's element where the context
@@ -3759,15 +3950,79 @@ namespace pyco_script
             return true;
         }
 
+        // The element's type of an array literal where `expected` is, TYPE_NONE where that is no array's.
+        static type_t _expected_element(const type_table_t *types, type_t expected)
+        {
+            return is_array(types, expected) ? array_element(types, expected) : is_fixed(types, expected) ? fixed_element(types, expected) : TYPE_NONE;
+        }
+
+        // An array literal's value of checked elements, each given the type `element`; `expected` where that is a fixed
+        // array of them, whose length the literal has exactly (09, 005/06 R2). Its length waits, and so its value,
+        // where no array is expected (AQ691).
+        static _operand_t _array_of(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *operands, type_t element, type_t expected, bool failed)
+        {
+            const type_table_t *types = &checker->model->types;
+            bool fixed = is_fixed(types, expected);
+            bool waits = !fixed && !is_array(types, expected);
+            core::array_t<value_t> values = {.allocator = checker->allocator};
+            bool constant = !failed && !waits;
+            for (uint32_t index = 0; index < operands->count && !same(element, TYPE_ERROR); index++)
+            {
+                _operand_t &operand = core::at(operands, index);
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    continue;
+                }
+                uint32_t child = syntax::child(context.tree, node, index);
+                _adapted_t adapted = _adapt(checker, context, child, _range(context, child), &operand, element);
+                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, element)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0903, _range(context, child));
+                    failed = true;
+                }
+                failed = failed || adapted == _adapted_t::failed;
+                constant = constant && operand.value._value != 0;
+                if (constant && !core::push(&values, operand.value))
+                {
+                    _refused(checker);
+                    failed = true;
+                }
+            }
+            if (fixed && !failed && operands->count != fixed_length(types, expected))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0902, _range(context, node));
+                failed = true;
+            }
+            type_t array = failed || same(element, TYPE_ERROR) ? TYPE_ERROR : fixed ? expected : waits ? _literal_type(checker, element) : _array_type(checker, element);
+            value_t value = !same(array, TYPE_ERROR) && constant ? _array_value(checker, array, {.data = values.data, .count = values.count}) : value_t{0};
+            core::destroy(&values);
+            return same(array, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = array, .value = value};
+        }
+
+        _operand_t _typed_array(_checker_t *checker, const _context_t &context, uint32_t node, type_t target)
+        {
+            core::array_t<_operand_t> operands = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, node) && kept; index++)
+            {
+                kept = core::push(&operands, _recorded(context, syntax::child(context.tree, node, index)));
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            _operand_t result = kept ? _array_of(checker, context, node, &operands, _expected_element(&checker->model->types, target), target, false) : ERROR_OPERAND;
+            core::destroy(&operands);
+            return result;
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _array_literal(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             const type_table_t *types = &checker->model->types;
             source::range_t range = _range(context, node);
             uint32_t count = syntax::child_count(context.tree, node);
-            // Where a fixed array is expected the literal is one of exactly its length (09, 005/06 R2), its element the
-            // fixed array's.
-            bool fixed = is_fixed(types, expected);
-            type_t element = is_array(types, expected) ? array_element(types, expected) : fixed ? fixed_element(types, expected) : TYPE_NONE;
+            expected = _unwrapped(types, expected); // an optional's or a result's value, which the place then wraps (AQ690)
+            type_t element = _expected_element(types, expected);
             if (count == 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0912, range);
@@ -3788,7 +4043,7 @@ namespace pyco_script
             type_t given = same(expected, TYPE_ERROR) ? TYPE_ERROR : element; // the place's type in error is no element's fault (AQ570)
             for (uint32_t index = 0; index < count; index++)
             {
-                _operand_t operand = _expression(checker, context, syntax::child(context.tree, node, index), given);
+                _operand_t operand = _expression(checker, context, syntax::child(context.tree, node, index), given, true);
                 PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, node, index), &operand, "stored in an element"));
                 failed = failed || same(operand.type, TYPE_ERROR);
                 if (!core::push(&operands, operand))
@@ -3801,41 +4056,17 @@ namespace pyco_script
             if (same(element, TYPE_NONE))
             {
                 element = _common_type(checker, {.data = operands.data, .count = operands.count});
-            }
-            core::array_t<value_t> values = {.allocator = checker->allocator};
-            bool constant = !failed;
-            for (uint32_t index = 0; index < count && !same(element, TYPE_ERROR); index++)
-            {
-                _operand_t &operand = core::at(&operands, index);
-                if (same(operand.type, TYPE_ERROR))
+                if (mentions_untyped(types, element) && !failed)
                 {
-                    continue;
+                    core::destroy(&operands);
+                    type_t literal = _literal_type(checker, element);
+                    return same(literal, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = literal, .value = {0}}; // its elements wait too
                 }
-                uint32_t child = syntax::child(context.tree, node, index);
-                _adapted_t adapted = _adapt(checker, context, child, _range(context, child), &operand, element);
-                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, element)))
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0903, _range(context, child));
-                    failed = true;
-                }
-                failed = failed || adapted == _adapted_t::failed;
-                constant = constant && operand.value._value != 0;
-                if (constant && !core::push(&values, operand.value))
-                {
-                    _refused(checker);
-                    failed = true;
-                }
+                element = _default_type(checker, element);
             }
-            if (fixed && !failed && count != fixed_length(types, expected))
-            {
-                diagnostics::report(checker->diagnostics, code_t::e0902, range);
-                failed = true;
-            }
-            type_t array = failed || same(element, TYPE_ERROR) ? TYPE_ERROR : fixed ? expected : _array_type(checker, element);
-            value_t value = !same(array, TYPE_ERROR) && constant ? _array_value(checker, array, {.data = values.data, .count = values.count}) : value_t{0};
+            _operand_t result = _array_of(checker, context, node, &operands, element, expected, failed);
             core::destroy(&operands);
-            core::destroy(&values);
-            return same(array, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = array, .value = value};
+            return result;
         }
 
         // A string constant's hash, by its bits once a compile (AQ250): its bytes read the first time alone.
@@ -4040,6 +4271,9 @@ namespace pyco_script
             core::destroy(&twice);
         }
 
+        // A map literal's value of its checked keys and values, each given its type.
+        static _operand_t _map_of(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *keys, core::array_t<_operand_t> *values, type_t key, type_t value, bool failed);
+
         // A map literal (09, 005/07): `["ana": 3, "bo": 5]` is a `[K: V]` of the expected map's key and value types
         // where the context gives them, else its keys' type and its values' as an array literal's elements take theirs
         // (`_common_type`); each key and value takes its type, one that can't is E0903 at it. A key type that is not
@@ -4050,6 +4284,7 @@ namespace pyco_script
         {
             const type_table_t *types = &checker->model->types;
             uint32_t count = syntax::child_count(context.tree, node);
+            expected = _unwrapped(types, expected); // as an array literal's (AQ690)
             bool typed = is_map(types, expected);
             type_t key = typed ? map_key(types, expected) : TYPE_NONE;
             type_t value = typed ? map_value(types, expected) : TYPE_NONE;
@@ -4061,8 +4296,8 @@ namespace pyco_script
             {
                 uint32_t entry = syntax::child(context.tree, node, index);
                 // In a place whose type is in error, neither is blamed for having no type of its own (AQ570).
-                _operand_t written_key = _expression(checker, context, syntax::child(context.tree, entry, 0), same(expected, TYPE_ERROR) ? TYPE_ERROR : key);
-                _operand_t written_value = _expression(checker, context, syntax::child(context.tree, entry, 1), same(expected, TYPE_ERROR) ? TYPE_ERROR : value);
+                _operand_t written_key = _expression(checker, context, syntax::child(context.tree, entry, 0), same(expected, TYPE_ERROR) ? TYPE_ERROR : key, true);
+                _operand_t written_value = _expression(checker, context, syntax::child(context.tree, entry, 1), same(expected, TYPE_ERROR) ? TYPE_ERROR : value, true);
                 PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 0), &written_key, "stored in an element"));
                 PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 1), &written_value, "stored in an element"));
                 failed = failed || same(written_key.type, TYPE_ERROR) || same(written_value.type, TYPE_ERROR);
@@ -4087,14 +4322,55 @@ namespace pyco_script
             {
                 value = _common_type(checker, {.data = values.data, .count = values.count});
             }
+            if ((mentions_untyped(types, key) || mentions_untyped(types, value)) && !same(key, TYPE_ERROR) && !same(value, TYPE_ERROR) && !failed)
+            {
+                core::destroy(&keys);
+                core::destroy(&values);
+                type_t map = TYPE_ERROR;
+                if (!intern_map(&checker->model->types, key, value, &map))
+                {
+                    _refused(checker);
+                    return ERROR_OPERAND;
+                }
+                return {.type = map, .value = {0}}; // it waits
+            }
+            _operand_t result = _map_of(checker, context, node, &keys, &values, _default_type(checker, key), _default_type(checker, value), failed);
+            core::destroy(&keys);
+            core::destroy(&values);
+            return result;
+        }
+
+        _operand_t _typed_map(_checker_t *checker, const _context_t &context, uint32_t node, type_t target)
+        {
+            const type_table_t *types = &checker->model->types;
+            core::array_t<_operand_t> keys = {.allocator = checker->allocator};
+            core::array_t<_operand_t> values = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, node) && kept; index++)
+            {
+                uint32_t entry = syntax::child(context.tree, node, index);
+                kept = core::push(&keys, _recorded(context, syntax::child(context.tree, entry, 0))) && core::push(&values, _recorded(context, syntax::child(context.tree, entry, 1)));
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            _operand_t result = kept ? _map_of(checker, context, node, &keys, &values, map_key(types, target), map_value(types, target), false) : ERROR_OPERAND;
+            core::destroy(&keys);
+            core::destroy(&values);
+            return result;
+        }
+
+        static _operand_t _map_of(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *keys, core::array_t<_operand_t> *values, type_t key, type_t value, bool failed)
+        {
             bool constant = !failed;
             core::array_t<value_t> entries = {.allocator = checker->allocator};
-            for (uint32_t index = 0; index < count && !same(key, TYPE_ERROR) && !same(value, TYPE_ERROR); index++)
+            for (uint32_t index = 0; index < keys->count && !same(key, TYPE_ERROR) && !same(value, TYPE_ERROR); index++)
             {
                 uint32_t entry = syntax::child(context.tree, node, index);
                 for (uint32_t side = 0; side < 2; side++)
                 {
-                    _operand_t &operand = side == 0 ? keys.data[index] : values.data[index];
+                    _operand_t &operand = side == 0 ? keys->data[index] : values->data[index];
                     if (same(operand.type, TYPE_ERROR))
                     {
                         continue;
@@ -4130,12 +4406,10 @@ namespace pyco_script
                 uint32_t first_key = syntax::child(context.tree, syntax::child(context.tree, node, 0), 0);
                 if (_key_is_hashable(checker, key, _range(context, first_key)))
                 {
-                    _check_written_twice(checker, context, node, {.data = keys.data, .count = keys.count});
+                    _check_written_twice(checker, context, node, {.data = keys->data, .count = keys->count});
                 }
             }
             value_t made = !failed && !same(map, TYPE_ERROR) && constant ? _map_value(checker, map, {.data = entries.data, .count = entries.count}) : value_t{0};
-            core::destroy(&keys);
-            core::destroy(&values);
             core::destroy(&entries);
             return failed || same(map, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = map, .value = made};
         }
@@ -4437,13 +4711,13 @@ namespace pyco_script
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(&checker->model->types, type) == type_kind_t::results;
         }
 
-        _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected, bool waits)
         {
             // A call, or a `try` of a result's several success values (005/04 R3).
             syntax::node_kind_t kind = _kind(context, node);
             if (kind != syntax::node_kind_t::postfix && kind != syntax::node_kind_t::try_expression)
             {
-                return _expression(checker, context, node, expected);
+                return _expression(checker, context, node, expected, waits);
             }
             _operand_t result = kind == syntax::node_kind_t::postfix ? _postfix(checker, context, node, expected) : _try(checker, context, node);
             _record(context, node, result.type, result.value);
@@ -4477,7 +4751,7 @@ namespace pyco_script
 
         PYCO_SCRIPT_NOINLINE static _operand_t _parenthesized_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
-            _operand_t value = _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+            _operand_t value = _expression(checker, context, syntax::child(context.tree, node, 0), expected, true);
             if (is_span(&checker->model->types, value.type))
             {
                 return _span_in_parentheses(checker, context, node);
@@ -4576,7 +4850,7 @@ namespace pyco_script
 
         // The dispatch, which every level of an expression passes through: one call, through the forms' table, and
         // nothing else in its frame (K3, AQ427).
-        _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected, bool waits)
         {
             if (_ended(checker))
             {
@@ -4611,6 +4885,11 @@ namespace pyco_script
                 result.value = {0};
             }
             _record(context, node, result.type, result.value);
+            PYCO_SCRIPT_ASSERT(result.value._value == 0 || !_literal_waits(&checker->model->types, result.type), "a literal that waits has no value yet");
+            if (!waits && _literal_waits(&checker->model->types, result.type))
+            {
+                result = _defaulted(checker, context, node, result);
+            }
             if (result.value._value != 0 && context.generic._value != 0 && checker->binding._value == 0 && !core::insert(&checker->generic_constants, place, result))
             {
                 _refused(checker);

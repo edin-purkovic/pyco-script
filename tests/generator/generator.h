@@ -427,6 +427,10 @@ namespace pyco_script
             generic_struct,         // a generic struct with methods, at two types, beside a struct written for each
             generic_whole,          // a function drawn as any other, written as a generic's one instance, `f_N[Z](_z Z, ...)` (AQ682)
             constant_count,         // a distinct integer shifted or rotated by a plain constant, in one of its forms (AQ682)
+            waiting_operand,        // constants that wait for a type, an `if`'s arms or a shift, beside a typed operand (AQ685)
+            waiting_conversion,     // those given their type by a conversion, which reaches the arms
+            vector_prefix,          // a chain's constants before a vector (AQ687)
+            fixed_literal,          // a literal that is a `[4]int` by the one beside it alone (AQ691)
             constant_run,           // a call run at compile time as a constant, held to the same call at run time (04 Q11)
             constant_fields,        // one of those whose struct holds a float, compared field by field (006/05 R4)
             constant_scalar,        // a drawn constant's type and those it is made of, one of each kind 18 lets it hold (R4)

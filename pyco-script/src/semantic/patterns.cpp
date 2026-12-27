@@ -204,7 +204,7 @@ namespace pyco_script
                     match->failed = true;
                     return false;
                 }
-                bool untyped = same(operand.type, TYPE_UNTYPED_INTEGER);
+                bool untyped = same(operand.type, TYPE_UNTYPED_INTEGER) && operand.value._value != 0;
                 uint64_t value = untyped ? _constant(checker, operand.value).integer.magnitude.low : 0;
                 _adapted_t adapted = _adapt(checker, context, node, _range(context, node), &operand, match->type);
                 if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !untyped))
@@ -977,6 +977,45 @@ namespace pyco_script
 
         // ---- `match` as an expression -------------------------------------------------------------------------------
 
+        // The expression arm `index` of a match gives.
+        static uint32_t _arm_value(const _context_t &context, uint32_t node, uint32_t index)
+        {
+            return syntax::child(context.tree, syntax::child(context.tree, syntax::child(context.tree, node, index), 1), 0);
+        }
+
+        // Every arm's value given the match's type, `type` (TYPE_NONE and TYPE_ERROR give none): false when one is in
+        // error, E0708 at one of another type.
+        static bool _arms_typed(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *values, type_t type, _giving_t taken)
+        {
+            bool held = true;
+            for (uint32_t index = 1; index < values->count && !same(type, TYPE_NONE) && !same(type, TYPE_ERROR); index++)
+            {
+                _operand_t *value = &core::at(values, index);
+                if (same(value->type, TYPE_ERROR))
+                {
+                    continue;
+                }
+                uint32_t expression = _arm_value(context, node, index);
+                if (taken == _giving_t::converted)
+                {
+                    *value = _typed_part(checker, context, expression, type, taken);
+                    held = held && !same(value->type, TYPE_ERROR);
+                    continue;
+                }
+                _adapted_t adapted = _adapt(checker, context, expression, _range(context, expression), value, type);
+                if (adapted == _adapted_t::failed)
+                {
+                    held = false;
+                }
+                else if (adapted == _adapted_t::mismatch || !same(value->type, type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, expression));
+                    held = false;
+                }
+            }
+            return held;
+        }
+
         // A match as an expression (07, 005/03 R5): every arm an expression, all of one type as the ternary's arms are,
         // untyped constants adapting; E0708 for an arm of another type, with no value, or a statement or a block.
         // Constant when its subject is and the arm it takes is.
@@ -999,7 +1038,7 @@ namespace pyco_script
                 core::at(&values, index) = ERROR_OPERAND;
             }
             bool failed = false;
-            bool any_float = false;
+            type_t waiting = TYPE_NONE; // the arms' that wait for a type, together (AQ685)
             type_t type = TYPE_NONE;
             type_t optional = TYPE_NONE; // the first arm's type that is an optional, which the others take (005/04 R2)
             bool deferred = false;
@@ -1045,7 +1084,7 @@ namespace pyco_script
                     continue;
                 }
                 uint32_t mark = _open_arm(checker, context, arm, taken != 0 && !match.failed ? match.subject.value : value_t{0}, taken);
-                _operand_t operand = _results_or_value(checker, context, expression, expected);
+                _operand_t operand = _results_or_value(checker, context, expression, expected, true);
                 _close_arm(checker, context, mark);
                 if (_is_results(checker, operand.type))
                 {
@@ -1060,9 +1099,9 @@ namespace pyco_script
                     failed = true;
                     unknown = true;
                 }
-                else if (is_untyped(&checker->model->types, operand.type))
+                else if (mentions_untyped(&checker->model->types, operand.type))
                 {
-                    any_float = any_float || same(operand.type, TYPE_UNTYPED_FLOAT);
+                    _arm_waits(checker, operand.type, &waiting, &type);
                 }
                 else if (same(type, TYPE_NONE))
                 {
@@ -1077,6 +1116,7 @@ namespace pyco_script
             {
                 type = expected;
             }
+            type = deferred && same(type, TYPE_NONE) && _literal_waits(&checker->model->types, waiting) ? _default_type(checker, waiting) : type; // what a `none` beside it takes
             for (uint32_t index = 1; index < count && deferred; index++)
             {
                 uint32_t arm = syntax::child(context.tree, node, index);
@@ -1095,31 +1135,44 @@ namespace pyco_script
             bool constant = taken != UINT32_MAX && core::at(&values, taken).value._value != 0;
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
-                type = _waiting_type(checker, expected, CONSTRAINT_NUMERIC, any_float ? TYPE_FLOAT32 : TYPE_INT32, _range(context, node));
-                failed = same(type, TYPE_ERROR);
+                // Arms of untyped constants alone wait for a type (AQ685), and what a constant subject takes is kept
+                // for then: a literal's arm is constant once it has its own.
+                if (!core::insert(&checker->arms_taken, uint64_t{context.file} << 32 | node, taken))
+                {
+                    _refused(checker);
+                }
             }
-            for (uint32_t index = 1; index < count && !same(type, TYPE_NONE) && !same(type, TYPE_ERROR); index++)
+            else
             {
-                _operand_t *value = &core::at(&values, index);
-                if (same(value->type, TYPE_ERROR))
-                {
-                    continue;
-                }
-                uint32_t expression = syntax::child(context.tree, syntax::child(context.tree, syntax::child(context.tree, node, index), 1), 0);
-                _adapted_t adapted = _adapt(checker, context, expression, _range(context, expression), value, type);
-                if (adapted == _adapted_t::failed)
-                {
-                    failed = true;
-                }
-                else if (adapted == _adapted_t::mismatch || !same(value->type, type))
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, expression));
-                    failed = true;
-                }
+                failed = !_arms_typed(checker, context, node, &values, type, _giving_t::given) || failed;
             }
-            type_t result_type = same(type, TYPE_NONE) ? (any_float ? TYPE_UNTYPED_FLOAT : TYPE_UNTYPED_INTEGER) : type;
-            bool whole = _match_close(checker, context, &match, failed ? TYPE_ERROR : result_type, false, true);
+            type_t result_type = same(type, TYPE_NONE) ? waiting : type;
+            bool whole = _match_close(checker, context, &match, failed ? TYPE_ERROR : _literal_waits(&checker->model->types, result_type) ? _default_type(checker, result_type) : result_type, false, true);
+            constant = taken != UINT32_MAX && core::at(&values, taken).value._value != 0;
             _operand_t result = failed || !whole ? ERROR_OPERAND : _operand_t{.type = result_type, .value = constant ? core::at(&values, taken).value : value_t{0}};
+            core::destroy(&values);
+            return result;
+        }
+
+        _operand_t _typed_match(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _giving_t taken)
+        {
+            core::array_t<_operand_t> values = {.allocator = checker->allocator};
+            uint32_t count = syntax::child_count(context.tree, node);
+            bool kept = core::push(&values, ERROR_OPERAND); // the subject's, which is no arm
+            for (uint32_t index = 1; index < count && kept; index++)
+            {
+                kept = core::push(&values, _recorded(context, _arm_value(context, node, index)));
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            _operand_t result = ERROR_OPERAND;
+            if (kept && _arms_typed(checker, context, node, &values, target, taken))
+            {
+                const uint32_t *arm = core::find(&checker->arms_taken, uint64_t{context.file} << 32 | node);
+                result = {.type = target, .value = arm != nullptr && *arm != UINT32_MAX ? core::at(&values, *arm).value : value_t{0}};
+            }
             core::destroy(&values);
             return result;
         }

@@ -25,35 +25,22 @@ if check.returncode != 0:
     failures.append("the column check: " + " | ".join(line for line in lines if not line.startswith("CMake Error") and "(message)" not in line))
 
 if rows_file:
-    # The rows files as the harness reads them: `row(...)` records each edit, a later row of the same key replacing an
-    # earlier one only when it says it rewrites it, and RETIRED keys leave theirs out.
+    # The rows as the harness reads them: `row(...)` records each edit, a key once. Some read the tree while they are
+    # defined, from its root.
     rows = {}
-    retired = {}
 
-    # AQ40's renames, as the harness reads them (reversions_003_11_1.py's RENAMED).
-    renamed = {f"pyco-script/src/{module}/{name}.cpp": f"pyco-script/src/{module}/{module}_{name}.cpp" for module, name in (("api", "calls"), ("semantic", "calls"), ("ir", "dump"), ("semantic", "dump"), ("syntax", "dump"), ("bytecode", "program"), ("semantic", "program"), ("bytecode", "verifier"), ("ir", "verifier"))}
-
-    def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debug", rewritten=False, ctest=None, also=()):
+    def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debug", ctest=None, also=()):
         key = name.split(" ")[0]
-        path = renamed.get(path, path)
-        also = [(renamed.get(edit[0], edit[0]),) + tuple(edit[1:]) for edit in also]
-        if key in rows and not rewritten:
-            failures.append(f"row {key}: defined twice without `rewritten`")
+        if key in rows:
+            failures.append(f"row {key}: defined twice")
         rows[key] = (name, [(path, old)] + [(edit[0], edit[1]) for edit in also])
 
-    def renamed_open(path, *arguments, **options):
-        return open(renamed.get(path, path), *arguments, **options)
-
-    environment = {"os": os, "row": row, "RETIRED": retired, "ROWS_FILE": os.path.abspath(rows_file), "__name__": "rows", "open": renamed_open}
-    # Some rows read the tree while they are defined, as the harness runs them, from its root.
     rows_file = os.path.abspath(rows_file)
     os.chdir(source)
-    exec(open(rows_file, encoding="utf-8").read(), environment)
+    exec(open(rows_file, encoding="utf-8").read(), {"os": os, "row": row, "COST": set(), "ROWS_FILE": rows_file, "__name__": "rows"})
     texts = {}
     checked = 0
     for key, (name, edits) in rows.items():
-        if key in retired:
-            continue
         for path, old in edits:
             if path not in texts:
                 full = os.path.join(source, path)
@@ -63,11 +50,11 @@ if rows_file:
             if count != 1:
                 failures.append(f"row {name}: its edit of {path} matches {count} times" if count >= 0 else f"row {name}: {path} does not exist")
             checked += 1
-    print(f"preflight: {len(rows) - len([key for key in rows if key in retired])} rows, {checked} edits checked against the tree")
+    print(f"preflight: {len(rows)} rows, {checked} edits checked against the tree")
 
 # Every place the tests, the benchmarks and the library open, list, stat or run a file, or read the environment, each
 # with where its path comes from; the library has none, and one there fails (the second
-# amendment of 2026-11-03, AQ72's ruling 2): the reversion carry hashes a suite's run-time inputs as every source-tree
+# amendment of 2026-11-03, AQ72's ruling 2): a suite's carry hashes a suite's run-time inputs as every source-tree
 # path a `-D` of its build names, which holds only while every open takes its path from such a macro, a scratch macro
 # into the build directory (written, not read, so left out), a command-line argument (recorded with the row's
 # arguments), or a caller listed here. A new open, or one whose line changed, fails until it is listed with its origin.
@@ -186,7 +173,7 @@ for top in ("tests", "benchmarks", "pyco-script"):
 for site in sorted(OPEN_SITES):
     if found.get(site, 0) != OPEN_REPEATS.get(site, 1):
         failures.append(f"the open site listed for {site[0]} is in the tree {found.get(site, 0)} times, not {OPEN_REPEATS.get(site, 1)}: {site[1][:120]}")
-# AQ95: the carry keys a row on what its last run read, which holds only while every read of a run-time input is
+# AQ95: the carry holds what a suite's last run read, which holds only while every read of a run-time input is
 # recorded: each input site is a recording call (open_input, list_files, or read_file or read_directory, which open
 # through open_input), and the readers record.
 RECORDING = ("open_input(", "list_files(", "read_file(", "read_directory(")

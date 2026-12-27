@@ -207,6 +207,7 @@ pyco_script_add_module(semantic
     pyco-script/src/semantic/expressions.cpp
     pyco-script/src/semantic/semantic_calls.cpp
     pyco-script/src/semantic/patterns.cpp
+    pyco-script/src/semantic/waiting.cpp
     pyco-script/src/semantic/folding.cpp
     pyco-script/src/semantic/text_forms.cpp
     pyco-script/src/semantic/type_names.cpp

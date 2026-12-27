@@ -1,36 +1,26 @@
 #!/usr/bin/env python3
-# carry.py: the reversion rows' carry (CLAUDE.md, the user's second amendment of 2026-11-03, AQ72), which reversions.py
-# imports. A row's run is a function of its binary, its seed, its arguments and the files it reads while it runs, so a
-# table records, for each row and each kind of run it made (pass 1, pass 2, a row on another preset, the fuzz column,
-# the generator's column), an entry of all of them with the result; and the next table, given that store, builds each
-# row as it always does, makes the entry again, and runs only a row whose entry differs. Nothing here runs a suite.
+# carry.py: when a suite's passed run stands for another (CLAUDE.md, the user's second amendment of 2026-11-03, AQ72). A
+# run is a function of its binary, its seed, its arguments and the files it reads while it runs, so an entry records all
+# of them with the result, and a run whose entry is alike is not made again. presets_carry.py carries a preset's suites
+# by it, ctest_carry.py ctest's entries, and reversions.py a base's suites within its scratch directory.
 #
-# An entry: `key`, `kind`; `harness`, a digest of the code that makes and judges a stored result (JUDGING, below);
-# `edit`, a digest of the row as the harness applies it; `seed` and `arguments`, the suite's command line past its
-# binary; `environment`, the fixed one every suite and build runs in; `toolchain`, the compiler's, the SDK's, macOS's and
-# cmake's versions and the toolchain's two header directories; `link`, a digest of the binary's link line, its roots as
-# tokens, without the flags that only write a side file (AQ87), and `link_whole`, the whole line's, which an entry from
-# before AQ87 is compared by; `objects`, each object the binary links by its path from the build directory, with
-# compare_code.py's fingerprint of it (every section but the debug information's, every relocation and its target, the
-# external symbols, the roots as tokens); `inputs`, every source-tree path a `-D` of a linked target's build names,
-# hashed (a directory as each file's relative path and bytes, sorted); then `result`, `table` (where that result was
-# run) and `built_from` (the commit or snapshot the row was built from). The preflight holds the inputs complete: every
-# file the tests open takes its path from such a macro, a scratch macro into the build directory, an argument or a
-# listed caller (preflight.py's OPEN_SITES). An entry that cannot be made soundly (an unmodelled relocation, a -D path
-# outside both roots, an input missing) raises Uncomparable: the row runs and nothing is recorded for it. A built row's
-# entry also holds `build` (build_skip.py), by which the next table may carry it without building it.
+# An entry: `key`, `kind`; `harness`, a digest of the tools that ran and judged it; `edit`, a digest of a row as the
+# harness applies it, none for a base; `seed` and `arguments`, the suite's command line past its binary; `environment`,
+# the fixed one every suite and build runs in; `toolchain`, the compiler's, the SDK's, macOS's and cmake's versions and
+# the toolchain's two header directories; `link`, a digest of the binary's link line, its roots as tokens, without the
+# flags that only write a side file (AQ87), and `link_whole`, the whole line's; `objects`, each object the binary links
+# by its path from the build directory, with compare_code.py's fingerprint of it (every section but the debug
+# information's, every relocation and its target, the external symbols, the roots as tokens); `inputs`, every
+# source-tree path the run read, or that a `-D` of a linked target's build names, hashed (a directory as each file's
+# relative path and bytes, sorted); then its result. The preflight holds the inputs complete: every file the tests open
+# takes its path from such a macro, a scratch macro into the build directory, an argument or a listed caller
+# (preflight.py's OPEN_SITES). An entry that cannot be made soundly (an unmodelled relocation, a -D path outside both
+# roots, an input missing) raises Uncomparable: the suite runs and nothing is recorded for it.
 #
-# carry.py self-test: the decision on entries made for it, the inputs read from a flags.make made for it, the harness
-# digest on copies of the tools changed for it, and the fixed-length root; prints `carry self-test: passed` and exits 0,
-# or names what failed and exits 1.
-# carry.py restamp <store> <old tools> <out> [alone:<log>]: an older store's entries given the narrowed harness digest
-# (design §9.2), only when the judging code of the old tools and of these is the same; with `alone:`, the entries that
-# log's run alone caught by load marks alone flagged `alone` (AQ78).
-# carry.py root <directory> <name>: the path of a tree at ROOT_LENGTH characters there (AQ76), for a frozen copy.
-# carry.py merge <store>... <out>: several stores as one, each row's entry whole from one of them; refused, with nothing
-# written, where the stores were made otherwise than each other or hold one row's run otherwise (`merge`). One store alone
-# is written as it is. Any other command line is refused with these, exit 1.
-import ast
+# carry.py self-test: the decision on entries made for it, the inputs read from a flags.make made for it, and the
+# fixed-length root; prints `carry self-test: passed` and exits 0, or names what failed and exits 1.
+# carry.py root <directory> <name>: the path of a tree at ROOT_LENGTH characters there (AQ76), for a frozen copy. Any
+# other command line is refused, exit 1.
 import hashlib
 import json
 import os
@@ -54,30 +44,9 @@ COMPARED = ("harness", "edit", "seed", "arguments", "environment", "toolchain", 
 # binary or its runtimes read.
 ENVIRONMENT = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.path.expanduser("~"), "LC_ALL": "C", "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "MallocNanoZone": "0"}
 
-# The code that makes and judges a stored result (design §9.2, the auditor's ruling at 01-3), by file: the module-level
-# functions and assignments whose AST the harness digest holds. A stored result is the text one run's `running()`
-# returned (`suite`, through run_row's lambda, `fuzz` and `generated`), which `caught` judges; everything else in the
-# harness runs again at every table and stores nothing (which rows go to pass 2, the tallies, the bases, the carry, the
-# store, record mode, build_skip.py), so a change there can only make a row run that could have carried. A ctest row
-# always runs and stores nothing, so `ctest` is not here.
-JUDGING = {"reversions.py": ("suite", "suite_arguments", "row_running", "fuzz", "generated", "reap", "SEED", "FUZZ_ITERATIONS"),
-           "carry.py": ("caught", "CAUGHT", "_GREW", "growth_lines", "ENVIRONMENT")}
-# The module-level names the judging code reaches that shape no result, each with its reason. The self-test holds that
-# every name it reaches is in one list or the other, so a helper `suite` comes to call is classified before it carries.
-NOT_JUDGING = {"reversions.py": {"record_times": "writes the case-times file, and the lines a run names a charge in (`charged`), alone", "TIMES": "the case-times file", "who": "a log line's worker tag",
-                                 "mode": "which process this is", "work": "the worker's tree, set per worker",
-                                 "subprocess": "launches a suite, with longer hang guards under load: only a limit's result hangs on them, a load mark",
-                                 "_GuardedLaunch": "that launch", "guarded_launch": "that launch's command", "_SUITE_LAUNCH": "how it knows a suite's", "GUARD_LOAD": "the load it begins at"},
-               "carry.py": {}}
-# Judged code moved into a function of its own since an older harness (AQ79): the name, and where its body was, a
-# function and the one lambda in it, so a restamp compares the body where it now is with where it was.
-MOVED = {"row_running": ("reversions.py", "run_row")}
-# The whole-file digest's files, before §9.2: what a restamp recognises in an older store.
-WHOLE_FILES = ("reversions.py", "carry.py", "compare_code.py")
-
-# Every tree a table or a long fuzz builds sits at a path of this length (AQ76): ASan's global descriptors hold the
-# source path, padded by an amount its length sets, so a sanitize object compares alike across tables only when its
-# tree's root has the same length. The path is the directory and the tree's name, padded with `_`.
+# Every tree a trial, a preset or a long fuzz builds sits at a path of this length (AQ76): ASan's global descriptors
+# hold the source path, padded by an amount its length sets, so a sanitize object compares alike across runs only when
+# its tree's root has the same length. The path is the directory and the tree's name, padded with `_`.
 ROOT_LENGTH = 200
 
 # cmake and ctest by their paths, found once from the session's PATH: the builds run in ENVIRONMENT, whose PATH has
@@ -92,75 +61,10 @@ class Uncomparable(Exception):
     pass
 
 
-def _top_level(path):
-    # A module's top-level functions and assignments by name, each name's nodes in order; an import is no definition.
-    names = {}
-    for node in ast.parse(open(path, encoding="utf-8").read()).body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            names.setdefault(node.name, []).append(node)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                for name in ast.walk(target):
-                    if isinstance(name, ast.Name):
-                        names.setdefault(name.id, []).append(node)
-    return names
-
-
-def harness_digest(here=None):
-    # The judging code's AST, without line numbers, so a comment, a blank line or a function moved leaves it alike.
-    here = here or os.path.dirname(os.path.abspath(__file__))
-    parts = []
-    for name, symbols in sorted(JUDGING.items()):
-        found = _top_level(os.path.join(here, name))
-        for symbol in symbols:
-            parts.append([name, symbol, [ast.dump(node, include_attributes=False) for node in found.get(symbol, [])]])
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
-
-
-def _moved_digest(here=None):
-    # The judging code with every MOVED name's lambda in place of its function: in an older harness that lambda is in
-    # its old host's body; in this one, in the function it moved to. Equal digests mean the same code, moved.
-    here = here or os.path.dirname(os.path.abspath(__file__))
-    parts = []
-    for name, symbols in sorted(JUDGING.items()):
-        found = _top_level(os.path.join(here, name))
-        for symbol in symbols:
-            nodes = found.get(symbol, [])
-            if symbol in MOVED:
-                host_file, host = MOVED[symbol]
-                holder = nodes or _top_level(os.path.join(here, host_file)).get(host, [])
-                nodes = [inner for node in holder for inner in ast.walk(node) if isinstance(inner, ast.Lambda)][:1]
-            parts.append([name, symbol, [ast.dump(node, include_attributes=False) for node in nodes]])
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
-
-
-def whole_file_digest(here):
-    # The harness digest before §9.2: the three files' bytes.
-    return hashlib.sha256(b"".join(hashlib.sha256(open(os.path.join(here, name), "rb").read()).digest() for name in WHOLE_FILES)).hexdigest()
-
-
-def judging_unlisted(here=None):
-    # Every module-level name the judging code reaches, through `carry.X` into carry.py too, that neither list names.
-    here = here or os.path.dirname(os.path.abspath(__file__))
-    modules = {name: _top_level(os.path.join(here, name)) for name in JUDGING}
-    aliases = {"carry": "carry.py"}
-    seen, pending, unlisted = set(), [(name, symbol) for name, symbols in JUDGING.items() for symbol in symbols], []
-    while pending:
-        name, symbol = pending.pop()
-        if (name, symbol) in seen or symbol not in modules[name]:
-            continue
-        seen.add((name, symbol))
-        if symbol not in JUDGING[name] and symbol not in NOT_JUDGING[name]:
-            unlisted.append(f"{name}: {symbol}")
-        if symbol in NOT_JUDGING[name]:
-            continue
-        for node in modules[name][symbol]:
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.Attribute) and isinstance(inner.value, ast.Name) and inner.value.id in aliases:
-                    pending.append((aliases[inner.value.id], inner.attr))
-                elif isinstance(inner, ast.Name) and inner.id in modules[name]:
-                    pending.append((name, inner.id))
-    return sorted(set(unlisted))
+def harness_digest():
+    # The tools that run and judge a base's suite: any change of either runs it again.
+    here = os.path.dirname(os.path.abspath(__file__))
+    return hashlib.sha256(b"".join(open(os.path.join(here, name), "rb").read() for name in ("reversions.py", "carry.py"))).hexdigest()
 
 
 def fixed_root(directory, name):
@@ -173,9 +77,8 @@ def fixed_root(directory, name):
 
 def toolchain():
     # What builds and runs every binary: clang's version line, the SDK's version, macOS's version and build, cmake's
-    # version, and the SDK's and the compiler's resource directory, whose headers a depfile lists and build_skip.py
-    # leaves out of its hashes (design §9.1). The C++ library is linked dynamically, so an update of the system changes
-    # what runs and no object.
+    # version, and the SDK's and the compiler's resource directory, whose headers every object reads. The C++ library is
+    # linked dynamically, so an update of the system changes what runs and no object.
     def output(command):
         return subprocess.run(command, capture_output=True, text=True, env=ENVIRONMENT).stdout.strip()
     return {"clang": output(["xcrun", "clang", "--version"]).split("\n")[0], "sdk": output(["xcrun", "--show-sdk-version"]),
@@ -373,51 +276,16 @@ def decide(previous, current):
     return True, f"alike in {', '.join(COMPARED)}"
 
 
-# The test framework's objects (`tests/test/`: test.cpp in its library, sanitizer_options.cpp in each suite), by their
-# path in a build directory: those the framework rule of 2026-10-27 lets differ (AQ97). A framework file not named here
-# makes its rows rerun.
-FRAMEWORK = re.compile(r"(?:^|/)tests/CMakeFiles/[^/]+\.dir/test/(?:test|sanitizer_options)\.cpp\.o$|(?:^|/)CMakeFiles/[^/]+\.dir/__/tests/test/sanitizer_options\.cpp\.o$")
-
-
-def framework_only(previous, current):
-    # Whether two entries differ in the framework's objects alone (AQ97): every other field alike, as `decide` holds
-    # them, the same objects linked, and each that differs the framework's. Such a row carries by the framework rule,
-    # unless it is its suite's sample or its edit is in the framework, which the harness decides.
-    if previous is None or set(previous.get("objects", {})) != set(current.get("objects", {})):
-        return False
-    if not decide(dict(previous, objects=current["objects"]), current)[0]:
-        return False
-    changed = [path for path in current["objects"] if previous["objects"][path] != current["objects"][path]]
-    return bool(changed) and all(FRAMEWORK.search(path) for path in changed)
-
-
-def framework_differs(previous, current):
-    # Whether any of the framework's objects differs between two entries of a row: its table then samples the suite.
-    return previous is not None and any(FRAMEWORK.search(path) and previous.get("objects", {}).get(path) != digest for path, digest in current.get("objects", {}).items())
-
-
-def catching(result):
-    # What caught a run, so a framework sample's catch is held to its last (AQ97): whether it was caught, each failing
-    # case by name, and whether it stopped (an assert, a crash, a sanitizer's report).
-    found = re.match(r"^CARRIED from .*? \(alike in [^)]*\): (.*)$", result, re.S)
-    body = found.group(1) if found else result
-    stopped = any(mark in body for mark in ("stop reason", "PYCO_SCRIPT_ASSERT", "AddressSanitizer", "runtime error"))
-    return caught(body), sorted(set(re.findall(r"FAIL (\S+)", body))), stopped
-
-
-# The marks of a catch that only load can make (CLAUDE.md, the second amendment of 2026-11-03; pass2_alone.py's too):
-# a time limit's, the engine's watchdog, a stop by SIGALRM or SIGKILL, a run that ended without its summary.
+# The marks of a catch that only load can make (CLAUDE.md, the second amendment of 2026-11-03): a
+# time limit's, the engine's watchdog, a stop by SIGALRM or SIGKILL, a run that ended without its summary.
 LOAD_MARKS = ("past its", "passed its time limit", "TIMED OUT", "ENDED BY THE ENGINE'S WATCHDOG", "SIGALRM", "SIGKILL", "ENDED WITHOUT ITS SUMMARY")
 
 
 def load_only(result):
     # Whether a result is a catch whose every mark is a load mark (AQ78): each FAIL the case a time limit ended, every
     # stop a SIGALRM or a SIGKILL, and no assert, sanitizer report or runtime error. Such a catch reruns alone.
-    found = re.match(r"^CARRIED from .*? \(alike in ([^)]*)\): (.*)$", result, re.S)
-    body = found.group(2) if found else result
-    # A carried result its table recorded alone (`alone: true`, said in its line) was rerun alone already.
-    if found and "recorded alone" in found.group(1):
-        return False
+    found = re.match(r"^CARRIED from .*? \(alike in [^)]*\): (.*)$", result, re.S)
+    body = found.group(1) if found else result
     if not caught(body) or not any(mark in body for mark in LOAD_MARKS):
         return False
     limited = set(re.findall(r"case (\S+) passed its time limit", body)) | set(re.findall(r"case (\S+) [^|]*?past its", body))
@@ -425,11 +293,6 @@ def load_only(result):
     stops = re.findall(r"stop reason = ([^*(]+)", body)
     others = (fails - limited) or [stop for stop in stops if "SIGALRM" not in stop and "SIGKILL" not in stop] or any(mark in body for mark in ("PYCO_SCRIPT_ASSERT", "runtime error", "AddressSanitizer"))
     return not others
-
-
-def recordable(result, alone):
-    # A result the store may keep: any but a catch by load marks alone, unless the run had the machine alone (AQ78).
-    return alone or not load_only(result)
 
 
 # A result's marks of a catch, as reversions.py has always read them.
@@ -449,97 +312,6 @@ def growth_lines(lines):
     failing = [line.strip() for line in lines if line.startswith("FAIL ") and line.rstrip().endswith("times, not linear")]
     grew = [(float(found.group(2)), line.strip()) for line in lines for found in [_GREW.search(line.rstrip())] if found]
     return failing + ([f"the highest growth: {max(grew)[1]}"] if grew else [])
-
-
-def load(path):
-    # A store, by key and kind: {(key, kind): entry}.
-    stored = json.load(open(path, encoding="utf-8"))
-    return {(entry["key"], entry["kind"]): entry for entry in stored["entries"]}
-
-
-# What every entry of stores merged as one shares: none of it is a row's, so one that differs was made by other tools or
-# on another machine, and no result beside it may stand for a table here. `arguments` are shared by a kind of run.
-MADE_ALIKE = ("harness", "seed", "environment", "toolchain")
-
-
-def merge(paths, out):
-    # Several stores as one, for a table that carries rows tried in more runs than one (the auditor, at 006/05-3): each
-    # row's entry is whole from one store, never a field of two. Refused, and nothing written, where an entry was not
-    # made as the first one was (MADE_ALIKE, and its kind's arguments), and where two stores hold one row's run with
-    # anything its result hangs on differing (`decide`) or with another verdict (`catching`), since neither store says
-    # which a table may take. Two that hold it alike give the later's.
-    entries, held_by, first, arguments, refused = {}, {}, None, {}, []
-    for path in paths:
-        for entry in json.load(open(path, encoding="utf-8"))["entries"]:
-            run = (entry["key"], entry["kind"])
-            said = f"{entry['key']} ({entry['kind']}) in {path}"
-            first = first or (entry, path)
-            refused += [f"{said}: its {field} is not {first[1]}'s" for field in MADE_ALIKE if entry.get(field) != first[0].get(field)]
-            if arguments.setdefault(entry["kind"], entry.get("arguments")) != entry.get("arguments"):
-                refused.append(f"{said}: its arguments are not those of its kind's first entry")
-            if run in entries:
-                alike, why = decide(entries[run], entry)
-                if not alike:
-                    refused.append(f"{said}: {why} from {held_by[run]}'s")
-                elif catching(entries[run]["result"]) != catching(entry["result"]):
-                    refused.append(f"{said}: its verdict is not {held_by[run]}'s")
-            entries[run], held_by[run] = entry, path
-    if refused or not entries:
-        for line in refused[:20]:
-            print(f"carry merge: refused: {line}")
-        print(f"carry merge: REFUSED, {len(refused)} in all, nothing written" if refused else "carry merge: REFUSED: no entry in any store")
-        return 1
-    json.dump({"table": "merged of " + ", ".join(paths), "built_from": sorted({entry.get("built_from", "unnamed") for entry in entries.values()}),
-               "entries": [entries[run] for run in sorted(entries)]}, open(out, "w", encoding="utf-8"))
-    print(f"carry merge: {len(entries)} entries of {len(paths)} stores into {out}")
-    return 0
-
-
-def alone_results(log):
-    # The rows a table run alone caught by load marks alone, by key and kind, from its log: what a restamp may flag
-    # `alone` (AQ78), citing that log.
-    found = {}
-    for line in open(log, encoding="utf-8", errors="replace"):
-        match = re.match(r"^\S+ \S+ (?:\[\w+ \d+\] )?ROW (\S+) .*? \((pass 1|fuzz)\): (.*)$", line.rstrip("\n"))
-        if match and load_only(match.group(3)):
-            found[(match.group(1), "fuzz@sanitize" if match.group(2) == "fuzz" else "pass1@")] = match.group(3)
-    return found
-
-
-def restamp(store, old_tools, out, alone_log=None):
-    # The switch from the whole-file digest to JUDGING's (design §9.2): each entry stamped with the old tools' whole-file
-    # digest takes the new digest, only when the judging code is the same in both copies, so every verdict the old
-    # tools made is the one these make on the same output. The toolchain's new fields are filled from this machine only
-    # when the entry's clang, SDK and macOS versions are this machine's.
-    if _moved_digest(old_tools) != _moved_digest():
-        print(f"carry restamp: the judging code differs between {old_tools} and these tools, so nothing is restamped")
-        return 1
-    whole = whole_file_digest(old_tools)
-    now = harness_digest()
-    tools = toolchain()
-    data = json.load(open(store, encoding="utf-8"))
-    stamped = filled = 0
-    # The catches a run alone already confirmed (`alone:<its log>`): each entry whose key and kind it ran, caught by
-    # load marks alone there, flagged `alone`, citing the log; nothing else.
-    confirmed = alone_results(alone_log) if alone_log else {}
-    flagged = []
-    for entry in data["entries"]:
-        kind = "fuzz@sanitize" if entry["kind"] == "fuzz@sanitize" else entry["kind"].split("@")[0] + "@"
-        if (entry["key"], kind) in confirmed and load_only(entry.get("result", "")):
-            entry["alone"] = True
-            entry["alone_from"] = os.path.abspath(alone_log)
-            flagged.append(f"{entry['key']} ({entry['kind']})")
-        if entry.get("harness") != whole:
-            continue
-        entry["harness"] = now
-        stamped += 1
-        held = entry.get("toolchain", {})
-        if all(held.get(field) == tools[field] for field in ("clang", "sdk", "macos")) and set(held) == {"clang", "sdk", "macos"}:
-            entry["toolchain"] = tools
-            filled += 1
-    json.dump(data, open(out, "w", encoding="utf-8"))
-    print(f"carry restamp: {stamped} of {len(data['entries'])} entries restamped from {whole[:16]} to {now[:16]} (the judging code alike in both copies), {filled} given this toolchain's new fields; flagged alone from {alone_log or 'no log'}: {', '.join(flagged) or 'none'}; {out}")
-    return 0
 
 
 def self_test():
@@ -568,20 +340,6 @@ def self_test():
             failures.append(f"{name} carried")
     if decide(None, base) != (False, "a new row"):
         failures.append("a row the store does not hold carried")
-    # AQ97: a row whose objects differ in the framework's alone carries by the framework rule; one differing in a
-    # library object too, or in another field, does not.
-    framed = changed(objects=dict(base["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t1", "tests/CMakeFiles/s.dir/test/sanitizer_options.cpp.o": "o1"}))
-    if not framework_only(framed, changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2"}))):
-        failures.append("a row differing only in test.cpp.o is not framework-only")
-    if not framework_only(framed, changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/s.dir/test/sanitizer_options.cpp.o": "o2"}))):
-        failures.append("a row differing only in sanitizer_options.cpp.o is not framework-only")
-    for name, current in (("one differing in a library object too", changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2", "pyco-script/libpyco_script.a(x.o)": "z"}))),
-                          ("one differing in its suite's object too", changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2", "tests/CMakeFiles/t.dir/y.cpp.o": "z"}))),
-                          ("one differing in its edit too", changed(edit="f", objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2"}))),
-                          ("one alike in every object", framed),
-                          ("one linking another object", changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/t.dir/w.cpp.o": "w"})))):
-        if framework_only(framed, current):
-            failures.append(f"{name} is framework-only")
     # AQ95: a row keyed on what its last run read. A file added to a directory it listed reruns it, one added to another
     # directory carries; an unfinished record, or one naming a path outside the tree, keys nothing; the run's scratch
     # in the build directory is left out.
@@ -622,8 +380,6 @@ def self_test():
             failures.append("an unfinished record, one naming a path outside the tree, or none, keyed a row")
     finally:
         shutil.rmtree(root)
-    if catching("FAIL a x | FAIL b y | stop reason = EXC_BREAKPOINT") != (True, ["a", "b"], True) or catching("CARRIED from t (alike in all): FAIL a x") != (True, ["a"], False) or catching("1 failed 0") != (False, [], False):
-        failures.append("catching names a run's failing cases and its stop wrongly")
     # AQ87: the map's flag, in each form, changes no key, and any other flag does; an entry from before AQ87 holds the
     # whole line's digest.
     line = '/usr/bin/c++ -g -Wl,-search_paths_first "CMakeFiles/t.dir/a.cpp.o" -o <BUILD>/bin/t ../lib/x.a'
@@ -675,58 +431,7 @@ def self_test():
         failures.append(f"a catch with its growth lines was judged {caught(with_lines)}")
     if caught("CARRIED from /t (alike in edit): " + passed) or not caught("CARRIED from /t (alike in edit): " + failed):
         failures.append("a carried result was not judged as its stored result")
-    # The narrowed harness digest (design §9.2), on copies of the tools: a judged function's change or SEED's changes it;
-    # a comment, a function moved, or a change to the carry's own code does not; every name the judging code reaches is
-    # listed.
-    import tempfile
-    here = os.path.dirname(os.path.abspath(__file__))
-    unlisted = judging_unlisted()
-    if unlisted:
-        failures.append(f"names the judging code reaches that neither list names: {', '.join(unlisted)}")
-    copies = tempfile.mkdtemp(prefix="carry_self_test_")
-    for name in WHOLE_FILES:
-        shutil.copyfile(os.path.join(here, name), os.path.join(copies, name))
-    original = harness_digest(copies)
-    if original != harness_digest():
-        failures.append("the copies' digest is not the tools'")
-    text = open(os.path.join(copies, "reversions.py"), encoding="utf-8").read()
-
-    def edited(old, new, name="reversions.py"):
-        source = text if name == "reversions.py" else open(os.path.join(here, name), encoding="utf-8").read()
-        if source.count(old) != 1:
-            failures.append(f"the self-test's edit {old[:40]!r} is not in {name} once")
-            return original
-        open(os.path.join(copies, name), "w", encoding="utf-8").write(source.replace(old, new))
-        digest = harness_digest(copies)
-        shutil.copyfile(os.path.join(here, name), os.path.join(copies, name))
-        return digest
-    if edited('"TIMED OUT at the suite\'s 300 s limit"', '"TIMED OUT at the suite\'s 301 s limit"') == original:
-        failures.append("a change to suite() left the digest alike")
-    if edited("SEED = 20261025\n", "SEED = 20261026\n") == original:
-        failures.append("a change to SEED left the digest alike")
-    if edited("def suite_arguments(", "# a comment\ndef suite_arguments(") != original:
-        failures.append("a comment above suite_arguments changed the digest")
-    if edited("def merge_store():\n", "def merge_store():\n    pass\n") != original:
-        failures.append("a change to merge_store changed the digest")
-    if edited('CAUGHT = ("FAIL' + ' ", ', 'CAUGHT = ("FAIL' + '  ", ', name="carry.py") == original:
-        failures.append("a change to carry.CAUGHT left the digest alike")
-    if edited("def decide(previous, current):\n", "def decide(previous, current):\n    pass\n", name="carry.py") != original:
-        failures.append("a change to carry.decide changed the digest")
-    # AQ79: the row's run, moved from run_row's lambda into row_running, restamps alike: an older harness's form made
-    # from this one (the function gone, its lambda back in run_row) gives the same moved digest, though not the same
-    # harness digest.
-    lambda_text = 'lambda: suite(entry["suite"], preset=entry["preset"], growth=growth, row_key=entry["key"])'
-    definition = 'def row_running(entry, growth):\n    return ' + lambda_text + '\n\n'
-    if text.count(definition) != 1 or text.count("row_running(entry, growth), originals)") != 1:
-        failures.append("the self-test's older form of run_row cannot be made from reversions.py")
-    else:
-        older = text.replace(definition, "").replace("row_running(entry, growth), originals)", lambda_text + ", originals)")
-        open(os.path.join(copies, "reversions.py"), "w", encoding="utf-8").write(older)
-        if _moved_digest(copies) != _moved_digest() or harness_digest(copies) == harness_digest():
-            failures.append("the row's run moved into row_running did not restamp alike, or the harness digest did not see the move")
-        shutil.copyfile(os.path.join(here, "reversions.py"), os.path.join(copies, "reversions.py"))
-    shutil.rmtree(copies)
-    # AQ78: a catch by load marks alone is listed and not recorded; a FAIL catch, a time limit beside another FAIL, an
+    # AQ78: a catch by load marks alone is listed; a FAIL catch, a time limit beside another FAIL, an
     # ASan stop and a pass are not listed.
     limited = "FAIL each_rule_rejects_what_breaks_it_alone pyco-script-bytecode-tests: case each_rule_rejects_what_breaks_it_alone passed its time limit, so the run ends (--case-seconds=N) (62 s)"
     killed = "* thread #1, queue = 'com.apple.main-thread', stop reason = signal SIGKILL (31 s)"
@@ -736,55 +441,6 @@ def self_test():
                                    ("a carried time limit's catch", "CARRIED from /t (alike in edit): " + limited, True)):
         if load_only(result) != expected:
             failures.append(f"{name} was {'not ' if expected else ''}taken as load marks alone")
-    if load_only("CARRIED from /t (alike in edit; recorded alone): " + limited):
-        failures.append("a carried catch recorded alone was listed again")
-    if recordable(limited, False) or not recordable(limited, True) or not recordable(failed, False):
-        failures.append("a catch by load marks alone was recorded while sharing, or not when alone, or a FAIL was not")
-    # merge: a row in one store stays whole, one that two hold alike is there once, the later's; and each thing the
-    # stores may not differ in is planted alone and refused, nothing written.
-    import contextlib
-    import io
-    import tempfile
-    directory = tempfile.mkdtemp(prefix="carry_merge_test_")
-    try:
-        paths = [os.path.join(directory, name) for name in ("first.json", "second.json", "third.json", "out.json")]
-
-        def merged(*stores):
-            # Each store's entries written and merged: whether it was taken, what it wrote, and what it said.
-            for path, held in zip(paths, stores):
-                json.dump({"table": path, "built_from": "x", "entries": held}, open(path, "w"))
-            if os.path.exists(paths[-1]):
-                os.remove(paths[-1])
-            said = io.StringIO()
-            with contextlib.redirect_stdout(said):
-                status = merge(paths[: len(stores)], paths[-1])
-            return status, load(paths[-1]) if os.path.exists(paths[-1]) else None, said.getvalue()
-
-        def of(key, result=passed, **changed):
-            return dict(base, **{"key": key, "result": result, "table": "t", **changed})
-        status, held, said = merged([of("A", failed, table="one"), of("B", result=failed)], [of("A", failed + " (26 s)", table="two"), of("C")], [of("D")])
-        if status != 0 or held is None or sorted(key for key, _ in held) != ["A", "B", "C", "D"] or held[("A", base["kind"])]["table"] != "two" or held[("B", base["kind"])] != of("B", result=failed):
-            failures.append(f"three stores alike were not merged whole: {status}, {said}")
-        other_objects = {name: "0" * 64 for name in base["objects"]}
-        plants = {"another verdict": of("A", passed), "another case's catch": of("A", "FAIL another_case (1 s)"), "other objects": of("A", failed, objects=other_objects), "another edit": of("A", failed, edit="0"),
-                  "another toolchain": of("E", toolchain={"clang": "another"}), "another seed": of("E", seed=base["seed"] + 1), "other arguments": of("E", arguments=["--another"]),
-                  "another harness": of("E", harness="0"), "another environment": of("E", environment={})}
-        for name, planted in plants.items():
-            status, held, said = merged([of("A", failed)], [of("B"), planted])
-            if status == 0 or held is not None or "REFUSED, 1 in all" not in said:
-                failures.append(f"a store with {name} was merged, or not refused for it alone: {status}, {said}")
-        if merged([], [])[0] == 0:
-            failures.append("stores of no entry were merged")
-        # One store alone is written whole, through the same checks; a command short of a path writes nothing and says so.
-        status, held, said = merged([of("A", failed), of("B")])
-        if status != 0 or held is None or sorted(key for key, _ in held) != ["A", "B"]:
-            failures.append(f"one store alone was not written whole: {status}, {said}")
-        with contextlib.redirect_stdout(io.StringIO()):
-            taken = [main(["merge", paths[0], paths[-1]]), main(["merge", paths[0], paths[0]]), main(["merge", paths[0]]), main(["merge"]), main([]), main(["root", "one"])]
-        if taken != [0, 1, None, None, None, None]:
-            failures.append(f"the commands ended {taken}")
-    finally:
-        shutil.rmtree(directory)
     # The fixed-length root (AQ76): two directories of other lengths give roots of one length; one too long is refused,
     # naming the length it needs.
     short, longer = fixed_root("/tmp/a", "tree0"), fixed_root("/tmp/" + "b" * 40, "generator0")
@@ -806,13 +462,6 @@ def main(words):
     # The command given, or None where it is none of those above, or has too few paths.
     if words == ["self-test"]:
         return self_test()
-    if words[:1] == ["restamp"] and len(words) in (4, 5):
-        return restamp(*words[1:4], *[argument[6:] for argument in words[4:] if argument.startswith("alone:")])
-    if words[:1] == ["merge"] and len(words) >= 3:
-        if os.path.realpath(words[-1]) in [os.path.realpath(path) for path in words[1:-1]]:
-            print("carry merge: the store it writes is one it reads")
-            return 1
-        return merge(words[1:-1], words[-1])
     if words[:1] == ["root"] and len(words) == 3:
         print(fixed_root(words[1], words[2]))
         return 0
@@ -822,5 +471,5 @@ def main(words):
 if __name__ == "__main__":
     ended = main(sys.argv[1:])
     if ended is None:
-        sys.exit("carry: none of `self-test`, `restamp <store> <old tools> <out> [alone:<log>]`, `merge <store>... <out>`, `root <directory> <name>`")
+        sys.exit("carry: neither `self-test` nor `root <directory> <name>`")
     sys.exit(ended)

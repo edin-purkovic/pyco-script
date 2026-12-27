@@ -612,8 +612,8 @@ static void failing_case_prints_the_seed_it_used(test::context_t *context)
 
 static void without_growth_leaves_out_long_input_cases(test::context_t *context)
 {
-    // A reversion table's first pass runs every case but the long-input ones (CLAUDE.md, "Test time goes only where it
-    // can tell something"), and a filter that names only those matches nothing.
+    // A row's first run leaves the long-input cases out (tools/verification/reversions.py), being most of a suite's
+    // time, and a filter that names only those matches nothing.
     static const test::case_t nested[] = {{"alpha", _nested_pass}, {"slow", _nested_fail_then_continue, true}, {"alpha_slow", _nested_pass, true}};
     _capture_t every = {};
     PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &every), 1);

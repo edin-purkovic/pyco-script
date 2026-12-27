@@ -177,6 +177,13 @@ namespace pyco_script
             return found ? *found : converted_t{.type = TYPE_NONE, .value = {0}, .interface = TYPE_NONE};
         }
 
+        type_t cast_of(const model_t *model, uint32_t file, uint32_t node)
+        {
+            uint32_t place = 0;
+            const type_t *found = core::find(&_table(model, file, node, &place).casts, node);
+            return found ? *found : TYPE_NONE;
+        }
+
         uint32_t run_expression(const syntax::tree_t *tree, const symbol_row_t &constant)
         {
             return constant.kind == symbol_kind_t::length ? constant.node : syntax::child(tree, constant.node, syntax::child_count(tree, constant.node) - 1);
@@ -266,6 +273,7 @@ namespace pyco_script
                 core::destroy(&side.prefixes);
                 core::destroy(&side.wraps);
                 core::destroy(&side.conversions);
+                core::destroy(&side.casts);
             }
             core::destroy(&model->files);
             core::destroy(&model->instance_tables);

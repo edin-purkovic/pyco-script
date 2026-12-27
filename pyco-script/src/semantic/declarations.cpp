@@ -485,6 +485,14 @@ namespace pyco_script
             }
         }
 
+        void _record_cast(_checker_t *checker, const _context_t &context, uint32_t node, type_t own)
+        {
+            if (!core::insert(&context.side->casts, node, own))
+            {
+                _refused(checker);
+            }
+        }
+
         void _owned(_checker_t *checker, symbol_t owner, _owned_t kind, uint32_t item)
         {
             PYCO_SCRIPT_ASSERT(item >> 30 == 0, "an index into one of the model's tables, below the kind's two bits");
@@ -6094,7 +6102,8 @@ namespace pyco_script
                 side = {.first_node = 0,
                         .file = file,
                         .symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator, .seed = seed}, .wraps = {.allocator = model->allocator, .seed = seed},
-                        .conversions = {.allocator = model->allocator, .seed = seed}};
+                        .conversions = {.allocator = model->allocator, .seed = seed},
+                        .casts = {.allocator = model->allocator, .seed = seed}};
                 if (!core::resize(&side.symbols, nodes) || !core::resize(&side.types, nodes) || !core::resize(&side.values, nodes) || !core::resize(&side.resolutions, nodes))
                 {
                     return false;
@@ -6196,6 +6205,7 @@ namespace pyco_script
             core::destroy(&checker->bodies);
             core::destroy(&checker->built_in_values);
             core::destroy(&checker->conversions);
+            core::destroy(&checker->arms_taken);
             core::destroy(&checker->misplaced);
             core::destroy(&checker->arm_bindings);
             core::destroy(&checker->bound);
@@ -6330,6 +6340,7 @@ namespace pyco_script
                 .body_checks = 0,
                 .built_in_values = {.allocator = allocator, .seed = options.map_seed},
                 .conversions = {.allocator = allocator, .seed = options.map_seed},
+                .arms_taken = {.allocator = allocator, .seed = options.map_seed},
                 .misplaced = {.allocator = allocator},
                 .arm_bindings = {.allocator = allocator},
                 .arms_from = 0,

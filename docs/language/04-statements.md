@@ -263,7 +263,8 @@ evaluated.
 
 - `else` is required (E0417): an expression always has a value.
 - Both arms have one type, which is the ternary's type (E0418 otherwise). Untyped constants adapt as they do beside an
-  operator ([03](03-scalars-and-operators.md#untyped-constants)).
+  operator ([03](03-scalars-and-operators.md#untyped-constants)), and where both arms are untyped the ternary waits for
+  its type as a constant does ([03](03-scalars-and-operators.md#constants-that-wait-for-a-type)).
 - Neither arm may be a call that returns nothing (E0419).
 - `else if` chains: `if a then 1 else if b then 2 else 3`.
 - The ternary binds loosest of all expressions, and each arm extends as far right as it can. A line ending after

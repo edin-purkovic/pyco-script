@@ -1352,6 +1352,9 @@ namespace pyco_script
             }
             uint32_t right = _value_node(context, definition);
             _operand_t operand = _expression(checker, context, right, TYPE_NONE);
+            // What waits has no value until it runs, so the constant is no untyped one (02): its default type's
+            // (AQ685).
+            operand = _settled(checker, context, right, operand);
             // A function value stored in a constant is E1103 before any other code (12, plans/006-abstraction 01 R10).
             if (_escapes(checker, context, right, &operand, "stored in a constant"))
             {
@@ -2325,6 +2328,10 @@ namespace pyco_script
                 checker->parameters_watched = context.generic;
                 checker->parameter_named = {0};
                 _operand_t operand = _expression(checker, context, node, underlying);
+                if (operand.value._value == 0 && same(operand.type, TYPE_UNTYPED_INTEGER) && _adapt(checker, context, node, _range(context, node), &operand, underlying) != _adapted_t::adapted)
+                {
+                    operand = ERROR_OPERAND; // a constant in what its run chooses, reported at it (AQ685)
+                }
                 symbol_t parameter = checker->parameter_named;
                 checker->parameters_watched = {0};
                 checker->parameter_named = {0};
@@ -2375,7 +2382,7 @@ namespace pyco_script
             checker->parameters_watched = checker->binding._value == 0 ? context.generic : symbol_t{0};
             checker->parameter_named = {0};
             checker->arms_own = checker->arm_bindings.count; // an arm around it binds no constant of its own (AQ602)
-            _operand_t operand = _expression(checker, constant, node, TYPE_NONE);
+            _operand_t operand = _settled(checker, constant, node, _expression(checker, constant, node, TYPE_NONE));
             checker->arms_own = arms_own;
             symbol_t parameter = checker->parameter_named;
             checker->parameters_watched = watched;

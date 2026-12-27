@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # compare_code.py <before build> <after build> [map:<before>=<after>...] [detail]: the object comparison a long fuzz's
-# result and a reversion row's carry by (CLAUDE.md, the user's amendments of 2026-10-29 and the second of 2026-11-03,
+# result and a suite's carry by (CLAUDE.md, the user's amendments of 2026-10-29 and the second of 2026-11-03,
 # AQ72): every object file in two build directories of one preset, each compared by everything in it a run can depend
 # on: every section's bytes but the debug information's, every relocation with its target, and the external symbols,
 # the source tree's and the build directory's roots written as fixed tokens (fingerprint_parts, below). An object is

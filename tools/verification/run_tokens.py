@@ -126,6 +126,16 @@ def _matching(tokens, at):
     return len(tokens) - 1
 
 
+def _past_brackets(tokens, index):
+    # The token after the bracket that closes the one at `index`, or `index` where none opens there.
+    depth = 0
+    for at in range(index, len(tokens)):
+        depth += (tokens[at] in ("(", "[")) - (tokens[at] in (")", "]"))
+        if depth == 0:
+            return at + (at > index)
+    return len(tokens)
+
+
 def _name(head):
     # A declaration's name from its head (its tokens before its body, its initializer or its `;`).
     depth = 0
@@ -143,11 +153,13 @@ def _name(head):
             break
     for index, token in enumerate(head[:-1]):
         if token in KEYWORDS_OF_TYPES:
-            following = head[index + 1]
-            if following == "class" and index + 2 < len(head):
-                following = head[index + 2]
-            if re.match(r"[A-Za-z_]\w*$", following):
-                return following
+            at = index + 1
+            while at < len(head) and head[at] in ("class", "alignas", "__attribute__", "["):
+                # An enum's `class`, or an attribute with its brackets, stands before the name.
+                bracketed = at if head[at] == "[" else at + 1
+                at = _past_brackets(head, bracketed) if head[at] != "class" else at + 1
+            if at < len(head) and re.match(r"[A-Za-z_]\w*$", head[at]):
+                return head[at]
     if "using" in head and head.index("using") + 1 < len(head):
         return head[head.index("using") + 1]
     names = [token for token in head if re.match(r"[A-Za-z_]\w*$", token)]
@@ -376,6 +388,10 @@ FORMS = (("static void *first(int a, bool kept = false) { return 0; }", "first")
          ("static first_t first{1};", "first"),
          ("struct first { int a = 0; void b(int c = 1) { a = c; } } shown;", "first"),
          ("template <typename T> struct first { T a; };", "first"),
+         ("struct alignas(sizeof(void *) * 8) first { int a = 0; };", "first"),
+         ("struct [[nodiscard]] alignas(64) first final { int a = 0; } shown;", "first"),
+         ("enum class first : int { a, b };", "first"),
+         ("[[nodiscard]] static first_t first(int a = 1) { return {a}; }", "first"),
          ("template <int N = 3> inline constexpr int first = N;", "first"),
          ("inline namespace one { static void first(int a = 1) { } }", "first"))
 

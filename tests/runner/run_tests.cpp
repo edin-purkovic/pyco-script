@@ -633,14 +633,16 @@ static void without_growth_leaves_out_long_input_cases(test::context_t *context)
 }
 
 // The sizes a fake measure was asked for, and the times it gives: linear, quadratic in its second phase, linear with
-// one run of each larger size fifty times slower, as a run that load slowed, or linear phases in a whole run that
-// spends processor time quadratic in its items, as a cost in a phase no name times.
+// one run of each larger size fifty times slower, as a run that load slowed, linear phases in a whole run that spends
+// processor time quadratic in its items, as a cost in a phase no name times, or quadratic with a share so small that
+// only the last size shows it.
 enum class _fake_t
 {
     linear,
     quadratic,
     slowed,
     whole_quadratic,
+    slight,
 };
 
 static uint32_t _measured_sizes[24];
@@ -656,6 +658,10 @@ static bool _fake_measure(test::context_t *context, void *user_data, uint32_t co
     double linear = static_cast<double>(count) * 1e-6;
     seconds[0] = linear;
     seconds[1] = fake == _fake_t::quadratic ? static_cast<double>(count) * static_cast<double>(count) * 1e-8 : linear;
+    if (fake == _fake_t::slight)
+    {
+        seconds[1] += static_cast<double>(count) * static_cast<double>(count) * 1e-10;
+    }
     if (fake == _fake_t::slowed && run % 6 == 3)
     {
         seconds[0] *= 50.0;
@@ -723,6 +729,13 @@ static void growth_fails_at_the_first_size_past_linear(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _measured_count == 12);
     PYCO_SCRIPT_CHECK(context, _contains(whole, "nested: the whole run grew ") && _contains(whole, "the whole run: 10000 items took ") && _contains(whole, "times, not linear"));
     PYCO_SCRIPT_CHECK(context, !_contains(whole, "nested: first grew") && !_contains(whole, "nested: second grew"));
+    // A share only the last size shows fails there, 0.720 s against 0.020 s, and the line says it was the last.
+    _fake = _fake_t::slight;
+    _capture_t slight = {};
+    _measured_count = 0;
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &slight), 1);
+    PYCO_SCRIPT_CHECK(context, _measured_count == 18);
+    PYCO_SCRIPT_CHECK(context, _contains(slight, "second: 80000 items, the last size, took 0.720 s, and 10000 took 0.020 s: 36.0 times, not linear"));
     // A linear whole run passes, its ratio printed at the whole size beside the phases'.
     PYCO_SCRIPT_CHECK(context, _contains(passed, "nested: the whole run grew "));
 }

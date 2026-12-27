@@ -60,8 +60,10 @@ namespace pyco_script
         };
 
         // A frame of the call stack: its function, its registers' base in the register stack, the call instruction in
-        // its caller's code that made it, null for the host's call, and its function's constant pool.
-        struct frame_t
+        // its caller's code that made it, null for the host's call, and its function's constant pool. Aligned to 64, so
+        // it is 64 bytes and none lies across a memory page's end, where the pairs of words a call and a return write
+        // and read are slow: calls ran up to 2.9 times slower at 56 bytes aligned to 8 (AQ673).
+        struct alignas(64) frame_t
         {
             uint32_t function;
             uint32_t base;

@@ -137,6 +137,7 @@ void the_ir_verifier_holds_the_equality_marks(pyco_script::test::context_t *cont
 void interface_values_from_source_run_alike(pyco_script::test::context_t *context);
 void interface_holders_run_alike(pyco_script::test::context_t *context);
 void interface_values_give_their_held_types_methods(pyco_script::test::context_t *context);
+void constants_hold_absent_interfaces(pyco_script::test::context_t *context);
 void built_in_types_satisfy_by_their_methods(pyco_script::test::context_t *context);
 void the_ir_verifier_compares_no_value_holding_an_interface(pyco_script::test::context_t *context);
 

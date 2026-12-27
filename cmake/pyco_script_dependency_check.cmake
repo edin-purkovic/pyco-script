@@ -140,7 +140,7 @@ foreach(line IN LISTS demangled_lines)
     endif()
 endforeach()
 
-# The library's old namespace (plans/004 R1, R5), which Pyco Engine holds: no symbol of the archive names it anywhere,
+# The library's old namespace (plans/004 R1, R5), which a host may hold: no symbol of the archive names it anywhere,
 # defined or needed, external or local, read demangled from `nm -C`'s every symbol. The mangled name would not serve: a
 # namespace-scope operator's is the namespace then letters (`plE`), a local static's nests it under `_ZZ`, and a
 # template argument in it is a substitution or sits in a name of the new namespace. The pattern writes the old name with
@@ -163,7 +163,7 @@ foreach(line IN LISTS every_symbol_lines)
     if(stripped MATCHES "\\.o\\)?:$")
         set(member "${stripped}")
     elseif(" ${stripped}" MATCHES "[^A-Za-z0-9_]pyc[o]::")
-        list(APPEND violations "${member} ${stripped} (the library's old namespace, which Pyco Engine holds: plans/004 R1)")
+        list(APPEND violations "${member} ${stripped} (the library's old namespace, which a host may hold: plans/004 R1)")
     endif()
 endforeach()
 

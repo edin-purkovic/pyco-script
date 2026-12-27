@@ -77,6 +77,7 @@ static const test::case_t CASES[] = {
     {"generic_types_run_alike", generic_types_run_alike},
     {"an_instance_compiles_as_its_twin", an_instance_compiles_as_its_twin},
     {"interface_values_give_their_held_types_methods", interface_values_give_their_held_types_methods},
+    {"constants_hold_absent_interfaces", constants_hold_absent_interfaces},
     {"built_in_types_satisfy_by_their_methods", built_in_types_satisfy_by_their_methods},
     {"the_ir_verifier_compares_no_value_holding_an_interface", the_ir_verifier_compares_no_value_holding_an_interface},
     {"a_bytecode_run_is_alike_only_whole", a_bytecode_run_is_alike_only_whole},

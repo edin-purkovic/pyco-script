@@ -49,9 +49,9 @@ option(PYCO_SCRIPT_COVERAGE "Instrument the library for coverage and count the V
 option(PYCO_SCRIPT_FUZZ "Instrument the library's modules for the fuzzer of Pyco Script's own: 8-bit counters, the PC table and compares (the fuzz preset)" OFF)
 # A test case's limit in seconds of the processor's time when `--case-seconds=N` is not given: the preset's, compiled
 # into the test runner by tests/CMakeLists.txt and benchmarks/CMakeLists.txt (a test's setting, never on the library's
-# compile line: AQ225), at least twice its slowest case's on that preset (docs/claude/verification.md, "The case limit
-# by preset"; AQ220). The presets set it; 90 is dev's and release's.
-set(PYCO_SCRIPT_CASE_SECONDS 90 CACHE STRING "A test case's limit in seconds of processor time without --case-seconds=N: the preset's, at least twice its slowest case's (docs/claude/verification.md)")
+# compile line: AQ225), at least three times its slowest case's on that preset (docs/claude/verification.md, "The case
+# limit by preset"; AQ220). The presets set it; 150 is dev's.
+set(PYCO_SCRIPT_CASE_SECONDS 150 CACHE STRING "A test case's limit in seconds of processor time without --case-seconds=N: the preset's, at least three times its slowest case's (docs/claude/verification.md)")
 set(PYCO_SCRIPT_CONFIG_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/pyco-script/config" CACHE PATH
     "The directory holding pyco_script_config.h: point it at a copy of your own to change Pyco Script's constants")
 
@@ -155,10 +155,11 @@ if(PYCO_SCRIPT_VM_SWITCH_DISPATCH OR MSVC)
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
 else()
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=0)
-    # Every function of the VM's object on a 64-byte boundary (006-01-2c), as `_execute` is: a helper whose code did
-    # not change keeps its place by 64 whatever is added around it. 2b's window found calls_16 10% slower by
-    # `_release_counted`'s start alone (8 to 52 mod 64, the same instructions); the dispatch check holds the helpers'
-    # starts beside `_execute`'s.
+    # Every function of the VM's object on a 64-byte boundary, a cache line (006-01-2c), so its code's place by 64 is
+    # fixed by the code alone, whatever is added before it. `_execute`'s handlers were 6 to 13% slower with their
+    # instructions unchanged once the code linked ahead of it had grown by 56 bytes (005/10, AQ340), and calls_16 10%
+    # by `_release_counted`'s start alone (8 to 52 mod 64). dispatch_check.py holds the starts, `_execute`'s and the
+    # helpers', in the object and in the benchmark runner.
     target_compile_options(pyco-script-vm PRIVATE -falign-functions=64)
     # The option is the compiler's own (clang's an internal LLVM one), so the configure step asks whether the compiler
     # takes it; where it does not, nothing is applied and the dispatch guard is what fails (tests/CMakeLists.txt).
@@ -406,9 +407,9 @@ if(PYCO_SCRIPT_MAIN_PROJECT)
     add_dependencies(pyco_script pyco-script-column-check)
 
     # The name check: no file the build compiles, and no CMake file, holds one of the library's old names
-    # (cmake/pyco_script_name_check.cmake, plans/004 R5), which Pyco Engine has, so a library embedded there under them
-    # would clash. It reads the column check's list, every source of the library, the tests and the benchmarks, and
-    # runs as the column check does.
+    # (cmake/pyco_script_name_check.cmake, plans/004 R5), which a host may hold already, so a library embedded there
+    # under them would clash. It reads the column check's list, every source of the library, the tests and the
+    # benchmarks, and runs as the column check does.
     set(PYCO_SCRIPT_NAME_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_script_name_check.stamp")
     add_custom_command(
         OUTPUT "${PYCO_SCRIPT_NAME_STAMP}"

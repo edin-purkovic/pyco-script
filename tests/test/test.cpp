@@ -35,7 +35,9 @@
 #endif
 // A thread's processor clock (test.h).
 #if defined(__APPLE__)
+#include <libproc.h>
 #include <mach/mach.h>
+#include <unistd.h>
 #endif
 // A directory's files (test.h, list_files): FindFirstFileA is in <windows.h>.
 #if !defined(_WIN32)
@@ -964,24 +966,26 @@ namespace pyco_script
             return true;
         }
 
-        // The process's peak resident memory, in bytes, 0 when the OS does not say (AQ91): getrusage's ru_maxrss, which
-        // macOS gives in bytes and Linux in kilobytes, or Windows's peak working set.
+        // The process's peak memory, in bytes, 0 when the OS does not say (AQ91): on macOS its footprint's
+        // (phys_footprint), which counts what the system has compressed, as resident memory does not (AQ101); on Linux
+        // getrusage's ru_maxrss, in kilobytes; on Windows the peak working set.
+#if defined(__APPLE__)
+        static const char *const _PEAK_KIND = "peak footprint";
+#else
+        static const char *const _PEAK_KIND = "resident peak";
+#endif
+
         static uint64_t _peak_memory()
         {
 #if defined(_WIN32)
             PROCESS_MEMORY_COUNTERS counters = {};
             return K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)) ? static_cast<uint64_t>(counters.PeakWorkingSetSize) : 0;
+#elif defined(__APPLE__)
+            struct rusage_info_v4 usage = {};
+            return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&usage)) == 0 ? usage.ri_lifetime_max_phys_footprint : 0;
 #else
             struct rusage usage = {};
-            if (getrusage(RUSAGE_SELF, &usage) != 0)
-            {
-                return 0;
-            }
-#if defined(__APPLE__)
-            return static_cast<uint64_t>(usage.ru_maxrss);
-#else
-            return static_cast<uint64_t>(usage.ru_maxrss) * 1024;
-#endif
+            return getrusage(RUSAGE_SELF, &usage) == 0 ? static_cast<uint64_t>(usage.ru_maxrss) * 1024 : 0;
 #endif
         }
 
@@ -1177,7 +1181,7 @@ namespace pyco_script
             // peak memory, so a run that loads the machine has an owner in its log (AQ91: a swap's rise of 5 GB that
             // neither session could name).
             unsigned long long peak = _peak_memory();
-            snprintf(line, sizeof(line), "%s: peak memory %llu MB (the process's resident peak)", program, (peak + (1u << 20) - 1) >> 20);
+            snprintf(line, sizeof(line), "%s: peak memory %llu MB (the process's %s)", program, (peak + (1u << 20) - 1) >> 20, _PEAK_KIND);
             _write(output, line);
             // The slowest case against the limit, under --case-times (AQ220): a case past half its limit is said as
             // NEARING ITS LIMIT, which presets.sh and verify.sh's checks repeat, so a half's checks show it before a
@@ -1314,7 +1318,11 @@ namespace pyco_script
                     }
                     if (ratio >= 24.0)
                     {
-                        snprintf(line, sizeof(line), "%s: %u items took %.3f s, and %u took %.3f s: %.1f times, not linear", name, sizes[step], larger[phase], sizes[step - 1], smaller[phase], ratio);
+                        // A catch at the last size has no larger one to fail at, so one near the bound says its
+                        // case is too small.
+                        const char *last = step + 1 == PYCO_SCRIPT_COUNT_OF(sizes) ? ", the last size," : "";
+                        snprintf(line, sizeof(line), "%s: %u items%s took %.3f s, and %u took %.3f s: %.1f times, not linear", name, sizes[step], last, larger[phase], sizes[step - 1], smaller[phase],
+                                 ratio);
                         fail_at(context, __FILE__, __LINE__, line);
                         linear = false;
                     }

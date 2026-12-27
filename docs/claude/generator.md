@@ -27,6 +27,7 @@ Each type and form of M4a's stages 01 to 10 and M4b's 01 to 04 against the gener
 | M4b 05 a constant's table | a table of rows a constant holds, `[N]row`, a struct's field, `[]row`, `[int: row]` or `?row`, each read by the run's index beside the same read of the table made as it runs | tables of rows in constants 26 (26); tables of wide rows in constants 13 (12); tables of several filled rows in constants 14 (11); tables of one row repeated in constants 5 (4) |
 | M4b 05 what a constant runs | every operation of one scalar type, and the statements of the program's own families, each in a function that a constant and the run both call | operations of a type in constants 136 (114); families in constants 126 (93) |
 | M4b 05 how two forms meet | a use of a place, one function each, some of them run as constants too; the text of a type that holds itself (below) | uses of a place 800 (742); uses of a place run as constants 219 (197); texts of a type that holds itself 128 (89) |
+| M4b 14 whole functions as instances | with generics on, half of the functions drawn, a module's and a recursive one's among them, written `f_N[Z](_z Z, ...)` and called with a constant for `_z`, so all their statements are checked and built as an instance's; a distinct integer shifted or rotated by a constant in one of five forms (AQ682) | functions as instances; shifts by constants (drawn since 007/01, whose counts of seed 7732396356984275435's 500 programs are 336 and 109) |
 | 02 the order of declarations | each file's declarations as they are written, reversed or shuffled, so a use stands above its definition as often as below it | declarations reversed 113 (113); declarations shuffled 262 (238) |
 
 **The math module's functions**, as the census counts their productions (each written once more on a `float32` and a
@@ -46,10 +47,12 @@ stand in `tests/generator/places.inc`:
   one, a constant, whole, by a field, by an index the run gives and past 1,024 bytes (05 R16), a place beside one a
   reference loop or binding holds, an optional's value through `?.` behind a field, an element, a map's index, a
   constant or another step, and so on;
-- **a use of it:** the step, the write or the operand taken of it, of one of 44 kinds, on 17 types;
+- **a use of it:** the step, the write or the operand taken of it, of one of 46 kinds, on 22 types;
 - **the other part of the expression,** in the uses that have one: it writes a field beside the place, or the variable a
   value was read from (a path in parentheses, a conversion, `must`, `try`). AQ630 to AQ634 were in what another
-  argument did while the place was found.
+  argument did while the place was found; and in the uses of two kinds it writes the place itself: a compound
+  assignment whose value writes its target, of each type a compound operator takes, and an operand, an argument or an
+  element read before a later one writes what it was read from (04's order, AQ679).
 
 One function is written for a pair, with its worked-out value and what it must leave as it was, and `main` calls it
 under an assertion. A pair the language takes is drawn like any other, and one it refuses is never drawn.

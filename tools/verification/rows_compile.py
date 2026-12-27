@@ -2,22 +2,24 @@
 # tools/verification/rows_compile.py: each reversion row's edit compiled alone, in seconds, before a trial builds it. An
 # edit that leaves a parameter unused or compares a value with itself is refused by the build's -Werror, and a trial
 # learns so only after its base (006/05-2: WHL8 and VWH4, each a rerun). Every source an edit changes is compiled by the
-# tree's own debug command with no object written; an edited header or .inc, by each source of its directory. The edit
+# tree's own debug command with no object written; an edited header or .inc, by each source of its directory; and an
+# edited source that another includes, by that one too, as vm.cpp by vm_compile_time.cpp, which turns on code the run's
+# VM has not (006/05-3: MBC5 left a variable unused there alone, and its build failed in the milestone's table). The edit
 # reaches the compiler through an overlay file (clang's -ivfsoverlay), so the tree is only read, and a run may share it.
 # Usage: python3 -I rows_compile.py <tree with a configured debug build> <rows file> [<row>...|chain]
 #   With no row named, the rows the file itself defines; with `chain`, every row of the files it reads too. An edit of a file no C++ source reads (a
 #   script, a document) is counted and not compiled. It prints each row refused with its first errors, and ends 1.
 #        python3 -I rows_compile.py --self-test <tree with a configured debug build>
-#   four planted rows: one that compiles, one that compares a value with itself, one that leaves a parameter unused, and
-#   one in a header whose sources refuse it.
+#   five planted rows: one that compiles, one that compares a value with itself, one that leaves a parameter unused, one in
+#   a header whose sources refuse it, and one in the VM's source that only the compile-time VM's refuses.
 import concurrent.futures, json, os, re, shlex, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FLAG = re.search(r'^FLAG = (".*")$', open(os.path.join(HERE, "reversions.py"), encoding="utf-8").read(), re.M)
-RENAMED = re.search(r"^    renamed = (\{.*\})$", open(os.path.join(HERE, "preflight.py"), encoding="utf-8").read(), re.M)
-if FLAG is None or RENAMED is None:
+flag_line = re.search(r'^FLAG = (".*")$', open(os.path.join(HERE, "reversions.py"), encoding="utf-8").read(), re.M)
+renamed_line = re.search(r"^    renamed = (\{.*\})$", open(os.path.join(HERE, "preflight.py"), encoding="utf-8").read(), re.M)
+if flag_line is None or renamed_line is None:
     raise SystemExit("rows_compile: the harness's FLAG or the preflight's renames are not where this reads them")
-FLAG, RENAMED = eval(FLAG[1]), eval(RENAMED[1])
+FLAG, RENAMED = eval(flag_line[1]), eval(renamed_line[1])
 
 def read(path):
     return open(path, encoding="utf-8").read()
@@ -35,6 +37,11 @@ def rows_of(tree, rows_file):
     own = [key for key in re.findall(r"^row\(\s*[\"'](\w+)", read(rows_file), re.M) if key not in retired]
     return {key: row for key, row in rows.items() if key not in retired}, list(dict.fromkeys(own))
 
+def _including(tree, commands, path):
+    """The sources beside `path` that include it, a source themselves."""
+    beside = [source for source in commands if os.path.dirname(source) == os.path.dirname(path) and source != path]
+    return {source for source in beside if re.search(r'^#include "' + re.escape(os.path.basename(path)) + '"', read(os.path.join(tree, source)), re.M)}
+
 def refusals(tree, commands, key, edits, flagged):
     """The errors of each source the row's edits reach, as lines; None when no C++ source reads what it edits."""
     edited = {}
@@ -47,7 +54,7 @@ def refusals(tree, commands, key, edits, flagged):
         edited[edits[0][0]] = FLAG + edited[edits[0][0]]
     sources = set()
     for path in edited:
-        sources |= {path} if path in commands else {source for source in commands if os.path.dirname(source) == os.path.dirname(path)} if path.endswith((".h", ".inc")) else set()
+        sources |= {path} | _including(tree, commands, path) if path in commands else {source for source in commands if os.path.dirname(source) == os.path.dirname(path)} if path.endswith((".h", ".inc")) else set()
     if not sources:
         return None
     said = []
@@ -82,7 +89,8 @@ def self_test(tree):
     marks = "return filled == ((node.marks & CONSTANT_FILLED) != 0);"
     plants = {"compiles": (source, marks, marks[:-1] + " || filled;", False), "self": (source, marks, "return filled == filled;", True),
               "unused": (source, "node.first_leaf > table_first", "node.first_leaf > first", True),
-              "header": (header, "constexpr uint64_t STEPS = ", "constexpr uint64_t STEPS_RENAMED = ", True)}
+              "header": (header, "constexpr uint64_t STEPS = ", "constexpr uint64_t STEPS_RENAMED = ", True),
+              "included": ("pyco-script/src/vm/vm.cpp", "            _give_back(counter, block == nullptr ? grown : shrunk, false);", "", True)}
     said = compiled_rows(tree, {name: ([(path, old, new)], False) for name, (path, old, new, _) in plants.items()})
     wrong = [f"{name}: {said[name]}" for name, plant in plants.items() if said[name] is None or bool(said[name]) != plant[3]]
     print("rows_compile self-test: " + ("FAILED: " + " | ".join(wrong) if wrong else "passed"))

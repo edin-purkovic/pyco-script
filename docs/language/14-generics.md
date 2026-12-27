@@ -56,8 +56,7 @@ Several constraints combine with `+`: `[T: ordered + hashable]`. These five name
 ([02](02-declarations-and-scopes.md#the-universe-scope)); *pending user review (03 R7, R15):* seven, with `defaulted`
 and `printable`. A type that is no interface, a constraint named twice on one parameter, and two interfaces of one
 parameter with a member of one name and different signatures are an error at the name (E1408); a name of no type is
-E0315, as in any type's place. The old engine's scripting language's `max[T]` compared two unconstrained values with
-`>`; in Pyco Script that needs `[T: ordered]`.
+E0315, as in any type's place. `>` on two values of a `T` needs `[T: ordered]`.
 
 *Pending user review (plans/006-abstraction 03 R2, R4, R3, R16, R19, R21):*
 

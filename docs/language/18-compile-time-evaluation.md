@@ -360,10 +360,11 @@ main :: function() string {
   - **Memory: 67,108,864 (2^26) bytes,** in two parts (*pending user review, plans/006-abstraction 04 R6, AQ476, AQ483,
     AQ664*):
     - **What the compile's constants keep,** summed over a compile, since a constant lives until the compile ends: 64
-      bytes for each value inside a constant's value (an element, a field, a map's key and its entry's value, an
-      optional's presence, a case's tag), and for each string twice its bytes and 32 more. A string or an array a
-      constant expression makes without a call (a join, an interpolation, a slice) counts the same. A literal's own
-      values are the source's and count nothing.
+      bytes for each value inside a constant's value (an element, a field, a component of a vector or a quaternion, a
+      column of a matrix and each component of it, a map's key and its entry's value, an optional's presence, a case's
+      tag), and for each string twice its bytes and 32 more. So a `vec4` in a list counts five values and a `mat4` 21. A
+      string or an array a constant expression makes without a call (a join, an interpolation, a slice) counts the same.
+      A literal's own values are the source's and count nothing.
     - **What a constant's calls hold while they run,** given back as they let go of it:
       - an array counts its room times its element's size, and 32 bytes. `reserve` takes the room asked, or twice the
         array's room when that is more, and a push's growth up to twice its elements. A slice that shares its array's

@@ -577,9 +577,8 @@ namespace pyco_script
         // there), each leaf at its field's offset, little-endian, its padding left zero: a stack of (struct, its
         // offset, its next field), so nesting takes no recursion but an array's, made first, a level an array. An
         // enum's tag, then its case's payload alone in its union: every other case's leaves are zero in the IR and
-        // left out (005/03 U4). A string's leaf, the IR's index among its strings, is the bytecode's string index,
-        // its word (005/05 W5); an array's, the IR's index among its arrays, the bytecode's array index (005/06 R1).
-        // `*next` is the leaf after the record's.
+        // left out (005/03 U4). A string's leaf, an array's or a map's gives its word (`_word_of`). `*next` is the leaf
+        // after the record's.
         static bool _record_bytes(_function_state_t *state, ir::type_t type, uint32_t leaf, core::array_t<uint8_t> *out, uint64_t base, uint32_t *next)
         {
             const ir::program_t *ir = state->ir;
@@ -623,15 +622,15 @@ namespace pyco_script
                         continue;
                     }
                 }
-                // An empty optional's value is all zero (plans/005-data 04 R5), which the verifier holds: its leaves,
-                // zero in the IR, are left out, its presence after them read first. A string's zero leaf is the IR's
-                // first string, not the empty one, so written it named a string where the bytes must be zero (AQ152:
-                // `??string`'s `some(none)` a constant, rejected by the verifier as codegen's fault).
+                // An empty optional's value is all zero (005/04 R5), so its leaves are passed over, its presence after
+                // them read first. An interface's are passed over here alone: its two leaves have no fields to walk
+                // them by, and a constant holds one in no other place (AQ688).
                 if (structure.kind == ir::structure_kind_t::optional && ordinal == 0 && ir->leaves.data[leaf + ir::leaf_count(ir, field_type)] == 0)
                 {
                     leaf += ir::leaf_count(ir, field_type);
                     continue;
                 }
+                PYCO_SCRIPT_ASSERT(!ir::is_interface(ir, field_type), "a constant holds an interface's value in an empty optional alone");
                 if (ir::is_structure(field_type))
                 {
                     kept = core::push(&stack, _structure_index(field_type)) && core::push(&stack, static_cast<uint32_t>(at)) && core::push(&stack, 0u);

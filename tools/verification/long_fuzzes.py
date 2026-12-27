@@ -7,10 +7,9 @@
 #   kept to tens of thousands of inputs), and the generator's two properties of programs with generics, each a total of
 #   its own (006/05-1: ended as the twin written out, and alike in any order of declarations);
 # - `release`: R3's seven on release, each a fixed 2,000,000, and the two properties;
-#   each target's processes sized to about ten minutes of its inputs by its measured rate, four at least
-#   (`processes_for`, AQ335 for every target, 005/11: a hold ends a process part way and reruns it whole, and stage
-#   09's four generator processes at scale 3 took 32 to 54 minutes each, two holds costing 19 minutes); at the whole
-#   size the generator takes 42 processes on release and 37 on sanitize, release's IR fuzz 6, every other four;
+#   each target's processes sized to about ten minutes of its inputs by the rate its own first process ran at
+#   (`sized`), four at least (AQ335 for every target, 005/11: a hold ends a process part way and reruns it whole, and
+#   stage 09's four generator processes at scale 3 took 32 to 54 minutes each, two holds costing 19 minutes);
 # - `long`: then the coverage targets' long runs (coverage_long_runs.sh: blocks 4 x 54,000,000, then sources
 #   4 x 3,150,000, one target at a time, at the bounds compiled in, tests/spec/cases.h).
 # Every process takes its slot through pyco-script's one gate (gate.py, AQ159), group `long-fuzz` at `limit:N`, before
@@ -25,7 +24,9 @@
 # `owed:<file>` runs only the processes the file names, one `<preset> <case> <k>` a line (`release
 # checker_survives_mutated_examples 2`), each on a fresh seed with the count its group gives every process, and the
 # coverage long runs only when `long` is given too: a group stopped part way resumes with what it owes, and its passed
-# processes stand (005-05-2e's long fuzzes, paused at the user's word with 17 of 54 run).
+# processes stand (005-05-2e's long fuzzes, paused at the user's word with 17 of 54 run). Its processes' sizes are those
+# of <scratch directory>/long/sizes.json, which the run that sized them left there; a target that has none yet owes its
+# process 0, which sizes the rest, and with it the whole group.
 # The pause: while `<gate>/pause` (gate.py pause) or `<scratch directory>/pause` is there, no process starts; each one
 # running ends first (AQ109's kind, never SIGSTOP).
 # Swap and free pages logged at the start and the end of the whole run and of each group; a hang or a limit hit while
@@ -50,43 +51,61 @@
 # <scratch directory>/runs_in_flight.txt.
 import contextlib
 import fcntl
+import json
 import math, os, re, subprocess, sys, threading, time
 
 # AQ335 (005/11): every target's processes are sized to about ten minutes of its inputs, so a hold, which ends a
 # process part way and reruns it whole, loses at most that much; at least four, the total never smaller (each process
-# takes the total divided up, rounded up) and the seed rules unchanged. Each rate is the slowest a process of the target
-# ran at in stage 10's long runs (l094 on 3391357 and l100 on 64cfade, scale 3, two processes at once), its seconds over
-# its inputs: release's generator 12.5 ms an input and its IR fuzz 1.7 ms, sanitize's 43.4 and 4.7. The API fuzz's again
-# after R10's oracle (005/11 R17, r17/api, one process alone, its start included): release 500,000 in 14 s, sanitize
-# 125,000 in 9 s.
+# takes the total divided up, rounded up) and the seed rules unchanged. The rate is measured by the run itself (the
+# auditor's ruling of 2026-12-26): a target's process 0 runs FIRST_SECONDS of its inputs by the table below, which
+# count toward the total, and the rest are sized by what it took. The table alone sized them until then, and a corpus
+# and a library that had grown left it seven times under on sanitize's generator: a process of ten minutes took over an
+# hour, past its own limit.
 PROCESS_SECONDS = 600
+FIRST_SECONDS = 60
 TOTALS = {"sanitize": 500000, "release": 2000000}
+# The generated programs' (the user's yes of 2026-12-26: 22,300 and 225,000 after a stage's commit, `scale:3`).
+GENERATED = {("sanitize", "generated_programs_run_alike"): 66900, ("release", "generated_programs_run_alike"): 675000}
 # A property's input is two or three whole programs, each compiled and run by every engine, so its total is the inputs of
 # four processes of PROCESS_SECONDS by its rate, not the preset's.
 PROPERTIES = {
     ("sanitize", "a_program_with_generics_ends_as_its_twin"): 130000, ("release", "a_program_with_generics_ends_as_its_twin"): 1610000,
     ("sanitize", "a_program_ends_alike_in_any_order"): 240000, ("release", "a_program_ends_alike_in_any_order"): 1290000,
 }
+# Seconds an input: a first guess, which sizes a target's process 0 alone. The checker's, the IR's, the generator's and
+# the two properties' were read on 1448bd6 (2026-12-26), the others in stage 10's long runs.
 RATES = {
-    ("release", "generated_programs_run_alike"): 12.516e-3, ("release", "ir_survives_mutated_programs"): 1.722e-3,
-    ("release", "checker_survives_mutated_examples"): 0.366e-3, ("release", "sources_fuzzed_by_coverage"): 0.324e-3,
+    ("release", "generated_programs_run_alike"): 37.0e-3, ("release", "ir_survives_mutated_programs"): 4.3e-3,
+    ("release", "checker_survives_mutated_examples"): 0.68e-3, ("release", "sources_fuzzed_by_coverage"): 0.324e-3,
     ("release", "bytecode_survives_mutated_programs"): 0.036e-3, ("release", "api_operations_fuzzed"): 0.028e-3,
     ("release", "blocks_fuzzed_by_coverage"): 0.018e-3,
-    ("sanitize", "generated_programs_run_alike"): 43.395e-3, ("sanitize", "ir_survives_mutated_programs"): 4.680e-3,
-    ("sanitize", "checker_survives_mutated_examples"): 1.008e-3, ("sanitize", "bytecode_survives_mutated_programs"): 0.120e-3,
+    ("sanitize", "generated_programs_run_alike"): 324.0e-3, ("sanitize", "ir_survives_mutated_programs"): 31.080e-3,
+    ("sanitize", "checker_survives_mutated_examples"): 5.712e-3, ("sanitize", "bytecode_survives_mutated_programs"): 0.120e-3,
     ("sanitize", "api_operations_fuzzed"): 0.072e-3,
-    ("sanitize", "a_program_with_generics_ends_as_its_twin"): 17.453e-3, ("release", "a_program_with_generics_ends_as_its_twin"): 1.483e-3,
-    ("sanitize", "a_program_ends_alike_in_any_order"): 9.960e-3, ("release", "a_program_ends_alike_in_any_order"): 1.855e-3,
+    ("sanitize", "a_program_with_generics_ends_as_its_twin"): 6.3e-3, ("release", "a_program_with_generics_ends_as_its_twin"): 0.6e-3,
+    ("sanitize", "a_program_ends_alike_in_any_order"): 9.3e-3, ("release", "a_program_ends_alike_in_any_order"): 0.9e-3,
 }
 
 # A target's inputs in all, at full size.
 def total_of(preset, case):
-    return PROPERTIES.get((preset, case), TOTALS[preset])
+    return PROPERTIES.get((preset, case)) or GENERATED.get((preset, case)) or TOTALS[preset]
 
-# A target's processes and each one's inputs for `total`: about PROCESS_SECONDS each by its rate, four at least.
-def processes_for(preset, case, total):
-    size = max(4, math.ceil(total * RATES[(preset, case)] / PROCESS_SECONDS))
-    return size, math.ceil(total / size)
+# Process 0's inputs of `total`: about FIRST_SECONDS by the table's rate, a quarter of the total at most.
+def first_inputs(preset, case, total):
+    return max(1, min(math.ceil(total / 4), round(FIRST_SECONDS / RATES[(preset, case)])))
+
+# A target's sizes once its process 0 has run `first` of `total` inputs in `seconds`: its processes in all, four at
+# least, and the inputs of each after it, about PROCESS_SECONDS by the measured rate. With no seconds, since process 0
+# passed nothing to measure by, the table's rate stands.
+def sized(preset, case, total, first, seconds):
+    rest, rate = max(0, total - first), seconds / first if seconds else RATES[(preset, case)]
+    more = max(3, math.ceil(rest * rate / PROCESS_SECONDS))
+    return {"first": first, "size": 1 + more, "each": math.ceil(rest / more), "rate": rate}
+
+# What process 0's log says it took, None unless it passed.
+def seconds_of(text, case):
+    ended = re.search(rf"RUN ENDED: {re.escape(case)} after (\d+) s", text)
+    return max(1, int(ended[1])) if ended and "lldb's verdict: passed" in text else None
 
 # A group's processes, the indices given, in runs of `size`.
 def runs_of(indices, size):
@@ -111,7 +130,8 @@ def run_whole(pairs, start, finish, say, together=None):
                 pairs.append((k, seed))
     return ended
 
-# The owed list's text as {(preset, case): [k, ...]}, or a SystemExit naming its first line that is not one.
+# The owed list's text as {(preset, case): [k, ...]}, or a SystemExit naming its first line that is not one. A target
+# not sized yet has one process to owe, its first, whose rate gives the others.
 def owed_of(text, processes_of):
     owed = {}
     for number, line in enumerate(text.split("\n"), 1):
@@ -210,12 +230,25 @@ if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
     failures = []
     if [len(run) for run in runs_of(list(range(16)), 2)] != [2] * 8 or [len(run) for run in runs_of(list(range(4)), 1)] != [1] * 4 or sum(runs_of(list(range(5)), 2), []) != list(range(5)) or runs_of([1, 2, 3, 15], 1) != [[1], [2], [3], [15]]:
         failures.append("a group's runs split it wrong")
+    # Each target at full size and at a third, its first process at the table's rate, at a seventh of it and at seven times
+    # it: the whole total run, four processes at least, none past ten minutes by the rate measured.
     for (preset, case), rate in RATES.items():
-        size, count = processes_for(preset, case, total_of(preset, case))
-        if size < 4 or size * count < total_of(preset, case) or (size > 4 and count * rate > PROCESS_SECONDS * 1.05):
-            failures.append(f"{preset} {case}: {size} processes of {count} inputs, each past ten minutes or the total short")
-    if processes_for("sanitize", "generated_programs_run_alike", 500000)[0] < 30 or processes_for("release", "api_operations_fuzzed", 2000000)[0] != 4:
-        failures.append("a slow target must take more processes and a fast one four (AQ335)")
+        for total in (total_of(preset, case), total_of(preset, case) // 3):
+            first = first_inputs(preset, case, total)
+            for times in (1, 7, 1 / 7):
+                sizes = sized(preset, case, total, first, first * rate * times)
+                ran = sizes["first"] + (sizes["size"] - 1) * sizes["each"]
+                if sizes["size"] < 4 or ran < total or (sizes["size"] > 4 and sizes["each"] * rate * times > PROCESS_SECONDS + rate * times):
+                    failures.append(f"{preset} {case}, {total} inputs at {times:.2f} of its rate: {sizes}, a process past ten minutes or the total short")
+            if first > total / 4 + 1 or first * rate > FIRST_SECONDS * 1.05 + rate:
+                failures.append(f"{preset} {case}: its first process, {first} inputs, is past {FIRST_SECONDS} s by the table or a quarter of the total")
+    slow = sized("sanitize", "generated_programs_run_alike", 66900, 1000, 2268)
+    if slow["size"] != 1 + math.ceil(65900 * 2.268 / PROCESS_SECONDS) or sized("sanitize", "generated_programs_run_alike", 66900, 1000, None)["rate"] != RATES[("sanitize", "generated_programs_run_alike")]:
+        failures.append(f"a target seven times slower than the table must be sized by what its first process took, and one that passed nothing by the table: {slow}")
+    if total_of("sanitize", "generated_programs_run_alike") // 3 != 22300 or total_of("release", "generated_programs_run_alike") // 3 != 225000:
+        failures.append("the generated programs' inputs after a stage's commit must be 22,300 and 225,000")
+    if seconds_of("a\nlldb's verdict: passed\nRUN ENDED: api_operations_fuzzed after 14 s\n", "api_operations_fuzzed") != 14 or seconds_of("lldb's verdict: FAILED\nRUN ENDED: api_operations_fuzzed after 14 s\n", "api_operations_fuzzed") is not None:
+        failures.append("a first process's seconds must be its log's, and none when it did not pass")
     groups = {("sanitize", "checker_survives_mutated_examples"): 4, ("sanitize", "generated_programs_run_alike"): 16}
     if owed_of("sanitize checker_survives_mutated_examples 3\n# a comment\nsanitize generated_programs_run_alike 15\nsanitize checker_survives_mutated_examples 2\n", groups) != {("sanitize", "checker_survives_mutated_examples"): [2, 3], ("sanitize", "generated_programs_run_alike"): [15]}:
         failures.append("the owed list read wrong")
@@ -267,7 +300,11 @@ if LIMIT < 1 or LIMIT > 2 or PROCESSES < 1 or PROCESSES > LIMIT:
     raise SystemExit(f"long_fuzzes.py: processes:{PROCESSES} can't start within limit:{LIMIT}, nor limit:{LIMIT} within pyco-script's two")
 OWED_PATH = next((argument[5:] for argument in sys.argv[2:] if argument.startswith("owed:")), None)
 SCALE = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("scale:")), 1)
-GROUP_SIZES = {(preset, case): processes_for(preset, case, total_of(preset, case) // SCALE)[0] for preset, cases in (("sanitize", STANDING), ("release", RELEASE)) for _, case in cases}
+# The sizes of the targets sized so far in this scratch directory, `<preset> <case>` to `sized`'s; a rerun of a process by
+# the owed list runs the inputs it was given first.
+SIZES_PATH = os.path.join(LOGS, "sizes.json")
+SIZES = json.load(open(SIZES_PATH)) if os.path.exists(SIZES_PATH) else {}
+GROUP_SIZES = {(preset, case): SIZES.get(f"{preset} {case}", {"size": 1})["size"] for preset, cases in (("sanitize", STANDING), ("release", RELEASE)) for _, case in cases}
 OWED = owed_of(open(OWED_PATH).read(), GROUP_SIZES) if OWED_PATH else None
 start = open(os.path.join(LOGS, "start.log"), "a")
 lock = threading.Lock()
@@ -326,14 +363,18 @@ def write_chapter(preset, directory):
         written = next((line.strip() for line in open(output, encoding="utf-8", errors="replace") if "a chapter of seed" in line), "NOT WRITTEN")
         say(f"{preset}: the standing seed's chapter for the bytecode fuzz's corpus (005/11 R7): {written}")
 
-def group(preset, suite, case, count, limit, size=4):
-    # The group's `size` processes, or those owed, PROCESSES at a time, each through the gate.
-    indices = OWED.get((preset, case), []) if OWED is not None else list(range(size))
-    if not indices:
+def group(preset, suite, case, total, limit):
+    # The group's processes, or those owed, PROCESSES at a time, each through the gate; its first alone when the target
+    # has no sizes yet, which it gives.
+    key = f"{preset} {case}"
+    if OWED is not None and (preset, case) not in OWED:
         return
+    unsized = OWED is None or key not in SIZES
+    sizes = {"first": first_inputs(preset, case, total), "size": 1} if unsized else SIZES[key]
+    indices = [0] if unsized else OWED[(preset, case)]
     paths = {k: os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in indices}
     passed = 0
-    claims = {}
+    claims, finished = {}, set()
     chapters = os.path.join(LOGS, f"chapter_{preset}")
     extra = [f"--corpus={chapters}"] if case == "bytecode_survives_mutated_programs" else []
     if case == "generated_programs_run_alike":
@@ -347,12 +388,15 @@ def group(preset, suite, case, count, limit, size=4):
         if extra:
             write_chapter(preset, chapters)
         flight(add=[paths[k]])
-        say(f"{preset} {case}: process {k} of {size}, {count} inputs, seed {seed}, begins; {memory()}")
+        count = sizes["first"] if k == 0 else sizes["each"]
+        say(f"{preset} {case}: process {k}{' of ' + str(sizes['size']) if not unsized else ', which sizes the rest'}, {count} inputs, seed {seed}, begins; {memory()}")
         return subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), paths[k], f"--seed={seed}"] + extra, stdin=subprocess.DEVNULL)
     def finish(k, process):
         status = process.wait()
         gate.release(claims.pop(k))
         flight(remove=[paths[k]])
+        if status != ENDED_AT_THE_HOLD:
+            finished.add(k)
         # Its verdict said at once, in words a check's grep finds (AQ420: a FAILED stood 35 minutes unread until its
         # group's summary): passed, FAILED, or none, a process a hold ended, which runs again whole.
         text = open(paths[k], encoding="utf-8", errors="replace").read() if os.path.exists(paths[k]) else ""
@@ -361,7 +405,18 @@ def group(preset, suite, case, count, limit, size=4):
         return status
     def said(line):
         say(f"{preset} {case}: {line}")
-    remaining = list(indices)
+    if unsized:
+        run_whole([(0, int.from_bytes(os.urandom(4), "little"))], start, finish, said, together=order)
+        seconds = seconds_of(open(paths[0], encoding="utf-8", errors="replace").read(), case)
+        sizes, unsized = sized(preset, case, total, sizes["first"], seconds), False
+        with lock:
+            SIZES[key] = sizes
+            open(SIZES_PATH + ".new", "w").write(json.dumps(SIZES, indent=1) + "\n")
+            os.replace(SIZES_PATH + ".new", SIZES_PATH)
+        said(f"{sizes['size']} processes, the others {sizes['each']} inputs each, by " + (f"the first's {seconds} s, {sizes['rate'] * 1000:.3f} ms an input" if seconds else "the table's rate, since the first passed nothing to measure by"))
+        indices = list(range(sizes["size"]))
+        paths.update({k: os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in indices})
+    remaining = [k for k in indices if k not in finished]
     while remaining:
         # As many at once as the limit now allows (AQ284), so a run lowered to 1 never waits on its own claim.
         width = max(1, min(PROCESSES, gate.long_limit(LIMIT)))
@@ -374,7 +429,7 @@ def group(preset, suite, case, count, limit, size=4):
         lines = [line for line in text.split("\n") if re.search(r"cases, [0-9]+ checks|: peak memory |^\S+ \S+ FAIL|stop reason|TIMED|passed its|ended after|killed|lldb's verdict|RUN ENDED", line)]
         say(f"{preset} {case} {k}: " + " | ".join(re.sub(r"^\S+ \S+ ", "", line)[:300] for line in lines[-7:]))
         passed += 1 if "lldb's verdict: passed" in text else 0
-    say(f"{preset} {case}: ended, {passed} of {len(indices)} passed by lldb's verdict ({'the owed ' + ', '.join(str(k) for k in indices) if OWED is not None else 'all'} of {size}); {memory()}")
+    say(f"{preset} {case}: ended, {passed} of {len(indices)} passed by lldb's verdict ({'the owed ' + ', '.join(str(k) for k in indices) if len(indices) < sizes['size'] else 'all'} of {sizes['size']}); {memory()}")
 
 def main():
     which = [argument for argument in sys.argv[2:] if not argument.startswith(("limit:", "scale:", "processes:"))] or ["standing", "release", "long"]
@@ -390,8 +445,7 @@ def main():
     for preset, cases, name, limit in (("sanitize", STANDING, "standing", 3600), ("release", RELEASE, "release", 7200)):
         if name in which:
             for suite, case in cases:
-                size, count = processes_for(preset, case, total_of(preset, case) // SCALE)
-                threads.append(threading.Thread(target=group, args=(preset, suite, case, count, limit, size)))
+                threads.append(threading.Thread(target=group, args=(preset, suite, case, total_of(preset, case) // SCALE, limit)))
     for thread in threads:
         thread.start()
         time.sleep(1)

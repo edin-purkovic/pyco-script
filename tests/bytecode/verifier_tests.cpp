@@ -6080,47 +6080,6 @@ void an_elements_pins_hold(test::context_t *context)
             bytecode::destroy(&program);
         }
     }
-    // An element of a program constant read in place (plans/006-abstraction 05 R16): a `[]point` constant and a
-    // `[2]point`'s, each read through an element's reference, whose chain ends at the constant, so it pins nothing;
-    // a writable one is `reference_mutable` at the row that makes it.
-    {
-        const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
-        const uint32_t K_POINT[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
-        const uint32_t K_OF_POINT[] = {bytecode::RECORD_BASE + 0};
-        const hand_record_t K_RECORDS[] = {{{K_POINT, 2}}, {{K_OF_POINT, 1}, bytecode::record_kind_t::array}, {{K_OF_POINT, 1}, bytecode::record_kind_t::fixed, 2}};
-        static const uint8_t ZERO_WORD[8] = {};
-        static const uint8_t TWO_BYTES[16] = {1, 0, 0, 0, 2, 0, 0, 0, 3};
-        const hand_constant_t K_CONSTANTS[] = {{1, {ZERO_WORD, 8}}, {2, {TWO_BYTES, 16}}};
-        const hand_memory_t K_MEMORY = {{K_RECORDS, 3}, {K_CONSTANTS, 2}, {}, {}, {}, {}};
-        const opcode_t ELEMENTS[2][2] = {{opcode_t::array_element, opcode_t::array_element_mutable}, {opcode_t::fixed_element, opcode_t::fixed_element_mutable}};
-        for (uint32_t trial = 0; trial < 4; trial++)
-        {
-            uint32_t constant = trial / 2;
-            bool writable = trial % 2 == 1;
-            const instruction_t code[] = {
-                {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = constant},
-                {.opcode = opcode_t::load_immediate, .a = 1, .b = int32, .c = 0, .d = 0, .word = 0},
-                {.opcode = ELEMENTS[constant][writable ? 1 : 0], .a = 2, .b = 0, .c = 1, .d = 0, .word = (constant == 0 ? 0u : 2u) << 8},
-                {.opcode = opcode_t::load_through, .a = 3, .b = 2, .c = int32, .d = 0, .word = 0},
-                {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
-            };
-            const hand_function_t placed = {.name = "placed", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 5}, .name_range = {},
-                                             .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
-            bytecode::program_t program = {};
-            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &placed, 1, false, &program, &K_MEMORY));
-            bytecode::rejection_t rejection = {};
-            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
-            bool held = writable ? verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::reference_mutable && rejection.offset == 4 : verified == bytecode::verified_t::accepted;
-            if (!held)
-            {
-                core::string_view_t name = bytecode::rule_name(rejection.rule);
-                printf("a %s element of constant %u read in place: verified %u, %.*s at offset %u\n", writable ? "writable" : "read", constant, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
-                PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", "placed"));
-            }
-            PYCO_SCRIPT_CHECK(context, held);
-            bytecode::destroy(&program);
-        }
-    }
     // The cost case's shapes, small, under the audit: each row's counts held to the walk, flat, nested and wide, and
     // the map shapes flat and nested (07 R7).
     _pins_shape_t shapes[5] = {{1, true, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, true, false}, {0, true, false}, {1, true, true}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, true, true}};
@@ -6129,6 +6088,117 @@ void an_elements_pins_hold(test::context_t *context)
         double seconds = 0;
         PYCO_SCRIPT_CHECK(context, _measure_pins(context, &shape, 64, &seconds));
         PYCO_SCRIPT_CHECK(context, shape.depth == 0 || shape.map || _measure_calls(context, &shape, 300, &seconds)); // its calls, audited
+    }
+}
+
+// An element of a program constant read in place (plans/006-abstraction 05 R16): its reference's chain ends at the
+// constant, which nothing writes, so it pins nothing, and a function whose element rows are all of constants isn't
+// walked for pins (plans/007-boundary 01) but under the audit, where a refusal is an assert. So each program is
+// verified with the audit and without:
+// - an element of a `[]point`, of a `[2]point` and of a `[2][2]point`'s element, and a value of a map, each read:
+//   accepted;
+// - each of the mutable rows on the same places, the one element row of its function: `reference_mutable` there;
+// - a frame's array zeroed under a writable reference into it, a constant's element read before it is bound, and after:
+//   `element_pinned` as it is alone, so the walk is asked for by any element row that is no constant's.
+void a_constants_element_pins_nothing(test::context_t *context)
+{
+    using bytecode::instruction_t;
+    const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+    // The records: 0 a point, 1 a []point, 2 a [2]point, 3 a [2][2]point, 4 a [int32: point].
+    const uint32_t POINT_FIELDS[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+    const uint32_t OF_POINT[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t OF_TWO[] = {bytecode::RECORD_BASE + 2};
+    const uint32_t MAP_FIELDS[] = {static_cast<uint32_t>(bytecode::type_t::int32), bytecode::RECORD_BASE + 0};
+    const hand_record_t RECORDS[] = {{{POINT_FIELDS, 2}},
+                                     {{OF_POINT, 1}, bytecode::record_kind_t::array},
+                                     {{OF_POINT, 1}, bytecode::record_kind_t::fixed, 2},
+                                     {{OF_TWO, 1}, bytecode::record_kind_t::fixed, 2},
+                                     {{MAP_FIELDS, 2}, bytecode::record_kind_t::map}};
+    // The constants: an empty array, a [2]point, a [2][2]point and an empty map.
+    static const uint8_t ZERO_WORD[8] = {};
+    static const uint8_t TWO_BYTES[16] = {1, 0, 0, 0, 2, 0, 0, 0, 3};
+    static const uint8_t FOUR_BYTES[32] = {1, 0, 0, 0, 2, 0, 0, 0, 3};
+    const hand_constant_t CONSTANTS[] = {{1, {ZERO_WORD, 8}}, {2, {TWO_BYTES, 16}}, {3, {FOUR_BYTES, 32}}, {4, {ZERO_WORD, 8}}};
+    const hand_memory_t memory = {{RECORDS, 5}, {CONSTANTS, 4}, {}, {}, {}, {}};
+    const bytecode::slot_t SLOTS[] = {{bytecode::slot_kind_t::memory, 1, 0}};
+    enum class frame_t : uint32_t
+    {
+        none = 0, // no array of the frame's
+        before,   // its element bound before the constant's
+        after,
+    };
+    struct row_t
+    {
+        const char *name;
+        uint32_t constant;
+        opcode_t element;
+        uint32_t record; // what the element row names: the element's record for an array, the place's for the others
+        bool nested;     // an element of that element read, by `fixed_element`
+        frame_t frame;
+        bool accepted;
+        bytecode::rule_t rule;
+    };
+    const row_t ROWS[] = {
+        {"an array's element", 0, opcode_t::array_element, 0, false, frame_t::none, true, bytecode::rule_t::element_pinned},
+        {"a fixed array's element", 1, opcode_t::fixed_element, 2, false, frame_t::none, true, bytecode::rule_t::element_pinned},
+        {"an element of a fixed array's element", 2, opcode_t::fixed_element, 3, true, frame_t::none, true, bytecode::rule_t::element_pinned},
+        {"a map's value", 3, opcode_t::map_value_element, 4, false, frame_t::none, true, bytecode::rule_t::element_pinned},
+        {"a writable array's element", 0, opcode_t::array_element_mutable, 0, false, frame_t::none, false, bytecode::rule_t::reference_mutable},
+        {"a writable fixed array's element", 1, opcode_t::fixed_element_mutable, 2, false, frame_t::none, false, bytecode::rule_t::reference_mutable},
+        {"a writable map's value", 3, opcode_t::map_value_element_mutable, 4, false, frame_t::none, false, bytecode::rule_t::reference_mutable},
+        {"an array's element, then a frame array's pinned", 0, opcode_t::array_element, 0, false, frame_t::after, false, bytecode::rule_t::element_pinned},
+        {"a frame array's pinned, then an array's element", 0, opcode_t::array_element, 0, false, frame_t::before, false, bytecode::rule_t::element_pinned},
+        {"an element of an element, then a frame array's pinned", 2, opcode_t::fixed_element, 3, true, frame_t::after, false, bytecode::rule_t::element_pinned},
+    };
+    for (uint32_t trial = 0; trial < 2 * PYCO_SCRIPT_COUNT_OF(ROWS); trial++)
+    {
+        const row_t &row = ROWS[trial / 2];
+        const bool audited = trial % 2 == 1;
+        instruction_t code[16] = {};
+        uint32_t count = 0;
+        code[count++] = {.opcode = opcode_t::load_immediate, .a = 1, .b = int32, .c = 0, .d = 0, .word = 0};
+        for (uint32_t step = 0; step < 2; step++)
+        {
+            // The frame's array at register 4, zeroed, and its first element bound writably at 5.
+            if (row.frame != frame_t::none && (row.frame == frame_t::before) == (step == 0))
+            {
+                code[count++] = {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 0};
+                code[count++] = {.opcode = opcode_t::zero, .a = 4, .b = 0, .c = 0, .d = 0, .word = 1u << 8};
+                code[count++] = {.opcode = opcode_t::array_element_mutable, .a = 5, .b = 4, .c = 1, .d = 0, .word = 1u | 0u << 8};
+            }
+            if (step == 0)
+            {
+                code[count++] = {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = row.constant};
+                code[count++] = {.opcode = row.element, .a = 2, .b = 0, .c = 1, .d = 0, .word = 1u | row.record << 8};
+                if (row.nested)
+                {
+                    code[count++] = {.opcode = opcode_t::fixed_element, .a = 2, .b = 2, .c = 1, .d = 0, .word = 1u | 2u << 8};
+                }
+                code[count++] = {.opcode = opcode_t::load_through, .a = 3, .b = 2, .c = int32, .d = 0, .word = 0};
+            }
+        }
+        if (row.frame != frame_t::none)
+        {
+            code[count++] = {.opcode = opcode_t::zero, .a = 4, .b = 0, .c = 0, .d = 0, .word = 1u << 8};
+            code[count++] = {.opcode = opcode_t::load_through, .a = 3, .b = 5, .c = int32, .d = 0, .word = 0};
+        }
+        code[count++] = {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+        const bool framed = row.frame != frame_t::none;
+        const hand_function_t placed = {.name = "placed", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = framed ? 6u : 4u, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {},
+                                         .modes = {}, .slots = {SLOTS, framed ? 1u : 0u}, .memory_size = framed ? 8u : 0u, .counted_first = 0, .counted_count = framed ? 1u : 0u};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &placed, 1, false, &program, &memory));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, bytecode::verify_options_t{.audit_pins = audited});
+        bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == row.rule && rejection.function == 0;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s of a constant's%s: verified %u, %.*s at offset %u\n", row.name, audited ? ", audited" : "", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+            PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", "placed"));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
     }
 }
 

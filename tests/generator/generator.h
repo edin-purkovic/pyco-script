@@ -425,6 +425,8 @@ namespace pyco_script
             generic_printable,      // over `printable`, its parameter interpolated
             generic_interface,      // over an interface, its member called directly in each instance (X7)
             generic_struct,         // a generic struct with methods, at two types, beside a struct written for each
+            generic_whole,          // a function drawn as any other, written as a generic's one instance, `f_N[Z](_z Z, ...)` (AQ682)
+            constant_count,         // a distinct integer shifted or rotated by a plain constant, in one of its forms (AQ682)
             constant_run,           // a call run at compile time as a constant, held to the same call at run time (04 Q11)
             constant_fields,        // one of those whose struct holds a float, compared field by field (006/05 R4)
             constant_scalar,        // a drawn constant's type and those it is made of, one of each kind 18 lets it hold (R4)

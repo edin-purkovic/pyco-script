@@ -414,6 +414,7 @@ static const test::case_t CASES[] = {
     {"ir_survives_mutated_programs", ir_survives_mutated_programs},
     {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},
     {"a_constant_byte_is_placed_by_its_stored_form", a_constant_byte_is_placed_by_its_stored_form},
+    {"an_aimed_mutation_is_asked_by_the_codes_paths", an_aimed_mutation_is_asked_by_the_codes_paths},
     {"a_rename_keeps_a_call_through_a_value_valid", a_rename_keeps_a_call_through_a_value_valid},
     // Before the fuzz: with a host's compile back at the language's limit, its watchdog ends the run at the corpus's
     // own input (a_constant_grown_to_its_limit), and no case after it is reached (AQ675).

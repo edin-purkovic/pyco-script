@@ -337,6 +337,7 @@ namespace
         double most;         // the most held a byte counted,
         uint64_t most_bytes; // and the bytes and the count then
         uint64_t most_count;
+        uint64_t most_counted; // the most counted as a block was given
     };
 
     void _hold(_held_t *held, uint64_t bytes)
@@ -345,6 +346,7 @@ namespace
         double ratio = counted == 0 ? 1e9 : static_cast<double>(bytes) / static_cast<double>(counted);
         held->blocks++;
         held->past += bytes > 2 * counted ? 1 : 0;
+        held->most_counted = counted > held->most_counted ? counted : held->most_counted;
         if (ratio > held->most)
         {
             held->most = ratio;
@@ -531,7 +533,7 @@ void a_run_holds_at_most_twice_what_it_counts(test::context_t *context)
             vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = 0, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
             vm::context_t machine = {};
             vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = charges::MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
-            _held_t held = {.inner = context->allocator, .counter = &counter, .bytes = 0, .blocks = 0, .past = 0, .most = 0, .most_bytes = 0, .most_count = 0};
+            _held_t held = {.inner = context->allocator, .counter = &counter, .bytes = 0, .blocks = 0, .past = 0, .most = 0, .most_bytes = 0, .most_count = 0, .most_counted = 0};
             const allocator_t holding = {.allocate = _held_allocate, .reallocate = _held_reallocate, .free = _held_free, .user_data = &held};
             PYCO_SCRIPT_REQUIRE(context, charges::create(options, &machine));
             machine.counter = &counter;
@@ -547,6 +549,60 @@ void a_run_holds_at_most_twice_what_it_counts(test::context_t *context)
             PYCO_SCRIPT_CHECK(context, kept);
             charges::destroy(&machine);
         }
+        bytecode::destroy(&program);
+        destroy(&built);
+    }
+}
+
+void a_block_counts_what_its_layout_says(test::context_t *context)
+{
+    // The property above holds a count from below, twice over, so a string's 16 bytes or a map's whole room could go
+    // uncounted beside an array that holds them (006/05-3's rows MBC2 and MBC4). Here each program makes one value, and
+    // the most its run counts is 18's sum by hand, for 1,000 of what it takes.
+    const char *const SHAPES = "sized :: interface {\n    size :: function() int,\n}\n\nbox :: struct { side int64, tag int64 }\n\nbox.size :: function() int {\n    return int(this.side + this.tag)\n}\n\n";
+    struct counted_t
+    {
+        const char *name;
+        const char *declared;
+        const char *body;
+        uint64_t result;
+        uint64_t counted;
+    };
+    const counted_t COUNTED[] = {
+        {"a string: its room and 16", "import strings\n\n", "    return strings.repeat(\"x\", count).length()\n", 1000, 1000 + 16},
+        {"a list's room: its elements' bytes and 32", "", "    made := []int16{}\n    made.reserve(count)\n    return made.length()\n", 0, 1000 * 2 + 32},
+        {"a slice of a list: 32 more", "", "    made := []int{}\n    made.reserve(count)\n    made.push(7)\n    part := made[0 ..< 1]\n    return part[0] + made.length()\n", 8, 1000 * 4 + 32 + 32},
+        {"a map: four entries of its key, its value and 24, and 32", "", "    made := [int64: int]{}\n    made[int64(count)] = 7\n    return made.length()\n", 1, 4 * (8 + 4 + 24) + 32},
+        {"an interface value: its value and 16", SHAPES, "    made := sized(box { .side = int64(count), .tag = 7 })\n    return made.size()\n", 1007, 16 + 16},
+        {"a list sorted: a copy of its elements beside it", "", "    made := []int{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(count - at)\n    }\n    made.sort()\n    return made[0] + made.length()\n", 1001, 1000 * 4 + 32 + 1000 * 4},
+    };
+    for (const counted_t &kind : COUNTED)
+    {
+        static char text[4096];
+        int written = snprintf(text, sizeof text, "%swork :: function(count int) int {\n%s}\n\nmain :: function() int {\n    return work(1)\n}\n", kind.declared, kind.body);
+        PYCO_SCRIPT_REQUIRE(context, written > 0 && static_cast<size_t>(written) < sizeof text);
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, false, false, &built, &program));
+        uint32_t function = function_named(&program, "work");
+        PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+        vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = 0, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
+        vm::context_t machine = {};
+        vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = charges::MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+        _held_t held = {.inner = context->allocator, .counter = &counter, .bytes = 0, .blocks = 0, .past = 0, .most = 0, .most_bytes = 0, .most_count = 0, .most_counted = 0};
+        const allocator_t holding = {.allocate = _held_allocate, .reallocate = _held_reallocate, .free = _held_free, .user_data = &held};
+        PYCO_SCRIPT_REQUIRE(context, charges::create(options, &machine));
+        machine.counter = &counter;
+        uint64_t results[8] = {};
+        const uint64_t count = 1000;
+        vm::ran_t ended = charges::run(&machine, &program, function, {.data = &count, .count = 1}, results, &holding);
+        if (ended != vm::ran_t::returned || results[0] != kind.result || held.most_counted != kind.counted || counter.used != 0)
+        {
+            printf("%s: ended %u with %llu, not %llu; at most %llu counted, by hand %llu; at its end %llu\n", kind.name, static_cast<uint32_t>(ended), static_cast<unsigned long long>(results[0]),
+                   static_cast<unsigned long long>(kind.result), static_cast<unsigned long long>(held.most_counted), static_cast<unsigned long long>(kind.counted), static_cast<unsigned long long>(counter.used));
+        }
+        PYCO_SCRIPT_CHECK(context, ended == vm::ran_t::returned && results[0] == kind.result && held.most_counted == kind.counted && counter.used == 0);
+        charges::destroy(&machine);
         bytecode::destroy(&program);
         destroy(&built);
     }

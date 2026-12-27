@@ -1095,9 +1095,10 @@ namespace pyco_script
             bool constant = taken != UINT32_MAX && core::at(&values, taken).value._value != 0;
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
-                type = is_numeric(&checker->model->types, operand_representation(&checker->model->types, expected)) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
+                type = _waiting_type(checker, expected, CONSTRAINT_NUMERIC, any_float ? TYPE_FLOAT32 : TYPE_INT32, _range(context, node));
+                failed = same(type, TYPE_ERROR);
             }
-            for (uint32_t index = 1; index < count && !same(type, TYPE_NONE); index++)
+            for (uint32_t index = 1; index < count && !same(type, TYPE_NONE) && !same(type, TYPE_ERROR); index++)
             {
                 _operand_t *value = &core::at(&values, index);
                 if (same(value->type, TYPE_ERROR))

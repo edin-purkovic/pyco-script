@@ -1,14 +1,8 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 006-05-3 (AQ664): what a compile's memory limit counts of a block no longer depends on where the block comes from.
-# `_counted_allocate`, `_counted_reallocate` and `_counted_free` name their allocator through
-# PYCO_SCRIPT_VM_BLOCK_ALLOCATOR, in the run's VM the expression they had, in brackets now; the compile-time counter,
-# whose struct the run's VM compiles and never makes, gains `storing`, the allocator that counts nothing more.
-# core/containers.h, which vm.cpp includes, gains `reserve_long`, for the front end's lists and the program builder's;
-# the VM calls it nowhere.
-cut 006-05-3
-_counted_allocate
-_counted_reallocate
-_counted_free
-counter_t.storing
-reserve_long
+# 007-01-1 (AQ673): a call's frame is aligned to 64 bytes, its own size, so none lies across a page's end, where a call
+# took almost three times as long. And a slice's block is made by the counting allocator every other list's block is, so it
+# is charged as it is given back; in the run's VM it is the allocator the block had.
+cut 007-01-1
+frame_t
+_slice_array

@@ -697,6 +697,37 @@ namespace pyco_script
             return _adapted_t::adapted;
         }
 
+        // What a constant given to a place of `type` becomes before it is wrapped: an optional's value, a result's one
+        // success (08), else `type`. One layer, as `_wrap` wraps once.
+        static type_t _unwrapped(const type_table_t *types, type_t type)
+        {
+            return is_optional(types, type) ? optional_value(types, type) : is_result(types, type) ? result_success(types, type) : type;
+        }
+
+        bool _takes_constants(const _checker_t *checker, type_t type, bool floating)
+        {
+            const type_table_t *types = &checker->model->types;
+            type = _unwrapped(types, type);
+            if (is_parameter(types, type))
+            {
+                return !floating && _parameter_has(checker, type, CONSTRAINT_NUMERIC);
+            }
+            type_t held = operand_representation(types, type);
+            return floating ? is_float(types, held) : is_numeric(types, held);
+        }
+
+        type_t _waiting_type(_checker_t *checker, type_t expected, uint32_t needed, type_t otherwise, source::range_t range)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t type = _unwrapped(types, expected);
+            if (is_parameter(types, type))
+            {
+                return _parameter_allows(checker, type, needed, range) ? type : TYPE_ERROR;
+            }
+            type_t held = operand_representation(types, type);
+            return (needed == CONSTRAINT_INTEGER ? is_integer(types, held) : is_numeric(types, held)) ? type : otherwise;
+        }
+
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
             _converted_t converted = _converted(checker, context, node, range, operand, target);
@@ -1508,11 +1539,16 @@ namespace pyco_script
             _side_t *scalar = left_vector && right_vector ? nullptr : (left_vector ? &right : &left);
             if (scalar && is_untyped(types, scalar->operand.type) && scaling)
             {
-                // An untyped constant beside a vector takes the component's type (R8).
+                // An untyped constant beside a vector takes the component's type (R8), a chain's constants before it
+                // recorded as `_arithmetic` records them, for the builder's chain (AQ687).
                 _adapted_t adapted = _adapt(checker, context, scalar->node, scalar->range, &scalar->operand, component);
                 if (adapted == _adapted_t::failed)
                 {
                     return ERROR_OPERAND;
+                }
+                if (scalar->chain != 0)
+                {
+                    _record_prefix(checker, context, scalar->chain, scalar->operand.value);
                 }
             }
             // A `quat`'s and a matrix's rows: `+` and `-` of two, `*` with a scalar on either side, `/` by one on the
@@ -1825,6 +1861,17 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             const type_table_t *types = &checker->model->types;
+            // An untyped constant shifted by a count that is not one, which only a body's shift has, takes the type it
+            // would take if the shift were its left operand alone (03's fifth rule), so the count is judged beside it.
+            bool counts = is_parameter(types, count.operand.type) || is_integer(types, operand_representation(types, count.operand.type));
+            if (same(left.operand.type, TYPE_UNTYPED_INTEGER) && count.operand.value._value == 0 && counts)
+            {
+                type_t type = _waiting_type(checker, expected, CONSTRAINT_INTEGER, TYPE_INT32, range);
+                if (same(type, TYPE_ERROR) || _adapt(checker, context, left.node, left.range, &left.operand, type) != _adapted_t::adapted)
+                {
+                    return ERROR_OPERAND;
+                }
+            }
             // A type parameter's shift (14, plans/006-abstraction 03 R2, R4, R21) needs `integer`; its count is of the
             // parameter's own type, or a constant below 8, since the same count traps at run time on the narrowest type
             // `integer` admits. A count of another type, and a `T` as another type's count, is E0301, as 16 has it for
@@ -1873,38 +1920,29 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0305, left.range);
                 return ERROR_OPERAND;
             }
-            if (same(left.operand.type, TYPE_UNTYPED_INTEGER))
+            if (same(left.operand.type, TYPE_UNTYPED_INTEGER)) // its count is constant, since it waits for its type
             {
-                if (constant_count)
+                if (by.negative)
                 {
-                    if (by.negative)
-                    {
-                        diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
-                        return ERROR_OPERAND;
-                    }
-                    const constant_t value = _constant(checker, left.operand.value);
-                    uint64_t amount = by.magnitude.high != 0 ? UINT64_MAX : by.magnitude.low;
-                    core::exact_integer_t result = {};
-                    if (operation == _operator_t::shift_left)
-                    {
-                        if (!core::shift_left(value.integer, amount, &result))
-                        {
-                            diagnostics::report(checker->diagnostics, code_t::e9902, range);
-                            return ERROR_OPERAND;
-                        }
-                    }
-                    else
-                    {
-                        result = core::shift_right(value.integer, amount);
-                    }
-                    return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, result)};
-                }
-                // The type it would take if the shift were its left operand alone (03's fifth rule): only a body's
-                // shift has a count that is not constant.
-                if (_adapt(checker, context, left.node, left.range, &left.operand, is_integer(&checker->model->types, operand_representation(&checker->model->types, expected)) ? expected : TYPE_INT32) != _adapted_t::adapted)
-                {
+                    diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
                     return ERROR_OPERAND;
                 }
+                const constant_t value = _constant(checker, left.operand.value);
+                uint64_t amount = by.magnitude.high != 0 ? UINT64_MAX : by.magnitude.low;
+                core::exact_integer_t result = {};
+                if (operation == _operator_t::shift_left)
+                {
+                    if (!core::shift_left(value.integer, amount, &result))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e9902, range);
+                        return ERROR_OPERAND;
+                    }
+                }
+                else
+                {
+                    result = core::shift_right(value.integer, amount);
+                }
+                return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, result)};
             }
             // A distinct type's shift is its own: its count of its type or an untyped constant, and beside a built-in
             // integer, either side, E0301 (005/02 R4a).
@@ -2469,9 +2507,10 @@ namespace pyco_script
             }
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
-                type = is_numeric(&checker->model->types, operand_representation(&checker->model->types, expected)) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
+                type = _waiting_type(checker, expected, CONSTRAINT_NUMERIC, any_float ? TYPE_FLOAT32 : TYPE_INT32, _range(context, node));
+                failed = same(type, TYPE_ERROR);
             }
-            for (uint32_t index = 1; index < count && !same(type, TYPE_NONE); index += (index + 2 < count ? 2 : 1))
+            for (uint32_t index = 1; index < count && !same(type, TYPE_NONE) && !same(type, TYPE_ERROR); index += (index + 2 < count ? 2 : 1))
             {
                 uint32_t part = syntax::child(context.tree, node, index);
                 _operand_t *arm = &core::at(parts, index);
@@ -3526,17 +3565,6 @@ namespace pyco_script
                 _no_constraint_allows(checker, _range(context, node), "a type parameter has no fields: its default is `T{}`, under `defaulted`");
                 return ERROR_OPERAND;
             }
-            if (is_string(&checker->model->types, base) && count == 1)
-            {
-                // `string{}` is `""` (06, 005/05 AQ130); with values it is a type with no fields, below.
-                return {.type = type, .value = _default_value(checker, type)};
-            }
-            if ((is_array(&checker->model->types, base) || is_fixed(&checker->model->types, base)) && count == 1)
-            {
-                // An array's or a fixed array's `T{}` named by an alias or a distinct type, `row{}` as `[4]int{}` (09,
-                // AQ186: it reached no arm, an error unreported); with values it is a type with no fields, below.
-                return _default_of(checker, context, node, type);
-            }
             if (is_math_type(&checker->model->types, base))
             {
                 return _vector_literal(checker, context, node, type);
@@ -3549,8 +3577,10 @@ namespace pyco_script
             }
             if (!is_structure(&checker->model->types, base) && count == 1)
             {
-                // A scalar type's default reached by a type parameter's name, `T{}` in an instance at `int` (14,
-                // plans/006-abstraction 03 R3): what `int{}` written by hand is.
+                // `string{}`, which is `""` (06, AQ130); an array's or a fixed array's `T{}` named by an alias or a
+                // distinct type, `row{}` as `[4]int{}` (09, AQ186); and a scalar type's default reached by a type
+                // parameter's name, `T{}` in an instance at `int` (14, plans/006-abstraction 03 R3): what `int{}`
+                // written by hand is.
                 return _default_of(checker, context, node, type);
             }
             if (!is_structure(&checker->model->types, base))
@@ -3670,8 +3700,9 @@ namespace pyco_script
         // take one (03), so `[1, 2.5]` and `[2.5, 1]` are `[]float`; else the first element's own, an untyped one's
         // default, so `[1, "two"]` is `[]int`, its E0903 at `"two"` (09). A map literal's keys take theirs so, and its
         // values theirs (005/07). TYPE_ERROR when every element is in error.
-        static type_t _common_type(const type_table_t *types, core::view_t<const _operand_t> operands)
+        static type_t _common_type(const _checker_t *checker, core::view_t<const _operand_t> operands)
         {
+            const type_table_t *types = &checker->model->types;
             type_t element = TYPE_NONE;
             bool floating = false;
             bool typed = false;
@@ -3690,10 +3721,7 @@ namespace pyco_script
                     continue;
                 }
                 typed = true;
-                type_t held = operand_representation(types, type);
-                bool takes = floating ? is_float(types, held) : is_numeric(types, held);
-                bool earlier_untyped = index > 0;
-                element = !earlier_untyped || takes ? type : TYPE_ERROR;
+                element = index == 0 || _takes_constants(checker, type, floating) ? type : TYPE_ERROR;
                 if (same(element, TYPE_ERROR))
                 {
                     element = TYPE_NONE;
@@ -3772,7 +3800,7 @@ namespace pyco_script
             }
             if (same(element, TYPE_NONE))
             {
-                element = _common_type(types, {.data = operands.data, .count = operands.count});
+                element = _common_type(checker, {.data = operands.data, .count = operands.count});
             }
             core::array_t<value_t> values = {.allocator = checker->allocator};
             bool constant = !failed;
@@ -4053,11 +4081,11 @@ namespace pyco_script
             }
             if (same(key, TYPE_NONE))
             {
-                key = _common_type(types, {.data = keys.data, .count = keys.count});
+                key = _common_type(checker, {.data = keys.data, .count = keys.count});
             }
             if (same(value, TYPE_NONE))
             {
-                value = _common_type(types, {.data = values.data, .count = values.count});
+                value = _common_type(checker, {.data = values.data, .count = values.count});
             }
             bool constant = !failed;
             core::array_t<value_t> entries = {.allocator = checker->allocator};
@@ -4555,18 +4583,20 @@ namespace pyco_script
                 _record(context, node, TYPE_ERROR, value_t{0});
                 return ERROR_OPERAND;
             }
+            uint64_t place = uint64_t{context.file} << 32 | node;
             if (checker->binding._value != 0 && context.side == checker->instance_table)
             {
                 // In an instance's check, what its generic's own check folded is the generic's (006/04 R22), computed
                 // and charged there once: its value is taken, neither folded nor charged again, and the builder reads
-                // a folded node alone. A value whose type mentions a parameter is no generic's, so it is folded here.
-                const file_model_t &own = core::at(&checker->model->files, context.file);
-                value_t folded = core::at(&own.values, node);
-                type_t type = core::at(&own.types, node);
-                if (folded._value != 0 && !mentions_parameter(&checker->model->types, type))
+                // a folded node alone. It is taken as the generic's check got it, an untyped constant untyped (AQ682),
+                // so each rule that asks for one meets here what it met there, and types it again to the same type. A
+                // value whose type mentions a parameter is no generic's, so it is folded here.
+                const _operand_t *folded = core::find(&checker->generic_constants, place);
+                if (folded != nullptr && !mentions_parameter(&checker->model->types, folded->type))
                 {
-                    _record(context, node, type, folded);
-                    return {.type = type, .value = folded};
+                    _operand_t constant = *folded;
+                    _record(context, node, constant.type, constant.value);
+                    return constant;
                 }
             }
             _at_t at = checker->at; // where a need met inside stands (006/04 R15)
@@ -4581,6 +4611,10 @@ namespace pyco_script
                 result.value = {0};
             }
             _record(context, node, result.type, result.value);
+            if (result.value._value != 0 && context.generic._value != 0 && checker->binding._value == 0 && !core::insert(&checker->generic_constants, place, result))
+            {
+                _refused(checker);
+            }
             return result;
         }
     } // namespace semantic

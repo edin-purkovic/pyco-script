@@ -42,7 +42,7 @@ import tempfile
 
 # The formats whose body is a `goto` into shared code (vm.cpp's PYCO_SCRIPT_VM_BODY_* of one line).
 EXEMPT_FORMATS = {"switch_table", "call", "return_values", "trap"}
-# _execute's start (vm.cpp's PYCO_SCRIPT_VM_EXECUTE_ALIGNED, AQ340): a cache line.
+# _execute's start (the VM's -falign-functions=64 in CMakeLists.txt, AQ340): a cache line.
 EXECUTE_ALIGNMENT = 64
 # The out-of-line helpers whose place moved a kernel (006-01-2c), each held to EXECUTE_ALIGNMENT.
 HELPERS = ("_release_counted", "_count_record", "_walk_counts")

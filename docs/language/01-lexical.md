@@ -461,8 +461,7 @@ The line ending is the only thing that ends a statement. There are no semicolons
    E0124 or E0125, each with a fix. In the header of an `if`, `while`, `for` or `match`, `name {` always opens the body;
    a struct literal there is written in parentheses ([06](06-structs-and-methods.md#struct-literals)).
 7. **No semicolons.** `;` is an error (E0106) whose fix removes it, or replaces it with a line break where two
-   statements share the line. The old engine's scripting language allowed semicolons as optional terminators; Pyco
-   Script drops them so that every statement has one spelling. There is no backslash line continuation either.
+   statements share the line. So every statement has one spelling. There is no backslash line continuation either.
 
 ```pyco
 clamp_sum :: function(first int,

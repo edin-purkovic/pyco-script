@@ -270,6 +270,7 @@ void memory_rules_hold_on_their_own_programs(pyco_script::test::context_t *conte
 void field_references_hold_their_rules(pyco_script::test::context_t *context);
 // 06 R43: the element rule's three rules, each by a hand program, and their accepted neighbours.
 void an_elements_pins_hold(pyco_script::test::context_t *context);
+void a_constants_element_pins_nothing(pyco_script::test::context_t *context);
 void an_elements_holder_is_written(pyco_script::test::context_t *context);
 // A span below the checker (plans/005-data 07 R23, R27, R28): span_tests.cpp.
 void spans_live_from_their_make_to_their_call(pyco_script::test::context_t *context);

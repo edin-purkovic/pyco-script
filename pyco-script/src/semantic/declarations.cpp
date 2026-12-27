@@ -6204,6 +6204,7 @@ namespace pyco_script
             core::destroy(&checker->instance_by_hash);
             core::destroy(&checker->instance_same_hash);
             core::destroy(&checker->instance_places);
+            core::destroy(&checker->generic_constants);
             core::destroy(&checker->run_sent);
             core::destroy(&checker->run_types);
             core::destroy(&checker->run_pairs);
@@ -6341,6 +6342,7 @@ namespace pyco_script
                 .instance_by_hash = {.allocator = allocator, .seed = options.map_seed},
                 .instance_same_hash = {.allocator = allocator},
                 .instance_places = {.allocator = allocator, .seed = options.map_seed},
+                .generic_constants = {.allocator = allocator, .seed = options.map_seed},
                 .laid = {.allocator = allocator},
                 .instance_completions = {.allocator = allocator},
                 .limits_owed = {.allocator = allocator},

@@ -15,10 +15,10 @@ the boundary with no copy ([20](20-the-host.md#host-layouts)).
 | `mat4` | 4 columns of `vec4` | 64; 4 |
 
 The layout is C's `float[n]` or `int32_t[n]` (matrices column by column), which is how GLM and most engines lay out
-their types. The old engine's scripting language's `color3` and `color4` are not separate types: colors are vectors in
-every shader language, and every vector names its components both `x y z w` and `r g b a`. A script that wants colors
-kept apart from positions declares `color :: distinct vec4` ([16](16-type-definitions.md)). Unknown spellings such as
-`Vector3`, `float3` and `Quaternion` are E0315, with a fix to the Pyco Script name.
+their types. There is no separate color type: colors are vectors in every shader language, and every vector names its
+components both `x y z w` and `r g b a`. A script that wants colors kept apart from positions declares
+`color :: distinct vec4` ([16](16-type-definitions.md)). Unknown spellings such as `Vector3`, `float3` and `Quaternion`
+are E0315, with a fix to the Pyco Script name.
 
 ## Construction
 
@@ -87,9 +87,7 @@ kept apart from positions declares `color :: distinct vec4` ([16](16-type-defini
 - **Everything else is in the `math` module** ([21](21-math.md)), with the names shader languages use, each working on
   every vector type: `dot`, `cross`, `length`, `distance`, `normalize`, `mix`, `floor`, `ceil`, `sqrt`, `step`,
   `smoothstep`, `transpose`, `inverse`, `determinant`, `quat_axis_angle`, and the translation, scaling and rotation
-  builders. `look_at` and `perspective` are not in this version, since hosts disagree on their conventions. Old Pyco
-  Script Script's `dot3`, `length2`, `normalize4` and their kin are the one generic name each, and its `quat_mul` and
-  `quat_rotate` are the `*` above.
+  builders. `look_at` and `perspective` are not in this version, since hosts disagree on their conventions.
 
 ```pyco
 main :: function() (vec3, float, vec2, vec4, ivec2) {

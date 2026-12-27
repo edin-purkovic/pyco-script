@@ -175,7 +175,7 @@ namespace pyco_script
                                                        "member calls through ?.", "held scalars", "interface captures", "two held types of one lowered type",
                                                        "generics over ordered", "generics over numeric", "generics over integer", "generics over comparable",
                                                        "generics over hashable", "generics over defaulted", "generics over printable", "generics over an interface",
-                                                       "generic structs", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
+                                                       "generic structs", "functions as instances", "shifts by constants", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
                                                        "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
                                                        "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing", "constants stepping through optionals", "tables of rows in constants", "tables of wide rows in constants", "tables of several filled rows in constants", "tables of one row repeated in constants",
                                                        "declarations reversed", "declarations shuffled",
@@ -217,6 +217,9 @@ namespace pyco_script
             bool exported;
             bool recursive; // its first parameter is the depth, an int
             bool method;    // a method of its first parameter's struct, its receiver, with FEATURE_METHODS (02 R9)
+            // Written as a generic, `f_n[Z](_z Z, ...)`, each call giving `_z` one constant, so its whole body is
+            // checked and built as an instance is (AQ682), with FEATURE_GENERICS.
+            bool instance;
             uint32_t parameter_count;
             type_t parameters[_PARAMETERS_MOST];
             _mode_t modes[_PARAMETERS_MOST];
@@ -1018,11 +1021,24 @@ namespace pyco_script
             _write_name(state, "f_", function.number);
         }
 
+        // A call's `(`, and the argument an instance's type is inferred from, one constant for each function, so a
+        // function has one instance.
+        static void _open_arguments(_state_t *state, const _function_t &function)
+        {
+            static const char *const WITNESSES[] = {"0", "true", "\"z\""};
+            _write(state, "(");
+            if (function.instance)
+            {
+                _write(state, WITNESSES[function.number % PYCO_SCRIPT_COUNT_OF(WITNESSES)]);
+                _write(state, function.parameter_count > 0 ? ", " : "");
+            }
+        }
+
         // A recursive function's call: its depth guarded to 0..7, or planted past the recursion limit.
         static bool _recursive_call(_state_t *state, const _function_t &function, uint32_t depth)
         {
             _write_callee(state, function);
-            _write(state, "(");
+            _open_arguments(state, function);
             if (_has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
             {
                 _write(state, "int(200)");
@@ -1045,7 +1061,7 @@ namespace pyco_script
         // A call of `function`'s arguments, none `&mutable`.
         static void _arguments(_state_t *state, const _function_t &function, uint32_t depth)
         {
-            _write(state, "(");
+            _open_arguments(state, function);
             for (uint32_t parameter = 0; parameter < function.parameter_count; parameter++)
             {
                 _write(state, parameter > 0 ? ", " : "");
@@ -1708,14 +1724,30 @@ namespace pyco_script
             return varying;
         }
 
+        // An untyped constant from 0 to 7: a literal, a sum, a difference, a ternary or a shift of two.
+        static void _constant_count(_state_t *state)
+        {
+            struct form_t
+            {
+                const char *before;
+                uint32_t most; // the literal's after it
+                const char *after;
+            };
+            static const form_t FORMS[] = {{"", 7, ""}, {"(3 + ", 4, ")"}, {"(7 - ", 7, ")"}, {"(if 1 < 2 then 3 else ", 7, ")"}, {"(1 << ", 2, ")"}};
+            const form_t &form = FORMS[_below(state, PYCO_SCRIPT_COUNT_OF(FORMS))];
+            _write(state, form.before);
+            _write_unsigned(state, _below(state, form.most + 1));
+            _write(state, form.after);
+        }
+
         // A value of the root's distinct type `distinct` (16, 005/02 R4, R4a): a conversion from its base, or its
-        // operators and built-in functions on two of it or on one and an untyped constant, none of which traps, so a
-        // program's guards stay as they are. Whether it varies.
+        // operators and built-in functions on two of it or on one and an untyped constant, a shift's count among them,
+        // none of which traps, so a program's guards stay as they are. Whether it varies.
         static bool _distinct_value(_state_t *state, uint32_t distinct, uint32_t depth)
         {
             const _defined_t defined = state->distincts.data[distinct];
             bool integer = ir::is_integer(defined.base);
-            uint32_t choice = depth == 0 || _spent(state) ? 0 : _below(state, 4);
+            uint32_t choice = depth == 0 || _spent(state) ? 0 : _below(state, integer ? 5 : 4);
             bool varying = false;
             switch (choice)
             {
@@ -1740,6 +1772,19 @@ namespace pyco_script
                 varying = _distinct_value(state, distinct, depth - 1) || varying;
                 _write(state, ")");
                 break;
+            case 4:
+            {
+                // Shifted or rotated by a constant below the narrowest width, in one of the forms a constant has, none
+                // of the distinct type (16): in an instance each is the generic's own (AQ682).
+                uint32_t way = _below(state, 3);
+                _write(state, way == 2 ? "rotate_left(" : "(");
+                varying = _distinct_value(state, distinct, depth - 1);
+                _write(state, way == 0 ? " << " : way == 1 ? " >> " : ", ");
+                _constant_count(state);
+                _write(state, ")");
+                _count(state, construct_t::constant_count);
+                break;
+            }
             default:
                 // An untyped constant beside it takes its type.
                 _write(state, integer ? "wrapping_mul(" : "(");
@@ -3786,11 +3831,14 @@ namespace pyco_script
              {{"int", "s & 63, (s >> 3) & 63", "$V"}, {"int8", "int8(s & 63), int8((s >> 2) & 63)", "int($V)"}, {"float", "float(s & 15) * 0.5, float((s >> 4) & 15)", "int($V)"},
               {"string", "\"{s & 7}\", \"{(s >> 3) & 7}\"", "$V.length()"}},
              4},
-            {construct_t::generic_numeric, "numeric", "(first $T, second $T) $T", "    return first * $T($C) + second + $T($D)\n",
+            {construct_t::generic_numeric, "numeric", "(first $T, second $T) $T",
+             "    held := first\n    held = if first > second then $C else $D\n    return first * $T($C) + second + $T($D) + held\n",
              {{"int", "s & 3, (s >> 2) & 3", "$V"}, {"int8", "int8(s & 3), int8((s >> 2) & 3)", "int($V)"}, {"uint8", "uint8(s & 3), uint8((s >> 2) & 3)", "int($V)"},
               {"float", "float(s & 3), float((s >> 2) & 3)", "int($V)"}},
              4},
-            {construct_t::generic_integer, "integer", "(first $T, second $T) $T", "    return ((first ^ second) & $T($C)) | (first << 1) | (second % $T($E))\n",
+            {construct_t::generic_integer, "integer", "(first $T, second $T) $T",
+             "    bits := first\n    bits = 1 << (second & 3)\n    held := [first]\n    held.push(if first > second then $C else 1 << 2)\n"
+             "    return ((first ^ second) & $T($C)) | (first << 1) | (second % $T($E)) | bits | held[1]\n",
              {{"int", "s & 15, (s >> 4) & 15", "$V"}, {"int8", "int8(s & 15), int8((s >> 4) & 15)", "int($V)"}, {"uint8", "uint8(s & 15), uint8((s >> 4) & 15)", "int($V)"},
               {"uint16", "uint16(s & 15), uint16((s >> 4) & 15)", "int($V)"}},
              4},
@@ -5933,7 +5981,7 @@ namespace pyco_script
                     state->lent[state->lent_count++] = mutable_variables[parameter];
                 }
             }
-            _write(state, "(");
+            _open_arguments(state, *callee);
             for (uint32_t parameter = first; parameter < callee->parameter_count; parameter++)
             {
                 _write(state, parameter > first ? ", " : "");
@@ -8284,7 +8332,12 @@ namespace pyco_script
             else
             {
                 _write_name(state, "f_", function.number);
-                _write(state, " :: function(");
+                _write(state, function.instance ? " :: function[Z](_z Z" : " :: function(");
+                _write(state, function.instance && function.parameter_count > 0 ? ", " : "");
+                if (function.instance)
+                {
+                    _count(state, construct_t::generic_whole);
+                }
             }
             for (uint32_t parameter = first; parameter < function.parameter_count; parameter++)
             {
@@ -8357,6 +8410,7 @@ namespace pyco_script
                 function->method = true;
                 _count(state, function->modes[0] == _mode_t::mutable_reference ? construct_t::mutable_method : construct_t::method);
             }
+            function->instance = _has(state, FEATURE_GENERICS) && !function->method && _below(state, 2) == 0;
             _count(state, construct_t::function);
         }
 
@@ -8402,7 +8456,7 @@ namespace pyco_script
             _write_unsigned(state, value);
             _write(state, "\n    }\n    return ");
             _write_name(state, "f_", function.number);
-            _write(state, "(v_");
+            _write(state, function.instance ? "(_z, v_" : "(v_");
             _write_unsigned(state, depth);
             _write(state, " - 1, ");
             state->indent = 1;
@@ -10578,6 +10632,7 @@ namespace pyco_script
             {
                 type_t type = _type(state, true);
                 _function_t function = {.number = _name(state), .module = 0, .exported = false, .recursive = true, .parameter_count = 2, .parameters = {ir::TYPE_INT32, type}, .modes = {}, .result_count = 1, .results = {type}};
+                function.instance = _has(state, FEATURE_GENERICS) && _below(state, 2) == 0;
                 _add_function(state, function);
                 _write_recursive(state, state->functions.count - 1);
             }

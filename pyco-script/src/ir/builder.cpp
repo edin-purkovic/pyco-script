@@ -2995,7 +2995,7 @@ namespace pyco_script
         static _place_t _place(_builder_t *builder, uint32_t node);
         static bool _through_element(const _builder_t *builder, uint32_t node, uint32_t end);
         static uint32_t _shared_writes(const _builder_t *builder, uint32_t first, const _deferred_argument_t &read);
-        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes = nullptr, bool writable = true, bool read = false, uint32_t outer = 0);
+        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes = nullptr, bool writable = true, bool read = false, uint32_t outer = 0, bool whole = false);
         [[nodiscard]] static bool _path_indexes(_builder_t *builder, uint32_t node, uint32_t end, core::array_t<value_t> *values);
         static void _wide_bounds(_builder_t *builder, uint32_t suffix, source::range_t range, value_t (&bounds)[2]);
         static void _place_into(_builder_t *builder, uint32_t node, _place_t destination);
@@ -3848,6 +3848,42 @@ namespace pyco_script
             default:
                 return false;
             }
+        }
+
+        // Whether evaluating a node may write the variable `symbol` names: by a `&mutable` argument, or the receiver of
+        // a method that writes it, whose path starts at it. Exclusivity (11) gives a variable no other name while
+        // either stands, a reference loop and a reference's block hold what they were taken of, and a capture is never
+        // written, so an inline function's body is read for none. A host's calls (M5) are to be read against this: a
+        // function of a host's given `&mutable`, and a property's target, whose order is 20's.
+        static bool _may_write(const _builder_t *builder, uint32_t node, semantic::symbol_t symbol)
+        {
+            node_kind_t kind = _kind(builder, node);
+            if (syntax::node_layout(kind) == syntax::node_layout_t::leaf || kind == node_kind_t::inline_function || semantic::value_of(builder->model, builder->file, node)._value != 0)
+            {
+                return false;
+            }
+            uint32_t count = _count(builder, node);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t part = _child(builder, node, index);
+                uint32_t written = kind == node_kind_t::mutable_argument ? part : 0;
+                uint32_t end = written != 0 && _kind(builder, part) == node_kind_t::postfix ? _count(builder, part) : 1;
+                // A part of an array for a `&mutable` span, `&mutable cells[1 ..< 3]`, is written where it stands (11).
+                end = end > 1 && _kind(builder, _child(builder, part, end - 1)) == node_kind_t::slice ? end - 1 : end;
+                if (kind == node_kind_t::postfix && _kind(builder, part) == node_kind_t::arguments && index > 1)
+                {
+                    semantic::resolution_t called = semantic::resolution_of(builder->model, builder->file, part);
+                    bool method = called == semantic::resolution_t::method_call && (semantic::symbol(builder->model, _symbol(builder, _child(builder, node, index - 1))).flags & semantic::SYMBOL_MUTABLE) != 0;
+                    written = method || semantic::writes_receiver(called) ? node : 0;
+                    end = index - 1;
+                }
+                uint32_t name = written != 0 ? semantic::path_name(builder->tree, written, end) : 0;
+                if ((name != 0 && _symbol(builder, name)._value == symbol._value) || _may_write(builder, part, symbol))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // A place's value kept from the evaluation of `next`, unless that can change nothing (005/05: a string read
@@ -8367,10 +8403,6 @@ namespace pyco_script
                         selection = _open_region(builder, region_kind_t::selection, builder->current);
                     }
                     _branch(builder, present, merge, false, value_t{0}, range);
-                    if (_stopped(builder))
-                    {
-                        break; // refused, so its place has no type to ask (AQ125's class, in 04-1's `?.`)
-                    }
                     optional = reached.place;
                     reached.place = entry ? _chain_bound(builder, entries, map_value(builder->ir, indexed), &chain.position, range) : _optional_value(builder, reached.place);
                 }
@@ -10683,8 +10715,9 @@ namespace pyco_script
         // `WORLD.tiles[y]` reads the constant `tiles` is and not `WORLD`'s, and each element bound of it is the
         // constant's too. The first `outer` arrays of a path that is not `writable` are bound for writing all the same
         // (`_shared_writes`), and so is each array a hold's path shares with a path its block writes, which the checker
-        // marked at its index (AQ630).
-        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes, bool writable, bool read, uint32_t outer)
+        // marked at its index (AQ630). A `whole` element, the path's last part, is reported where a load and a store of
+        // one are, at the path from its start.
+        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes, bool writable, bool read, uint32_t outer, bool whole)
         {
             uint32_t first = builder->deferred_indexes.count;
             bool own = indexes == nullptr && !read;
@@ -10726,7 +10759,7 @@ namespace pyco_script
                 _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, element, 0), .first = builder->path.count, .count = 0};
                 _place_t places[2] = {bound, place};
                 source::range_t range = _range(builder, suffix);
-                if (read)
+                if (read || (whole && index + 1 == end))
                 {
                     range.start = _range(builder, node).start;
                 }
@@ -10869,10 +10902,11 @@ namespace pyco_script
             return _path_indexes(builder, target, end, &builder->deferred_indexes);
         }
 
-        // The deferred path's place, bound for reading, or for writing, which ends the path's use of its indexes.
-        static _place_t _deferred_place(_builder_t *builder, const _deferred_path_t &path, bool writable)
+        // The deferred path's place, bound for reading, or for writing, which ends the path's use of its indexes; its
+        // last part, a `whole` element, reported at the path.
+        static _place_t _deferred_place(_builder_t *builder, const _deferred_path_t &path, bool writable, bool whole = false)
         {
-            _place_t place = _written_place(builder, path.target, path.end, builder->deferred_indexes.data + path.first, writable);
+            _place_t place = _written_place(builder, path.target, path.end, builder->deferred_indexes.data + path.first, writable, false, 0, whole);
             builder->deferred_indexes.count = writable ? path.first : builder->deferred_indexes.count;
             return place;
         }
@@ -11236,6 +11270,48 @@ namespace pyco_script
             }
         }
 
+        // `text += piece` (10, 005/05 R5), wherever `text` stands: appended in place where it is the only holder of its
+        // bytes, so nothing here holds them beside it when the append is made. The target is read before the piece is
+        // evaluated and written after it (04, AQ679), so a piece that may write the target's own variable finds it
+        // kept: the target then lets go of what it holds, and the kept string, its bytes' only holder where the target
+        // was, is appended to and given back. Through an element, the path is bound for reading before the piece, which
+        // checks its bounds in 04's order, and for writing after it: a piece may read the array, and a call may leave
+        // it a second holder. A constant's and a name's evaluation do nothing, so one binding is enough for them.
+        PYCO_SCRIPT_NOINLINE static void _string_append(_builder_t *builder, uint32_t node, uint32_t target, uint32_t written)
+        {
+            uint32_t value = _child(builder, node, 1);
+            uint32_t end = _kind(builder, target) == node_kind_t::postfix ? _count(builder, target) : 1;
+            bool idle = semantic::value_of(builder->model, builder->file, value)._value != 0 || _kind(builder, value) == node_kind_t::name;
+            bool through = _through_element(builder, target, end);
+            bool kept = !idle && _may_write(builder, value, _symbol(builder, semantic::path_name(builder->tree, target, end)));
+            source::range_t range = _range(builder, target);
+            type_t type = builder->ir->string_type;
+            _deferred_path_t path = {};
+            if (through && !_deferred_path(builder, target, end, &path))
+            {
+                return;
+            }
+            _place_t text = through ? _deferred_place(builder, path, idle, true) : _place(builder, target);
+            _place_t before = kept ? _temporary(builder, type) : text;
+            if (kept)
+            {
+                _copy(builder, before, text, range);
+            }
+            _place_t piece = _place(builder, value);
+            PYCO_SCRIPT_ASSERT(!kept || _stopped(builder) || _holds(builder, {.slot = piece.slot, .first = piece.first, .count = 0}), "a piece whose evaluation writes the target's variable stands in a slot of its own");
+            text = through && !idle ? _deferred_place(builder, path, true, true) : text;
+            if (kept)
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &text, 1);
+            }
+            const _place_t places[2] = {kept ? before : text, piece};
+            _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), places, 2);
+            if (kept)
+            {
+                _copy(builder, text, before, range); // the kept string's last use, which moves it
+            }
+        }
+
         // `target op= value` (04): the target read, the value, the operation at the operator's token, then the write;
         // a field's through its place (06), read once. Through an element, no reference bound for writing is held while
         // the value is evaluated (AQ282).
@@ -11243,6 +11319,11 @@ namespace pyco_script
         {
             uint32_t target = _child(builder, node, 0);
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
+            if (is_string(builder->ir, _type(builder, target)))
+            {
+                _string_append(builder, node, target, written);
+                return;
+            }
             _element_target_t element = {};
             // An array reached through an element, `bodies[0].items[1]`, read through references bound for reading and
             // bound for writing only to store (AQ282).
@@ -11254,43 +11335,34 @@ namespace pyco_script
             }
             if (_element_target(builder, target, &element, deferred ? builder->deferred_indexes.data + path.first : nullptr, !deferred))
             {
-                // `items[i] op= value` (09, 005/06-1): the index once, the element read, then stored back; a string's
-                // copied out, appended to and copied in.
+                // `items[i] op= value` (09, 005/06-1): the index once, the element read, then stored back.
                 type_t type = element.element;
-                if (is_string(builder->ir, type) || _math(builder, type))
+                if (_math(builder, type))
                 {
-                    _place_t text = _temporary(builder, type);
-                    _place_t loaded[2] = {text, element.array};
+                    // A vector element (005/08), a `quat`'s or a matrix's (08-2): copied out, operated on in place,
+                    // stored back.
+                    _place_t current = _temporary(builder, type);
+                    _place_t loaded[2] = {current, element.array};
                     if (element.span)
                     {
-                        // A span's string element copied out through its reference (R23, AQ267: an array's row named
-                        // the span), appended to, and copied in through a writable one by `_store_element`.
+                        // A span's, copied out through its reference (R23, AQ267: an array's row named the span), and
+                        // copied in through a writable one by `_store_element`.
                         _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, type, 0), .first = builder->path.count, .count = 0};
                         _place_t reached[2] = {bound, element.array};
                         _emit_places(builder, opcode_t::element_reference, &element.index, 1, nullptr, 0, 0, _range(builder, target), reached, 2);
-                        _copy(builder, text, bound, _range(builder, target));
+                        _copy(builder, current, bound, _range(builder, target));
                     }
                     else
                     {
                         _emit_places(builder, element.fixed ? opcode_t::fixed_load_record : opcode_t::array_load_record, &element.index, 1, nullptr, 0, 0, _range(builder, target), loaded, 2);
                     }
-                    if (_math(builder, type))
-                    {
-                        // A vector element (005/08), a `quat`'s or a matrix's (08-2): copied out, operated on in place,
-                        // stored back.
-                        uint32_t value = _child(builder, node, 1);
-                        bool vector = _math(builder, _type(builder, value));
-                        _place_t right = vector ? _place(builder, value) : _no_place(builder);
-                        value_t scalar = vector ? value_t{0} : _value(builder, value);
-                        _vector_step(builder, _token(builder, written), type, text, value_t{0}, right, scalar, text, _token_range(builder, written));
-                        _element_rebound(builder, target, &element, deferred, path);
-                        _store_element(builder, element, value_t{0}, text, _range(builder, target));
-                        return;
-                    }
-                    _place_t appended[2] = {text, _place(builder, _child(builder, node, 1))};
-                    _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), appended, 2);
+                    uint32_t value = _child(builder, node, 1);
+                    bool vector = _math(builder, _type(builder, value));
+                    _place_t right = vector ? _place(builder, value) : _no_place(builder);
+                    value_t scalar = vector ? value_t{0} : _value(builder, value);
+                    _vector_step(builder, _token(builder, written), type, current, value_t{0}, right, scalar, current, _token_range(builder, written));
                     _element_rebound(builder, target, &element, deferred, path);
-                    _store_element(builder, element, value_t{0}, text, _range(builder, target));
+                    _store_element(builder, element, value_t{0}, current, _range(builder, target));
                     return;
                 }
                 value_t left = _load_element(builder, element, _range(builder, target));
@@ -11303,31 +11375,6 @@ namespace pyco_script
             if (_math(builder, _type(builder, target)))
             {
                 _vector_compound(builder, node, target, written); // 005/08 R6, 08-2
-                return;
-            }
-            if (is_string(builder->ir, _type(builder, target)) && _kind(builder, target) == node_kind_t::postfix && _through_element(builder, target, _count(builder, target)))
-            {
-                // A string field through an element (AQ282): copied out through references bound for reading, appended
-                // to, and copied in through ones bound for writing after the piece is evaluated.
-                type_t type = builder->ir->string_type;
-                _deferred_path_t field = {};
-                if (!_deferred_path(builder, target, _count(builder, target), &field))
-                {
-                    return;
-                }
-                _place_t text = _temporary(builder, type);
-                _copy(builder, text, _deferred_place(builder, field, false), _range(builder, target));
-                _place_t appended[2] = {text, _place(builder, _child(builder, node, 1))};
-                _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), appended, 2);
-                _copy(builder, _deferred_place(builder, field, true), text, _range(builder, target));
-                return;
-            }
-            if (is_string(builder->ir, _type(builder, target)))
-            {
-                // `text += piece` (10, 005/05 R5): appended in place where `text` holds the only count.
-                _place_t places[2] = {_target_place(builder, target), _no_place(builder)};
-                places[1] = _place(builder, _child(builder, node, 1));
-                _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), places, 2);
                 return;
             }
             if (_kind(builder, target) == node_kind_t::postfix && _through_element(builder, target, _count(builder, target)))

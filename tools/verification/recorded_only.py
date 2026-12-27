@@ -18,8 +18,8 @@
 # - **The row's binary is the same but for what compiles from those files** (build_skip.py's proof, without a build).
 # - **Its catch cannot rest on a charge** (`rests`). A row whose edit is in one of those files, a cost row, and a row
 #   caught in a charge case, or whose run printed any line that names E9903, the step limit or a step count and that the
-#   base's run did not print (`charged`, AQ669: a value over several lines, or a detail beside a FAIL line, holds it as
-#   well as the FAIL line does), runs again. A charge case is one of a file whose
+#   base's run did not print, its times aside (`charged`, AQ669: a value over several lines, or a detail beside a FAIL
+#   line, holds it as well as the FAIL line does), runs again. A charge case is one of a file whose
 #   counts are restated, or whose own code, with the functions and constants of its file it reaches, names a charge or
 #   the limit. The figures move by up to twice both ways, so such a catch says nothing of another table.
 # - **It is not its suite's sample:** one row of each suite and kind, drawn with the table's seed from those that would
@@ -46,6 +46,8 @@ ASIDE = ("docs/", "tools/verification/")
 NOT_SOURCES = ("build", ".git", "__pycache__", "snapshots", "audit", "plans")
 NAMES_A_CHARGE = re.compile(r"E9903|STEPS_PER_1024|\b(?:compile_time|charges)::(?:STEPS|TEST_STEPS|FIXED_\w+|fixed_row|steps_\w+)\b")
 NAMES_A_COUNT = re.compile(r"E9903|steps|step limit", re.I)
+# A time as a case prints one, a fraction beside its unit: no count is written so.
+A_TIME = re.compile(r"\b\d+\.\d+(?= (?:s|ms|us|ns)\b)")
 TIMED = re.compile(r"^pyco-script-\S+-tests: case \S+ (?:took|uses seed) ")
 FUNCTION = re.compile(r"^( {0,8})(?!return\b|else\b|if\b|for\b|while\b|switch\b)[\w\[][^\n;{}=]*?\b(\w+)\([^;{}]*?\)(?: const)?\n\1\{\n(.*?)^\1\}", re.S | re.M)
 VALUE = re.compile(r"^( {0,8})(?:static |constexpr |const |inline )[^\n;(]*?\b(\w+)(?:\[[^\]\n]*\])* = (.*?);$", re.S | re.M)
@@ -74,11 +76,12 @@ def tree_digest(tree):
 
 
 def charged_lines(output):
-    """The lines of a suite's whole output that name a charge, a FAIL line's case and place aside, each once."""
+    """The lines of a suite's whole output that name a charge, a FAIL line's case and place aside, each once; a time in
+    one blank, since no two runs print the same."""
     found = {}
     for line in output.split("\n"):
         if not TIMED.match(line) and NAMES_A_COUNT.search(re.sub(r"^FAIL \w+ ?(?:\S+:\d+: )?", "", line)):
-            found[line.strip()[:400]] = None
+            found[A_TIME.sub("_", line.strip())[:400]] = None
     return list(found)
 
 
@@ -329,6 +332,12 @@ def self_test():
         asked("a row caught by a step count", "its output names a charge", charged=charged_lines("FAIL plain tests/vm/a.cpp:9: run.steps == 12: 13 is not 12"))
         asked("E9903 on a line beside the FAIL line", "its output names a charge: the program: E9903 main.pyco:4", charged=charged_lines(output % "  the program: E9903 main.pyco:4"))
         asked("the step limit on a line beside the FAIL line", "its output names a charge", charged=charged_lines(output % "  ended at the step limit"))
+        # A line that differs from the base's by its time alone names no charge of the row's; one by a count does.
+        timed = "fib(30) on the VM: %s s, %s steps, %s ns a step"
+        if charged_lines(timed % ("0.543", "2692537", "201.5")) != charged_lines(timed % ("0.612", "2692537", "227.3")):
+            failures.append("a line that names steps differs by its time")
+        if charged_lines(timed % ("0.543", "2692537", "201.5")) == charged_lines(timed % ("0.543", "2692538", "201.5")) or charged_lines("ended at 12 steps, 3 s") == charged_lines("ended at 13 steps, 3 s"):
+            failures.append("a line that names another count of steps is taken for the same")
         # AQ668: the same row, caught the same way, on a tree whose VM was other code, beside this header's figures.
         other = os.path.join(directory, "other")
         shutil.copytree(old, other)

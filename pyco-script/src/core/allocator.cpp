@@ -46,6 +46,14 @@ namespace pyco_script
             return size <= SIZE_MAX - alignment;
         }
 
+        // What an allocator gave, held to its half of the contract: a block aligned as asked, or 0. A host's that
+        // ignores the alignment would otherwise put a type where it can't stand, with nothing to show for it.
+        static void *_given(void *block, size_t alignment)
+        {
+            PYCO_SCRIPT_ASSERT((reinterpret_cast<uintptr_t>(block) & (alignment - 1)) == 0, "an allocator gives a block aligned as it was asked to");
+            return block;
+        }
+
         void *allocate(const allocator_t *allocator, size_t size, size_t alignment)
         {
             if (!_acceptable(size, alignment))
@@ -53,7 +61,7 @@ namespace pyco_script
                 return nullptr;
             }
             const allocator_t *resolved = _resolved(allocator);
-            return resolved->allocate(resolved->user_data, size, alignment);
+            return _given(resolved->allocate(resolved->user_data, size, alignment), alignment);
         }
 
         void *reallocate(const allocator_t *allocator, void *pointer, size_t old_size, size_t new_size, size_t alignment)
@@ -71,11 +79,11 @@ namespace pyco_script
             const allocator_t *resolved = _resolved(allocator);
             if (resolved->reallocate)
             {
-                return resolved->reallocate(resolved->user_data, pointer, old_size, new_size, alignment);
+                return _given(resolved->reallocate(resolved->user_data, pointer, old_size, new_size, alignment), alignment);
             }
             // No reallocate: a new block, the bytes both sizes hold, then the old block freed. On failure the old block
             // is untouched, as a reallocate's would be.
-            void *moved = resolved->allocate(resolved->user_data, new_size, alignment);
+            void *moved = _given(resolved->allocate(resolved->user_data, new_size, alignment), alignment);
             if (!moved)
             {
                 return nullptr;

@@ -92,6 +92,60 @@ void strings_run_as_values(test::context_t *context)
     }
 }
 
+void an_append_reads_its_target_before_its_piece(test::context_t *context)
+{
+    // 04's order for `text += piece`: the target as it was before the piece's call changed it, wherever it stands, and
+    // the result written over what the call left there. A target through an array the call grows is bound after it.
+#define DECLARED "inner :: struct { name string }\n\nouter :: struct { held inner, names []string, rows []inner }\n\nchange :: function(&mutable text string) string {\n    text = \"z\"\n    return \"b\"\n}\n\n"
+    const _row_t ROWS[] = {
+        {"a variable and a field, by `&mutable`", DECLARED "main :: function() (string, string, string) {\n    text := \"a\"\n    text += change(&mutable text)\n    one := inner { .name = \"a\" }\n    one.name += change(&mutable one.name)\n    two := outer { .held = inner { .name = \"a\" } }\n    two.held.name += change(&mutable two.held.name)\n    return text, one.name, two.held.name\n}\n",
+         "returned \"ab\", \"ab\", \"ab\""},
+        {"a parameter, and `this`", DECLARED "append :: function(&mutable text string) {\n    text += change(&mutable text)\n}\n\ninner.next :: mutable function() string {\n    this.name = \"z\"\n    return \"b\"\n}\n\ninner.run :: mutable function() {\n    this.name += this.next()\n}\n\nmain :: function() (string, string) {\n    text := \"a\"\n    append(&mutable text)\n    one := inner { .name = \"a\" }\n    one.run()\n    return text, one.name\n}\n",
+         "returned \"ab\", \"ab\""},
+        {"a reference loop's element, and its field", DECLARED "main :: function() (string, string, string) {\n    texts := [\"a\", \"c\"]\n    for &mutable text in texts {\n        text += change(&mutable text)\n    }\n    rows := [inner { .name = \"a\" }]\n    for &mutable row in rows {\n        row.name += change(&mutable row.name)\n    }\n    return texts[0], texts[1], rows[0].name\n}\n",
+         "returned \"ab\", \"cb\", \"ab\""},
+        {"elements the call writes, in arrays it grows",
+         DECLARED "grow :: function(&mutable all outer) string {\n    all.names[0] = \"z\"\n    all.rows[0].name = \"z\"\n    for index in 0 ..< 9 {\n        all.names.push(\"c\")\n        all.rows.push(inner{})\n    }\n    return \"b\"\n}\n\n"
+                  "main :: function() (string, string, string, int) {\n    all := outer { .names = [\"a\"], .rows = [inner { .name = \"a\" }] }\n    all.names[0] += grow(&mutable all)\n    first := all.names[0]\n    second := all.rows[0].name\n    all.rows[0].name = \"a\"\n    all.rows[0].name += grow(&mutable all)\n    return first, second, all.rows[0].name, all.rows.length()\n}\n",
+         "returned \"ab\", \"z\", \"ab\", 19"},
+        {"elements a `&mutable` span writes, the whole array and a part (AQ684)",
+         DECLARED "fill :: function(&mutable texts span[string]) string {\n    texts[0] = \"z\"\n    return \"b\"\n}\n\n"
+                  "main :: function() (string, string, string, string) {\n    texts := [\"a\", \"c\"]\n    texts[0] += fill(&mutable texts)\n    first := texts[0]\n    texts[1] += fill(&mutable texts[1 ..< 2])\n    pair := [2]string{}\n"
+                  "    pair[1] = \"a\"\n    pair[1] += fill(&mutable pair[1 ..< 2])\n    all := outer { .names = [\"a\"] }\n    all.names[0] += fill(&mutable all.names[0 ..< 1])\n    return first, texts[1], pair[1], all.names[0]\n}\n",
+         "returned \"ab\", \"cb\", \"ab\", \"ab\""},
+        {"a piece that shrinks the array, trapping at the write", DECLARED "shrink :: function(&mutable rows []inner) string {\n    _ = rows.pop()\n    return \"b\"\n}\n\nmain :: function() int {\n    rows := [inner { .name = \"a\" }]\n    rows[0].name += shrink(&mutable rows)\n    return rows.length()\n}\n",
+         "trapped with index_out_of_bounds at 17:9"},
+        {"a piece that reads its target, and one that is it", DECLARED "main :: function() (string, string, string) {\n    text := \"ab\"\n    text += \"{text.length()}{text}\"\n    texts := [\"a\", \"b\"]\n    texts[0] += texts[1] + texts[0]\n    texts[1] += texts[1]\n    return text, texts[0], texts[1]\n}\n",
+         "returned \"ab2ab\", \"aba\", \"bb\""},
+        {"a piece in its target's own array, reached by an index whose call grows it",
+         DECLARED "pick :: function(&mutable rows []inner) int {\n    rows.push(inner { .name = \"c\" })\n    return 0\n}\n\nmain :: function() (string, int) {\n    rows := [inner { .name = \"a\" }]\n    rows[0].name += rows[pick(&mutable rows)].name\n    return rows[0].name, rows.length()\n}\n",
+         "returned \"aa\", 2"},
+        {"a piece that takes the target's own element out of its array",
+         DECLARED "main :: function() (string, int) {\n    texts := [\"a\", \"b\"]\n    texts[0] += texts.remove(0)\n    return texts[0], texts.length()\n}\n",
+         "returned \"aa\", 1"},
+        {"a second holder of the array, made by the piece's call",
+         DECLARED "keep :: function(rows []inner, texts []string, &mutable to outer) string {\n    to.rows = rows\n    to.names = texts\n    return \"b\"\n}\n\nmain :: function() (string, string, string, string) {\n    rows := [inner { .name = \"a\" }]\n    texts := [\"a\"]\n    to := outer{}\n"
+                  "    rows[0].name += keep(rows, texts, &mutable to)\n    texts[0] += keep(rows, texts, &mutable to)\n    return rows[0].name, texts[0], to.rows[0].name, to.names[0]\n}\n",
+         "returned \"ab\", \"ab\", \"ab\", \"a\""},
+        {"a string past its array's end, trapping before the piece", DECLARED "late :: function(at int) string {\n    texts := [\"b\"]\n    return texts[at]\n}\n\nmain :: function() int {\n    texts := [\"a\"]\n    texts[texts.length()] += late(texts.length())\n    return texts.length()\n}\n",
+         "trapped with index_out_of_bounds at 17:5"},
+        {"an int past its array's end, trapping before its value", DECLARED "late :: function(at int) int {\n    items := [2]\n    return items[at]\n}\n\nmain :: function() int {\n    items := [1]\n    items[items.length()] += late(items.length())\n    return items.length()\n}\n",
+         "trapped with index_out_of_bounds at 17:5"},
+        {"a string in an array its piece shrinks, trapping at the write as an int's does",
+         DECLARED "shrink :: function(&mutable texts []string) string {\n    _ = texts.pop()\n    return \"b\"\n}\n\nmain :: function() int {\n    texts := [\"a\"]\n    texts[0] += shrink(&mutable texts)\n    return texts.length()\n}\n",
+         "trapped with index_out_of_bounds at 17:5"},
+        {"an int in an array its value shrinks, trapping at the write", DECLARED "shrink :: function(&mutable items []int) int {\n    _ = items.pop()\n    return 1\n}\n\nmain :: function() int {\n    items := [1]\n    items[0] += shrink(&mutable items)\n    return items.length()\n}\n",
+         "trapped with index_out_of_bounds at 17:5"},
+        {"what held the string before keeps it", DECLARED "main :: function() (string, string, string, string) {\n    texts := [\"a\"]\n    texts[0] += \"b\"\n    kept := texts[0]\n    texts[0] += \"c\"\n    also := kept\n    kept += change(&mutable kept)\n    return texts[0], kept, also, texts[0]\n}\n",
+         "returned \"abc\", \"abb\", \"ab\", \"abc\""},
+    };
+#undef DECLARED
+    for (const _row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
 void string_methods_and_text_forms_run(test::context_t *context)
 {
     // 05-2: 10's methods, by core's routines, at their edges ("" everywhere, at 0; a character of two bytes before the

@@ -56,7 +56,7 @@ A value of an interface type holds one value of a type that satisfies it, togeth
   converts to its base by its conversion alone, `shape(held)`, at no cost; its own methods never satisfy the interface
   it is defined over, so a `handle` given where a `shape` is expected is E1301, its note that conversion. Toward any
   other interface its own methods satisfy, it converts as any type does ([16](16-type-definitions.md)).
-- The old engine's scripting language's mixed collections are `[]shape`, holding values of different types.
+- A collection of values of different types is a `[]shape`.
 - Recovering the concrete type of an interface value, an interface that every type satisfies, and interfaces built
   from other interfaces are not in this version.
 

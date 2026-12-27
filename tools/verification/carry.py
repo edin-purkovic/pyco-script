@@ -28,7 +28,8 @@
 # log's run alone caught by load marks alone flagged `alone` (AQ78).
 # carry.py root <directory> <name>: the path of a tree at ROOT_LENGTH characters there (AQ76), for a frozen copy.
 # carry.py merge <store>... <out>: several stores as one, each row's entry whole from one of them; refused, with nothing
-# written, where the stores were made otherwise than each other or hold one row's run otherwise (`merge`).
+# written, where the stores were made otherwise than each other or hold one row's run otherwise (`merge`). One store alone
+# is written as it is. Any other command line is refused with these, exit 1.
 import ast
 import hashlib
 import json
@@ -774,6 +775,14 @@ def self_test():
                 failures.append(f"a store with {name} was merged, or not refused for it alone: {status}, {said}")
         if merged([], [])[0] == 0:
             failures.append("stores of no entry were merged")
+        # One store alone is written whole, through the same checks; a command short of a path writes nothing and says so.
+        status, held, said = merged([of("A", failed), of("B")])
+        if status != 0 or held is None or sorted(key for key, _ in held) != ["A", "B"]:
+            failures.append(f"one store alone was not written whole: {status}, {said}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            taken = [main(["merge", paths[0], paths[-1]]), main(["merge", paths[0], paths[0]]), main(["merge", paths[0]]), main(["merge"]), main([]), main(["root", "one"])]
+        if taken != [0, 1, None, None, None, None]:
+            failures.append(f"the commands ended {taken}")
     finally:
         shutil.rmtree(directory)
     # The fixed-length root (AQ76): two directories of other lengths give roots of one length; one too long is refused,
@@ -793,13 +802,25 @@ def self_test():
     return 0 if not failures else 1
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
-    sys.exit(self_test())
-if __name__ == "__main__" and sys.argv[1:2] == ["restamp"] and len(sys.argv) in (5, 6):
-    sys.exit(restamp(*sys.argv[2:5], *[argument[6:] for argument in sys.argv[5:] if argument.startswith("alone:")]))
-if __name__ == "__main__" and sys.argv[1:2] == ["merge"] and len(sys.argv) >= 5:
-    if os.path.realpath(sys.argv[-1]) in [os.path.realpath(path) for path in sys.argv[2:-1]]:
-        sys.exit("carry merge: the store it writes is one it reads")
-    sys.exit(merge(sys.argv[2:-1], sys.argv[-1]))
-if __name__ == "__main__" and sys.argv[1:2] == ["root"] and len(sys.argv) == 4:
-    print(fixed_root(sys.argv[2], sys.argv[3]))
+def main(words):
+    # The command given, or None where it is none of those above, or has too few paths.
+    if words == ["self-test"]:
+        return self_test()
+    if words[:1] == ["restamp"] and len(words) in (4, 5):
+        return restamp(*words[1:4], *[argument[6:] for argument in words[4:] if argument.startswith("alone:")])
+    if words[:1] == ["merge"] and len(words) >= 3:
+        if os.path.realpath(words[-1]) in [os.path.realpath(path) for path in words[1:-1]]:
+            print("carry merge: the store it writes is one it reads")
+            return 1
+        return merge(words[1:-1], words[-1])
+    if words[:1] == ["root"] and len(words) == 3:
+        print(fixed_root(words[1], words[2]))
+        return 0
+    return None
+
+
+if __name__ == "__main__":
+    ended = main(sys.argv[1:])
+    if ended is None:
+        sys.exit("carry: none of `self-test`, `restamp <store> <old tools> <out> [alone:<log>]`, `merge <store>... <out>`, `root <directory> <name>`")
+    sys.exit(ended)

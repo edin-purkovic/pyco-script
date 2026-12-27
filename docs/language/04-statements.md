@@ -140,6 +140,22 @@ main :: function() ([]int, int, ?int) {
 ```
 
 ```pyco
+rename :: function(&mutable name string) string {
+    name = "z"
+    return "b"
+}
+
+main :: function() (string, string) {
+    name := "a"
+    name += rename(&mutable name)
+    names := ["a"]
+    names[0] += rename(&mutable names[0])
+    return name, names[0]
+}
+# expect: "ab", "ab"
+```
+
+```pyco
 value :: function() int {
     return 1
 }
@@ -356,9 +372,9 @@ iterable      = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] 
   checked as written.
 - `for { }` without a range is not a loop (E0412), and its fix is `while { }`. The compiler then reads it as
   `while { }`.
-- The old engine's scripting language's C-style `for` and its `for { }` are dropped: ranges and `while` say the same
-  things with fewer ways to get them wrong. Iterating over arrays, maps, spans and strings, and the two-variable form
-  `for index, item in items`, are in [09](09-arrays-and-maps.md#iteration).
+- There is no C-style `for` and no `for { }`: ranges and `while` say the same things with fewer ways to get them wrong.
+  Iterating over arrays, maps, spans and strings, and the two-variable form `for index, item in items`, are in
+  [09](09-arrays-and-maps.md#iteration).
 
 ```pyco
 main :: function() (int, int, int) {

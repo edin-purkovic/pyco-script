@@ -2320,7 +2320,7 @@ void long_reports_scale_linearly(test::context_t *context)
 void shared_parts_scale_linearly(test::context_t *context)
 {
     _scales_linearly(context, "results held twice a step", _phase_t::check, _write_shared_results, _compiles_but_for_warnings, 8192);
-    _scales_linearly(context, "a public face's parts held twice a step", _phase_t::check, _write_shared_faces, _compiles_but_for_warnings, 8192);
+    _scales_linearly(context, "a public face's parts held twice a step", _phase_t::check, _write_shared_faces, _compiles_but_for_warnings, 32768);
     _scales_linearly(context, "defaults held twice a step", _phase_t::check, _write_shared_defaults, _compiles_but_for_warnings, 8192);
     _scales_linearly(context, "aliases of optionals past the depth", _phase_t::check, _write_nested_aliases, _one_too_deep, 100000);
     _scales_linearly(context, "fields that each have a default", _phase_t::check, _write_fields_with_defaults, _compiles_but_for_warnings, 32768);

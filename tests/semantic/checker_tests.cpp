@@ -579,6 +579,8 @@ static const _diagnosis_t FIXES[] = {
     {"main :: function() [string: float] {\n    counts := [\"a\": 1.0]\n    counts[\"a\"] -= 0.5\n    return counts\n}", "machine: main :: function() [string: float] {\n    counts := [\"a\": 1.0]\n    counts[\"a\"] = (counts[\"a\"] ?? 0.0) - 0.5\n    return counts\n}\n"},
     {"main :: function() [string: string] {\n    counts := [\"a\": \"x\"]\n    counts[\"a\"] += \"y\"\n    return counts\n}", "machine: main :: function() [string: string] {\n    counts := [\"a\": \"x\"]\n    counts[\"a\"] = (counts[\"a\"] ?? \"\") + \"y\"\n    return counts\n}\n"},
     {"main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"]++\n    return counts\n}", "machine: main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"] = (counts[\"a\"] ?? 0) + 1\n    return counts\n}\n"},
+    // A type parameter's, by its constraint, which gives it no `T{}` (AQ683).
+    {"tally :: function[T: numeric](&mutable counts [string: T], more T) {\n    counts[\"a\"] += more\n}\n\nmain :: function() int {\n    return 0\n}", "machine: tally :: function[T: numeric](&mutable counts [string: T], more T) {\n    counts[\"a\"] = (counts[\"a\"] ?? 0) + more\n}\n\nmain :: function() int {\n    return 0\n}\n"},
     {"main :: function() [string: uint8] {\n    counts := [\"a\": 1]\n    counts[\"a\"]--\n    return counts\n}", "machine: main :: function() [string: uint8] {\n    counts := [\"a\": 1]\n    counts[\"a\"] = (counts[\"a\"] ?? 0) - 1\n    return counts\n}\n"},
 };
 
@@ -732,6 +734,11 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
     {"@inline\narea :: function() {\n}", "annotations", "@inline"},
+    // Two of them, in either order: the earlier in the program, whichever pass meets it (05 R9).
+    {"pending :: async[int]\n\nwait :: async function() {\n}", "coroutines", "async[int]"},
+    {"wait :: async function() {\n}\n\npending :: async[int]", "coroutines", "wait :: async function() {\n}"},
+    {"@inline\narea :: function() {\n}\n\npending :: async[int]", "annotations", "@inline"},
+    {"pending :: async[int]\n\n@inline\narea :: function() {\n}", "coroutines", "async[int]"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)

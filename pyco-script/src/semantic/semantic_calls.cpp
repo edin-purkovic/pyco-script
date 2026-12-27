@@ -3821,14 +3821,9 @@ namespace pyco_script
                 {
                     return _callee_form_t::script_call;
                 }
-                // A bracket is a generic function's type arguments (14), its instance a value when no call follows (03
-                // R17). Any other suffix follows the function as a value (12), which has no member and no element.
-                bool called = count > callee + 1 && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
-                if ((suffix_kind != syntax::node_kind_t::arguments && suffix_kind != syntax::node_kind_t::bracket) || ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket && !called))
-                {
-                    return _callee_form_t::script_value;
-                }
-                return _callee_form_t::script_unsupported;
+                // No call: a generic's type arguments make its instance a value (14, 03 R17), and any suffix but a
+                // bracket follows the function as a value (12), which has no member and no element.
+                return suffix_kind != syntax::node_kind_t::bracket || (row.flags & SYMBOL_GENERIC) ? _callee_form_t::script_value : _callee_form_t::script_unsupported;
             }
             if (is_strings_function(built_in))
             {

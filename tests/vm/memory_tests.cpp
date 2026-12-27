@@ -1286,7 +1286,7 @@ static bool _measure_strings(test::context_t *context, void *user_data, uint32_t
 void strings_functions_scale_linearly(test::context_t *context)
 {
     // 005-data 10 (the cost): each of 22's functions linear in its text and its result, by core's routines on the
-    // VM: `repeat`; the case change; `join` over `n / 4` parts; a padding by a three-byte fill counting the text's code
+    // VM: `repeat`; the case change; `join` of `n / 32` parts; a padding by a three-byte fill counting the text's code
     // points; and the bytes and back, 05's one UTF-8 check among them. 10-2's parsers (Q4): `parse_int` of n leading
     // zeros, read in one scan, and `parse_float` of n significant digits, whose exact comparison reads a bounded number
     // of them and folds the rest into one bit. Each phase's text is made by `repeat`, linear itself, so a cost put back
@@ -1294,7 +1294,7 @@ void strings_functions_scale_linearly(test::context_t *context)
     const char *text = "import strings\n\n"
                        "repeated :: function(n int) int {\n    return strings.repeat(\"ab\", n).length()\n}\n\n"
                        "cased :: function(n int) int {\n    return strings.to_upper(strings.repeat(\"ab\", n)).length()\n}\n\n"
-                       "joined :: function(n int) int {\n    return strings.join(strings.repeat(\"abcd,\", n / 4).split(\",\"), \"--\").length()\n}\n\n"
+                       "joined :: function(n int) int {\n    return strings.join(strings.repeat(\"abcd,\", n / 32).split(\",\"), \"--\").length()\n}\n\n"
                        "padded :: function(n int) int {\n    return strings.pad_left(strings.repeat(\"\xC3\xA9\", n), 2 * n, 0x20AC).length()\n}\n\n"
                        "bytes :: function(n int) int {\n    return (strings.from_bytes(strings.to_bytes(strings.repeat(\"\xC3\xA9\", n))) ?? \"\").length()\n}\n\n"
                        "parsed_int :: function(n int) int {\n    return strings.parse_int[int](strings.repeat(\"0\", n) + \"7\") ?? 0\n}\n\n"
@@ -1303,7 +1303,7 @@ void strings_functions_scale_linearly(test::context_t *context)
     built_program_t built = {};
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
-    const char *const names[_STRINGS_PHASES] = {"strings.repeat", "strings.to_upper", "strings.join of n / 4 parts", "strings.pad_left by a three-byte fill", "strings.from_bytes(strings.to_bytes(text))",
+    const char *const names[_STRINGS_PHASES] = {"strings.repeat", "strings.to_upper", "strings.join of n / 32 parts", "strings.pad_left by a three-byte fill", "strings.from_bytes(strings.to_bytes(text))",
                                                 "strings.parse_int[int] of leading zeros", "strings.parse_float[float64] of n digits"};
     _strings_scaled_t scaled = {.program = &program,
                                 .functions = {function_named(&program, "repeated"), function_named(&program, "cased"), function_named(&program, "joined"), function_named(&program, "padded"),
@@ -1314,8 +1314,8 @@ void strings_functions_scale_linearly(test::context_t *context)
         named = named && scaled.functions[phase] != UINT32_MAX;
     }
     PYCO_SCRIPT_REQUIRE(context, named);
-    // `join`'s parts are a string each, so it joins a quarter as many of four bytes: four million of one held 761 MB at
-    // its peak on debug.
+    // `join`'s parts are a string each, 28 bytes and its word in the list, so it joins fewer of them: a million took
+    // 15.7 to 21.1 times for 8 times the items on dev and release, near the bound though linear (006/05-3).
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, _STRINGS_PHASES, _measure_strings, &scaled, 4000000));
     bytecode::destroy(&program);
     destroy(&built);
@@ -1382,36 +1382,66 @@ void appends_grow_their_room_by_doubling(test::context_t *context)
 {
     // R5's doubling counted, not timed: 2048 more appends of a byte take one more growth of the string's room, and a
     // few of the frames' own, where room grown by the need alone would take 2048 (ST24). The platform's realloc may
-    // grow a block in place, which hides the copies from the timed ladder, so the allocator's calls are counted.
-    const char *text = "appended :: function(count int) int {\n    text := \"\"\n    for index in 0 ..< count {\n        text += \"x\"\n    }\n    return text.length()\n}\n\n"
-                       "main :: function() int {\n    return appended(3)\n}\n";
-    built_program_t built = {};
-    bytecode::verified_program_t program = {};
-    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
-    uint32_t main = function_named(&program, "appended");
-    PYCO_SCRIPT_REQUIRE(context, main != UINT32_MAX);
-    uint64_t calls[2] = {};
-    bool ran = true;
-    for (uint32_t run = 0; run < 2; run++)
+    // grow a block in place, which hides the copies from the timed ladder, so the allocator's calls are counted. So it
+    // is wherever the string stands and whatever its piece's evaluation may change: a second holder of the string while
+    // it is appended to makes each append a string of its own.
+#define DECLARED "named :: struct { name string, names []string }\n\npiece :: function(at int) string {\n    return if at < 0 then \"y\" else \"x\"\n}\n\nnamed.next :: mutable function() string {\n    this.names.clear()\n    return \"x\"\n}\n\nreplace :: function(&mutable text string) string {\n    text = \"z\"\n    return \"x\"\n}\n\n"
+#define APPENDED(before, append, length) DECLARED "appended :: function(count int) int {\n    " before "\n    for index in 0 ..< count {\n        " append "\n    }\n    return " length "\n}\n\nmain :: function() int {\n    return appended(3)\n}\n"
+    struct row_t
     {
-        core::tracking_allocator_t tracking = {.parent = context->allocator};
-        vm::context_t machine = {};
-        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
-        const uint64_t argument[1] = {run == 0 ? 2048u : 4096u};
-        uint64_t result = 0;
-        uint64_t before = core::allocation_count(&tracking);
-        ran = ran && vm::run(&machine, &program, main, {argument, 1}, &result) == vm::ran_t::returned && result == argument[0];
-        calls[run] = core::allocation_count(&tracking) - before;
-        vm::destroy(&machine);
-        core::destroy(&tracking);
-    }
-    if (!ran || calls[1] > calls[0] + 4)
+        const char *name;
+        const char *text;
+    };
+    const row_t ROWS[] = {
+        {"a variable", APPENDED("text := \"\"", "text += \"x\"", "text.length()")},
+        {"a field", APPENDED("held := named{}", "held.name += \"x\"", "held.name.length()")},
+        {"an element", APPENDED("texts := [\"\", \"\"]", "texts[1] += \"x\"", "texts[1].length()")},
+        {"a fixed array's element", APPENDED("texts := [2]string{}", "texts[1] += \"x\"", "texts[1].length()")},
+        {"an element's field", APPENDED("held := [named{}]", "held[0].name += \"x\"", "held[0].name.length()")},
+        {"an element's field's element", APPENDED("held := [named { .names = [\"\"] }]", "held[0].names[0] += \"x\"", "held[0].names[0].length()")},
+        {"an element of an element", APPENDED("texts := [[\"\"]]", "texts[0][0] += \"x\"", "texts[0][0].length()")},
+        {"a variable, its piece from a call", APPENDED("text := \"\"", "text += piece(index)", "text.length()")},
+        {"an element, its piece from a call", APPENDED("texts := [\"\"]", "texts[0] += piece(index)", "texts[0].length()")},
+        {"an element's field, its piece from a call", APPENDED("held := [named{}]", "held[0].name += piece(index)", "held[0].name.length()")},
+        {"a field, its piece from a call that may change it", APPENDED("held := named{}", "held.name += held.next()", "held.name.length()")},
+        {"a variable, its piece from a call that replaces it", APPENDED("text := \"\"", "text += replace(&mutable text)", "text.length()")},
+        {"a variable, by such a call and by a constant in turn", APPENDED("text := \"\"", "if index % 2 == 0 {\n            text += replace(&mutable text)\n        } else {\n            text += \"x\"\n        }", "text.length()")},
+        {"an element's field, its piece from a call that may change it", APPENDED("held := [named{}]", "held[0].name += held[0].next()", "held[0].name.length()")},
+    };
+#undef APPENDED
+#undef DECLARED
+    for (uint32_t at = 0; at < 2 * PYCO_SCRIPT_COUNT_OF(ROWS); at++)
     {
-        printf("appends: ran %u, the allocator's calls %llu for 2048 and %llu for 4096\n", ran, static_cast<unsigned long long>(calls[0]), static_cast<unsigned long long>(calls[1]));
+        const row_t &row = ROWS[at / 2];
+        bool optimized = at % 2 == 0;
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, row.text, optimized, false, &built, &program));
+        uint32_t main = function_named(&program, "appended");
+        PYCO_SCRIPT_REQUIRE(context, main != UINT32_MAX);
+        uint64_t calls[2] = {};
+        bool ran = true;
+        for (uint32_t run = 0; run < 2; run++)
+        {
+            core::tracking_allocator_t tracking = {.parent = context->allocator};
+            vm::context_t machine = {};
+            PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+            const uint64_t argument[1] = {run == 0 ? 2048u : 4096u};
+            uint64_t result = 0;
+            uint64_t before = core::allocation_count(&tracking);
+            ran = ran && vm::run(&machine, &program, main, {argument, 1}, &result) == vm::ran_t::returned && result == argument[0];
+            calls[run] = core::allocation_count(&tracking) - before;
+            vm::destroy(&machine);
+            core::destroy(&tracking);
+        }
+        if (!ran || calls[1] > calls[0] + 4)
+        {
+            printf("appends to %s, %s: ran %u, the allocator's calls %llu for 2048 and %llu for 4096\n", row.name, optimized ? "optimized" : "unoptimized", ran, static_cast<unsigned long long>(calls[0]), static_cast<unsigned long long>(calls[1]));
+        }
+        PYCO_SCRIPT_CHECK(context, ran && calls[1] <= calls[0] + 4);
+        bytecode::destroy(&program);
+        destroy(&built);
     }
-    PYCO_SCRIPT_CHECK(context, ran && calls[1] <= calls[0] + 4);
-    bytecode::destroy(&program);
-    destroy(&built);
 }
 
 void pushes_grow_their_room_by_doubling(test::context_t *context)

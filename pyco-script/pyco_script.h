@@ -36,8 +36,8 @@ namespace pyco_script
     // MAXIMUM_ALIGNMENT; `reallocate` and `free` receive a block's size and alignment exactly as it was allocated (or
     // last reallocated); Pyco Script never frees 0 or frees a block twice; and an allocator is called from one thread
     // at a time unless the host makes it thread-safe. The contract an allocator keeps: a block aligned to at least
-    // `alignment`, or 0 when it can't give one (Pyco Script then fails the operation, changing nothing). `allocate` and
-    // `free` are required.
+    // `alignment`, which a build with asserts on checks of every block, or 0 when it can't give one (Pyco Script then
+    // fails the operation, changing nothing). `allocate` and `free` are required.
     struct allocator_t
     {
         void *(*allocate)(void *user_data, size_t size, size_t alignment);

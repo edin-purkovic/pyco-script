@@ -124,7 +124,7 @@ pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
 pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp generic_argument_tests.cpp compile_time_tests.cpp kind_limit_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp span_tests.cpp function_tests.cpp interface_tests.cpp LIBRARIES pyco-script-evaluator)
-pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp constant_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
+pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp compound_tests.cpp array_tests.cpp map_tests.cpp constant_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
 pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp math_tests.cpp strings_tests.cpp dispatch_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
@@ -270,6 +270,9 @@ if(Python3_FOUND)
     # The cut tool's run-token comparison (R25, R28): its plants held or refused, in copies of the tree's vm.cpp.
     add_test(NAME pyco-script-run-tokens-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/run_tokens.py" --self-test
              "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/run_tokens_self_test")
+    # The scratch link's self-test (scratch_link.py, 007/01): nothing written in the tree a link line came from, and
+    # every option of it that may write there refused.
+    add_test(NAME pyco-script-scratch-link-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/scratch_link.py" self-test)
 endif()
 
 # The runner's failure path, end to end: a deliberately failing case must end the real process with exit code 1 and
@@ -384,10 +387,18 @@ if(PYCO_SCRIPT_FUZZ)
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fuzz_long_runs.cmake")
 endif()
 if(PYCO_SCRIPT_FUZZ)
-    add_test(NAME pyco-script-fuzzer-runs-are-the-seeds
-        COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-script-fuzzer-tests>" "-DSPEC=$<TARGET_FILE:pyco-script-spec-tests>" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fuzzer_seeded.cmake")
-    # Twice its time alone, 614 s on 006-02-2c's bytes, a hang guard past the preset's 600 (2026-11-15's rule).
-    set_tests_properties(pyco-script-fuzzer-runs-are-the-seeds PROPERTIES TIMEOUT 1230)
+    foreach(target planted keyword blocks sources)
+        set(program pyco-script-spec-tests)
+        if(target MATCHES "^(planted|keyword)$")
+            set(program pyco-script-fuzzer-tests)
+        endif()
+        add_test(NAME pyco-script-fuzzer-runs-are-the-seeds-${target}
+            COMMAND "${CMAKE_COMMAND}" "-DSEEDED=${target}" "-DBINARY=$<TARGET_FILE:${program}>" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fuzzer_seeded.cmake")
+        set_tests_properties(pyco-script-fuzzer-runs-are-the-seeds-${target} PROPERTIES TIMEOUT 330)
+    endforeach()
+    # Each a hang guard past the script's own, three runs' limits: the sources' three times the 1,045 s all four took
+    # together on 006-05-3's bytes, beside a reversion table; the others take under half a minute each.
+    set_tests_properties(pyco-script-fuzzer-runs-are-the-seeds-sources PROPERTIES TIMEOUT 3180)
 endif()
 # The reducer keeps a failure's own signature: the planted two-way target's input, which fails as A, reduced to the 20
 # bytes that still fail as A, not to the one that fails as B (cmake/pyco_script_fuzzer_reduction.cmake).
@@ -505,6 +516,9 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
     pyco_script_add_container_assert_row(pyco-script-iteration-checks-changes change-during-iteration
         "PYCO_SCRIPT_ASSERT failed: [^:]*containers.h:[0-9]+: cursor->_modifications == map->_modifications: a hash map unchanged during its iteration"
         _deliberate_change_during_iteration)
+    # The allocation wrappers' assert that a host's allocator keeps its half of the contract (AQ673).
+    pyco_script_add_container_assert_row(pyco-script-allocation-checks-alignment misaligned-block
+        "PYCO_SCRIPT_ASSERT failed: [^:]*allocator.cpp:[0-9]+: .*: an allocator gives a block aligned as it was asked to" _deliberate_misaligned_block)
 endif()
 
 # The tracking allocator's break_at, end to end: allocation 2 of `pyco-script-core-tests --deliberate-break-at` must

@@ -423,8 +423,9 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
     }
     PYCO_SCRIPT_CHECK(context, clean);
     // A `?.` after `selections` choices of three blocks, so across them the push that grows the blocks lands in the
-    // step's own join, region and branch: a refusal there stops the builder before the step asks its place's type
-    // (AQ126, which OPTIONAL_PATHS alone, its blocks' growth elsewhere, never reached).
+    // step's own join, region and branch: a refusal there stops the builder before the step asks its place's type,
+    // which a stopped builder has none of (AQ126, AQ626; OPTIONAL_PATHS, its blocks' growth elsewhere, never reached
+    // it).
     for (uint32_t selections = 0; selections < 16 && clean; selections++)
     {
         char text[2048] = "point :: struct { x int }\n\nmain :: function() int {\n    total := 0\n    maybe := ?point{}\n    maybe = point { .x = 2 }\n";

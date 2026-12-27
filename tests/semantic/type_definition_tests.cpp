@@ -226,6 +226,7 @@ void a_type_past_its_bound_is_cut(test::context_t *context)
         {"box[[string: int], (int or fault), []r7]", "box[[string: int], int or fault, ...]"},
         {"box[[]r7, int, bool]", "box[...]"},
         {"[]box[[]r7, int, bool]", "[]..."},
+        {"box[int, box[int, []r7, bool], bool]", "box[int, ...]"}, // cut inside an argument that holds a comma
     };
     for (const _row_t &row : ROWS)
     {

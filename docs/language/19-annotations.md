@@ -22,10 +22,9 @@ annotation_argument  = [ name "=" ] expression .
   a named one is an error (E1904).
 - `@name()` with nothing in the parentheses is a second spelling of `@name`, and is an error (E1903) whose machine fix
   removes them.
-- The name is a word in snake_case, and may be a keyword, since the `@` marks it. So `@export`, which the old engine's
-  scripting language used for inspector fields, is an annotation a host may register, and the `export` that makes a
-  definition public ([17](17-modules.md#export)) means nothing there. Anywhere else a keyword is still not a name
-  (E0119).
+- The name is a word in snake_case, and may be a keyword, since the `@` marks it. So `@export` is an annotation a host
+  may register, and the `export` that makes a definition public ([17](17-modules.md#export)) means nothing there.
+  Anywhere else a keyword is still not a name (E0119).
 
 ## Where annotations go
 

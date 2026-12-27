@@ -174,10 +174,10 @@
 #endif
 
 // _execute starts on a 64-byte boundary, a cache line, so every handler's offset in it is fixed by its own code alone:
-// where the link places it, which any function linked ahead of it moves, then moves no branch target inside it.
-// (plans/005-data 10, AQ340: 10-2's parsers grew the code linked ahead of _execute, which then started 56 bytes later
-// with its handlers' instructions unchanged.) dispatch_check.py holds it, in the object and in the benchmark runner.
-// MSVC has no alignment for one function, so there it is none.
+// where the link places it then moves no branch target inside it. (AQ340: 005/10-2's parsers moved it by 56 bytes, its
+// handlers' instructions unchanged.) In the computed goto's build -falign-functions=64 aligns every function of this
+// file (006/01-2c, CMakeLists.txt), so this attribute changes nothing there, and dispatch_check.py holds the start by
+// the option. The switch's build has the attribute alone; MSVC has no alignment for one function, so there it is none.
 #if defined(_MSC_VER)
 #define PYCO_SCRIPT_VM_EXECUTE_ALIGNED
 #else
@@ -3231,7 +3231,7 @@ namespace pyco_script
             {
                 bytecode::array_header_t *source = _array(from);
                 bytecode::array_header_t *owner = source->owner != nullptr ? source->owner : source;
-                auto *slice = static_cast<bytecode::array_header_t *>(core::allocate(context->run_allocator, sizeof(bytecode::array_header_t), 8));
+                auto *slice = static_cast<bytecode::array_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(0, 0), sizeof(bytecode::array_header_t), 8));
                 if (slice == nullptr)
                 {
                     return bytecode::trap_t::out_of_memory;

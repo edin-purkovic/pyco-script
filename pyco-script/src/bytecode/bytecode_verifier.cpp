@@ -7499,8 +7499,11 @@ namespace pyco_script
         // block's start to its live-in state and after each row that reads, writes or clobbers it, so no count is
         // kept that the live sets do not give, which the tests' audit holds at every row. Each row's uses of the places
         // its references name are then held to the pins (`element_pinned`, `element_writable`), each by one path, and
-        // its part in its block's spans to R27 (`_check_span_slots`). Run only for a function with an element row, a
-        // span's row or a span's memory slot; a call's reference arguments are held apart in `_check_reads`.
+        // its part in its block's spans to R27 (`_check_span_slots`). Run only for a function with an element row whose
+        // element is no program constant's (`_in_constant`), a span's row or a span's memory slot. Nothing writes a
+        // constant, so nothing pins it and the walk could refuse nothing: every reference into one is read-only, which
+        // `_check_reads` holds each mutable row to before the walk. The tests' audit walks such a function too, where a
+        // refusal is an assert. A call's reference arguments are held apart in `_check_reads`.
         static bool _check_pins(_verifier_t *verifier, uint32_t index, uint32_t blocks)
         {
             const _function_record_t &record = verifier->records[index];
@@ -7701,6 +7704,20 @@ namespace pyco_script
             return !verifier->refused;
         }
 
+        // Whether a reference names a place in a program constant, an element of one at any depth among them: its chain
+        // ends at the constant.
+        static bool _in_constant(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
+        {
+            for (uint32_t at = _is_reference(state) ? _target_of(state) : UINT32_MAX; at != UINT32_MAX; at = _chain_next(verifier, record, at))
+            {
+                if (_place_of(verifier, record, at).root == _CONSTANT_SLOT)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // The type rules, by the dataflow: the blocks, their write graphs and the states they enter with, then each
         // block walked from those states, its instructions checked in code order before the one transfer applies to
         // them.
@@ -7726,7 +7743,8 @@ namespace pyco_script
             _state_t frame[FRAME_REGISTERS_MAXIMUM] = {};
             instruction_t instruction = {};
             uint32_t words = 0;
-            bool elements = false;
+            bool elements = false; // a row or a slot whose pins are walked
+            bool constants = false; // an element row of a program constant's, which has none
             for (uint32_t block = 0; block < blocks; block++)
             {
                 const _state_t *entering = &verifier->in_states.data[static_cast<uint64_t>(block) * frame_size];
@@ -7741,7 +7759,10 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    elements = elements || opcode_info(instruction.opcode).format == format_t::element_at || instruction.opcode == opcode_t::optional_value_mutable || _is_span_row(instruction.opcode) || instruction.opcode == opcode_t::function_make ||
+                    bool element = opcode_info(instruction.opcode).format == format_t::element_at;
+                    bool constant = element && _in_constant(verifier, verifier->records[index], frame[instruction.b]);
+                    constants = constants || constant;
+                    elements = elements || (element && !constant) || instruction.opcode == opcode_t::optional_value_mutable || _is_span_row(instruction.opcode) || instruction.opcode == opcode_t::function_make ||
                                instruction.opcode == opcode_t::function_make_captures;
                     _walk(verifier, index, instruction, frame);
                 }
@@ -7757,6 +7778,14 @@ namespace pyco_script
             }
             if (elements && !_check_pins(verifier, index, blocks))
             {
+                return false;
+            }
+            if (verifier->audit_pins && constants && !elements && !_check_pins(verifier, index, blocks))
+            {
+                if (!verifier->refused)
+                {
+                    ::pyco_script::_assert_failed(__FILE__, __LINE__, "_check_pins(...)", "a function whose elements are all of constants has nothing to refuse");
+                }
                 return false;
             }
             return verifier->records[index].slots_count == 0 || _check_written(verifier, index, blocks);

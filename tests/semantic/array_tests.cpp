@@ -684,4 +684,12 @@ void cycles_through_composed_types_are_e0210(test::context_t *context)
          .listing = "E0210 main.pyco:1 `r`\n  label main.pyco:3 `N` in the cycle\n"},
     };
     run_programs(context, RESULTS, PYCO_SCRIPT_COUNT_OF(RESULTS), "main", __FILE__, __LINE__);
+    // A generic named with its type arguments before its signature is made, the two in one cycle: it is known a generic
+    // by its syntax, so nothing is said of its arguments (GY2: a false E1405 beside the cycle).
+    const program_case_t NAMED = {
+        .name = "a generic named with its type arguments, its parameter's length the constant",
+        .files = {{"main.pyco", "pick :: function[T](x [N]T) int {\n    return 3\n}\n\nN :: pick[int]\n\nmain :: function() int {\n    return 1\n}\n"}},
+        .count = 1,
+        .listing = "E0210 main.pyco:5 `N`\n  label main.pyco:1 `pick` in the cycle\n"};
+    run_programs(context, &NAMED, 1, "main", __FILE__, __LINE__);
 }

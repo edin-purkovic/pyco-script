@@ -1049,6 +1049,25 @@ parts :: function(index int) int {
     return total + FRAME.label.length() + (SPARE_LABEL?.length() ?? 0) + (SPARE_LABEL?.find("own") ?? 0)
 }
 
+pet :: struct { ages []int, year int }
+room :: struct { spare int, guest ?pet }
+
+pet.age :: function(index int) int {
+    return this.ages[index] + this.year
+}
+
+guests :: function(&mutable rooms []room) int {
+    total := 0
+    for &held in rooms {
+        total += held.guest?.age(0) ?? 0
+    }
+    for &mutable held in rooms {
+        total += held.guest?.age(1) ?? 0
+        held.spare = total
+    }
+    return total
+}
+
 main :: function() int {
     one := inner{ .first = point{ .x = 1, .y = 2 }, .second = point{ .x = 3, .y = 4 } }
     whole := outer{ .near = one, .far = one, .points = [point{}, point{}], .inners = [one, one], .maybe = one }
@@ -1064,6 +1083,8 @@ main :: function() int {
     values := [1, 2, 3]
     doubled(&mutable values)
     total += spans(values, &mutable whole.points)
+    rooms := [room{ .guest = pet{ .ages = [1, 2] } }]
+    total += guests(&mutable rooms)
     return total + captured(whole) + constants(1) + parts(1)
 }
 )"},

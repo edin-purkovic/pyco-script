@@ -31,8 +31,11 @@
 # - **A kind's figure is the largest that two of its runs agree on within 5%.** A kind no two runs agree on runs again
 #   alone when its figure could decide something, and moves nothing where it could not.
 # - **A batch is quiet:** the load under 8, pressure level 1, swap not grown and no other run of ours, at two readings 3
-#   minutes apart (10 s apart in an agreed window, `until:`), and void when a sample passes 10 or its loop is more than
-#   5% off the first clean one's. Three voids in a row with no such sample stop the run.
+#   minutes apart (10 s apart in an agreed window, `until:`), and void when a sample passes 10. Those kept are the
+#   largest group whose loops lie within 5% of each other, over every run of the command, the quicker of two alike
+#   (batch_control.sh's rule: held to the first clean one, an odd first batch voided every good one after it). One left
+#   out runs again, and is kept again once later ones agree with it. A batch not kept at three of its runs, with no such
+#   sample at any of them, stops the run.
 # What decides what:
 # - A unit's rate is its dearest kind's cost a unit, past that kind's instructions and its other charges, in
 #   instructions x 1024, rounded up. A kind decides the unit it states first.
@@ -77,7 +80,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import installed_gate, processes  # noqa: E402
 
-AGREE = 0.05          # two figures agree within this, and a batch's loop is held to the first clean one's
+AGREE = 0.05          # two figures agree within this, and so do the loops of the batches kept
 FREE = 1.0            # instructions past its own that a row may cost and owe no fixed charge (AQ660: 3 left eight free rows a turn at 4.1 s)
 LIMIT_SECONDS = 3.0   # the slowest constant's, on release (R27)
 SLACK = 1.05          # what the final check allows a figure over its charge
@@ -606,13 +609,19 @@ class WindowOver(Exception):
     pass
 
 
+def agreed(loops):
+    """The quickest loop of the largest group in which none is more than 5% above it: the quicker of two groups alike,
+    since load only slows."""
+    return max(sorted(loops), key=lambda least: sum(least <= loop <= least * (1 + AGREE) for loop in loops))
+
+
 class Driver:
     def __init__(self, directory, machine, say, end=None):
         self.directory, self.machine, self.say, self.end = directory, machine, say, end
         self.binary = os.path.join(directory, TOOL)
         with open(self.binary, "rb") as file:
             self.sha256 = hashlib.sha256(file.read()).hexdigest()
-        self.loop = None  # the first clean batch's, over every run of the directory
+        self.wanted = {}  # the batches of every run this command has asked for, by the run's name
         self.swap = machine.swap()
 
     def _window(self):
@@ -659,49 +668,90 @@ class Driver:
             batch = read_batch(file.read(), tag)
         if not why and (batch.status not in (0, 1) or not batch.loop):
             why = "no clean exit" if batch.status not in (0, 1) else "no loop control"
-        if not why and self.loop and abs(batch.loop / self.loop - 1) > AGREE:
-            why = f"its loop {batch.loop:.4f} ns, the first clean one {self.loop:.4f}"
         load = f"load {min(samples, default=0):.2f} to {max(samples, default=0):.2f}"
         if why:
-            at = 1
-            while os.path.exists(os.path.join(folder, f"{tag}.void{at}")):
-                at += 1
-            os.replace(running, os.path.join(folder, f"{tag}.void{at}"))
+            os.replace(running, self._unused(folder, tag + ".void"))
             self.say(f"{os.path.basename(folder)} {tag} void: {why}; {load}")
             return False, not outside
         os.replace(running, os.path.join(folder, tag + ".out"))
-        self.loop = self.loop or batch.loop
         self.say(f"{os.path.basename(folder)} {tag} clean: {len(batch.kinds) - 1} kinds, loop {batch.loop:.4f} ns, {load}{'; THE TOOL FAILED' if batch.faults else ''}")
         return True, False
 
+    @staticmethod
+    def _unused(folder, stem):
+        """`stem` with the first number no file of the folder has."""
+        at = 1
+        while os.path.exists(os.path.join(folder, f"{stem}{at}")):
+            at += 1
+        return os.path.join(folder, f"{stem}{at}")
+
+    def _tags(self):
+        """Every batch wanted: (the run's name, its folder, the batch's tag, its kinds), in the order they are run."""
+        for name, batches in self.wanted.items():
+            for number, kinds in enumerate(batches, 1):
+                yield name, os.path.join(self.directory, name), f"batch-{number:02d}", kinds
+
+    def _settle(self):
+        """The clean batches judged against each other, those left out before too: one outside the group is set aside
+        (`.left<n>`), and one set aside is put back when it is inside and its batch has none kept."""
+        clean = []
+        for name, folder, tag, _ in self._tags():
+            left = [path for at in range(1, 100) for path in (os.path.join(folder, f"{tag}.left{at}"),) if os.path.exists(path)]
+            for path in [os.path.join(folder, tag + ".out")] * os.path.exists(os.path.join(folder, tag + ".out")) + left:
+                with open(path, errors="replace") as file:
+                    clean.append((name, folder, tag, path, read_batch(file.read(), tag).loop))
+        if not clean:
+            return
+        least = agreed([loop for *_, loop in clean])
+        inside = [loop for *_, loop in clean if least <= loop <= least * (1 + AGREE)]
+        group = f"{len(inside)} of {len(clean)} lie from {least:.4f} to {max(inside):.4f}"
+        for name, folder, tag, path, loop in clean:
+            if path.endswith(".out") and loop not in inside:
+                os.replace(path, self._unused(folder, tag + ".left"))
+                self.say(f"{name} {tag} left out: its loop {loop:.4f} ns, where {group}")
+        for name, folder, tag, path, loop in clean:
+            kept = os.path.join(folder, tag + ".out")
+            if not path.endswith(".out") and loop in inside and not os.path.exists(kept):
+                os.replace(path, kept)
+                self.say(f"{name} {tag} kept again: its loop {loop:.4f} ns, where {group}")
+
     def run(self, name, batches):
-        """Run `name` over its batches, those clean already passed over."""
-        folder, place = os.path.join(self.directory, name), (int(name.split("-")[1]) - 1) * PLACE_BYTES
+        """Run `name` over its batches, those kept already passed over, and any batch of an earlier run that a later one
+        left out. A run begun by an earlier command goes on over the batches it was begun with."""
+        folder = os.path.join(self.directory, name)
         os.makedirs(folder, exist_ok=True)
         if read_mark(folder, "binary") not in ("", self.sha256):
             raise Refused(f"{name} was begun by another binary")
-        for mark, value in (("binary", self.sha256), ("place", str(place))):
+        begun = read_mark(folder, "batches")
+        self.wanted[name] = [line.split(",") for line in begun.split("\n")] if begun else batches
+        for mark, value in (("binary", self.sha256), ("place", str(self._place(name))), ("batches", "\n".join(",".join(kinds) for kinds in self.wanted[name]))):
             with open(os.path.join(folder, mark), "w") as file:
                 file.write(value + "\n")
-        for number, kinds in enumerate(batches, 1):
-            tag, voids, wait = f"batch-{number:02d}", 0, False
-            kept = os.path.join(folder, tag + ".out")
-            if os.path.exists(kept):
-                with open(kept, errors="replace") as file:
-                    self.loop = self.loop or read_batch(file.read()).loop
+        self._settle()
+        wait, lost = False, collections.Counter()
+        while True:
+            owed = next((batch for batch in self._tags() if not os.path.exists(os.path.join(batch[1], batch[2] + ".out"))), None)
+            if owed is None:
+                return
+            self._window()
+            if wait or not self.machine.claim or not self._quiet():
+                self._wait()
+                wait = False
                 continue
-            while True:
-                self._window()
-                if wait or not self.machine.claim or not self._quiet():
-                    self._wait()
-                    wait = False
+            of, folder, tag, kinds = owed
+            clean, counts = self._batch(folder, tag, kinds, self._place(of))
+            if clean:
+                self._settle()
+                if os.path.exists(os.path.join(folder, tag + ".out")):
                     continue
-                clean, counts = self._batch(folder, tag, kinds, place)
-                if clean:
-                    break
-                voids, wait = voids + counts, True
-                if voids == 3:
-                    raise Refused(f"{name} {tag} void three times with no load to blame")
+            wait = True
+            lost[of, tag] += clean or counts
+            if lost[of, tag] == 3:
+                raise Refused(f"{of} {tag} not kept at three of its runs, with no load to blame")
+
+    @staticmethod
+    def _place(name):
+        return (int(name.split("-")[1]) - 1) * PLACE_BYTES
 
 
 def batches_of(kinds, alone=()):
@@ -1357,6 +1407,7 @@ def _self_test_driver(scratch, held, refused, kinds, rates, true):
     machine = PlantedMachine(lambda run, kind: true.get(kind, 0) * (1.5 if (run, kind) == ("run-1", "bytes") else 1))
     reading = measure(driver("placed", machine), kinds, rates)
     held("a kind slow at one place, settled by a later run", (reading.in_the_way, reading.figures.get("BYTE")), ([], 21))
+    figures = reading.figures
     held("the runs' places and what they ran", [(run, place, len(k)) for run, place, k in machine.launched], [("run-1", 0, 6), ("run-2", 1024, 6), ("run-3", 2048, 2)])
     held("two readings 3 minutes apart before the first batch, and one claim", (machine.taken, machine.time >= 180), (1, True))
     machine = PlantedMachine(lambda run, kind: 0)
@@ -1370,7 +1421,26 @@ def _self_test_driver(scratch, held, refused, kinds, rates, true):
     machine = PlantedMachine(lambda run, kind: true.get(kind, 0), others=lambda now: 1 if 190 <= now < 600 else 0)
     held("a batch beside another run of ours is void", (measure(driver("beside", machine), kinds, rates).in_the_way, len(machine.launched)), ([], 3))
     machine = PlantedMachine(lambda run, kind: true.get(kind, 0), loop=lambda run: 1.0 if run == "run-1" else 1.1)
-    refused("a loop 10% off, three times", lambda: measure(driver("drifted", machine), kinds, rates), "void three times")
+    refused("a loop 10% off at every place but the first", lambda: measure(driver("drifted", machine), kinds, rates), "not kept at three of its runs")
+    # An odd first batch, slow or quick, voids none after it, and is run again itself; one left out alone is put back
+    # once a later one agrees with it; and what was left out counts when the same command is given again.
+    for name, loops, again, left in (("odd-slow", [1.07], ["run-1", "run-2", "run-1"], ["run-1/batch-01.left1"]), ("odd-quick", [0.93], ["run-1", "run-2", "run-2", "run-1"], ["run-1/batch-01.left1", "run-2/batch-01.left1"]),
+                                     ("put-back", [1.07, 1.0, 0.9, 1.06], ["run-1", "run-2", "run-1", "run-2"], ["run-1/batch-01.left2", "run-2/batch-01.left1"])):
+        planted = iter(loops)
+        machine = PlantedMachine(lambda run, kind: true.get(kind, 0), loop=lambda run: next(planted, 1.0))
+        reading = measure(driver(name, machine), kinds, rates)
+        folder = os.path.join(scratch, name)
+        held(f"{name}: what ran, and what was left out", ([run for run, _, _ in machine.launched], sorted(os.path.relpath(path, folder) for path in glob.glob(os.path.join(folder, "*", "*.left*")))), (again, left))
+        held(f"{name}: the reading", (reading.in_the_way, reading.figures), ([], figures))
+        machine = PlantedMachine(lambda run, kind: 0)
+        held(f"{name}: the same command again", (measure(driver(name, machine), kinds, rates).figures, machine.launched), (figures, []))
+    held("the loop put back", read_run(os.path.join(scratch, "put-back"), "run-1").loops, [5.35])
+    held("two groups of one size, the quicker kept", agreed([1.2, 1.0, 1.21, 1.04]), 1.0)
+    held("a loop 5% off is in, one past it is out", (agreed([1.0, 1.05]), agreed([1.0, 1.051, 1.052])), (1.0, 1.051))
+    machine = PlantedMachine(lambda run, kind: true.get(kind, 0))
+    driver("begun", machine).run("run-1", batches_of([], ["bytes"]))
+    driver("begun", machine).run("run-1", batches_of([], ["bytes", "row-copy"]))
+    held("a run goes on over the batches it was begun with", [k for _, _, k in machine.launched], [["loop", "bytes"]])
     machine = PlantedMachine(lambda run, kind: true.get(kind, 0))
     try:
         measure(driver("window", machine, end=35), kinds, rates)

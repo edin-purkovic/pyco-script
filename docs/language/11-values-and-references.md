@@ -248,9 +248,8 @@ provides, which is what a host's batches are built on ([20](20-the-host.md#batch
   by reference, a method's receiver, through `?.` as well.
 - **Two parts of one array overlap,** whatever their bounds, as two elements do: passing one by `&mutable` and another
   to the same call is E0511 ([exclusivity](#exclusivity)).
-- **Why a separate type.** A `&mutable []T` parameter can still push to its array and replace it (the old engine's
-  scripting language's `refit`), so it must be a script's array; a span can be any contiguous memory, part of an array
-  included.
+- **Why a separate type.** A `&mutable []T` parameter can still push to its array and replace it, so it must be a
+  script's array; a span can be any contiguous memory, part of an array included.
 
 ```pyco
 total :: function(&values span[int]) int {

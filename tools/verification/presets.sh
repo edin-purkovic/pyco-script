@@ -8,6 +8,10 @@
 # once (AQ339), PRESETS_LIMIT=2 lets the `presets` group hold two slots, and PRESETS_SHARED=1 marks a suite that failed
 # while sharing by a load mark or a growth ratio alone: its `<preset> <suite>` goes to rerun_alone.txt in the log
 # directory, and verify.sh runs it alone before it counts (CLAUDE.md, the second amendment of 2026-11-03).
+# PRESETS_BUILT="<preset> ..." names the presets whose build directory this verification has made already on this tree,
+# from empty: each is configured and built where it stands, so only what is left is built. CTEST_DONE=<regex> leaves out
+# of ctest the entries this verification has run already on this tree and seen pass, said in the log. verify.sh gives
+# both, for the entry it runs first (`SUITES=" " CTEST_REGEX=<regex>` runs a preset's entries and no suite).
 # PRESETS_CARRY=<store> carries a suite whose code is the same as at the store's passed run (presets_carry.py, AQ72's
 # comparison: plans/005-data 12's "Narrowed", 11 R13), its line `<suite>: CARRIED from <label> (...): passed`, and
 # PRESETS_STORE=<store> records each suite's entry and verdict, so the next presets run may carry from this one.
@@ -55,6 +59,10 @@ ctest_summary() {
 # so in the form verify.sh reads.
 ctest_run() {
     local preset=$1 include=$2 exclude=$3 lines="" carried="" all
+    if [ -n "${CTEST_DONE:-}" ]; then
+        echo "  ctest leaves out $(left_out "$preset" "$CTEST_DONE" "${include:-.}") entries this verification ran first, passed: $CTEST_DONE"
+        exclude="($exclude)|($CTEST_DONE)"
+    fi
     if [ -n "${PRESETS_CARRY:-}" ]; then
         lines=$(python3 -I tools/verification/ctest_carry.py check "$PRESETS_CARRY" "build/$preset" "$preset" "$include" "$exclude")
         carried=$(echo "$lines" | sed -n 's/^exclude //p')
@@ -113,7 +121,7 @@ load_or_growth_only() {
 for preset in debug dev release sanitize debug-switch fuzz; do
     [[ "$chosen" == *" $preset "* ]] || continue
     take "$preset"
-    rm -rf "build/$preset"
+    [[ " ${PRESETS_BUILT:-} " == *" $preset "* ]] || rm -rf "build/${preset:?}"
     if ! cmake --preset "$preset" > "$LOGS/$preset-configure.log" 2>&1; then
         echo "$preset: configure failed"
         continue

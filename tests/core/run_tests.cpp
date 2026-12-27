@@ -1,12 +1,12 @@
 // core/run_tests.cpp - pyco-script-core-tests: the macros of pyco-script/src/internal.h and the build settings they and
 // the VM depend on, and the table of every case in the suite (the allocation cases are core/allocation_tests.cpp, the
 // container cases core/container_tests.cpp). `pyco-script-core-tests --deliberate-assert` fails a PYCO_SCRIPT_ASSERT on
-// purpose, `--deliberate-break-at` reaches a tracking allocator's break_at, and `--deliberate-out-of-bounds` and
-// `--deliberate-change-during-iteration` trip the containers' asserts; ctest entries run each under lldb and check the
-// report and the trap (tests/CMakeLists.txt). `--deliberate-held-reference` and `--deliberate-held-value` read what a
-// growth moved, `--deliberate-past-a-block` and `--deliberate-past-an-arenas-block` the byte after a block and
-// `--deliberate-past-an-arrays-count` the one after an array's last element, and the sanitize preset's entries hold
-// that each is stopped on.
+// purpose, `--deliberate-break-at` reaches a tracking allocator's break_at, `--deliberate-out-of-bounds` and
+// `--deliberate-change-during-iteration` trip the containers' asserts, and `--deliberate-misaligned-block` trips the
+// allocation wrappers'; ctest entries run each under lldb and check the report and the trap (tests/CMakeLists.txt).
+// `--deliberate-held-reference` and `--deliberate-held-value` read what a growth moved, `--deliberate-past-a-block` and
+// `--deliberate-past-an-arenas-block` the byte after a block and `--deliberate-past-an-arrays-count` the one after an
+// array's last element, and the sanitize preset's entries hold that each is stopped on.
 
 #include "cases.h"
 
@@ -152,6 +152,32 @@ static int32_t _deliberate_change_during_iteration()
     PYCO_SCRIPT_UNUSED(inserted);
     PYCO_SCRIPT_UNUSED(second);
     core::destroy(&map);
+    return 3;
+}
+
+// What `--deliberate-misaligned-block` runs: an allocator that ignores the alignment it is asked for. The return is
+// reached only in a build with asserts off.
+static void *_misaligned_allocate(void *user_data, size_t size, size_t alignment)
+{
+    PYCO_SCRIPT_UNUSED(size);
+    PYCO_SCRIPT_UNUSED(alignment);
+    return static_cast<uint8_t *>(user_data) + 1;
+}
+
+static void _misaligned_free(void *user_data, void *pointer, size_t size, size_t alignment)
+{
+    PYCO_SCRIPT_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(pointer);
+    PYCO_SCRIPT_UNUSED(size);
+    PYCO_SCRIPT_UNUSED(alignment);
+}
+
+static int32_t _deliberate_misaligned_block()
+{
+    alignas(DEFAULT_ALIGNMENT) uint8_t buffer[64] = {};
+    const allocator_t misaligned = {.allocate = _misaligned_allocate, .reallocate = nullptr, .free = _misaligned_free, .user_data = buffer};
+    void *block = core::allocate(&misaligned, 8); // traps
+    PYCO_SCRIPT_UNUSED(block);
     return 3;
 }
 
@@ -420,6 +446,10 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-change-during-iteration") == 0)
     {
         return _deliberate_change_during_iteration();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-misaligned-block") == 0)
+    {
+        return _deliberate_misaligned_block();
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-held-reference") == 0)
     {

@@ -93,8 +93,8 @@ namespace pyco_script
         }
 
         // E0614 (06 "Methods"): a `:=` local of a name that is a member of `this`'s type, at its name. Its machine fix
-        // writes `this.name =` for a declaration of one name; the old engine's scripting language made such a name a
-        // local, which the rest of the method read where the field was meant (L7).
+        // writes `this.name =` for a declaration of one name. Without it the rest of the method would read the local
+        // where the field was meant (L7).
         static void _member_local(_checker_t *checker, const _context_t &context, uint32_t name_node, const symbol_row_t &row)
         {
             symbol_t type = row.kind == symbol_kind_t::local || row.kind == symbol_kind_t::binding ? _receiver_type(checker, context) : symbol_t{0};
@@ -242,7 +242,7 @@ namespace pyco_script
             symbol_t type = _receiver_type(checker, context);
             if (type._value != 0 && _member(checker, type, name)._value != 0)
             {
-                // A bare name is never a member (06, D11): the old engine's scripting language made it a new local.
+                // A bare name is never a member (06, D11).
                 // So no `:=` is offered, which would be E0614.
                 core::string_builder_t *note = _scratch(checker);
                 if (!core::append(note, core::text("did you mean `this.")) || !core::append(note, core::text_of(checker->interner, name)) || !core::append(note, core::text("`?")))
@@ -546,8 +546,6 @@ namespace pyco_script
                 _misplaced(checker, context, node);
                 return;
             }
-            _context_t constant = context;
-            constant.requires_constant = true;
             if (checker->binding._value != 0)
             {
                 // In an instance's check: its generic's constant, computed once at the generic, its value read here
@@ -557,8 +555,9 @@ namespace pyco_script
             }
             // A node of the walk, resolved nested at its place (Q10, R15, R16): made first, in error until its value
             // is set, its name not yet the body's, so its expression meets no name of its own; its expression's
-            // names visited, then its check in this body's context, then its edges, and at its component's end its
-            // run, or E0210 by the one rule where its run would reach a body still open (R20). Named after it.
+            // names visited, then its check, as a constant expression in this body's context, then its edges, and at
+            // its component's end its run, or E0210 by the one rule where its run would reach a body still open (R20).
+            // Named after it.
             symbol_row_t row = _local_row(context, symbol_kind_t::local_constant, node, name_node, ERROR_OPERAND);
             row.flags &= ~SYMBOL_ERRONEOUS; // its check sets its value, or marks it in error
             row.target = checker->owner;    // the definition it is written in, whose uses its own are (W0203)
@@ -568,7 +567,7 @@ namespace pyco_script
                 return;
             }
             const _context_t *outer = checker->local_context;
-            checker->local_context = &constant;
+            checker->local_context = &context;
             _resolve_constant(checker, symbol);
             checker->local_context = outer;
             _named_in_body(checker, context, name_node, symbol, 0);
@@ -1073,7 +1072,7 @@ namespace pyco_script
             {
                 spelled = spelled && core::append(written, core::text("0.0"));
             }
-            else if (is_numeric(types, held))
+            else if (is_numeric(types, held) || (is_parameter(types, held) && _takes_constants(checker, held, false)))
             {
                 spelled = spelled && core::append(written, core::text("0"));
             }
@@ -1174,7 +1173,15 @@ namespace pyco_script
                 _compound_on_map(checker, context, node, target, 0, type);
                 return;
             }
-            if (!is_numeric(&checker->model->types, operand_representation(&checker->model->types, type))) // a distinct number's too
+            if (is_parameter(&checker->model->types, type))
+            {
+                // By its constraint, as `+= 1` is (14): E1404 where `T` isn't `numeric`, which `integer` is too.
+                if (!_parameter_allows(checker, type, CONSTRAINT_NUMERIC, _range(context, node)))
+                {
+                    return;
+                }
+            }
+            else if (!is_numeric(&checker->model->types, operand_representation(&checker->model->types, type))) // a distinct number's too
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, _range(context, node));
                 return;

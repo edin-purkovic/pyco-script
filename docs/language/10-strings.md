@@ -6,8 +6,7 @@ expectations use.
 
 ## Strings
 
-- **Values.** A string never changes: operations that make a different string return a new one. The old engine's
-  scripting language's documentation showed `name[0] = 'T'`; strings were never mutable, and are not.
+- **Values.** A string never changes: operations that make a different string return a new one.
 - **Valid UTF-8.** Literals are ([01](01-lexical.md#string-literals)), and every operation keeps them so.
 - **`+`** joins two strings. **`text += piece`** appends, and is **amortized O(1) per byte appended** when `text` holds
   the only reference to its characters, which is the case for a string built in a loop: there is no separate builder

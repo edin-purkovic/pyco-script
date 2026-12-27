@@ -406,6 +406,282 @@ static bool _is_scalar_load(format_t format)
     return format == format_t::frame_load || format == format_t::through_load;
 }
 
+// ---- a function's rows as its code runs them (AQ680) ----------------------------------------------------------------
+//
+// What a mutation claims of a row is claimed of every path that reaches it, as the verifier's rules are asked: a walk
+// of the rows in the order they stand meets a register's last writer in another arm of a branch, and finds a reference
+// still read where the arm it stands in is done with it. So a function's rows are walked by where each goes.
+
+constexpr uint32_t _AIMED_ROWS = 4096; // a function longer than this is passed over
+constexpr uint32_t _NONE = UINT32_MAX;
+
+// What a register holds as a row is reached, alike on every path that reaches it.
+struct _traced_t
+{
+    uint32_t place;      // the slot's place its reference names, or _NONE
+    uint32_t address_of; // the offset of the `address_of` that made it, in the block
+    uint32_t element;    // the row index of the element row that made it, or _NONE
+    bool field;          // a field of `place`'s slot or of the element's, by `address_field`
+    bool apart;          // the paths bring references made apart, so it names none of them
+    uint8_t loaded;      // for a value loaded from memory, its type and one, else 0
+};
+
+constexpr _traced_t _UNTRACED = {.place = _NONE, .address_of = 0, .element = _NONE, .field = false, .apart = false, .loaded = 0};
+
+struct _flow_t
+{
+    instruction_t rows[_AIMED_ROWS];
+    uint32_t offsets[_AIMED_ROWS];              // each row's, in the block
+    bool reached[_AIMED_ROWS];
+    _traced_t traces[_AIMED_ROWS * 256];        // each row's registers, `frame_size` of them, as it is reached
+    bytecode::function_t shown;
+    uint32_t function;
+    uint32_t count;
+};
+
+// The one function's walk a mutation holds at a time, too large for the stack.
+static _flow_t _flow;
+
+static bool _is_element_row(const instruction_t &row);
+
+static bool _ends_flow(format_t format)
+{
+    return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap || format == format_t::trap_message;
+}
+
+// Whether a row of `format` goes to a target of its own, in its second word.
+static bool _branches(format_t format)
+{
+    return format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
+}
+
+// Whether a row of `format` is its block's last: it goes somewhere of its own, or it calls.
+static bool _ends_block(format_t format)
+{
+    return _branches(format) || _ends_flow(format) || format == format_t::call || format == format_t::call_function || format == format_t::member_call;
+}
+
+// The row that `row` goes to by its `which`th way: the next one, then its branch's or its table's; _NONE past its last.
+static uint32_t _way(const bytecode::program_t *program, const _flow_t *flow, uint32_t row, uint32_t which)
+{
+    const instruction_t &at_hand = flow->rows[row];
+    format_t format = bytecode::opcode_info(at_hand.opcode).format;
+    if (!_ends_flow(format) && which == 0)
+    {
+        return row + 1 < flow->count ? row + 1 : _NONE;
+    }
+    which -= _ends_flow(format) ? 0 : 1;
+    bool switches = format == format_t::switch_table && at_hand.word < flow->shown.table_count;
+    bytecode::table_t table = switches ? bytecode::table(program, flow->function, at_hand.word) : bytecode::table_t{};
+    if (which >= (switches ? table.count + 1 : _branches(format) ? 1u : 0u))
+    {
+        return _NONE;
+    }
+    uint32_t word = !switches ? at_hand.word : static_cast<uint32_t>(which < table.count ? table.offsets[which] : table.default_offset);
+    uint32_t at = (flow->offsets[row] - flow->offsets[0]) / 4;
+    int64_t target = 4 * bytecode::target_of(at, bytecode::instruction_words(at_hand.opcode), word) + flow->offsets[0];
+    uint32_t low = 0;
+    uint32_t high = flow->count;
+    while (low < high)
+    {
+        uint32_t middle = (low + high) / 2;
+        bool before = flow->offsets[middle] < target;
+        low = before ? middle + 1 : low;
+        high = before ? high : middle;
+    }
+    return low < flow->count && flow->offsets[low] == target ? low : _NONE;
+}
+
+static _traced_t *_trace_at(_flow_t *flow, uint32_t row, uint32_t held)
+{
+    return &flow->traces[row * flow->shown.frame_size + held];
+}
+
+// What register `held` holds as `row` is reached; nothing for a field of the row that names no register.
+static _traced_t _trace(const _flow_t *flow, uint32_t row, uint32_t held)
+{
+    return flow->reached[row] && held < flow->shown.frame_size ? flow->traces[row * flow->shown.frame_size + held] : _UNTRACED;
+}
+
+static bool _alike(const _traced_t &first, const _traced_t &second)
+{
+    return first.place == second.place && first.address_of == second.address_of && first.element == second.element && first.field == second.field && first.apart == second.apart && first.loaded == second.loaded;
+}
+
+// Whether a row reads `held`, and whether it leaves it holding something else.
+static bool _reads(const instruction_t &row, uint32_t held)
+{
+    bytecode::registers_t touched = {};
+    bytecode::registers_of(row, &touched);
+    bool reads = false;
+    for (uint32_t read = 0; read < touched.read_count; read++)
+    {
+        reads = reads || touched.reads[read] == held;
+    }
+    return reads;
+}
+
+static bool _writes(const instruction_t &row, uint32_t held)
+{
+    bytecode::registers_t touched = {};
+    bytecode::registers_of(row, &touched);
+    bool writes = touched.clobber >= 0 && held >= static_cast<uint32_t>(touched.clobber);
+    for (uint32_t write = 0; write < touched.write_count; write++)
+    {
+        writes = writes || touched.writes[write] == held;
+    }
+    return writes;
+}
+
+// What the register a row writes holds after it: the slot's `address_of` made it, through `move` and `address_field`,
+// or the element row, or the type it was loaded with.
+static _traced_t _made(const _flow_t *flow, uint32_t row)
+{
+    const instruction_t &at_hand = flow->rows[row];
+    format_t format = bytecode::opcode_info(at_hand.opcode).format;
+    _traced_t made = _UNTRACED;
+    if (at_hand.opcode == bytecode::opcode_t::address_of)
+    {
+        made.place = at_hand.word;
+        made.address_of = flow->offsets[row];
+    }
+    else if (at_hand.opcode == bytecode::opcode_t::move || at_hand.opcode == bytecode::opcode_t::address_field)
+    {
+        made = _trace(flow, row, at_hand.b);
+        made.field = made.field || (at_hand.opcode == bytecode::opcode_t::address_field && (made.place != _NONE || made.element != _NONE));
+    }
+    else if (_is_element_row(at_hand))
+    {
+        made.element = row;
+    }
+    else if (format == format_t::frame_load || format == format_t::through_load)
+    {
+        made.loaded = static_cast<uint8_t>((format == format_t::frame_load ? at_hand.b : at_hand.c) + 1);
+    }
+    return made;
+}
+
+// The function's rows and each register's trace as each is reached, to a fixed point over the paths. False for a
+// function longer than _AIMED_ROWS.
+static bool _walk_flow(const bytecode::program_t *program, uint32_t function, _flow_t *flow)
+{
+    flow->shown = bytecode::function(program, function);
+    flow->function = function;
+    flow->count = 0;
+    uint32_t words = 0;
+    for (uint32_t at = 0; at < flow->shown.code.count; at += words)
+    {
+        if (flow->count == _AIMED_ROWS || !bytecode::decode(flow->shown.code.data, flow->shown.code.count, at, &flow->rows[flow->count], &words))
+        {
+            return false;
+        }
+        flow->offsets[flow->count] = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(flow->shown.code.data + at) - program->block);
+        flow->reached[flow->count++] = false;
+    }
+    uint32_t frame_size = flow->shown.frame_size;
+    for (uint32_t held = 0; held < frame_size && flow->count > 0; held++)
+    {
+        *_trace_at(flow, 0, held) = _UNTRACED;
+    }
+    flow->reached[0] = flow->count > 0;
+    for (bool changed = flow->count > 0; changed;)
+    {
+        changed = false;
+        for (uint32_t row = 0; row < flow->count; row++)
+        {
+            if (!flow->reached[row])
+            {
+                continue;
+            }
+            _traced_t after[256];
+            memcpy(after, _trace_at(flow, row, 0), frame_size * sizeof(_traced_t));
+            bytecode::registers_t touched = {};
+            bytecode::registers_of(flow->rows[row], &touched);
+            _traced_t made = _made(flow, row);
+            for (uint32_t clobbered = touched.clobber < 0 ? frame_size : static_cast<uint32_t>(touched.clobber); clobbered < frame_size; clobbered++)
+            {
+                after[clobbered] = _UNTRACED;
+            }
+            for (uint32_t write = 0; write < touched.write_count; write++)
+            {
+                after[touched.writes[write]] = made;
+            }
+            uint32_t goes = _way(program, flow, row, 0);
+            for (uint32_t which = 0; goes != _NONE; goes = _way(program, flow, row, ++which))
+            {
+                bool first = !flow->reached[goes];
+                bool moved = first;
+                flow->reached[goes] = true;
+                for (uint32_t held = 0; held < frame_size; held++)
+                {
+                    _traced_t *joined = _trace_at(flow, goes, held);
+                    if (first)
+                    {
+                        *joined = after[held];
+                    }
+                    else if (!_alike(*joined, after[held]))
+                    {
+                        // What the paths bring apart names nothing; two references, or one and a value, are marked so.
+                        _traced_t none = _UNTRACED;
+                        none.apart = joined->apart || after[held].apart || joined->place != _NONE || after[held].place != _NONE || joined->element != _NONE || after[held].element != _NONE;
+                        moved = moved || !_alike(*joined, none);
+                        *joined = none;
+                    }
+                }
+                changed = changed || (moved && goes <= row);
+            }
+        }
+    }
+    return true;
+}
+
+// Whether `held` is live into each row, read on some path from it before it is written or clobbered: what the
+// verifier's pins ask (`_check_pins`), by a walk of this file's own.
+static void _live_rows(const bytecode::program_t *program, const _flow_t *flow, uint32_t held, bool *live)
+{
+    for (uint32_t row = 0; row < flow->count; row++)
+    {
+        live[row] = false;
+    }
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (uint32_t row = flow->count; row-- > 0;)
+        {
+            bool into = _reads(flow->rows[row], held);
+            uint32_t goes = into || _writes(flow->rows[row], held) ? _NONE : _way(program, flow, row, 0);
+            for (uint32_t which = 0; goes != _NONE && !into; goes = _way(program, flow, row, ++which))
+            {
+                into = live[goes];
+            }
+            changed = changed || into != live[row];
+            live[row] = into;
+        }
+    }
+}
+
+// Whether the reference the `address_of` at block offset `made` wrote is read by no row before `row` in the code, where
+// the verifier would meet it first, and by none that another `address_of`'s may reach too.
+static bool _read_first_at(const _flow_t *flow, uint32_t row, uint32_t made)
+{
+    for (uint32_t other = 0; other < flow->count; other++)
+    {
+        bytecode::registers_t touched = {};
+        bytecode::registers_of(flow->rows[other], &touched);
+        for (uint32_t read = 0; read < touched.read_count; read++)
+        {
+            _traced_t held = _trace(flow, other, touched.reads[read]);
+            if (held.apart || (other < row && held.place != _NONE && held.address_of == made))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static uint32_t _slot_record_at(const bytecode::function_t &shown, uint32_t place);
+
 // Whether a block holds an enum's record (plans/005-data 03 R9).
 static bool _has_enumeration(const bytecode::program_t *program)
 {
@@ -605,9 +881,8 @@ static bool _has_optional(const bytecode::program_t *program)
 
 // An instruction at random that reaches into an optional slot, by `kind`: 0, a frame load of an optional slot's
 // presence byte; 1, a `make_case` naming an optional's payload; 2, a through load by a reference an address_field made
-// into an optional slot's value, the registers' references followed in order through `address_of`, `address_field` and
-// `move`, where a register earlier holds a value loaded of its type, which `*stored` names, so a store of it is
-// otherwise sound. False when the block has none.
+// into an optional slot's value, where another register holds a value loaded of its type, which `*stored` names, so a
+// store of it is otherwise sound, each by every path to the row alike (`_walk_flow`). False when the block has none.
 static bool _pick_into_optional(const bytecode::verified_program_t *verified, test::random_t *random, uint32_t kind, uint32_t *offset, instruction_t *instruction, uint8_t *stored)
 {
     const bytecode::program_t *program = bytecode::program(verified);
@@ -615,15 +890,16 @@ static bool _pick_into_optional(const bytecode::verified_program_t *verified, te
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
         bytecode::function_t chosen = bytecode::function(program, function);
-        // Each register's: 1 for a reference to an optional slot, 2 for one into its value, else 0.
-        uint8_t into[256] = {};
-        // And each register's loaded value's type, plus 1, or 0; the last register loaded with each type.
-        uint8_t loaded[256] = {};
-        uint32_t last_of[256] = {};
+        if (kind == 2 && !_walk_flow(program, function, &_flow))
+        {
+            continue;
+        }
+        uint32_t row_index = 0;
         uint32_t words = 0;
         instruction_t at_hand = {};
         for (uint32_t at = 0; at < chosen.code.count && bytecode::decode(chosen.code.data, chosen.code.count, at, &at_hand, &words); at += words)
         {
+            uint8_t held = 0;
             bool matches = false;
             if (at_hand.opcode == bytecode::opcode_t::load_frame && kind == 0)
             {
@@ -642,43 +918,23 @@ static bool _pick_into_optional(const bytecode::verified_program_t *verified, te
             }
             else if (at_hand.opcode == bytecode::opcode_t::load_through && kind == 2)
             {
-                uint32_t value = last_of[at_hand.c];
-                matches = into[at_hand.b] == 2 && value > 0 && loaded[value - 1] == at_hand.c + 1;
+                // The first register that holds one, but the reference's own.
+                _traced_t into = _trace(&_flow, row_index, at_hand.b);
+                uint32_t value = into.place != _NONE && into.field && _is_optional_record(program, _slot_record_at(chosen, into.place)) ? 0 : chosen.frame_size;
+                while (value < chosen.frame_size && _trace(&_flow, row_index, value).loaded != at_hand.c + 1)
+                {
+                    value++;
+                }
+                matches = value < chosen.frame_size;
+                held = static_cast<uint8_t>(value);
             }
             if (matches && test::below(random, ++found) == 0)
             {
                 *offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(chosen.code.data + at) - program->block);
                 *instruction = at_hand;
-                *stored = kind == 2 ? static_cast<uint8_t>(last_of[at_hand.c] - 1) : 0;
+                *stored = held;
             }
-            // Only what writes its `a` a reference or a load's value changes it: a copy's or a store's `a` is read.
-            format_t format = bytecode::opcode_info(at_hand.opcode).format;
-            uint8_t written = into[at_hand.a];
-            if (format == format_t::frame_load || format == format_t::through_load)
-            {
-                written = 0;
-            }
-            else if (at_hand.opcode == bytecode::opcode_t::address_of)
-            {
-                written = 0;
-                for (uint32_t slot = 0; slot < chosen.slots.count; slot++)
-                {
-                    const bytecode::slot_t &row = chosen.slots.data[slot];
-                    written = row.kind == bytecode::slot_kind_t::memory && row.place == at_hand.word && _is_optional_record(program, row.record) ? 1 : written;
-                }
-            }
-            else if (at_hand.opcode == bytecode::opcode_t::address_field)
-            {
-                written = into[at_hand.b] != 0 ? 2 : 0;
-            }
-            else if (at_hand.opcode == bytecode::opcode_t::move)
-            {
-                written = into[at_hand.b];
-            }
-            into[at_hand.a] = written;
-            uint32_t type = format == format_t::frame_load ? at_hand.b : (format == format_t::through_load ? at_hand.c : UINT32_MAX);
-            loaded[at_hand.a] = type != UINT32_MAX ? static_cast<uint8_t>(type + 1) : (format == format_t::frame_store || format == format_t::through_store ? loaded[at_hand.a] : 0);
-            last_of[type != UINT32_MAX ? type : 0] = type != UINT32_MAX ? at_hand.a + 1u : last_of[0];
+            row_index++;
         }
     }
     return found > 0;
@@ -1421,25 +1677,17 @@ static bool _has_span(const bytecode::program_t *program)
     return false;
 }
 
-// The record of the memory slot whose `address_of` last loaded register `loaded_register` before row `index`, within
-// its block's rows since the last call; UINT32_MAX for none.
-static uint32_t _span_slot_record(const bytecode::function_t &shown, const instruction_t *rows, uint32_t index, uint8_t loaded_register)
+static bool _has_span_row(const bytecode::program_t *program, uint32_t function)
 {
-    for (uint32_t back = index; back-- > 0 && rows[back].opcode != bytecode::opcode_t::call;)
+    bytecode::function_t shown = bytecode::function(program, function);
+    instruction_t row = {};
+    uint32_t words = 0;
+    bool spans = false;
+    for (uint32_t at = 0; at < shown.code.count && !spans && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
     {
-        if (rows[back].opcode == bytecode::opcode_t::address_of && rows[back].a == loaded_register)
-        {
-            for (uint32_t at = 0; at < shown.slots.count; at++)
-            {
-                if (shown.slots.data[at].kind == bytecode::slot_kind_t::memory && shown.slots.data[at].place == rows[back].word)
-                {
-                    return shown.slots.data[at].record;
-                }
-            }
-            return UINT32_MAX;
-        }
+        spans = row.opcode == bytecode::opcode_t::span_make || row.opcode == bytecode::opcode_t::span_make_mutable || row.opcode == bytecode::opcode_t::span_element || row.opcode == bytecode::opcode_t::span_element_mutable;
     }
-    return UINT32_MAX;
+    return spans;
 }
 
 // A span's mutation (005/07 R23, R27, R28), one of nine, each aimed at a rule and, where it falls at one row, held to
@@ -1484,48 +1732,35 @@ static bool _mutate_span(const bytecode::program_t *program, uint8_t *block, tes
         change->expected = bytecode::rule_t::record_field;
         return true;
     }
-    constexpr uint32_t ROWS = 2048;
-    static instruction_t rows[ROWS];
-    static uint32_t ats[ROWS];
     uint32_t chosen_function = UINT32_MAX;
     uint32_t chosen_row = 0;
     uint32_t chosen_other = 0; // the call, the reload or the load, by the kind
     instruction_t chosen_made = {};
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
-        bytecode::function_t shown = bytecode::function(program, function);
-        uint32_t count = 0;
-        uint32_t words = 0;
-        bool whole = true;
-        for (uint32_t at = 0; at < shown.code.count && whole; at += words)
-        {
-            whole = count < ROWS && bytecode::decode(shown.code.data, shown.code.count, at, &rows[count], &words);
-            ats[count++] = at;
-        }
-        if (!whole)
+        if (!_has_span_row(program, function) || !_walk_flow(program, function, &_flow))
         {
             continue;
         }
+        const bytecode::function_t &shown = _flow.shown;
+        const instruction_t *rows = _flow.rows;
+        uint32_t count = _flow.count;
         for (uint32_t index = 0; index < count; index++)
         {
             const instruction_t &row = rows[index];
             bool make = row.opcode == bytecode::opcode_t::span_make || row.opcode == bytecode::opcode_t::span_make_mutable;
-            // The next call after a row, in code order, and whether a slice lies between, which would read the make's
-            // span first.
+            // The call that ends a row's block, `count` where its block ends otherwise, and whether a slice lies
+            // between, which would read the make's span first.
             uint32_t call = index;
             bool sliced = false;
             while (call < count && rows[call].opcode != bytecode::opcode_t::call)
             {
                 sliced = sliced || rows[call].opcode == bytecode::opcode_t::span_slice || rows[call].opcode == bytecode::opcode_t::span_slice_mutable;
-                call++;
+                call = _ends_block(bytecode::opcode_info(rows[call].opcode).format) ? count : call + 1;
             }
-            // The slot's `address_of` before a make, by its register.
-            uint32_t loaded = UINT32_MAX;
-            for (uint32_t back = index; back-- > 0 && make && loaded == UINT32_MAX;)
-            {
-                loaded = rows[back].opcode == bytecode::opcode_t::address_of && rows[back].a == row.a ? back : (rows[back].opcode == bytecode::opcode_t::call ? index : UINT32_MAX);
-            }
-            loaded = loaded == index ? UINT32_MAX : loaded;
+            // The `address_of` of the make's slot, by its register.
+            _traced_t into = make ? _trace(&_flow, index, row.a) : _UNTRACED;
+            bool loaded = into.place != _NONE && !into.field;
             // The slot reloaded into the make's own register, which the call then passes (AQ336: reloaded into another,
             // a jump or a second make in its place leaves the call's argument register as it was, argument_reference
             // first).
@@ -1536,9 +1771,9 @@ static bool _mutate_span(const bytecode::program_t *program, uint8_t *block, tes
             switch (kind)
             {
             case 0:
-                matches = make && loaded != UINT32_MAX && call < count && !sliced;
+                matches = loaded && call < count && !sliced;
                 other = call;
-                made = matches ? rows[loaded] : row;
+                made = {.opcode = bytecode::opcode_t::address_of, .a = row.a, .b = 0, .c = 0, .d = 0, .word = into.place};
                 break;
             case 1:
                 matches = reloaded;
@@ -1559,9 +1794,10 @@ static bool _mutate_span(const bytecode::program_t *program, uint8_t *block, tes
                 {
                     second++;
                 }
-                bool first = make && second < call && rows[second].a != row.a;
-                uint32_t record = first ? _span_slot_record(shown, rows, index, row.a) : UINT32_MAX;
-                matches = record != UINT32_MAX && record == _span_slot_record(shown, rows, second, rows[second].a);
+                bool first = loaded && second < call && call < count && rows[second].a != row.a;
+                _traced_t beside = first ? _trace(&_flow, second, rows[second].a) : _UNTRACED;
+                uint32_t record = first ? _slot_record_at(shown, into.place) : _NONE;
+                matches = record != _NONE && beside.place != _NONE && !beside.field && record == _slot_record_at(shown, beside.place);
                 other = second;
                 made = first ? rows[second] : row;
                 made.b = row.a;
@@ -1612,8 +1848,8 @@ static bool _mutate_span(const bytecode::program_t *program, uint8_t *block, tes
             if (matches && test::below(random, ++found) == 0)
             {
                 chosen_function = function;
-                chosen_row = ats[index];
-                chosen_other = ats[other];
+                chosen_row = (_flow.offsets[index] - _flow.offsets[0]) / 4;
+                chosen_other = (_flow.offsets[other] - _flow.offsets[0]) / 4;
                 chosen_made = made;
             }
         }
@@ -2293,11 +2529,12 @@ static bool _has_element(const bytecode::program_t *program)
 }
 
 // R43.5's twelve aimed element mutations, kinds 4 to 15 of `_mutate_element`, each where an element reference is live
-// and each with its expected rule. A function's rows are walked in code order, each register traced to the
-// `address_of` that made it (through `move` and `address_field`, the field's root kept) or to the element row that
-// did; an element row's reference is live from it to its register's last read before the register is written again.
-// A row of the kind wanted inside that range, whose reference comes from another slot of the record wanted, has that
-// slot's `address_of` retargeted to the base's place:
+// and each with its expected rule. Each register is traced to the `address_of` that made it (through `move` and
+// `address_field`, the field's root kept) or to the element row that did, by every path alike (`_walk_flow`), and an
+// element row's reference is live into each row from which some path reads it before its register is written again
+// (`_live_rows`, AQ680: by the rows' order alone, the other arm of a branch passed for its last read). A row of the
+// kind wanted that it is live into, whose reference comes from another slot of the record wanted, has that slot's
+// `address_of` retargeted to the base's place:
 // - 4 a push on the base, 5 a store of the base's word, 6 a copy of the base under a writable reference, 8 a pop, each
 //   `element_pinned`;
 // - 7 a call passing the base `&mutable` while the reference is live and no argument of the call is an element's,
@@ -2320,17 +2557,6 @@ static bool _has_element(const bytecode::program_t *program)
 // Kinds 17 and 18 take only a map value's reference and its map's `address_of` read by no row before the one aimed at,
 // since a `&mutable` loop's `map_own` may share it, and would then be refused first by `element_pinned`.
 // False when the block has no candidate.
-constexpr uint32_t _AIMED_ROWS = 4096; // a function longer than this is passed over
-constexpr uint32_t _NONE = UINT32_MAX;
-
-struct _traced_t
-{
-    uint32_t place;        // the slot's place the register's reference names, or _NONE
-    uint32_t address_of;   // the offset of the `address_of` that made it, in the block
-    uint32_t element;      // the row index of the element row that made it, or _NONE
-    bool field;            // a field of `place`'s slot, by `address_field`
-};
-
 static uint32_t _slot_record_at(const bytecode::function_t &shown, uint32_t place)
 {
     for (uint32_t slot = 0; slot < shown.slots.count; slot++)
@@ -2343,132 +2569,47 @@ static uint32_t _slot_record_at(const bytecode::function_t &shown, uint32_t plac
     return _NONE;
 }
 
-// A call's arguments' traces, each from the last row before it, back to `from`, that wrote its window register: an
-// `address_of`'s slot, a `move`'s source as that row met it, or else an element row's or nothing; whether any is an
-// element's.
-static bool _call_arguments(const instruction_t *rows, const uint32_t *offsets, const _traced_t (*traced_at)[2], uint32_t from, uint32_t row, _traced_t *arguments)
+// A call's arguments' traces, its window's registers' as it is reached; whether any is an element's.
+static bool _call_arguments(const _flow_t *flow, uint32_t row, _traced_t *arguments)
 {
-    const instruction_t &call = rows[row];
+    const instruction_t &call = flow->rows[row];
     bool any_element = false;
     for (uint32_t argument = 0; argument < call.b && argument < 64; argument++)
     {
-        arguments[argument] = {.place = _NONE, .address_of = 0, .element = _NONE, .field = false};
-        for (uint32_t before = row; before-- > from;)
-        {
-            bytecode::registers_t touched = {};
-            bytecode::registers_of(rows[before], &touched);
-            bool wrote = false;
-            for (uint32_t write = 0; write < touched.write_count; write++)
-            {
-                wrote = wrote || touched.writes[write] == call.a + argument;
-            }
-            if (wrote)
-            {
-                const instruction_t &writer = rows[before];
-                arguments[argument] = writer.opcode == bytecode::opcode_t::address_of ? _traced_t{.place = writer.word, .address_of = offsets[before], .element = _NONE, .field = false}
-                                      : writer.opcode == bytecode::opcode_t::move   ? traced_at[before][1]
-                                                                                    : _traced_t{.place = _NONE, .address_of = 0, .element = before, .field = false};
-                break;
-            }
-        }
+        arguments[argument] = _trace(flow, row, call.a + argument);
         any_element = any_element || arguments[argument].element != _NONE;
     }
     return any_element;
 }
 
-// Whether the register the `address_of` at block offset `made` wrote is read by no row from it to `row`, `row` itself
-// apart: the row aimed at is the first to use it.
-static bool _read_only_at(const instruction_t *rows, const uint32_t *offsets, uint32_t row, uint32_t made)
+static bool _has_element_row(const bytecode::program_t *program, uint32_t function)
 {
-    uint32_t from = row;
-    while (from > 0 && offsets[from] != made)
+    bytecode::function_t shown = bytecode::function(program, function);
+    instruction_t row = {};
+    uint32_t words = 0;
+    bool elements = false;
+    for (uint32_t at = 0; at < shown.code.count && !elements && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
     {
-        from--;
+        elements = _is_element_row(row);
     }
-    if (offsets[from] != made)
-    {
-        return false;
-    }
-    for (uint32_t between = from + 1; between < row; between++)
-    {
-        bytecode::registers_t touched = {};
-        bytecode::registers_of(rows[between], &touched);
-        for (uint32_t read = 0; read < touched.read_count; read++)
-        {
-            if (touched.reads[read] == rows[from].a)
-            {
-                return false;
-            }
-        }
-    }
-    return true;
+    return elements;
 }
 
 static bool _aim_element(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change, uint32_t kind)
 {
-    static uint32_t offsets[_AIMED_ROWS];
-    static instruction_t rows[_AIMED_ROWS];
-    static _traced_t traced_at[_AIMED_ROWS][2]; // each row's two reference operands' traces as the row met them: a's and b's
+    static bool live[_AIMED_ROWS]; // the element's reference into each row
     uint32_t found = 0;
     uint32_t chosen_offset = 0;
     uint32_t chosen_place = 0;
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
-        bytecode::function_t shown = bytecode::function(program, function);
-        uint32_t count = 0;
-        uint32_t words = 0;
-        instruction_t at_hand = {};
-        bool elements = false;
-        for (uint32_t at = 0; at < shown.code.count && count < _AIMED_ROWS && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
-        {
-            offsets[count] = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
-            rows[count++] = at_hand;
-            elements = elements || _is_element_row(at_hand);
-        }
-        if (!elements || count == _AIMED_ROWS)
+        if (!_has_element_row(program, function) || !_walk_flow(program, function, &_flow))
         {
             continue;
         }
-        // Each register's trace, row by row; each row's a and b traces kept as it met them.
-        _traced_t registers[256];
-        for (_traced_t &held : registers)
-        {
-            held = {.place = _NONE, .address_of = 0, .element = _NONE, .field = false};
-        }
-        for (uint32_t row = 0; row < count; row++)
-        {
-            const instruction_t &held = rows[row];
-            traced_at[row][0] = registers[held.a];
-            traced_at[row][1] = registers[held.b];
-            bytecode::registers_t touched = {};
-            bytecode::registers_of(held, &touched);
-            _traced_t made = {.place = _NONE, .address_of = 0, .element = _NONE, .field = false};
-            if (held.opcode == bytecode::opcode_t::address_of)
-            {
-                made = {.place = held.word, .address_of = offsets[row], .element = _NONE, .field = false};
-            }
-            else if (held.opcode == bytecode::opcode_t::move)
-            {
-                made = registers[held.b];
-            }
-            else if (held.opcode == bytecode::opcode_t::address_field)
-            {
-                made = registers[held.b];
-                made.field = true;
-            }
-            else if (_is_element_row(held))
-            {
-                made = {.place = _NONE, .address_of = 0, .element = row, .field = false};
-            }
-            for (uint32_t write = 0; write < touched.write_count; write++)
-            {
-                registers[touched.writes[write]] = made;
-            }
-            for (uint32_t clobbered = touched.clobber < 0 ? 256u : static_cast<uint32_t>(touched.clobber); clobbered < 256 && clobbered < shown.frame_size; clobbered++)
-            {
-                registers[clobbered] = {.place = _NONE, .address_of = 0, .element = _NONE, .field = false};
-            }
-        }
+        const bytecode::function_t &shown = _flow.shown;
+        const instruction_t *rows = _flow.rows;
+        uint32_t count = _flow.count;
         // Kind 13: every call with a struct result's address and another address argument of the result's record.
         for (uint32_t row = 0; row < count && kind == 13; row++)
         {
@@ -2484,7 +2625,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                 memory_slots += callee.slots.data[slot].kind == bytecode::slot_kind_t::memory ? 1 : 0;
             }
             _traced_t arguments[64] = {};
-            PYCO_SCRIPT_UNUSED(_call_arguments(rows, offsets, traced_at, 0, row, arguments));
+            PYCO_SCRIPT_UNUSED(_call_arguments(&_flow, row, arguments));
             uint32_t ordinal = 0;
             for (uint32_t argument = 0; argument < target.b && argument < 64 && argument < callee.parameters.count; argument++)
             {
@@ -2521,7 +2662,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
             }
             bool writable = bound.opcode == bytecode::opcode_t::array_element_mutable || bound.opcode == bytecode::opcode_t::fixed_element_mutable ||
                             bound.opcode == bytecode::opcode_t::map_value_element_mutable || bound.opcode == bytecode::opcode_t::optional_value_mutable;
-            _traced_t base = traced_at[element][1];
+            _traced_t base = _trace(&_flow, element, bound.b);
             bool nested = base.element != _NONE;
             // Kinds 17 and 18 take a map value's reference, or for 17 an element's reference inside a map's value.
             const instruction_t &outermost = nested ? rows[base.element] : bound;
@@ -2530,7 +2671,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
             // pins the fixed array's place too.
             bool fixed = bound.opcode == bytecode::opcode_t::fixed_element || bound.opcode == bytecode::opcode_t::fixed_element_mutable ||
                          (nested && (rows[base.element].opcode == bytecode::opcode_t::fixed_element || rows[base.element].opcode == bytecode::opcode_t::fixed_element_mutable));
-            _traced_t outer = nested ? traced_at[base.element][1] : base;
+            _traced_t outer = nested ? _trace(&_flow, base.element, rows[base.element].b) : base;
             if (outer.place == _NONE || (kind == 14 ? !fixed : kind == 17 ? !map : kind == 18 ? !map || nested : (kind == 9) != nested))
             {
                 continue;
@@ -2540,31 +2681,15 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
             {
                 continue;
             }
-            // Its live range: to the last read of its register before the register is written again.
-            uint32_t last = element;
-            for (uint32_t row = element + 1; row < count; row++)
+            _live_rows(program, &_flow, bound.a, live);
+            for (uint32_t row = 0; row < count; row++)
             {
-                bytecode::registers_t touched = {};
-                bytecode::registers_of(rows[row], &touched);
-                for (uint32_t read = 0; read < touched.read_count; read++)
+                // Its reference live into the row; or, of a call that takes the element, moved into the call's window,
+                // past its register's last read: kind 11 asks the window.
+                if (row == element || (kind != 11 && (!live[row] || _trace(&_flow, row, bound.a).element != element)))
                 {
-                    last = touched.reads[read] == bound.a ? row : last;
+                    continue;
                 }
-                bool rewritten = touched.clobber >= 0 && bound.a >= static_cast<uint32_t>(touched.clobber);
-                for (uint32_t write = 0; write < touched.write_count; write++)
-                {
-                    rewritten = rewritten || touched.writes[write] == bound.a;
-                }
-                if (rewritten)
-                {
-                    break;
-                }
-            }
-            // A call taking the element is past its register's last read, the move into the window: kind 11 looks to
-            // the function's end.
-            uint32_t through = kind == 11 ? count - 1 : last;
-            for (uint32_t row = element + 1; row <= through && row < count; row++)
-            {
                 const instruction_t &target = rows[row];
                 bytecode::format_t format = bytecode::opcode_info(target.opcode).format;
                 bool store = format == bytecode::format_t::memory_zero || target.opcode == bytecode::opcode_t::copy || target.opcode == bytecode::opcode_t::move_record ||
@@ -2625,9 +2750,9 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                 }
                 if (operand != _NONE)
                 {
-                    _traced_t named = traced_at[row][operand];
+                    _traced_t named = _trace(&_flow, row, operand == 0 ? target.a : target.b);
                     if (named.place != _NONE && (!named.field || kind == 14) && named.element == _NONE && named.place != outer.place && _slot_record_at(shown, named.place) == base_record &&
-                        (kind < 17 || _read_only_at(rows, offsets, row, named.address_of)) && test::below(random, ++found) == 0)
+                        (kind < 17 || _read_first_at(&_flow, row, named.address_of)) && test::below(random, ++found) == 0)
                     {
                         chosen_offset = named.address_of;
                         chosen_place = outer.place;
@@ -2638,7 +2763,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                 {
                     continue;
                 }
-                // A call: its window's arguments' traces, read from the rows before it that wrote the window.
+                // A call: its window's arguments' traces.
                 bytecode::function_t callee = bytecode::function(program, target.word);
                 uint32_t memory_slots = 0;
                 for (uint32_t slot = 0; slot < callee.slots.count; slot++)
@@ -2646,7 +2771,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                     memory_slots += callee.slots.data[slot].kind == bytecode::slot_kind_t::memory ? 1 : 0;
                 }
                 _traced_t arguments[64] = {};
-                bool any_element = _call_arguments(rows, offsets, traced_at, element, row, arguments);
+                bool any_element = _call_arguments(&_flow, row, arguments);
                 uint32_t ordinal = 0;
                 for (uint32_t argument = 0; argument < target.b && argument < 64 && argument < callee.parameters.count; argument++)
                 {
@@ -2658,7 +2783,13 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                     bool result = slot < callee.slots.count && callee.slots.data[slot].kind == bytecode::slot_kind_t::result;
                     bool mutable_parameter = callee.modes.data[argument] == bytecode::parameter_mode_t::mutable_reference;
                     _traced_t named = arguments[argument];
-                    if (result || named.place == _NONE || named.field || named.element != _NONE)
+                    // Nor beside an argument of the base's own slot, which `argument_overlap` would refuse first.
+                    bool beside_base = false;
+                    for (uint32_t other = 0; other < target.b && other < 64; other++)
+                    {
+                        beside_base = beside_base || arguments[other].place == outer.place;
+                    }
+                    if (result || beside_base || named.place == _NONE || named.field || named.element != _NONE)
                     {
                         continue;
                     }
@@ -2712,10 +2843,9 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
 // of that constant, its two words as the address's, so the row takes an element of the constant. A row that takes a
 // writable one is refused, `reference_mutable`, and so is a row before it that writes through the register, or
 // `argument_reference` where a call passes it to be written; a program the verifier accepts reads the constant's
-// elements alike on the VM and the evaluator. The base's `address_of` is the last row before the element row that wrote
-// its register. Kind 22, `of_optional`: the same under an optional's value bound for writing, which the program would
-// write the constant through; it takes only a row that is the first to read the register, so `reference_mutable` must
-// fall there. False when there is none.
+// elements alike on the VM and the evaluator. Kind 22, `of_optional`: the same under an optional's value bound for
+// writing, which the program would write the constant through; it takes only a row that is the first in the code to
+// read the reference, so `reference_mutable` must fall there. False when there is none.
 static bool _element_of_a_constant(const bytecode::program_t *program, uint8_t *block, test::random_t *random, bool of_optional, _change_t *change)
 {
     uint32_t found = 0;
@@ -2726,56 +2856,31 @@ static bool _element_of_a_constant(const bytecode::program_t *program, uint8_t *
     uint32_t chosen_at = 0;
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
-        bytecode::function_t shown = bytecode::function(program, function);
-        uint32_t made_at[256];  // each register's `address_of`'s offset in the block, or _NONE
-        uint32_t made_of[256];  // and the slot's place it names
-        bool read_since[256];   // whether a row read the register since
-        for (uint32_t index = 0; index < 256; index++)
+        if (!_has_element_row(program, function) || !_walk_flow(program, function, &_flow))
         {
-            made_at[index] = _NONE;
-            made_of[index] = 0;
-            read_since[index] = false;
+            continue;
         }
-        uint32_t words = 0;
-        instruction_t at_hand = {};
-        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
+        for (uint32_t row = 0; row < _flow.count; row++)
         {
-            bool taken = of_optional ? at_hand.opcode == bytecode::opcode_t::optional_value_mutable && !read_since[at_hand.b] : _is_element_row(at_hand);
-            if (taken && made_at[at_hand.b] != _NONE)
+            const instruction_t &at_hand = _flow.rows[row];
+            bool taken = of_optional ? at_hand.opcode == bytecode::opcode_t::optional_value_mutable : _is_element_row(at_hand);
+            _traced_t base = taken ? _trace(&_flow, row, at_hand.b) : _UNTRACED;
+            if (base.place == _NONE || base.field || (of_optional && !_read_first_at(&_flow, row, base.address_of)))
             {
-                uint32_t record = _slot_record_at(shown, made_of[at_hand.b]);
-                for (uint32_t constant = 0; constant < bytecode::memory_constant_count(program) && record != _NONE; constant++)
+                continue;
+            }
+            uint32_t record = _slot_record_at(_flow.shown, base.place);
+            for (uint32_t constant = 0; constant < bytecode::memory_constant_count(program) && record != _NONE; constant++)
+            {
+                bytecode::memory_constant_t held = bytecode::memory_constant(program, constant);
+                if (held.record == record && bytecode::constant_placed(held) && test::below(random, ++found) == 0)
                 {
-                    bytecode::memory_constant_t held = bytecode::memory_constant(program, constant);
-                    if (held.record == record && bytecode::constant_placed(held) && test::below(random, ++found) == 0)
-                    {
-                        offset = made_at[at_hand.b];
-                        chosen_function = function;
-                        chosen_at = at;
-                        writable = bytecode::opcode_info(at_hand.opcode).writes != bytecode::writes_t::none;
-                        instruction = {.opcode = bytecode::opcode_t::constant_address, .a = at_hand.b, .b = 0, .c = 0, .d = 0, .word = constant};
-                    }
+                    offset = base.address_of;
+                    chosen_function = function;
+                    chosen_at = (_flow.offsets[row] - _flow.offsets[0]) / 4;
+                    writable = bytecode::opcode_info(at_hand.opcode).writes != bytecode::writes_t::none;
+                    instruction = {.opcode = bytecode::opcode_t::constant_address, .a = static_cast<uint8_t>(_word_at(program->block, base.address_of) >> 8), .b = 0, .c = 0, .d = 0, .word = constant};
                 }
-            }
-            bytecode::registers_t touched = {};
-            bytecode::registers_of(at_hand, &touched);
-            for (uint32_t read = 0; read < touched.read_count; read++)
-            {
-                read_since[touched.reads[read]] = true;
-            }
-            for (uint32_t write = 0; write < touched.write_count; write++)
-            {
-                made_at[touched.writes[write]] = _NONE;
-            }
-            for (uint32_t clobbered = touched.clobber < 0 ? 256u : static_cast<uint32_t>(touched.clobber); clobbered < 256; clobbered++)
-            {
-                made_at[clobbered] = _NONE;
-            }
-            if (at_hand.opcode == bytecode::opcode_t::address_of)
-            {
-                made_at[at_hand.a] = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
-                made_of[at_hand.a] = at_hand.word;
-                read_since[at_hand.a] = false;
             }
         }
     }
@@ -2799,9 +2904,9 @@ static bool _element_of_a_constant(const bytecode::program_t *program, uint8_t *
 }
 
 // Kind 19 (AQ265): an element row's holder made the function's result, unwritten there. The row's base comes from an
-// `address_of` of a memory slot of the record of one of the function's results, whose address parameter's register no
-// row before the element row names, in code order; the row's `b` is made that register, so the row reads the result's
-// slot before any row writes it (`slot_unwritten` at the row). False when there is none.
+// `address_of` of a memory slot of the record of one of the function's results, and some path reaches the row through
+// none that names the result's address parameter's register; the row's `b` is made that register, so the row reads the
+// result's slot before any row of that path writes it (`slot_unwritten` at the row). False when there is none.
 static bool _holder_unwritten(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     uint32_t found = 0;
@@ -2809,7 +2914,11 @@ static bool _holder_unwritten(const bytecode::program_t *program, uint8_t *block
     instruction_t instruction = {};
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
-        bytecode::function_t shown = bytecode::function(program, function);
+        if (!_has_element_row(program, function) || !_walk_flow(program, function, &_flow))
+        {
+            continue;
+        }
+        const bytecode::function_t &shown = _flow.shown;
         // Each result's address register and record, as `_struct_areas` lays the addresses out: the struct
         // parameters' first, then the results'.
         uint32_t parameter_slots = 0;
@@ -2836,48 +2945,43 @@ static bool _holder_unwritten(const bytecode::program_t *program, uint8_t *block
             }
             ordinal++;
         }
-        uint32_t made_of[256]; // each register's `address_of`'s place, or _NONE
-        bool named[256] = {};  // whether a row so far names the register
-        for (uint32_t index = 0; index < 256; index++)
+        for (uint32_t parameter = 0; parameter < shown.parameters.count; parameter++)
         {
-            made_of[index] = _NONE;
-        }
-        uint32_t words = 0;
-        instruction_t at_hand = {};
-        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
-        {
-            bool element_row = _is_element_row(at_hand);
-            uint32_t record = element_row && made_of[at_hand.b] != _NONE ? _slot_record_at(shown, made_of[at_hand.b]) : _NONE;
-            for (uint32_t parameter = 0; parameter < shown.parameters.count && record != _NONE; parameter++)
+            if (result_record[parameter] == _NONE)
             {
-                if (result_record[parameter] == record && !named[parameter] && test::below(random, ++found) == 0)
+                continue;
+            }
+            // The rows some path reaches before it names the parameter's register.
+            static bool unnamed[_AIMED_ROWS];
+            for (uint32_t row = 0; row < _flow.count; row++)
+            {
+                unnamed[row] = row == 0;
+            }
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                for (uint32_t row = 0; row < _flow.count; row++)
                 {
-                    offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
-                    instruction = at_hand;
-                    instruction.b = static_cast<uint8_t>(parameter);
-                    change->expected_function = function;
-                    change->expected_offset = at;
+                    bool names = !unnamed[row] || _reads(_flow.rows[row], parameter) || _writes(_flow.rows[row], parameter);
+                    uint32_t goes = names ? _NONE : _way(program, &_flow, row, 0);
+                    for (uint32_t which = 0; goes != _NONE; goes = _way(program, &_flow, row, ++which))
+                    {
+                        changed = changed || (!unnamed[goes] && goes < row);
+                        unnamed[goes] = true;
+                    }
                 }
             }
-            bytecode::registers_t touched = {};
-            bytecode::registers_of(at_hand, &touched);
-            for (uint32_t read = 0; read < touched.read_count; read++)
+            for (uint32_t row = 0; row < _flow.count; row++)
             {
-                named[touched.reads[read]] = true;
-            }
-            for (uint32_t write = 0; write < touched.write_count; write++)
-            {
-                named[touched.writes[write]] = true;
-                made_of[touched.writes[write]] = _NONE;
-            }
-            for (uint32_t clobbered = touched.clobber < 0 ? 256u : static_cast<uint32_t>(touched.clobber); clobbered < 256; clobbered++)
-            {
-                named[clobbered] = true;
-                made_of[clobbered] = _NONE;
-            }
-            if (at_hand.opcode == bytecode::opcode_t::address_of)
-            {
-                made_of[at_hand.a] = at_hand.word;
+                _traced_t base = unnamed[row] && _is_element_row(_flow.rows[row]) ? _trace(&_flow, row, _flow.rows[row].b) : _UNTRACED;
+                if (base.place != _NONE && !base.field && _slot_record_at(shown, base.place) == result_record[parameter] && test::below(random, ++found) == 0)
+                {
+                    offset = _flow.offsets[row];
+                    instruction = _flow.rows[row];
+                    instruction.b = static_cast<uint8_t>(parameter);
+                    change->expected_function = function;
+                    change->expected_offset = (_flow.offsets[row] - _flow.offsets[0]) / 4;
+                }
             }
         }
     }
@@ -3481,11 +3585,6 @@ static bool _offsets(const bytecode::function_t &function, core::array_t<uint32_
         }
     }
     return true;
-}
-
-static bool _ends_flow(format_t format)
-{
-    return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap || format == format_t::trap_message;
 }
 
 // DV2's mutation (08's ruling): a register a later instruction reads moved into what a call clobbers, past its results,
@@ -5844,6 +5943,84 @@ static void _renames_hold(test::context_t *context, const bytecode::program_t *p
         (*renamed)++;
         _free_copy(&mutant);
     }
+}
+
+void an_aimed_mutation_is_asked_by_the_codes_paths(test::context_t *context)
+{
+    // AQ680: a store of the base's word (the element mutations' kind 5) is refused only where the element's reference
+    // is live. In the first program the write stands in one arm and the reference's last read in the other, later in
+    // the code: no store there is a candidate, since the retargeted one is a valid program. In the second the arm that
+    // writes reads the reference after it: each draw is one, and refused by its rule.
+    static const char *const PROGRAMS[] = {
+        "main :: function() int {\n    held := [1: [1, 2], 2: [3]]\n    other := [5: [9]]\n    total := 0\n    for key, &mutable cell in held {\n        if key == 1 {\n            other = [int: []int]{}\n            total += other.length()\n"
+        "        } else {\n            total += cell.length()\n        }\n    }\n    return total\n}\n",
+        "main :: function() int {\n    held := [1: [1, 2], 2: [3]]\n    other := [5: [9]]\n    total := 0\n    for key, &mutable cell in held {\n        if key == 1 {\n            other = [int: []int]{}\n            total += cell.length()\n"
+        "        } else {\n            total += other.length()\n        }\n    }\n    return total\n}\n",
+    };
+    constexpr uint32_t DRAWS = 20;
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
+    core::string_view_t own[] = {core::text(PROGRAMS[0]), core::text(PROGRAMS[1])};
+    uint32_t example = specification.examples.count;
+    PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, own, 2));
+    test::random_t random = {.state = test::seed(context)};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        spec::compiled_t compiled = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, example + which, &compiled) && bytecode::program(&compiled.bytecode)->block != nullptr);
+        const bytecode::program_t *program = bytecode::program(&compiled.bytecode);
+        uint32_t made = 0;
+        uint32_t refused = 0;
+        for (uint32_t draw = 0; draw < DRAWS; draw++)
+        {
+            _copy_t copy = {};
+            _change_t change = {};
+            change.element_kind = 5 + 1;
+            PYCO_SCRIPT_REQUIRE(context, _copy(program->block, program->size, 0, &copy) && _mutate_copy(&compiled.bytecode, _mutation_t::element, &copy, &random, &change));
+            bytecode::rejection_t rejection = {};
+            bool rejected = bytecode::verify(nullptr, &copy.program, &rejection) == bytecode::verified_t::rejected;
+            made += change.mutation == _mutation_t::element ? 1 : 0;
+            refused += change.mutation == _mutation_t::element && rejected && rejection.rule == bytecode::rule_t::element_pinned ? 1 : 0;
+            _free_copy(&copy);
+        }
+        PYCO_SCRIPT_CHECK(context, made == (which == 0 ? 0 : DRAWS));
+        PYCO_SCRIPT_CHECK(context, refused == made);
+        spec::destroy(&compiled);
+    }
+    spec::destroy(&specification);
+
+    // The walk itself, on rows no compiled program lays so: r1 made of the slot at 0, an arm that makes it of the slot
+    // at 8 and jumps over the other arm's read, and a read where the two meet.
+    using bytecode::opcode_t;
+    constexpr uint8_t INT32 = static_cast<uint8_t>(bytecode::type_t::int32);
+    const bytecode::type_t chosen[] = {bytecode::type_t::boolean};
+    const bytecode::type_t one_int[] = {bytecode::type_t::int32};
+    const bytecode::parameter_mode_t value[] = {bytecode::parameter_mode_t::value};
+    const instruction_t code[] = {
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::branch_false, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::load_through, .a = 2, .b = 1, .c = INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_through, .a = 2, .b = 1, .c = INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const bytecode::slot_t slots[] = {{bytecode::slot_kind_t::memory, 0, 0}, {bytecode::slot_kind_t::memory, 0, 8}};
+    const hand_memory_t memory = {{_POINT, 1}, {}};
+    const hand_function_t function = {.name = "main", .parameters = {chosen, 1}, .results = {one_int, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                      .code = {code, PYCO_SCRIPT_COUNT_OF(code)}, .name_range = {}, .modes = {value, 1}, .slots = {slots, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 0};
+    bytecode::program_t built = {};
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &built, &memory) && _walk_flow(&built, 0, &_flow) && _flow.count == PYCO_SCRIPT_COUNT_OF(code));
+    PYCO_SCRIPT_CHECK(context, _trace(&_flow, 4, 1).place == 0 && !_trace(&_flow, 4, 1).apart);
+    PYCO_SCRIPT_CHECK(context, _trace(&_flow, 5, 1).place == _NONE && _trace(&_flow, 5, 1).apart);
+    static bool live[_AIMED_ROWS];
+    _live_rows(&built, &_flow, 1, live);
+    static const bool LIVE[] = {false, true, false, true, true, true, false};
+    for (uint32_t row = 0; row < _flow.count; row++)
+    {
+        PYCO_SCRIPT_CHECK(context, live[row] == LIVE[row]);
+    }
+    bytecode::destroy(&built);
 }
 
 void a_rename_keeps_a_call_through_a_value_valid(test::context_t *context)

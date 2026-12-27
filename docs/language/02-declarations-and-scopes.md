@@ -167,8 +167,8 @@ that ends before the enclosing block declares it, because neither name is visibl
 reached through a module (`math.sqrt`, [17](17-modules.md#imports)) occupies nothing, and fields and methods are never
 in scope on their own ([06](06-structs-and-methods.md) reaches them through a value or `this.`).
 
-The old engine's scripting language let an inner block shadow an outer name, and its compiler then overwrote the outer
-variable at every optimization level. Banning the declaration removes the question.
+Without the ban, `count := 2` in an inner block where `count = 2` was meant would make a second variable and leave the
+first as it was, with no error.
 
 ```pyco
 main :: function() int {

@@ -4,7 +4,7 @@
 # or, to check a tree as the build would, without FILES: the list is then pyco_script_column_files.cmake's, the same
 # definition the build's check and the column check read.
 #
-# The library is Pyco Script's, and its names were Pyco's (plans/004 R1, R5): Pyco Engine holds a namespace of that
+# The library is Pyco Script's, and its names were Pyco's (plans/004 R1, R5): a host may hold a namespace of that
 # name and macros of that prefix, so a library embedded in it under them fails to compile at best, and at worst links
 # two functions under one name. Every file the build compiles, the library's, the tests' and the benchmarks', and every
 # CMake file, is refused each old name: a namespace of the old name, the old namespace's qualifier, a macro of the old

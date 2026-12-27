@@ -49,6 +49,7 @@ void a_generic_body_is_checked_against_its_constraints(test::context_t *context)
         _one("< without ordered", "less :: function[T: comparable](first T, second T) bool {\n    return first < second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first < second`\n  note `T` needs `ordered`\n"),
         _one("+ without numeric", "sum :: function[T: ordered](first T, second T) T {\n    return first + second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first + second`\n  note `T` needs `numeric`\n"),
         _one("% without integer", "rest :: function[T: numeric](first T, second T) T {\n    return first % second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first % second`\n  note `T` needs `integer`\n"),
+        _one("++ without numeric", "step :: function[T: ordered](first T) T {\n    next := first\n    next++\n    return next\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:3 `next++`\n  note `T` needs `numeric`\n"),
         _one("T{} without defaulted", "fresh :: function[T]() T {\n    return T{}\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `T{}`\n  note `T` needs `defaulted`\n"),
         _one("[2]T{} without defaulted", "pair :: function[T](value T) [2]T {\n    return [2]T{}\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `[2]T{}`\n  note `T` needs `defaulted`\n"),
         _one("[]T{} needs nothing", "export none_yet :: function[T](value T) []T {\n    items := []T{}\n    items.push(value)\n    return items\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
@@ -62,7 +63,7 @@ void a_generic_body_is_checked_against_its_constraints(test::context_t *context)
         _one("what each constraint gives",
              "export shape :: interface {\n    area :: function() int,\n}\n\n"
              "export all :: function[T: integer + hashable + defaulted + printable, S: shape](first T, second T, item S) int {\n"
-             "    seen := [T: int]{}\n    total := first + second * first / second % second\n    seen[total] = 1\n    text := \"{first}\"\n"
+             "    seen := [T: int]{}\n    total := first + second * first / second % second\n    total++\n    seen[total] = 1\n    text := \"{first}\"\n"
              "    least := min(first, T.MINIMUM)\n    fresh := T{}\n    held := shape(item)\n"
              "    return seen.length() + item.area() + held.area() + text.length() + (if least < fresh || first == second then 1 else 0)\n}\n\n"
              "main :: function() int {\n    return 0\n}\n",
@@ -75,6 +76,8 @@ void a_constant_given_to_a_type_parameter_takes_every_type_it_admits(test::conte
 {
     // R4: at the generic, an integer constant from 0 to 127 under `numeric` or `integer`, no float constant, a constant
     // zero divisor E0306 and a constant shift of 8 or more E0307; under no numeric constraint, none (E1404).
+    // Constants that wait for a type, the arms of an `if` and of a `match` and a shift's left operand, are given alike
+    // (AQ683).
     const program_case_t PROGRAMS[] = {
         _one("127 fits", "export step :: function[T: numeric](value T) T {\n    return value + 127\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
         _one("128 does not", "step :: function[T: numeric](value T) T {\n    return value + 128\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0304 main.pyco:2 `128`\n  note a constant given to a type parameter fits every type it admits, `int8` and `uint8` among them: 0 to 127\n"),
@@ -84,6 +87,27 @@ void a_constant_given_to_a_type_parameter_takes_every_type_it_admits(test::conte
         _one("a shift of 8", "moved :: function[T: integer](value T) T {\n    return value << 8\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0307 main.pyco:2 `8`\n  note a count given to a type parameter's shift is below the narrowest width `integer` admits, 8\n"),
         _one("a shift of 7", "export moved :: function[T: integer](value T) T {\n    return value << 7\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
         _one("no numeric constraint", "step :: function[T: ordered](value T) bool {\n    return value == 3\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `3`\n  note `T` needs `numeric`\n"),
+        _one("an arm that does not fit (AQ683)",
+             "step :: function[T: numeric](more bool) T {\n    return if more then 1 else 128\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0304 main.pyco:2 `128`\n  note a constant given to a type parameter fits every type it admits, `int8` and `uint8` among them: 0 to 127\n"),
+        _one("a float arm",
+             "step :: function[T: numeric](more bool) T {\n    return if more then 1.5 else 2\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0305 main.pyco:2 `1.5`\n  note the type parameter admits integer types, so a float constant can't be given to it\n"),
+        _one("arms of constants without numeric, once",
+             "step :: function[T](more bool, first T) T {\n    if more {\n        return first\n    }\n    return if more then 1 else 2\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1404 main.pyco:5 `if more then 1 else 2`\n  note `T` needs `numeric`\n"),
+        _one("a `match`'s arms without numeric, once",
+             "step :: function[T](more bool) ?T {\n    return match more {\n        true => 1\n        false => 2\n    }\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1404 main.pyco:2 `match more {\n        true => 1\n        false => 2\n    }`\n  note `T` needs `numeric`\n"),
+        _one("a constant shifted by a T without integer",
+             "step :: function[T: numeric](count T) T {\n    return 1 << count\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1404 main.pyco:2 `1 << count`\n  note `T` needs `integer`\n"),
+        _one("a constant shifted by an int where a T is given",
+             "step :: function[T: integer](count int) T {\n    return T(1) + (1 << count)\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0301 main.pyco:2 `1 << count`\n  label main.pyco:2 `1` this is `T`\n  label main.pyco:2 `count` this is `int`\n  note a type parameter's shift takes a count of its own type or a constant from 0 to 7, since a distinct type `integer` admits takes no other (16)\n"),
+        _one("elements after a constant that take none",
+             "step :: function[T: ordered](first T) []T {\n    listed := [1, first]\n    return listed\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0903 main.pyco:2 `first`\n"),
         _one("T(7) is the giving", "seven :: function[T: numeric]() T {\n    return T(7)\n}\n\nmain :: function() int {\n    return seven[int]()\n}\n", ""),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);

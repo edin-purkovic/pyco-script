@@ -60,6 +60,7 @@ void a_struct_keys_bytes_are_its_parts(pyco_script::test::context_t *context);
 void a_lone_counted_value_owes_its_count(pyco_script::test::context_t *context);
 void elements_charged_by_their_number_owe_no_count(pyco_script::test::context_t *context);
 void a_run_holds_at_most_twice_what_it_counts(pyco_script::test::context_t *context);
+void a_block_counts_what_its_layout_says(pyco_script::test::context_t *context);
 void a_lookup_among_keys_of_one_place_is_charged_its_probes(pyco_script::test::context_t *context);
 void a_walk_past_dead_entries_is_charged_them(pyco_script::test::context_t *context);
 void a_compactions_placements_are_charged_their_probes(pyco_script::test::context_t *context);
@@ -156,6 +157,7 @@ void an_interrupt_stops_a_comparison_within_a_pair(pyco_script::test::context_t 
 void a_sort_is_charged_before_it_starts(pyco_script::test::context_t *context);
 void a_trap_keeps_its_call_stack(pyco_script::test::context_t *context);
 void the_stacks_grow_to_the_limit_and_no_further(pyco_script::test::context_t *context);
+void no_frame_lies_across_a_pages_end(pyco_script::test::context_t *context);
 void a_refused_frame_traps_out_of_memory(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_vm_ends_clean(pyco_script::test::context_t *context);
 void every_allocating_row_is_refused_at_its_row(pyco_script::test::context_t *context);

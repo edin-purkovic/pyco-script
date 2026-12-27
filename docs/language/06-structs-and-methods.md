@@ -204,8 +204,8 @@ main :: function() (int, float, bool, string, ?int, int) {
 # expect: 0, 0.0, false, "", none, 0
 ```
 
-**A type is not a value.** The old engine's scripting language wrote `p := point` for a new point and `items := []int`
-for an empty array; in Pyco Script a type name where a value is expected is an error (E0607) whose fix appends `{}`.
+**A type is not a value.** A type's name where a value is expected, `p := point` or `items := []int`, is an error
+(E0607) whose fix appends `{}`.
 
 ```pyco
 point :: struct { x int, y int }
@@ -334,13 +334,11 @@ its type, `ticks.next()`, and inside it that value is `this`.
   at the call: `ticks.advance()`, like `items.push(x)`, already names what changes. (A `&mutable` argument of a free
   function is still marked, [05](05-functions.md#parameters).)
 - **Fields are reached only through `this.`.** A bare name is never a field. When a bare name that nothing declares
-  matches a field of `this`, the undefined-name error (E0202) notes "did you mean `this.value`?": the old engine's
-  scripting language turned such a name into a new local, which then quietly went unused.
+  matches a field of `this`, the undefined-name error (E0202) notes "did you mean `this.value`?".
 - **A local never takes a member's name.** Inside a method, a `:=` declaration of a name that is a field or method of
   `this`'s type, in a multiple declaration or an `if` binding as well, is an error (E0614) whose fix writes
-  `this.name = ...`: the old engine's scripting language made such a name a local, which the rest of the method then
-  read where the field was meant. A parameter may share a field's name (`this.value = value`), because a parameter can't
-  be assigned.
+  `this.name = ...`: without the rule the rest of the method would read the local where the field was meant. A parameter
+  may share a field's name (`this.value = value`), because a parameter can't be assigned.
 - **One namespace for members.** A type's fields and methods share their names: a method named like a field, or two
   methods with one name, is an error (E0610). So is a distinct type's method named like something the type keeps of its
   base ([16](16-type-definitions.md#distinct-types)): a struct's field, an enum's case, one of a string's own methods,

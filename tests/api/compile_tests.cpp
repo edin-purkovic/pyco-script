@@ -610,9 +610,9 @@ void a_kept_constant_costs_at_most_twice_what_it_counts(test::context_t *context
 
 void a_kept_constant_ends_at_the_memory_limit(test::context_t *context)
 {
-    // The edge of 18's 2^26 bytes for each count a kept value has (AQ664): 64 bytes a value, an optional's presence and
-    // a case's tag values of their own, and a string 32 more and twice its bytes. The most that fits compiles, and one
-    // more is E9903.
+    // The edge of 18's 2^26 bytes for each count a kept value has (AQ664): 64 bytes a value, an optional's presence, a
+    // case's tag, a vector's component and a matrix's column values of their own (AQ678), and a string 32 more and
+    // twice its bytes. The most that fits compiles, and one more is E9903.
     struct edge_t
     {
         const char *name;
@@ -625,6 +625,9 @@ void a_kept_constant_ends_at_the_memory_limit(test::context_t *context)
         {"numbers of a byte, 64 each", "import strings\n\n", "[]uint8", "    return strings.to_bytes(strings.repeat(\"x\", count))\n", 1048576},
         {"optionals, 3 x 64 each", "", "[]?int", "    made := []?int{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(at)\n    }\n    return made\n", 349525},
         {"an enum's cases with a payload, 3 x 64 each", "shape :: enum { empty, sized(side int) }\n\n", "[]shape", "    made := []shape{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(shape.sized(at))\n    }\n    return made\n", 349525},
+        {"vectors of four, 5 x 64 each", "", "[]vec4", "    made := []vec4{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(vec4(float(at)))\n    }\n    return made\n", 209715},
+        {"quaternions, 5 x 64 each", "", "[]quat", "    made := []quat{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(quat {})\n    }\n    return made\n", 209715},
+        {"matrices of four columns, 21 x 64 each", "", "[]mat4", "    made := []mat4{}\n    made.reserve(count)\n    for at in 0 ..< count {\n        made.push(mat4 {})\n    }\n    return made\n", 49932},
         {"strings of 1,024 bytes, 64 + 32 + 2 x 1,024 each", "import strings\n\n", "[]string", "    one := strings.repeat(\"x\", 1024)\n    made := []string{}\n    for at in 0 ..< count {\n        made.push(one)\n    }\n    return made\n", 31300},
         {"a string, 32 + twice its bytes", "import strings\n\n", "string", "    return strings.repeat(\"x\", count)\n", 33554416},
     };

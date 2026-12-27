@@ -462,9 +462,8 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
 | `for value in scores`, `for key, value in scores` | Over a map, in insertion order: its values, or its keys and values (also with `&` and `&mutable` before `value`) |
 
 - **The position comes first** in the two-variable form, as it does in Go, Python and Rust: `for index, item`,
-  `for key, value`. The old engine's scripting language put the value first; an author used to the common order would
-  then swap the two without any error whenever they have one type (`[]int`, `[int: int]`), so Pyco Script follows the
-  common order instead. Indices and keys are always read-only.
+  `for key, value`. An author used to that order would otherwise swap the two with no error whenever they have one type
+  (`[]int`, `[int: int]`). Indices and keys are always read-only.
 - **A by-value loop iterates the collection as it was when the loop began.** Taking that snapshot costs O(1), because
   the storage is shared. The body may change the collection (push to it, sort it, assign it); the loop goes on over
   the snapshot, and the change costs one copy of the storage, only if it happens. A span has no storage to share, so a
@@ -480,8 +479,8 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
   so E0909 does not apply, but one that can't be assigned), or `this` in a plain method, it is an error (E0915).
 - **No write is ever lost.** Before a `&mutable` loop starts, the array is given storage of its own if it shares any,
   and each `item` is then the element in that storage. A write through `item` changes the array at once, so it stays
-  however the loop ends: at its end, by `break`, by `continue` or by `return`. (The old engine's scripting language lost
-  the write in `for &mutable x in a { x = 99; break }`; the first example below is that loop.)
+  however the loop ends: at its end, by `break`, by `continue` or by `return`. The first example below is a loop left by
+  `break`.
 - **Steps.** `for value in first ..< last by step` and `..= last by step` count by `step`, any nonzero integer of the
   bounds' type. The bounds alone give the range its type, by 04's rule, and the step then takes it, a constant adapting
   to it: a step gives the bounds no type, so `0 ..< 10 by stride` with `stride` an `int8` is an error (E0301), since the

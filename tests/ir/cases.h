@@ -32,8 +32,14 @@ void results_run_as_values(pyco_script::test::context_t *context);
 void the_dump_shows_optionals(pyco_script::test::context_t *context);
 void the_verifier_refuses_writes_into_an_optional(pyco_script::test::context_t *context);
 
+// ir/compound_tests.cpp: a compound assignment against its own value, by every type and kind of target (AQ679).
+void a_compound_write_reads_its_target_before_its_value(pyco_script::test::context_t *context);
+void a_generics_constants_are_its_instances(pyco_script::test::context_t *context);
+void a_generics_increment_is_its_instances(pyco_script::test::context_t *context);
+
 // ir/string_tests.cpp: strings run as values (005/05), every count released.
 void strings_run_as_values(pyco_script::test::context_t *context);
+void an_append_reads_its_target_before_its_piece(pyco_script::test::context_t *context);
 void string_methods_and_text_forms_run(pyco_script::test::context_t *context);
 void the_verifier_refuses_broken_string_forms(pyco_script::test::context_t *context);
 

@@ -85,6 +85,17 @@ void vectors_run_as_15_says(test::context_t *context)
          "import math\n\nstep :: enum { move, grow }\n\nmain :: function() (float, float) {\n    s := 2.0\n    k := step.move\n    m := match k {\n        .move => math.translation(vec3(s, 1.0, 4.0))\n"
          "        .grow => math.scaling(vec3(s, 3.0, 4.0))\n    }\n    maybe := ?mat4{}\n    held := maybe ?? math.translation(vec3(s, 1.0, 4.0))\n    return m.c3.x, held.c3.z\n}\n",
          "returned 2.0, 4.0"},
+        // AQ687: two constants and three before a value of each family, a named one, `math.PI` and a division among
+        // them, folded into one the chain starts with, in a generic's instance too.
+        {"a chain's constants before a vector, a quat and a matrix (AQ687)",
+         "import math\n\nSCALE :: 2.0\nSTEP :: 3\n\nlift :: function[Z](_z Z, v vec3) vec3 {\n    return 2.0 * SCALE * v\n}\n\n"
+         "main :: function() (float, float, float, int, int, float, float, float, float, float, float, float) {\n    v := vec3(1.0, 2.0, 4.0)\n    cell := ivec2(1, 2)\n    turn := quat(0.0, 0.5, 0.0, 1.0)\n"
+         "    small := mat3(vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0), vec3(7.0, 8.0, 9.0))\n"
+         "    large := mat4(vec4(1.0, 2.0, 3.0, 4.0), vec4(5.0, 6.0, 7.0, 8.0), vec4(9.0, 10.0, 11.0, 12.0), vec4(13.0, 14.0, 15.0, 16.0))\n    a := 2.0 * math.PI * v\n    b := SCALE * 3.0 * 0.5 * v\n"
+         "    c := 6.0 / 2.0 / v\n    d := 7 / 2 * cell\n    e := 2 * STEP * 5 * cell\n    f := 6.0 / SCALE * turn\n    g := 2.0 * 3.0 / 4.0 * turn\n    h := SCALE * 3.0 * small\n"
+         "    i := math.PI * 2.0 / math.PI * small\n    j := 3.0 * 0.5 * large\n    k := SCALE * 2.0 * 0.5 * large\n"
+         "    return a.x, b.x + b.y * 10.0 + b.z * 100.0, c.x + c.y + c.z, d.x * 10 + d.y, e.x + e.y, f.y + f.w, g.y + g.w, h.c0.y + h.c2.z, i.c1.x + i.c2.y, j.c0.w + j.c3.x, k.c3.w, lift(1, v).z\n}\n",
+         "returned 6.2831855, 1263.0, 5.25, 36, 90, 4.5, 2.25, 66.0, 24.0, 25.5, 32.0, 16.0"},
     };
     for (const _vector_row_t &row : ROWS)
     {

@@ -811,9 +811,9 @@ def self_test(tree=None):
         plant(give, '            context->counter->owed += 1;\n' + give, 'a write to the count outside its three places', 'which R30 does not allow')
         increment = '            counter->owed = saturated_sum(counter->owed, units > UINT64_MAX / per_1024 ? UINT64_MAX : units * per_1024);'
         plant(increment, increment + '\n            counter->owed = saturated_sum(counter->owed, units);', 'a second increment', 'written 2 times')
-        plant('core::allocate(context->run_allocator, sizeof(bytecode::array_header_t), 8)', 'core::allocate(nullptr, sizeof(bytecode::array_header_t), 8)', 'an allocation from the heap in vm.cpp',
+        plant('core::allocate(context->run_allocator, sizeof(_equal_entry_t) * capacity', 'core::allocate(nullptr, sizeof(_equal_entry_t) * capacity', 'an allocation from the heap in vm.cpp',
               'which the counting allocator does not see')
-        plant('core::allocate(context->run_allocator, sizeof(bytecode::array_header_t), 8)', 'core::allocate(context->allocator, sizeof(bytecode::array_header_t), 8)',
+        plant('core::allocate(context->run_allocator, sizeof(_equal_entry_t) * capacity', 'core::allocate(context->allocator, sizeof(_equal_entry_t) * capacity',
               'an allocation from the context\'s own storage outside its routines', 'which the counting allocator does not see')
         plant('        static void _counting_free(', '        static void _counting_extra() {}\n\n        static void _counting_free(', 'another function in the counting allocator\'s block', 'which R25 does not name')
         moved = '#if PYCO_SCRIPT_MOVED_BELOW\n            made = made && new_size != old_size;'

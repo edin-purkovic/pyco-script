@@ -718,6 +718,38 @@ void interface_values_give_their_held_types_methods(test::context_t *context)
     }
 }
 
+void constants_hold_absent_interfaces(test::context_t *context)
+{
+    // AQ688: an interface has two leaves and no fields, so a constant's bytes are read from the IR's leaves past an
+    // absent one only by its count. A struct with an absent interface before, between and after a field of each kind (a
+    // number, a string, an array, a fixed array, a map, a vector, an optional struct and an enum's payload, both with
+    // one of their own), and under two optionals: an element of a constant array, in a function and named, every field
+    // read back. The value worked by hand.
+    static const char *const TEXT = "counter :: interface {\n    bump :: mutable function(amount int),\n    value :: function() int,\n}\n\n"
+                                         "tally :: struct { count int }\n\n"
+                                         "tally.bump :: mutable function(amount int) {\n    this.count += amount\n}\n\n"
+                                         "tally.value :: function() int {\n    return this.count\n}\n\n"
+                                         "deep :: struct { spare ?counter, a int8, b int64 }\n\n"
+                                         "kind :: enum { blank, both(spare ?counter, n int), last(n int) }\n\n"
+                                         "full :: struct {\n    first ?counter,\n    n int = 7,\n    name string = \"abc\",\n    second ?counter,\n    items []int = [4, 5],\n"
+                                         "    fixed [2]int16 = [8, 9],\n    third ?counter,\n    names [string: int] = [\"k\": 6],\n    at vec2 = vec2 { .x = 1.0, .y = 2.0 },\n"
+                                         "    nested ?deep = deep { .a = 3, .b = 4 },\n    made kind = kind.both(none, 5),\n    absent ?deep,\n    deeper ??counter,\n    end int = 2,\n}\n\n"
+                                         "read :: function(held full) int64 {\n    made := match held.made {\n        .blank => 0\n"
+                                         "        .both(spare, n) => n + (if spare == none then 0 else 4)\n        .last(n) => 9\n    }\n    total := int64(held.n)\n"
+                                         "    total = total * 10 + int64(held.name.length())\n    total = total * 10 + int64(held.items.length() * 2 + held.items[1] - 1)\n"
+                                         "    total = total * 10 + int64(held.fixed[1])\n    total = total * 10 + int64(held.names[\"k\"] ?? 0)\n    total = total * 10 + int64(held.at.y)\n"
+                                         "    total = total * 10 + (held.nested?.b ?? 9)\n    total = total * 10 + int64(held.nested?.a ?? 9)\n    total = total * 10 + int64(made)\n"
+                                         "    total = total * 10 + int64(held.end)\n"
+                                         "    spares := [held.first == none, held.second == none, held.third == none, held.absent == none, held.deeper == none]\n    for spare in spares {\n"
+                                         "        total = total * 2 + (if spare then 1 else 0)\n    }\n    return total\n}\n\n"
+                                         "LISTED :: [full{}, full { .end = 1 }]\n\n"
+                                         "main :: function() int {\n    held := [full{}, full{ .n = 1 }]\n    held[0].third = tally { .count = 3 }\n    held[0].third?.bump(2)\n"
+                                         "    a := read(held[0])\n    b := read(held[1])\n    c := read(LISTED[0])\n    d := read(LISTED[1])\n    e := held[0].third?.value() ?? 0\n"
+                                         "    good := a == 7389624352 * 32 + 27 && b == 1389624352 * 32 + 31 && c == 7389624352 * 32 + 31 && d == 7389624351 * 32 + 31\n"
+                                         "    return e * 10 + (if good then 1 else 0)\n}\n";
+    PYCO_SCRIPT_CHECK(context, _returns(context, TEXT, 51, "constants with absent interfaces"));
+}
+
 void built_in_types_satisfy_by_their_methods(test::context_t *context)
 {
     // plans/006-abstraction 02 R16 (U1): a string's, an array's, a fixed array's and a map's own methods satisfy an

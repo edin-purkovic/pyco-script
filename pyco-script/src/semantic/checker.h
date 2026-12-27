@@ -371,6 +371,15 @@ namespace pyco_script
             file_model_t *table;
         };
 
+        // What checking an expression gives: its type where it stands, and its value when it is constant.
+        struct _operand_t
+        {
+            type_t type;
+            value_t value; // 0 when it is not constant
+        };
+
+        constexpr _operand_t ERROR_OPERAND = {.type = TYPE_ERROR, .value = {0}};
+
         struct _checker_t
         {
             const program_t *program;
@@ -508,6 +517,9 @@ namespace pyco_script
             core::hash_map_t<uint64_t, uint32_t> instance_by_hash; // its hash to the last instance with it, plus 1
             core::array_t<uint32_t> instance_same_hash;            // each instance's previous with its hash, plus 1
             core::hash_map_t<uint32_t, uint32_t> instance_places;  // a type instance's symbol to its place in `instances`, plus 1
+            // By its file and its node, each constant of a generic's body as the generic's own check got it, before
+            // what it stands in gave it a type: what an instance's check gets for that node (006/04 R22, AQ682).
+            core::hash_map_t<uint64_t, _operand_t> generic_constants;
             core::array_t<_laid_t> laid;                    // by symbol, a record's: how far its layout is
             // The type instances whose completion is owed (plans/006-abstraction 04 AQ472): each a place in
             // `instances`, drained in post-order by the outermost `_type_instance`, so a chain of them costs no stack;
@@ -646,15 +658,6 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(node >= context.side->first_node && node - context.side->first_node < context.side->symbols.count, "a node of the table's");
             return node - context.side->first_node;
         }
-
-        // What checking an expression gives: its type where it stands, and its value when it is constant.
-        struct _operand_t
-        {
-            type_t type;
-            value_t value; // 0 when it is not constant
-        };
-
-        constexpr _operand_t ERROR_OPERAND = {.type = TYPE_ERROR, .value = {0}};
 
         // One side of a binary operator, or a ternary's arm: its operand, its node (0 for a chain's prefix), and its
         // range.
@@ -1169,6 +1172,15 @@ namespace pyco_script
         // Gives an untyped operand the type `target` where it is used, recording the type and value at `node` (0 for
         // a chain's prefix, which has none), with any error at `range`. A typed operand is left as it is.
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target);
+        // Whether a place of `type` takes untyped constants (03): a number, a distinct one's too, and a type parameter
+        // by its constraint, which gives it no float constant (14, AQ683); one of an optional, or of a result with one
+        // success value, takes what the value it wraps does (08). `floating` for a float constant among them.
+        bool _takes_constants(const _checker_t *checker, type_t type, bool floating);
+        // The type of constants that wait for one, a ternary's or a `match`'s arms and a shift's left operand (03, 04,
+        // 07): what a place of `expected` gives them, an optional's or a result's being its value's, which is wrapped
+        // where it is given (08), else `otherwise`. A type parameter whose constraint does not give it `needed`
+        // (CONSTRAINT_NUMERIC, CONSTRAINT_INTEGER) is E1404 at `range` and TYPE_ERROR (14, AQ683).
+        type_t _waiting_type(_checker_t *checker, type_t expected, uint32_t needed, type_t otherwise, source::range_t range);
         // An untyped constant given to a distinct type `target` takes its root's type, as an assignment's value would,
         // and is never converted through the base (16, R30): `operand` then of the base's type; a constant of a kind
         // the root takes none of left as it is, for the conversion's E0310; false when the root can't hold it (03's

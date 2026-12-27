@@ -252,8 +252,8 @@ is a new `version`, which a tool checks before it reads the rest.
 ## Reading this specification
 
 The chapters build on each other in order. Each states its rules, then shows them. Where a rule exists to catch a
-mistake that authors commonly make, coming from another language or from the old engine's scripting language, the
-chapter says so and the diagnostic names the Pyco Script spelling.
+mistake that authors commonly make, coming from another language, the chapter says so and the diagnostic names the Pyco
+Script spelling.
 
 ## The runner's test host
 

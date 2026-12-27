@@ -7,6 +7,7 @@
 # `entries`, which the cut tool gives (snapshot.sh, AQ596), every ctest entry that reads the sources and needs no
 # program too, so no cut is made that ctest would refuse without a build. Prints PREFLIGHT PASSED, or PREFLIGHT FAILED
 # and each failure by its file and line, its row or its entry, and exits 0 or 1. A run refuses to start on 1.
+import ast
 import concurrent.futures
 import os
 import re
@@ -198,6 +199,18 @@ for path, text in (("tests/test/test.cpp", '_record_input("file", path, nullptr)
         failures.append(f"{path}: the reader no longer records its input (AQ95): {text}")
 library = sum(count for (path, _), count in found.items() if path.startswith("pyco-script/"))
 print(f"preflight: {sum(found.values())} open sites, each with its path's origin; {library} in the library")
+
+# AQ692: a name at a tool's top level holds one thing. reversions.py's list of the suites and what it had read of each
+# were both SUITES, the later one a tuple, so every process of a table ended at its base, before its first row.
+for name in sorted(name for name in os.listdir(os.path.join(source, "tools", "verification")) if name.endswith(".py")):
+    bound = {}
+    for node in ast.parse(open(os.path.join(source, "tools", "verification", name), encoding="utf-8").read()).body:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        made = [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else [each.id for target in targets for each in ast.walk(target) if isinstance(each, ast.Name) and isinstance(each.ctx, ast.Store)]
+        for each in made:
+            if each in bound:
+                failures.append(f"tools/verification/{name}:{node.lineno}: `{each}` holds another thing from line {bound[each]}")
+            bound[each] = node.lineno
 
 # `entries`: each entry of tests/CMakeLists.txt whose command is Python over the source tree alone, read from there at
 # each run, so an entry added is one more here. One that names a program or an object of the build (`$<...>`, or a

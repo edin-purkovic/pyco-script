@@ -1,6 +1,7 @@
 // tests/vm/limit_tests.cpp - what the VM checks itself (plans/003 09 R2, R5, R9): calls through windows, the depth and
 // the budget where the evaluator meets them, a zero budget and the interrupt, a trap's call stack, the stacks' growth
-// to the limit and no further, a refused frame, a refusal at every allocation, and debug builds' poison (R3).
+// to the limit and no further, each frame within a memory page, a refused frame, a refusal at every allocation, and
+// debug builds' poison (R3).
 
 #include "cases.h"
 
@@ -479,6 +480,71 @@ void the_stacks_grow_to_the_limit_and_no_further(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = UINT32_MAX, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = false}, &machine));
     PYCO_SCRIPT_CHECK(context, machine.recursion_limit == vm::RECURSION_LIMIT_MAXIMUM && machine.frame_capacity == 1);
     vm::destroy(&machine);
+    bytecode::destroy(&program);
+}
+
+// An allocator that gives each block the worst place its contract allows: the block's first byte stands its own
+// alignment before a memory page's end, so records aligned to less than their size have the first of them across it.
+// The word before a block keeps what `parent` gave. A page is the smallest a system has: a larger one's end is one of
+// its ends too.
+constexpr size_t PAGE = 4096;
+static_assert(MAXIMUM_ALIGNMENT <= PAGE, "a block's alignment before a page's end is within the page");
+
+struct page_end_allocator_t
+{
+    const allocator_t *parent;
+};
+
+static void *_page_end_allocate(void *user_data, size_t size, size_t alignment)
+{
+    const page_end_allocator_t *placing = static_cast<const page_end_allocator_t *>(user_data);
+    uint8_t *given = static_cast<uint8_t *>(core::allocate(placing->parent, size + PAGE + sizeof(uint8_t *), alignof(uint8_t *)));
+    if (given == nullptr)
+    {
+        return nullptr;
+    }
+    uintptr_t from = reinterpret_cast<uintptr_t>(given);
+    uintptr_t end = (from + sizeof(uint8_t *) + alignment + PAGE - 1) & ~static_cast<uintptr_t>(PAGE - 1);
+    uint8_t *block = given + (end - alignment - from);
+    memcpy(block - sizeof(uint8_t *), &given, sizeof(uint8_t *));
+    return block;
+}
+
+static void _page_end_free(void *user_data, void *pointer, size_t size, size_t alignment)
+{
+    PYCO_SCRIPT_UNUSED(alignment);
+    const page_end_allocator_t *placing = static_cast<const page_end_allocator_t *>(user_data);
+    uint8_t *given = nullptr;
+    memcpy(&given, static_cast<const uint8_t *>(pointer) - sizeof(uint8_t *), sizeof(uint8_t *));
+    core::free(placing->parent, given, size + PAGE + sizeof(uint8_t *), alignof(uint8_t *));
+}
+
+void no_frame_lies_across_a_pages_end(test::context_t *context)
+{
+    // AQ673: a call and a return write and read a frame by pairs of words, slow where a page's end parts them, so a
+    // program could run its calls up to 2.9 times slower by where the host's allocator put the frames. None is across
+    // one wherever an allocator that keeps its contract puts them, the first record's and each growth's.
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
+    page_end_allocator_t placing = {.parent = context->allocator};
+    const allocator_t allocator = {.allocate = _page_end_allocate, .reallocate = nullptr, .free = _page_end_free, .user_data = &placing};
+    const uint64_t past[] = {100};
+    for (uint32_t mode = 0; mode < 2; mode++)
+    {
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = &allocator, .recursion_limit = 100, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = mode == 1}, &machine));
+        uint64_t result = 0;
+        PYCO_SCRIPT_REQUIRE(context, vm::run(&machine, &program, COUNT_FUNCTION, {past, 1}, &result) == vm::ran_t::trapped && machine.frame_count == 100);
+        PYCO_SCRIPT_CHECK(context, (reinterpret_cast<uintptr_t>(machine.frames) + alignof(vm::frame_t)) % PAGE == 0); // the allocator's worst place
+        uint32_t across = 0;
+        for (uint32_t index = 0; index < machine.frame_count; index++)
+        {
+            uintptr_t first = reinterpret_cast<uintptr_t>(&machine.frames[index]);
+            across += first / PAGE != (first + sizeof(vm::frame_t) - 1) / PAGE;
+        }
+        PYCO_SCRIPT_CHECK_EQUAL(context, across, 0u);
+        vm::destroy(&machine);
+    }
     bytecode::destroy(&program);
 }
 

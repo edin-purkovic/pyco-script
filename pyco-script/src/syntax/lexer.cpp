@@ -951,6 +951,37 @@ namespace pyco_script
             return false;
         }
 
+        // A name's text with each byte that is no part of valid UTF-8 written `\xFF`, which no other name can hold:
+        // what reads a name after the lexer, a message or a constant's text form (10), takes it for UTF-8 (AQ696), and
+        // `diagnostics::writable` knows the spelling. False when the allocator refuses.
+        [[nodiscard]] static bool _spelled(core::string_view_t text, core::string_builder_t *out)
+        {
+            static const char DIGITS[] = "0123456789ABCDEF";
+            uint32_t at = 0;
+            while (at < text.length)
+            {
+                uint32_t code_point = 0;
+                uint32_t size = core::decode_utf8(text.data + at, text.length - at, &code_point);
+                if (size == 0)
+                {
+                    unsigned char byte = static_cast<unsigned char>(text.data[at]);
+                    const char spelling[] = {'\\', 'x', DIGITS[byte >> 4], DIGITS[byte & 15]};
+                    if (!core::append(out, {.data = spelling, .length = sizeof(spelling)}))
+                    {
+                        return false;
+                    }
+                    at++;
+                    continue;
+                }
+                if (!core::append(out, {.data = text.data + at, .length = size}))
+                {
+                    return false;
+                }
+                at += size;
+            }
+            return true;
+        }
+
         // A run of letters, digits, `_` and anything not ASCII. With an ASCII letter, digit or `_` in it, it is a name,
         // its non-ASCII runs reported (E0104, or E0101 for invalid bytes) and kept in the name, so a name declared and
         // used the same way still agrees (01 "Source text"). With none, it is reported and skipped.
@@ -959,6 +990,7 @@ namespace pyco_script
             uint32_t start = lexer->at;
             uint32_t at = start;
             bool ascii = false;
+            bool bytes_invalid = false;
             while (at < lexer->text.length)
             {
                 unsigned char byte = static_cast<unsigned char>(lexer->text.data[at]);
@@ -992,6 +1024,7 @@ namespace pyco_script
                         diagnostics::report(lexer->diagnostics, diagnostics::code_t::e0104, _range(lexer, at, run_end), _slice(lexer, at, run_end));
                     }
                     at = _invalid_run(lexer, run_end);
+                    bytes_invalid = true;
                     continue;
                 }
                 diagnostics::report(lexer->diagnostics, diagnostics::code_t::e0104, _range(lexer, at, run_end), _slice(lexer, at, run_end));
@@ -1014,7 +1047,10 @@ namespace pyco_script
             const core::array_t<token_t> &tokens = lexer->tokens->tokens;
             bool named = !is_keyword || (tokens.count > 0 && kind(tokens.data[tokens.count - 1]) == token_kind_t::at);
             core::name_t name = {};
-            if (named && !core::intern(lexer->interner, text, &name))
+            core::string_builder_t spelled = {.bytes = {.allocator = lexer->decoded.bytes.allocator}};
+            bool kept = !named || ((!bytes_invalid || _spelled(text, &spelled)) && core::intern(lexer->interner, bytes_invalid ? core::view(&spelled) : text, &name));
+            core::destroy(&spelled);
+            if (!kept)
             {
                 lexer->refused = true;
                 return;

@@ -847,6 +847,9 @@ namespace pyco_script
         {
             const allocator_t *allocator; // 0 = the heap
             type_table_t types;
+            // The check's, which `symbols`' names are of, and which must stay as long as they are read: what comes
+            // after the checker takes a name's text from it, never from the source, which may not be UTF-8 (AQ696).
+            const core::interner_t *interner;
             core::array_t<symbol_row_t> symbols; // [0] is none; the universe's come first
             uint32_t first_declared;             // the first symbol a program declares
             core::array_t<constant_t> constants; // [0] is none

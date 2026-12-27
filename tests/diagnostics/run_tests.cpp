@@ -117,6 +117,48 @@ static void additions_need_a_kept_report(test::context_t *context)
     source::destroy(&registry);
 }
 
+static void a_fix_writes_only_what_a_source_can_hold(test::context_t *context)
+{
+    // Once a source with invalid bytes was reported (E0101), a fix that would write some, or a name the lexer spelled
+    // `\xFF` for them, is taken back whole, its edits before that one with it, and the fixes around it stand (AQ696).
+    // With no E0101 the same characters are a string's own.
+    source::registry_t registry = {.allocator = context->allocator};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    uint32_t file = 0;
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("abcdef"), 0, &file) == source::add_result_t::added);
+    const core::string_view_t KEPT[] = {core::text("na\xC3\xAFve"), core::text("\"\\x7F\""), core::text("\\xF"), core::text("\\xFG"), core::text("\\x8a"), core::text("")};
+    const core::string_view_t LEFT_OUT[] = {core::text("lo\xFFw"), core::text("lo\\xFFw"), core::text("\\x80"), core::text("a(\\xC3"), core::text("\xC3")};
+    for (uint32_t pass = 0; pass < 2; pass++)
+    {
+        for (core::string_view_t text : KEPT)
+        {
+            PYCO_SCRIPT_CHECK(context, diagnostics::writable(&list, text));
+        }
+        for (core::string_view_t text : LEFT_OUT)
+        {
+            PYCO_SCRIPT_CHECK(context, diagnostics::writable(&list, text) == (pass == 0));
+        }
+        PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, pass == 0 ? diagnostics::code_t::e0101 : diagnostics::code_t::e0106, _range(&registry, file, pass, pass + 1)));
+    }
+    for (core::string_view_t text : LEFT_OUT)
+    {
+        PYCO_SCRIPT_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("before")) && diagnostics::edit(&list, _range(&registry, file, 0, 1), core::text("b")));
+        PYCO_SCRIPT_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("taken back")) && diagnostics::edit(&list, _range(&registry, file, 0, 1), core::text("c")));
+        PYCO_SCRIPT_CHECK(context, !diagnostics::edit(&list, _range(&registry, file, 2, 3), text) && !diagnostics::edit(&list, _range(&registry, file, 4, 5), core::text("d")));
+    }
+    PYCO_SCRIPT_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::manual, core::text("after")) && diagnostics::edit(&list, _range(&registry, file, 3, 4), core::text("e")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry) && diagnostics::count(&list) == 2);
+    core::view_t<const diagnostics::fix_t> fixes = diagnostics::diagnostic(&list, 1).fixes;
+    PYCO_SCRIPT_REQUIRE(context, fixes.count == PYCO_SCRIPT_COUNT_OF(LEFT_OUT) + 1);
+    for (uint32_t index = 0; index < fixes.count; index++)
+    {
+        bool last = index + 1 == fixes.count;
+        PYCO_SCRIPT_CHECK(context, _is(fixes.data[index].message, last ? "after" : "before") && fixes.data[index].edits.count == 1 && _is(fixes.data[index].edits.data[0].replacement, last ? "e" : "b"));
+    }
+    diagnostics::destroy(&list);
+    source::destroy(&registry);
+}
+
 static void finish_orders_by_path_then_position_then_emission(test::context_t *context)
 {
     // Files registered out of path order, and reports out of position order: the final order is a.pyco's first, by
@@ -715,6 +757,7 @@ static const test::case_t CASES[] = {
     {"codes_give_their_text_severity_and_pattern", codes_give_their_text_severity_and_pattern},
     {"a_report_formats_its_pattern", a_report_formats_its_pattern},
     {"additions_need_a_kept_report", additions_need_a_kept_report},
+    {"a_fix_writes_only_what_a_source_can_hold", a_fix_writes_only_what_a_source_can_hold},
     {"finish_orders_by_path_then_position_then_emission", finish_orders_by_path_then_position_then_emission},
     {"warnings_go_when_an_error_remains", warnings_go_when_an_error_remains},
     {"warnings_go_only_where_their_module_has_an_error", warnings_go_only_where_their_module_has_an_error},

@@ -33,8 +33,9 @@ the rule and shows an example that triggers it.
 
 A fix is a list of edits, each a range and its replacement. A fix marked `machine` is always correct to apply as it
 is, and tools may apply it without asking: it never changes what a correct program means. A fix marked `manual` is a
-suggestion an author has to check, usually because it has to guess what was meant. In the tables below, "fix" names
-what the fix does, and which kind it is.
+suggestion an author has to check, usually because it has to guess what was meant. No fix writes text that is not
+valid UTF-8 or a name that holds an invalid byte (E0101): the diagnostic then stands without its fix. In the tables
+below, "fix" names what the fix does, and which kind it is.
 
 ## 01 Lexical structure
 

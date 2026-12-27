@@ -808,7 +808,7 @@ namespace pyco_script
         // An instance's function's name (plans/006-abstraction 03 R11), which its source does not hold, the source
         // naming its generic alone: its instance's, `largest[int]`, or a generic type's method's by its receiver's
         // type, `stack[int].push`, so two instances of one generic are two names in bytecode.
-        static bool _instance_name(const semantic::model_t *model, program_t *ir, const source::registry_t *registry, const syntax::tree_t *tree, semantic::symbol_t symbol, bool method, function_t *function)
+        static bool _instance_name(const semantic::model_t *model, program_t *ir, semantic::symbol_t symbol, bool method, function_t *function)
         {
             const semantic::symbol_row_t &row = semantic::symbol(model, symbol);
             core::string_builder_t names = {.bytes = ir->names};
@@ -817,7 +817,7 @@ namespace pyco_script
             if (method)
             {
                 semantic::type_t receiver = semantic::symbol(model, {symbol._value + 1}).type;
-                core::string_view_t own = source::text(registry, syntax::range(tree, row.name_node));
+                core::string_view_t own = core::text_of(model->interner, row.name);
                 // A definition's or an instance's, whole, as the instance keeps it (E9924's charge, AQ562).
                 kept = core::append(&names, core::at(&model->types.names, receiver._value)) && core::append_byte(&names, '.') && core::append(&names, own);
             }
@@ -831,7 +831,7 @@ namespace pyco_script
             return kept;
         }
 
-        static bool _inline_name(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, const source::registry_t *registry, semantic::symbol_t enclosing, source::range_t word, function_t *function)
+        static bool _inline_name(const semantic::model_t *model, program_t *ir, const source::registry_t *registry, semantic::symbol_t enclosing, source::range_t word, function_t *function)
         {
             uint32_t outer = 0;
             semantic::symbol_kind_t enclosing_kind = semantic::symbol(model, enclosing).kind;
@@ -851,7 +851,7 @@ namespace pyco_script
             bool own = enclosing_function != nullptr && enclosing_function->own_name_length > 0;
             uint32_t first = own ? enclosing_function->own_name_first : 0;
             core::string_view_t written = own ? core::string_view_t{}
-                                          : held ? source::text(registry, syntax::range(core::at(&program->files, constant.file), constant.name_node))
+                                          : held ? core::text_of(model->interner, constant.name)
                                                  : source::text(registry, enclosing_function->name);
             uint32_t length = own ? enclosing_function->own_name_length : written.length;
             source::position_t position = source::position(registry, word.start);
@@ -956,11 +956,11 @@ namespace pyco_script
                 // function's name, then `.function@` and that word's line and column.
                 function.callable = false;
                 function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
-                kept = kept && _inline_name(model, program, ir, registry, row.target, function.name, &function);
+                kept = kept && _inline_name(model, ir, registry, row.target, function.name, &function);
             }
             else if ((row.flags & semantic::SYMBOL_INSTANCE) != 0)
             {
-                kept = kept && _instance_name(model, ir, registry, tree, {symbol}, method, &function);
+                kept = kept && _instance_name(model, ir, {symbol}, method, &function);
             }
             // Its limits at its name; an instance's, an inline function's in one too, at the call or type that
             // asked for the instance, the note naming it (plans/006-abstraction 03 AQ453).
@@ -5274,8 +5274,8 @@ namespace pyco_script
                    kind == text_kind_t::distinct;
         }
 
-        // A symbol's name as its source writes it, appended to the program's text names, its module's dotted path and
-        // a `.` before it when `qualified` and the module is not the root's (10).
+        // A symbol's name, appended to the program's text names, its module's dotted path and a `.` before it when
+        // `qualified` and the module is not the root's (10).
         static void _text_name(_builder_t *builder, semantic::symbol_t symbol, bool qualified, uint32_t *first, uint32_t *length)
         {
             program_t *ir = builder->ir;
@@ -5290,11 +5290,10 @@ namespace pyco_script
                 }
                 _push(builder, &ir->text_names, '.');
             }
-            const syntax::tree_t *tree = core::at(&builder->program->files, row.file);
             // A generic type's instance by its name with its arguments, `stack[int]` (plans/006-abstraction 03 R8).
             core::string_view_t name = (row.flags & semantic::SYMBOL_INSTANCE) != 0 && (row.kind == semantic::symbol_kind_t::structure || row.kind == semantic::symbol_kind_t::enumeration)
                                            ? core::at(&builder->model->types.names, row.type._value)
-                                           : source::text(builder->registry, syntax::range(tree, row.name_node));
+                                           : core::text_of(builder->model->interner, row.name);
             for (uint32_t at = 0; at < name.length; at++)
             {
                 _push(builder, &ir->text_names, name.data[at]);

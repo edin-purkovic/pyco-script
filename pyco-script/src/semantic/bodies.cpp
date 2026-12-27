@@ -243,7 +243,12 @@ namespace pyco_script
             if (type._value != 0 && _member(checker, type, name)._value != 0)
             {
                 // A bare name is never a member (06, D11).
-                // So no `:=` is offered, which would be E0614.
+                // So no `:=` is offered, which would be E0614, nor a name with an invalid byte in it, which no source
+                // holds as it is spelled.
+                if (!diagnostics::writable(checker->diagnostics, core::text_of(checker->interner, name)))
+                {
+                    return;
+                }
                 core::string_builder_t *note = _scratch(checker);
                 if (!core::append(note, core::text("did you mean `this.")) || !core::append(note, core::text_of(checker->interner, name)) || !core::append(note, core::text("`?")))
                 {

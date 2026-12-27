@@ -1532,6 +1532,63 @@ void a_run_reaches_no_type_in_error(test::context_t *context)
     core::destroy(&text.bytes);
 }
 
+void a_run_reads_a_name_with_an_invalid_byte(test::context_t *context)
+{
+    // AQ696: a name with a byte that isn't UTF-8 is reported (E0101) and kept, so what reads it later goes on: a
+    // constant's run writes it in a text form, whose bytes the program's strings must hold as UTF-8, so each such byte
+    // is spelled `\xFF` in it. Every use of the name is the same name, and one that differs in that byte alone another.
+    // E0101 is the one error, once for each of its bytes, and the constant has its value. A function, a default or a
+    // constant whose own text holds such a byte is not run (AQ568), so the functions here are free of it, and the
+    // programs below, each of whose constants would run what isn't, end with no fault and no other error.
+    struct written_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t bytes;
+        const char *value;
+    };
+    const written_t WRITTEN[] = {
+        {"a case", "level :: enum { lo\xFFw, high }\n\nMADE :: \"{level.lo\xFFw}\"\n\nmain :: function() int {\n    return MADE.length()\n}\n", 2, "\"level.lo\\\\xFFw\""},
+        {"a field", "pair :: struct { lo\xFFw int, high int }\n\nMADE :: \"{pair{.lo\xFFw = 3}}\"\n\nmain :: function() int {\n    return MADE.length()\n}\n", 2, "\"pair { .lo\\\\xFFw = 3, .high = 0 }\""},
+        {"a payload's field", "way :: enum { empty, one(lo\xFFw int) }\n\nMADE :: \"{way.one(3)}\"\n\nmain :: function() int {\n    return MADE.length()\n}\n", 1, "\"way.one(3)\""},
+        {"a generic type", "bo\xFFx[T] :: struct { held T }\n\nMADE :: \"{bo\xFFx[int]{.held = 3}}\"\n\nmain :: function() int {\n    return MADE.length()\n}\n", 2, "\"bo\\\\xFFx[int] { .held = 3 }\""},
+        {"the case beside it, in a function's run", "level :: enum { lo\xFFw, high }\n\nmade :: function() string {\n    held := level.high\n    return \"{held}\"\n}\n\nMADE :: made()\n\nmain :: function() int {\n    return MADE.length()\n}\n", 1, "\"level.high\""},
+        {"its field, in a function's run", "pair :: struct { lo\xFFw int, high int }\n\nmade :: function() string {\n    held := pair{}\n    return \"{held}\"\n}\n\nMADE :: made()\n\nmain :: function() int {\n    return MADE.length()\n}\n", 1, "\"pair { .lo\\\\xFFw = 0, .high = 0 }\""},
+        {"its payload's field, in a function's run", "way :: enum { empty, one(lo\xFFw int) }\n\nmade :: function() string {\n    held := way.one(3)\n    return \"{held}\"\n}\n\nMADE :: made()\n\nmain :: function() int {\n    return MADE.length()\n}\n", 1, "\"way.one(3)\""},
+        {"a generic type by its alias, in a function's run", "bo\xFFx[T] :: struct { held T }\n\nboxed :: bo\xFFx[int]\n\nmade :: function() string {\n    held := boxed{.held = 3}\n    return \"{held}\"\n}\n\nMADE :: made()\n\nmain :: function() int {\n    return MADE.length()\n}\n", 2, "\"bo\\\\xFFx[int] { .held = 3 }\""},
+        {"two that differ in it alone", "level :: enum { lo\xFFw, lo\xFEw }\n\nMADE :: \"{level.lo\xFFw} {level.lo\xFEw}\"\n\nmain :: function() int {\n    return MADE.length()\n}\n", 4, "\"level.lo\\\\xFFw level.lo\\\\xFEw\""},
+    };
+    for (const written_t &row : WRITTEN)
+    {
+        const program_file_t FILES[] = {{"main.pyco", row.text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, FILES, 1, "main", &compiled);
+        uint32_t count = diagnostics::count(&compiled.diagnostics);
+        bool alone = count == row.bytes;
+        for (uint32_t index = 0; index < count; index++)
+        {
+            alone = alone && diagnostics::diagnostic(&compiled.diagnostics, index).code == diagnostics::code_t::e0101;
+        }
+        if (!compiled.checked || compiled.model.run_faulted || !alone || !value_is(context, &compiled, "MADE", row.value))
+        {
+            lists_as(context, &compiled, "", row.name);
+            test::fail_at(context, __FILE__, __LINE__, row.name);
+        }
+        destroy_program(&compiled);
+    }
+    const program_case_t PROGRAMS[] = {
+        _one("a case of the same name twice", "level :: enum { lo\xFFw, lo\xFFw }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0101 main.pyco:1 `\xFF`\nE0701 main.pyco:1 `lo\xFFw`\n  label main.pyco:1 `lo\xFFw` declared here first\nE0101 main.pyco:1 `\xFF`\n"),
+        _one("the constant's own", "RO\xFFOT :: made()\n\nmade :: function() int {\n    return 3\n}\n\nMADE :: RO\xFFOT + 1\n\nmain :: function() int {\n    return MADE\n}\n",
+             "E0101 main.pyco:1 `\xFF`\nE0101 main.pyco:7 `\xFF`\n"),
+        _one("the constant's own, with a function in it", "RO\xFFOT :: twice(function(n int) int { return n * 2 })\n\ntwice :: function(step function(int) int) int {\n    return step(3)\n}\n\nMADE :: RO\xFFOT + 1\n\nmain :: function() int {\n    return MADE\n}\n",
+             "E0101 main.pyco:1 `\xFF`\nE0101 main.pyco:7 `\xFF`\n"),
+        _one("a field with a default that runs", "pair :: struct { lo\xFFw int = made(), high int }\n\nmade :: function() int {\n    return 3\n}\n\nMADE :: \"{pair{}}\"\n\nmain :: function() int {\n    return MADE.length()\n}\n",
+             "E0101 main.pyco:1 `\xFF`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
 void a_traps_label_stands_at_its_own_row(test::context_t *context)
 {
     // The auditor's condition on R30's fallback (006/04 R30): in the compile-time program a row the IR gives no range

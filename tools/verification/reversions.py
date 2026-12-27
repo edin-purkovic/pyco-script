@@ -194,32 +194,44 @@ def build(target=None, preset="debug"):
         return "BUILD FAILED, so the row is not shown: " + first
     return None
 
-# A suite's hang guard under load (the auditor's ruling of 2026-12-24): while the machine's load is past 14, one a
-# performance core and the four others, a suite launched by `suite` has ten times its time by the clock, so a loaded
-# machine ends no run that would pass (006-04-3b: five suites reached a wall limit at a load of 40, each passing in
-# under its limit of processor time). A case's own limit counts the processor's time (tests/test/test.cpp), so it stands
-# as it is, and a row that hangs is ended as soon as on a quiet machine. The guard is given at the launch: no
-# result depends on it but one a limit made, which is a load mark and reruns alone.
+# A suite's hang guard by the clock: a row's is three times what the suite took on its base, at the same preset and
+# with the same cases, and at least LIMIT_FLOOR (the auditor's ruling of 2026-12-27: at 300 s for every suite the
+# generator's, 295 to 300 s on a quiet machine, ended GNW1 before its verdict). A base is held to BASE_LIMIT alone.
+# While the machine's load is past 14, one a performance core and the four others, a guard is ten times longer
+# (2026-12-24), so a loaded machine ends no run that would pass (006-04-3b: five suites reached a wall limit at a load
+# of 40, each passing in under its limit of processor time). A case's own limit counts the processor's time
+# (tests/test/test.cpp), so it stands as it is, and a row that hangs is ended as soon as on a quiet machine. No result
+# depends on a guard but one it made, which is a load mark and reruns alone.
 GUARD_LOAD = 14.0
-_SUITE_LAUNCH = ["perl", "-e", "alarm shift; exec @ARGV", "300"]
+LIMIT_FLOOR = 300
+BASE_LIMIT = 3000
+LIMITS = {}  # (preset, suite, growth): the guard of its rows, in seconds, once its base has run or been carried
 
-def guarded_launch(command, load):
-    # The command as it is launched, and whether its guard is the longer one.
-    if not isinstance(command, list) or command[:4] != _SUITE_LAUNCH or load <= GUARD_LOAD:
-        return command, False
-    return command[:3] + ["3000"] + command[4:], True
+def base_took(shown, preset, name, growth):
+    # A base's line, `... 0 failed (829 s)`: its time is its last such figure; none in a line the suite did not end.
+    times = re.findall(r"\((\d+) s[,)]", shown or "")
+    if times:
+        LIMITS[(preset, name, growth)] = max(LIMIT_FLOOR, 3 * int(times[-1]))
+
+def suite_limit(preset, name, growth, load):
+    limit = LIMITS.get((preset, name, growth), BASE_LIMIT)
+    return limit * 10 if load > GUARD_LOAD else limit
 
 def self_test():
     import tempfile
     failures = []
     if caught("NOT RUN: the harness failed in this row: PermissionError: FAIL x TIMED OUT") or not caught("FAIL x pyco-script-ir-tests: 1 failed"):
         failures.append("a row NOT RUN must never be a catch, and a FAIL must be one")
-    # A suite's guard is ten times longer past the load, everything else it is launched with alike, and no other
-    # command's changes.
-    launched = _SUITE_LAUNCH + ["lldb", "--batch", "--", "/s/bin/pyco-script-ir-tests", "--case-times", "--seed=1"]
-    if guarded_launch(launched, GUARD_LOAD) != (launched, False) or guarded_launch(["cmake", "--build", "x"], 60.0) != (["cmake", "--build", "x"], False) or \
-       guarded_launch(launched, GUARD_LOAD + 1) != (launched[:3] + ["3000"] + launched[4:], True):
-        failures.append(f"a suite's guard under load: {guarded_launch(launched, GUARD_LOAD + 1)}")
+    # A row's guard is three times its base's time, whole or carried, never under the floor, and ten times longer past the
+    # load; a suite of another preset, or with its growth cases, has its own, and a base the one all bases have.
+    base_took("pyco-script-generator-tests: 30 cases, 30506 checks, 0 failed the highest growth: x grew 9.0 times (0.022 s) (829 s)", "debug", "generator", False)
+    base_took("CARRIED from the base of 2026-12-27 01:48:33: pyco-script-core-tests: 128 cases, 367365 checks, 0 failed (5 s)", "debug", "core", False)
+    base_took("ended with no time", "debug", "ir", False)
+    held = [suite_limit(preset, name, growth, load) for preset, name, growth, load in (("debug", "generator", False, GUARD_LOAD), ("debug", "generator", False, GUARD_LOAD + 1), ("debug", "core", False, 0.0),
+                                                                                     ("debug", "generator", True, 0.0), ("sanitize", "generator", False, 0.0), ("debug", "ir", False, 0.0))]
+    LIMITS.clear()
+    if held != [2487, 24870, LIMIT_FLOOR, BASE_LIMIT, BASE_LIMIT, BASE_LIMIT]:
+        failures.append(f"a suite's guard from its base's time: {held}")
     # AQ297: a base runs ctest's framework entries and its rows' own entries, each once, never ctest whole.
     entries = [{"ctest": "pyco-script-fuzzer-hang"}, {"ctest": None}, {}, {"ctest": "pyco-script-fuzzer-hang"}, {"ctest": "pyco-script-generator-one-input"}]
     if ctest_entries(entries) != f"({FRAMEWORK_ENTRIES})|(pyco-script-fuzzer-hang)|(pyco-script-generator-one-input)" or ctest_entries([{}]) != f"({FRAMEWORK_ENTRIES})":
@@ -338,7 +350,7 @@ if unread or (named is None and not preflight_only):
     sys.exit(f"not an option of a trial: {', '.join(unread)}" if unread else "name the rows to try: rows:<keys>")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The cut's own rows. A rows file leaves the repository once its cut is committed, so none reads another.
-ROWS_FILE = os.path.join(HERE, "rows", "rows_007_02.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_007_03.py")
 
 # The scratch directory made before its log opens, so a fresh one is no FileNotFoundError (AQ70).
 os.makedirs(scratch, exist_ok=True)
@@ -403,32 +415,24 @@ def record_times(name, stdout, row_key, growth, preset):
             TIMES.write(json.dumps({"row": row_key, "suite": name, "preset": preset, "growth": growth, "case": found.group(1), "seconds": float(found.group(2))}) + "\n")
     TIMES.flush()
 
-class _GuardedLaunch(subprocess.Popen):
-    def __init__(self, command, *rest, **named):
-        command, self.longer = guarded_launch(command, os.getloadavg()[0])
-        super().__init__(command, *rest, **named)
-    def communicate(self, input=None, timeout=None):
-        return super().communicate(input, 3300 if self.longer and timeout is not None else timeout)
-
-subprocess.Popen = _GuardedLaunch
-
 # A suite's command line past its binary, which the carry records as the run's arguments.
 def suite_arguments(growth=True, fuzzing=False, arguments=()):
     return ([] if growth else ["--without-growth"]) + ([] if fuzzing else ["--case-times"]) + [f"--seed={SEED}", *arguments]
 
 def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=None):
     binary = os.path.join(work, f"build/{preset}/bin/pyco-script-{name}-tests")
-    command = ["perl", "-e", "alarm shift; exec @ARGV", "300", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 4", "-k", "process kill", "-k", "quit", "--", binary, *suite_arguments(growth, fuzzing, arguments)]
+    limit = suite_limit(preset, name, growth, os.getloadavg()[0])
+    command = ["perl", "-e", "alarm shift; exec @ARGV", str(limit), "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 4", "-k", "process kill", "-k", "quit", "--", binary, *suite_arguments(growth, fuzzing, arguments)]
     started = time.time()
     # In the carry's fixed environment, which every entry records, never the harness's own (AQ72's ruling 3b).
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", stdin=subprocess.DEVNULL, start_new_session=True, env=carry.ENVIRONMENT)
     try:
-        stdout, stderr = process.communicate(timeout=330)
+        stdout, stderr = process.communicate(timeout=limit + 30)
     except subprocess.TimeoutExpired:
         processes.kill_group(process.pid, signal.SIGKILL)
         stdout, stderr = process.communicate()
     # A run its limit ended, though it printed a line first, as the bytecode fuzz's census is (003-08-2).
-    limited = time.time() - started >= 299 and not any(line.startswith(f"pyco-script-{name}-tests:") and "cases" in line for line in stdout.split("\n"))
+    limited = time.time() - started >= limit - 1 and not any(line.startswith(f"pyco-script-{name}-tests:") and "cases" in line for line in stdout.split("\n"))
     survivors = reap(binary)
     record_times(name, stdout, row_key, growth, preset)
     elapsed = f"({time.time() - started:.0f} s" + (f", {survivors} left behind and killed)" if survivors else ")")
@@ -449,7 +453,7 @@ def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=
     if ended and not limited:
         return " ".join(fails + ended + [elapsed])
     if limited:
-        return " ".join(fails + summary + ["TIMED OUT at the suite's 300 s limit", elapsed])
+        return " ".join(fails + summary + [f"TIMED OUT at the suite's {limit} s limit", elapsed])
     if not summary and not stops:
         # The suite ended by its own exit before its summary (10-3-2: WCL1 and WCH1 were written "TIMED OUT" in 1-3 s).
         # The engine's watchdog line is the catch, quoted: under lldb's `process launch -X false` the program's stderr
@@ -595,6 +599,7 @@ def other_preset_base(entry, growth, bases):
         failed = build(None if whole else targets, entry["preset"])
         # A row judged by ctest is held to its entries' base alone (run_row runs no suite for it).
         shown = None if entry.get("ctest") else suite(entry["suite"], preset=entry["preset"], growth=growth)
+        base_took(shown, entry["preset"], entry["suite"], growth)
         line = ctest(entry["ctest"], entry["preset"]) if entry.get("ctest") and not failed else None
         built = "the whole preset" if whole else ", ".join(targets)
         say(f"{entry['preset']} base build ({built}): {failed or 'passed'}; base {entry['suite']} suite: {shown or 'not run, since ctest alone judges its rows'}" + (f" | base {line}" if line else ""))
@@ -662,7 +667,11 @@ def base_suite(name, growth):
 
 # The base: the suites named, and ctest's entries of `pattern` when given, so a ctest row's catch is its edit's.
 def base(growth, names, pattern=None):
-    shown = " | ".join(base_suite(name, growth) for name in names)
+    lines = []
+    for name in names:
+        lines.append(base_suite(name, growth))
+        base_took(lines[-1], "debug", name, growth)
+    shown = " | ".join(lines)
     return shown + (" | " + ctest(pattern) if pattern else "")
 
 # Whether a suite has a growth case, by its own listing: `--list` and `--list --without-growth` differ only by its

@@ -1562,8 +1562,29 @@ namespace pyco_script
         // ---- calls of script functions (05 "Calls", D15)
         // -------------------------------------------------------------
 
+        // Whether a written type names a type parameter (14), whose text leaves unsaid what it is in a call. A node's
+        // children are made before it, so the type's nodes are those from its first leaf to itself. Its names are read
+        // from the file's own table, an instance's holding its generic's nodes alone.
+        static bool _names_type_parameter(_checker_t *checker, const _context_t &defined, uint32_t type_node)
+        {
+            uint32_t first = type_node;
+            while (syntax::child_count(defined.tree, first) > 0)
+            {
+                first = syntax::child(defined.tree, first, 0);
+            }
+            for (uint32_t node = first; node <= type_node; node++)
+            {
+                symbol_t named = _kind(defined, node) == syntax::node_kind_t::name ? symbol_of(checker->model, defined.file, node) : symbol_t{0};
+                if (named._value != 0 && _row(checker, named).kind == symbol_kind_t::type_parameter)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // E0506 at an argument, labelled at its parameter with the type it takes, as its type node writes it: an alias
-        // by its own name (005/02 R5).
+        // by its own name (005/02 R5), and a type that names a type parameter with what it is here too (AQ694).
         static void _wrong_argument(_checker_t *checker, symbol_t function, uint32_t index, type_t type, type_t given, source::range_t argument)
         {
             diagnostics::report(checker->diagnostics, _mismatch_code(checker, given, type, code_t::e0506), argument);
@@ -1613,6 +1634,14 @@ namespace pyco_script
             core::string_builder_t *label = _scratch(checker);
             bool written = core::append(label, core::text("this parameter takes `")) &&
                            (type_node != 0 ? core::append(label, _text(checker, _range(defined, type_node))) : append_type_name(label, &checker->model->types, type)) && core::append(label, core::text("`"));
+            if (type_node != 0 && _names_type_parameter(checker, defined, type_node))
+            {
+                // Not where the caller's own parameter is spelled alike, `T` for `T`, which would say nothing.
+                core::string_builder_t here = {.bytes = {.allocator = checker->allocator}};
+                written = written && append_type_name(&here, &checker->model->types, type) &&
+                          (core::equal(core::view(&here), _text(checker, _range(defined, type_node))) || (core::append(label, core::text(", here `")) && core::append(label, core::view(&here)) && core::append(label, core::text("`"))));
+                core::destroy(&here);
+            }
             if (!written)
             {
                 _refused(checker);
@@ -2442,7 +2471,9 @@ namespace pyco_script
                     const symbol_row_t &named = _row(checker, {row.first_field + inference.place});
                     diagnostics::report(checker->diagnostics, code_t::e1402, _range(context, argument), core::text_of(checker->interner, named.name));
                     core::string_builder_t *note = _scratch(checker);
-                    bool written = core::append(note, core::text("inferred as `")) && append_type_name(note, types, bound.data[inference.place]) && core::append(note, core::text("` before, and as `")) &&
+                    // Type arguments are written all or none, so the one before was written where any is (AQ694).
+                    bool written = core::append(note, written_types != 0 ? core::text("written as `") : core::text("inferred as `")) && append_type_name(note, types, bound.data[inference.place]) &&
+                                   core::append(note, written_types != 0 ? core::text("`, and inferred as `") : core::text("` before, and as `")) &&
                                    append_type_name(note, types, inference.here) && core::append(note, core::text("` here"));
                     if (!written)
                     {

@@ -123,6 +123,7 @@ namespace pyco_script
             // still fails the compile (AQ31): `has_errors` reads this. One past the limit counts too, since a reader of
             // `errors_reported` asks whether its part of the work found one, not whether it is shown.
             list->_errors += code_severity(code) == severity_t::error ? 1 : 0;
+            list->_bytes_invalid = list->_bytes_invalid || code == code_t::e0101;
             bool counted = list->_reported >= (list->count_maximum != 0 ? list->count_maximum : DIAGNOSTIC_MAXIMUM_COUNT);
             bool worded = list->_text_length > (list->text_maximum != 0 ? list->text_maximum : DIAGNOSTIC_MAXIMUM_TEXT);
             const core::string_view_t past[] = {counted ? core::text("10000 diagnostics") : core::text("4 MiB of diagnostics")};
@@ -248,12 +249,55 @@ namespace pyco_script
             return true;
         }
 
+        static bool _hex_digit(char character)
+        {
+            return (character >= '0' && character <= '9') || (character >= 'A' && character <= 'F');
+        }
+
+        // The lexer spells an invalid byte of a name `\x80` to `\xFF`, which no escape can be (E0114). A raw string can
+        // hold the same characters, so its fix is left out too, only beside an E0101: a fix less, never one wrong.
+        bool writable(const list_t *list, core::string_view_t text)
+        {
+            if (!list->_bytes_invalid)
+            {
+                return true;
+            }
+            uint32_t at = 0;
+            while (at < text.length)
+            {
+                uint32_t code_point = 0;
+                uint32_t size = core::decode_utf8(text.data + at, text.length - at, &code_point);
+                bool spelled = code_point == '\\' && text.length - at >= 4 && text.data[at + 1] == 'x' && _hex_digit(text.data[at + 2]) && text.data[at + 2] >= '8' && _hex_digit(text.data[at + 3]);
+                if (size == 0 || spelled)
+                {
+                    return false;
+                }
+                at += size;
+            }
+            return true;
+        }
+
+        // The last fix taken back whole, with the edits it has. Its message stays in the list's text, which is let go
+        // with the list, and counts against its limit.
+        static void _fix_taken_back(list_t *list)
+        {
+            list->_edits.count -= list->_fixes.data[list->_fixes.count - 1].edits.count;
+            list->_fixes.count--;
+            _open_entry(list)->fix_count--;
+            list->_fix_open = false;
+        }
+
         // An edit of the last fix, counted only once it is kept, so finish's running count of each fix's edits never
         // passes the edits there are.
         bool edit(list_t *list, source::range_t range, core::string_view_t replacement)
         {
             if (!list->_fix_open)
             {
+                return false;
+            }
+            if (!writable(list, replacement))
+            {
+                _fix_taken_back(list);
                 return false;
             }
             fix_t *last = &list->_fixes.data[list->_fixes.count - 1];

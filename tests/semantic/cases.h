@@ -65,6 +65,7 @@ void the_model_holds_every_value_the_ir_builder_reads(pyco_script::test::context
 void flow_follows_04s_and_05s_rules(pyco_script::test::context_t *context);
 void warnings_follow_02_04_05_17(pyco_script::test::context_t *context);
 void renames_reach_every_use(pyco_script::test::context_t *context);
+void no_fix_writes_a_name_with_an_invalid_byte(pyco_script::test::context_t *context);
 void scalar_default_values_are_constants(pyco_script::test::context_t *context);
 void an_operator_after_a_dropped_prefix_is_read_as_written(pyco_script::test::context_t *context);
 // struct_tests.cpp: structs (plans/005-data 01): definitions and containment, literals and fields, writes through
@@ -282,6 +283,7 @@ void a_growth_not_whole_spends_the_compile_time_program(pyco_script::test::conte
 void a_member_past_the_figure_in_a_growth_is_e9913(pyco_script::test::context_t *context);
 void a_constants_expression_meets_a_functions_limits(pyco_script::test::context_t *context);
 void runs_end_at_their_limits(pyco_script::test::context_t *context);
+void a_run_reads_a_name_with_an_invalid_byte(pyco_script::test::context_t *context);
 void a_traps_label_stands_at_its_own_row(pyco_script::test::context_t *context);
 void an_enums_instance_is_a_constant_as_an_enum_is(pyco_script::test::context_t *context);
 void a_built_in_method_runs_in_a_constant(pyco_script::test::context_t *context);

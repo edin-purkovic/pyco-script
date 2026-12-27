@@ -794,6 +794,70 @@ void renames_reach_every_use(test::context_t *context)
     PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(RENAMES));
 }
 
+void no_fix_writes_a_name_with_an_invalid_byte(test::context_t *context)
+{
+    // AQ696: a name with a byte that isn't UTF-8 is spelled `\xFF` where the compiler writes it, and the source's own
+    // bytes are no text, so a fix that would write either is left out and its diagnostic stands: the name of a case's
+    // enum, a match's missing arm, a field's name and a declaration's type and value. Each beside the same program
+    // with `z` for the byte, which has its fix, so a row whose fix is gone for another reason fails.
+    struct fix_t
+    {
+        const char *name;
+        const char *text; // `?` where the byte goes
+        code_t code;
+    };
+    const fix_t FIXES[] = {
+        {"a case's enum", "le?vel :: enum { low, high }\n\nmain :: function() int {\n    held := le?vel.high\n    held = .low\n    return 1\n}\n", code_t::e0702},
+        {"a missing arm", "level :: enum { lo?w, high }\n\nmain :: function() int {\n    held := level.high\n    match held {\n        .high => return 2\n    }\n    return 1\n}\n", code_t::e0704},
+        {"a field's name", "pair :: struct { lo?w int }\n\nmain :: function() int {\n    held := pair{3}\n    return 1\n}\n", code_t::e0606},
+        {"a type", "lo?w :: struct { n int }\n\nmain :: function() int {\n    held: lo?w\n    return held.n\n}\n", code_t::e0205},
+        {"a value moved", "main :: function() int {\n    lo?w := 1\n    held: int = lo?w\n    return held\n}\n", code_t::e0205},
+    };
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (const fix_t &row : FIXES)
+    {
+        for (uint32_t pass = 0; pass < 2; pass++)
+        {
+            core::clear(&text.bytes);
+            bool built = true;
+            for (const char *at = row.text; *at != '\0'; at++)
+            {
+                built = built && core::append_byte(&text, *at != '?' ? *at : pass == 0 ? '\xFF' : 'z');
+            }
+            PYCO_SCRIPT_REQUIRE(context, built && core::append_byte(&text, '\0'));
+            const program_file_t FILES[] = {{"main.pyco", text.bytes.data}};
+            compiled_program_t compiled = {};
+            compile_program(context->allocator, context->allocator, FILES, 1, "main", &compiled);
+            uint32_t found = 0;
+            uint32_t fixes = 0;
+            for (uint32_t index = 0; compiled.checked && index < diagnostics::count(&compiled.diagnostics); index++)
+            {
+                const diagnostics::diagnostic_t &shown = diagnostics::diagnostic(&compiled.diagnostics, index);
+                found += shown.code == row.code ? 1 : 0;
+                fixes += shown.code == row.code ? shown.fixes.count : 0;
+            }
+            if (found != 1 || fixes != pass)
+            {
+                printf("%s, %s: %u of its code, %u fixes\n", row.name, pass == 0 ? "with the byte" : "without it", found, fixes);
+                lists_as(context, &compiled, "", row.name);
+                test::fail_at(context, __FILE__, __LINE__, row.name);
+            }
+            destroy_program(&compiled);
+        }
+    }
+    core::destroy(&text.bytes);
+    // Nor is the member of `this` a bare name matches suggested (06), as it is without the byte. Such a name's case is
+    // not judged beside its E0101, one mistake once, so it has no rename to leave out.
+    const program_case_t PROGRAMS[] = {
+        _one("a rename", "main :: function() int {\n    Lo\xFFw := 1\n    return Lo\xFFw\n}\n", "E0101 main.pyco:2 `\xFF`\nE0101 main.pyco:3 `\xFF`\n"),
+        _one("a suggestion", "counter :: struct { val\xFFue int }\n\ncounter.read :: function() int {\n    return val\xFFue\n}\n\nmain :: function() int {\n    return counter{}.read()\n}\n",
+             "E0101 main.pyco:1 `\xFF`\nE0202 main.pyco:4 `val\xFFue`\nE0101 main.pyco:4 `\xFF`\n"),
+        _one("a suggestion of a name that can be written", "counter :: struct { value int }\n\ncounter.read :: function() int {\n    return value\n}\n\nmain :: function() int {\n    return counter{}.read()\n}\n",
+             "E0202 main.pyco:4 `value`\n  note did you mean `this.value`?\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
 void scalar_default_values_are_constants(test::context_t *context)
 {
     // `T{}` of a scalar type is its default value, `0`, `0.0` or `false`, a constant expression (06, 05's F3), so

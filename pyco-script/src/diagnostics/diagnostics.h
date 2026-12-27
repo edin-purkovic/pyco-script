@@ -120,6 +120,7 @@ namespace pyco_script
             bool _closed;                 // E9905 was reported: every later report is dropped
             bool _open;                   // the last report was kept: label, note and fix add to it
             bool _fix_open;               // the last fix was kept: edit adds to it
+            bool _bytes_invalid;          // E0101 was reported: some text and some names hold what is not UTF-8
             bool _out_of_memory;
             bool _finished;
         };
@@ -141,7 +142,12 @@ namespace pyco_script
         bool label(list_t *list, source::range_t range, core::string_view_t message);
         bool note(list_t *list, core::string_view_t text);
         bool fix(list_t *list, applicability_t applicability, core::string_view_t message);
-        bool edit(list_t *list, source::range_t range, core::string_view_t replacement); // to the last fix
+        // Adds to the last fix. One whose replacement is not `writable` takes the whole fix back, so no fix is applied
+        // in part or writes what the source doesn't hold; the diagnostic stands without it.
+        bool edit(list_t *list, source::range_t range, core::string_view_t replacement);
+        // Whether a source may be given `text`: false, once E0101 was reported, for text with invalid bytes in it and
+        // for a name's spelled `\xFF` by the lexer in their place, which is no name to write (AQ696).
+        bool writable(const list_t *list, core::string_view_t text);
 
         struct finish_options_t
         {

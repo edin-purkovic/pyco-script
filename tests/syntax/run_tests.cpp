@@ -803,6 +803,15 @@ static void source_text_errors_are_one_each(test::context_t *context)
     _lex(context, "na\xC3\xAFve := na\xC3\xAFve", &lexed);
     PYCO_SCRIPT_CHECK(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 2 && _token(&lexed, 0).payload == _token(&lexed, 2).payload);
     _destroy(&lexed);
+    // One with invalid bytes in it keeps them spelled out, so its text is UTF-8 whatever reads it (AQ696): the same
+    // name wherever the same bytes are written, another for another byte, and none a name of valid text can be. Each
+    // part of it that is UTF-8 stays as it is.
+    _lex(context, "lo\xFFw lo\xFFw lo\xFEw \xC3\xAF_\xC3(", &lexed);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && lexed.tokens.tokens.count >= 4);
+    PYCO_SCRIPT_CHECK(context, _token(&lexed, 0).payload == _token(&lexed, 1).payload && _token(&lexed, 0).payload != _token(&lexed, 2).payload);
+    PYCO_SCRIPT_CHECK(context, _is(core::text_of(&lexed.interner, {._value = _token(&lexed, 0).payload}), "lo\\xFFw") && _is(core::text_of(&lexed.interner, {._value = _token(&lexed, 2).payload}), "lo\\xFEw"));
+    PYCO_SCRIPT_CHECK(context, _is(core::text_of(&lexed.interner, {._value = _token(&lexed, 3).payload}), "\xC3\xAF_\\xC3"));
+    _destroy(&lexed);
     // `;` is a token with no diagnostic of the lexer's: E0106, or E0411 in a C-style `for` header, is the parser's.
     _lex(context, "first := 1; second := 2", &lexed);
     PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);

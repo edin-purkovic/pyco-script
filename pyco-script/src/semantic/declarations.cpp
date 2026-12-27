@@ -6071,6 +6071,7 @@ namespace pyco_script
             model_t *model = checker->model;
             const program_t *program = checker->program;
             model->types.allocator = model->allocator;
+            model->interner = checker->interner;
             model->symbols.allocator = model->allocator;
             model->constants.allocator = model->allocator;
             model->members.allocator = model->allocator;

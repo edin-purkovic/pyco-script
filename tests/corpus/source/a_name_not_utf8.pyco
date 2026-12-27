@@ -1,0 +1,13 @@
+# broke: the source target: the checker left an error unreported at 9b84cd5 (007/01-2), 3928518386/162801 (AQ696; reduced by hand)
+level :: enum { loÿw, high }
+
+X :: made()
+
+made :: function() string {
+    held := level.high
+    return "{held}"
+}
+
+main :: function() int {
+    return X.length()
+}

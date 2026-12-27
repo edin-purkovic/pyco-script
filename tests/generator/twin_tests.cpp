@@ -156,8 +156,8 @@ enum class _twin_verdict_t : uint8_t
     apart,
 };
 
-// The differences a rule lets stand. In each both forms report E0603 at the same structs, and what one form reports
-// beyond the other is a cycle or what a constant's run ends with, where the rule puts it.
+// The differences a rule lets stand. In each but the last both forms report E0603 at the same structs, and what one
+// form reports beyond the other is a cycle or what a constant's run ends with, where the rule puts it.
 struct _differences_t
 {
     // One mistake is reported once (diagnostics.md): an instance whose argument names a struct that contains itself is
@@ -169,6 +169,10 @@ struct _differences_t
     // A generic's own default is its own code, judged once at the generic (14), though each of its instances is in
     // error with a struct that contains itself. Its twin has those instances alone, whose defaults are quiet in error.
     bool own_default;
+    // Nothing is made after a limit is passed (18), so an error that shows only with a constant left so waits until
+    // E9903 is mended: a cycle closed through a value of it, or the trap of a run not made. Which constants come
+    // before the limit follows the order they are met in, so with E9903 in both forms either may lack one (AQ698).
+    bool after_limit;
 };
 
 static bool _run_ended(uint32_t code)
@@ -293,7 +297,10 @@ static _twin_verdict_t _twins_compared(const allocator_t *allocator, const _form
     }
     // Each error of a code the other form has not, held to the rule for its place.
     const _form_t *forms[2] = {&generic, &twin};
+    const uint32_t LIMIT = static_cast<uint32_t>(diagnostics::code_t::e9903);
+    bool limited = _holds_code(first.codes, LIMIT) && _holds_code(second.codes, LIMIT);
     uint32_t beyond = 0;
+    uint32_t after_limit = 0;
     bool ruled = true;
     for (uint32_t form = 0; form < 2; form++)
     {
@@ -306,6 +313,11 @@ static _twin_verdict_t _twins_compared(const allocator_t *allocator, const _form
             }
             beyond++;
             bool cycle = place.code == static_cast<uint32_t>(diagnostics::code_t::e0210);
+            if (limited && (cycle || _run_ended(place.code)))
+            {
+                after_limit++; // E9903 itself is in both, so a run's end here is a trap
+                continue;
+            }
             uint32_t from = _declaration_at(*forms[form], place.offset);
             ruled = (cycle || _run_ended(place.code)) && (form == 0 ? _every_instance_in_error(allocator, generic, from, twin) : _reaches_instance_in_error(allocator, twin, from));
             differences->own_default = differences->own_default || form == 0;
@@ -317,7 +329,8 @@ static _twin_verdict_t _twins_compared(const allocator_t *allocator, const _form
     {
         return _twin_verdict_t::alike;
     }
-    return ruled && _same_structs_in_error(generic, twin) ? _twin_verdict_t::by_rule : _twin_verdict_t::apart;
+    differences->after_limit = after_limit > 0;
+    return ruled && (after_limit == beyond || _same_structs_in_error(generic, twin)) ? _twin_verdict_t::by_rule : _twin_verdict_t::apart;
 }
 
 void a_pairs_difference_is_seen(test::context_t *context)
@@ -378,6 +391,10 @@ void a_pairs_difference_is_seen(test::context_t *context)
         {"the same at a default, one instance sound", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {{{HOLDS_ITSELF, "s1"}, {RUN_ENDED, "row"}}, {{HOLDS_ITSELF, "s1"}}}, APART},
         {"the same at a constant", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {{{HOLDS_ITSELF, "s1"}, {RUN_ENDED, "N1"}}, {{HOLDS_ITSELF, "s1"}}}, APART},
         {"another code there", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {{{HOLDS_ITSELF, "s1"}, {MISMATCH, "box"}}, {{HOLDS_ITSELF, "s1"}}}, APART},
+        {"a cycle one alone has, a limit passed in both", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {{{CYCLE, "N2"}, {RUN_ENDED, "N1"}}, {{RUN_ENDED, "N1"}}}, RULED},
+        {"the same, a trap", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {{{RUN_ENDED, "N1"}}, {{RUN_ENDED, "N1"}, {RUN_TRAPPED, "N2"}}}, RULED},
+        {"the same, another code", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {{{MISMATCH, "c2"}, {RUN_ENDED, "N1"}}, {{RUN_ENDED, "N1"}}}, APART},
+        {"the same, the limit passed in one alone", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {{{HOLDS_ITSELF, "s1"}, {CYCLE, "N2"}}, {{HOLDS_ITSELF, "s1"}, {RUN_ENDED, "N1"}}}, APART},
         {"two faults", {ERRED, ERRED}, {NONE, NONE}, {0, 0}, {}, APART},
         {"two the checker does not support", {oracle_check_t::unsupported, oracle_check_t::unsupported}, {NONE, NONE}, {0, 0}, {}, APART},
         {"one refused by its allocator", {RAN, oracle_check_t::refused}, {NONE, NONE}, {7, 0}, {}, _twin_verdict_t::passed_over},
@@ -430,7 +447,7 @@ void a_program_with_generics_ends_as_its_twin(test::context_t *context)
     // same value. The codes are compared as a set, since a cycle through two instances is one report at their generic
     // and one at each of the twin's two structs. No drawn program meets a code that only a call of a generic has
     // (E1401 to E1403), nests instances to E9923's or E9924's depth, or prints a type's name, which differ by their
-    // own rules.
+    // own rules. A pair that differs by the limit's rule tells nothing of generics, so a hundredth of them is the most.
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 500);
@@ -441,6 +458,7 @@ void a_program_with_generics_ends_as_its_twin(test::context_t *context)
     uint32_t cycles = 0;
     uint32_t runs = 0;
     uint32_t own_defaults = 0;
+    uint32_t limits = 0;
     uint32_t passed_over = 0;
     uint32_t apart = 0;
     for (uint32_t input = 0; input < count && apart < 8; input++)
@@ -472,6 +490,7 @@ void a_program_with_generics_ends_as_its_twin(test::context_t *context)
         cycles += verdict == _twin_verdict_t::by_rule && differences.cycle_through_instance ? 1 : 0;
         runs += verdict == _twin_verdict_t::by_rule && differences.run_through_instance ? 1 : 0;
         own_defaults += verdict == _twin_verdict_t::by_rule && differences.own_default ? 1 : 0;
+        limits += verdict == _twin_verdict_t::by_rule && differences.after_limit ? 1 : 0;
         passed_over += verdict == _twin_verdict_t::passed_over ? 1 : 0;
         if (verdict == _twin_verdict_t::apart)
         {
@@ -493,23 +512,25 @@ void a_program_with_generics_ends_as_its_twin(test::context_t *context)
             core::destroy(&texts[form]);
         }
     }
-    printf("pyco-script-generator-tests: generics beside their twins: %u pairs returned alike, %u were refused alike, %u differ by a rule (%u a cycle through an instance in error, %u a run through one, %u a generic's own default), %u passed over, %u end apart\n", returned, refused, by_rule, cycles, runs, own_defaults, passed_over, apart);
+    printf("pyco-script-generator-tests: generics beside their twins: %u pairs returned alike, %u were refused alike, %u differ by a rule (%u a cycle through an instance in error, %u a run through one, %u a generic's own default, %u an error past a limit), %u passed over, %u end apart\n", returned, refused, by_rule, cycles, runs, own_defaults, limits, passed_over, apart);
     // The draw's mix, over a sample: enough programs that compile, and enough that are refused.
     uint32_t judged = returned + refused + by_rule + apart;
     PYCO_SCRIPT_CHECK(context, judged < 100 || (returned * 8 > judged && refused * 8 > judged && passed_over * 20 < judged));
+    PYCO_SCRIPT_CHECK(context, judged < 100 || limits * 100 <= judged);
 }
 
 void a_program_ends_alike_in_any_order(test::context_t *context)
 {
     // 02 (006/05-1): declarations stand in any order, so a program ends the same with them reversed and shuffled, by
-    // the comparison above with no rule's difference. The programs are the pairs' generic ones, whose lengths,
-    // defaults and constants need what stands anywhere.
+    // the comparison above with no rule's difference but the limit's, at most a hundredth of them. The programs are the
+    // pairs' generic ones, whose lengths, defaults and constants need what stands anywhere.
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 300);
     uint32_t only = test::input(context);
     uint32_t returned = 0;
     uint32_t refused = 0;
+    uint32_t limits = 0;
     uint32_t passed_over = 0;
     uint32_t apart = 0;
     const char *const ORDERS[3] = {"as written", "reversed", "shuffled"};
@@ -538,7 +559,9 @@ void a_program_ends_alike_in_any_order(test::context_t *context)
             _destroy(&forms[0]);
             _destroy(&forms[1]);
             passed_over += verdict == _twin_verdict_t::passed_over ? 1 : 0;
-            if (verdict != _twin_verdict_t::alike && verdict != _twin_verdict_t::passed_over)
+            bool limit = verdict == _twin_verdict_t::by_rule && differences.after_limit && !differences.cycle_through_instance && !differences.run_through_instance && !differences.own_default;
+            limits += limit ? 1 : 0;
+            if (verdict != _twin_verdict_t::alike && verdict != _twin_verdict_t::passed_over && !limit)
             {
                 apart++;
                 printf("a program in two orders, seed %llu, input %u (--seed=%llu --input=%u), ends apart\n", static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(seed), input);
@@ -562,6 +585,7 @@ void a_program_ends_alike_in_any_order(test::context_t *context)
         }
         core::destroy(&twin);
     }
-    printf("pyco-script-generator-tests: programs in three orders: %u returned, %u were refused, %u comparisons passed over, %u end apart\n", returned, refused, passed_over, apart);
+    printf("pyco-script-generator-tests: programs in three orders: %u returned, %u were refused, %u comparisons differ by an error past a limit, %u passed over, %u end apart\n", returned, refused, limits, passed_over, apart);
     PYCO_SCRIPT_CHECK(context, returned + refused < 100 || (returned * 8 > returned + refused && refused * 8 > returned + refused && passed_over * 20 < returned + refused));
+    PYCO_SCRIPT_CHECK(context, returned + refused < 100 || limits * 100 <= returned + refused);
 }

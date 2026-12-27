@@ -7,8 +7,8 @@ tokens, and how the end of a line ends a statement.
 
 - **Encoding.** Source is UTF-8. A byte sequence that is not valid UTF-8, anywhere in the file (comments and
   strings included), is an error (E0101). Each maximal run of invalid bytes is one error, and each of its bytes counts
-  as one column. Invalid bytes touching an identifier are read as part of it, as a non-ASCII character is (below);
-  where the compiler writes such a name itself, each of them is `\x` and its two hex digits.
+  as one column. Invalid bytes touching an identifier are read as part of it, as a non-ASCII character is (below).
+  A diagnostic's words show each invalid byte they quote as `\x` and its two hex digits.
 - **Byte order mark.** A UTF-8 byte order mark (`EF BB BF`) at the very start of the file is ignored. Anywhere else,
   U+FEFF is an ordinary non-ASCII character.
 - **NUL.** A NUL byte anywhere in the file is an error (E0102). A string that needs the character writes the escape

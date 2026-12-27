@@ -151,5 +151,6 @@ void constants_past_the_limits_are_made_by_code(pyco_script::test::context_t *co
 void a_tables_read_costs_the_same_whatever_its_size(pyco_script::test::context_t *context);
 void judgements_visit_nodes_within_their_limit(pyco_script::test::context_t *context);
 void the_verifier_holds_large_constants(pyco_script::test::context_t *context);
+void an_inline_function_is_named_after_what_holds_it(pyco_script::test::context_t *context);
 void the_dump_shows_large_constants(pyco_script::test::context_t *context);
 void a_types_parts_apart_are_what_it_holds(pyco_script::test::context_t *context);

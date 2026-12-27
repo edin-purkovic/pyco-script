@@ -405,6 +405,9 @@ main :: function() string {
   - **Nesting: 256 levels,** what a literal can write ([grammar](grammar.md#nesting)): a constant's value nests no
     deeper, so a call that makes one deeper (a chain of structs, each holding the next in an array) passes it.
   - E9903 is reported at the expression that passes a limit, once a compile; nothing is made after it.
+    *Pending user review (plans/007-boundary, AQ698):* an error that only shows with the value of a constant left
+    unmade is reported once the limit's error is mended, so which errors stand beside E9903 can follow the order of
+    the declarations.
   - *Pending user review (plans/006-abstraction 04 R21, R22):* **a generic's constants and folds count once,** at
     the generic, however many instances the program makes ([14](14-generics.md#constraints)); what only an
     instance folds counts for that instance, and a limit it passes is reported at the call that asked for it.

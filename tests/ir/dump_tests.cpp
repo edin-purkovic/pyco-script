@@ -203,3 +203,116 @@ void the_dump_shows_asserts_and_endless_loops(test::context_t *context)
                                         "asserts and endless loops"));
     destroy(&built);
 }
+
+void an_inline_function_is_named_after_what_holds_it(test::context_t *context)
+{
+    // 12: an inline function's name, which a trap's frames and the debug information show, is what holds it and the
+    // line and column of its `function` word. In a function's text that is the function, a method by its type and an
+    // instance by its arguments; in a constant's expression the constant; in a field's default the field; and in a
+    // case's value the case. In a length it is the definition the length is written in, a generic one with its
+    // parameters, since its instances share it.
+    static const char TEXT[] =
+        "apply :: function(step function(int) int) int {\n"
+        "    return step(1)\n"
+        "}\n"
+        "\n"
+        "LIMIT :: apply(function(n int) int { return n })\n"
+        "\n"
+        "pair :: struct {\n"
+        "    first int = apply(function(n int) int { return n }),\n"
+        "    cells [apply(function(n int) int { return n })]int,\n"
+        "}\n"
+        "\n"
+        "box[Z] :: struct {\n"
+        "    held Z,\n"
+        "    cells [apply(function(n int) int { return n })]int,\n"
+        "}\n"
+        "\n"
+        "level :: enum { low = apply(function(n int) int { return n }), high = 9 }\n"
+        "\n"
+        "pair.sum :: function() int {\n"
+        "    spot := [apply(function(n int) int { return n })]int{}\n"
+        "    return spot.length() + apply(function(n int) int { return n })\n"
+        "}\n"
+        "\n"
+        "same :: function[T](value T) T {\n"
+        "    spot := [apply(function(n int) int { return n })]int{}\n"
+        "    assert(spot.length() == apply(function(n int) int { return n }))\n"
+        "    return value\n"
+        "}\n"
+        "\n"
+        "main :: function() int {\n"
+        "    INNER :: apply(function(n int) int { return n })\n"
+        "    spot := [apply(function(n int) int { return n })]int{}\n"
+        "    held := box[int]{}\n"
+        "    return apply(function(n int) int { return apply(function(m int) int { return m + n }) }) + INNER + LIMIT + spot.length() + pair{}.sum() + held.cells.length() + same(int(level.low)) + told(mark[int].on) + told(mark[float].on)\n"
+        "}\n"
+        "\n"
+        "shown :: interface {\n"
+        "    label :: function() string\n"
+        "}\n"
+        "\n"
+        "mark[T] :: enum { on, off }\n"
+        "\n"
+        "mark[T].label :: function() string {\n"
+        "    return \"{this}\"\n"
+        "}\n"
+        "\n"
+        "told :: function(one shown) int {\n"
+        "    return one.label().length()\n"
+        "}\n";
+    static const char *const NAMES[] = {
+        "LIMIT.function@5:16",
+        "first.function@8:23",
+        "pair.function@9:18",
+        "box[Z].function@14:18",
+        "low.function@17:29",
+        "pair.sum.function@20:20",
+        "pair.sum.function@21:34",
+        "same[T].function@25:20",
+        "same[int].function@26:35",
+        "INNER.function@31:20",
+        "main.function@32:20",
+        "main.function@34:18",
+        "main.function@34:18.function@34:53",
+    };
+    built_program_t built = {};
+    build_text(context->allocator, TEXT, &built);
+    PYCO_SCRIPT_CHECK(context, built.built);
+    if (!built.built)
+    {
+        core::string_builder_t listed = {.bytes = {.allocator = context->allocator}};
+        bool kept = listing(&built, &listed);
+        printf("the program's diagnostics are%s:\n%.*s", kept ? "" : ", in part", static_cast<int>(listed.bytes.count), listed.bytes.data);
+        core::destroy(&listed);
+    }
+    uint32_t inlines = 0;
+    uint32_t found = 0;
+    uint32_t whole_marks = 0; // an instance's method, and its table's function made of it, which is named as it is
+    uint32_t half_marks = 0;
+    for (uint32_t index = 0; built.built && index < built.ir.functions.count; index++)
+    {
+        core::string_view_t name = ir::function_name(&built.ir, &built.registry, &built.ir.functions.data[index]);
+        uint32_t at = 0;
+        whole_marks += core::equal(name, core::text("mark[int].label")) ? 1 : 0;
+        half_marks += core::equal(name, core::text("mark[float].label")) ? 1 : 0;
+        if (!core::find(name, core::text(".function@"), &at))
+        {
+            continue;
+        }
+        inlines++;
+        uint32_t before = found;
+        for (const char *expected : NAMES)
+        {
+            found += core::equal(name, core::text(expected)) ? 1 : 0;
+        }
+        if (found != before + 1)
+        {
+            printf("an inline function is named `%.*s`\n", static_cast<int>(name.length), name.data);
+        }
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, inlines, PYCO_SCRIPT_COUNT_OF(NAMES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, found, PYCO_SCRIPT_COUNT_OF(NAMES));
+    PYCO_SCRIPT_CHECK(context, whole_marks == 2 && half_marks == 2);
+    destroy(&built);
+}

@@ -19,7 +19,8 @@ namespace pyco_script
             list->_edits.allocator = list->allocator;
         }
 
-        // A copy of `text` in the list's arena; false when the arena refuses.
+        // A copy of `text` in the list's arena, each byte in it that is no part of valid UTF-8 spelled `\xFF`
+        // (AQ697); false when the arena refuses.
         static bool _copy(list_t *list, core::string_view_t text, core::string_view_t *copy)
         {
             if (text.length == 0)
@@ -27,19 +28,20 @@ namespace pyco_script
                 *copy = {.data = "", .length = 0};
                 return true;
             }
-            char *bytes = static_cast<char *>(core::allocate(&list->_text, text.length, 1));
+            uint64_t length = core::spell_utf8(text, nullptr);
+            char *bytes = length <= UINT32_MAX ? static_cast<char *>(core::allocate(&list->_text, length, 1)) : nullptr;
             if (!bytes)
             {
                 return false;
             }
-            memcpy(bytes, text.data, text.length);
-            *copy = {.data = bytes, .length = text.length};
-            list->_text_length += text.length;
+            core::spell_utf8(text, bytes);
+            *copy = {.data = bytes, .length = static_cast<uint32_t>(length)};
+            list->_text_length += length;
             return true;
         }
 
-        // `pattern` with each `{n}` replaced by arguments[n] and `{{` and `}}` by one brace, in the list's arena: the
-        // length first, then the bytes, so the message takes exactly its size.
+        // `pattern` with each `{n}` replaced by arguments[n], spelled as `_copy` spells, and `{{` and `}}` by one
+        // brace, in the list's arena: the length first, then the bytes, so the message takes exactly its size.
         static bool _format(list_t *list, core::string_view_t pattern, core::view_t<const core::string_view_t> arguments, core::string_view_t *message)
         {
             uint64_t length = 0;
@@ -75,11 +77,7 @@ namespace pyco_script
                     if (character == '{')
                     {
                         core::string_view_t argument = core::at(arguments, static_cast<uint32_t>(pattern.data[at + 1] - '0'));
-                        if (out)
-                        {
-                            memcpy(out + written, argument.data, argument.length);
-                        }
-                        written += argument.length;
+                        written += core::spell_utf8(argument, out ? out + written : nullptr);
                         at += 2;
                         continue;
                     }

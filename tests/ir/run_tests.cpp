@@ -72,6 +72,7 @@ static const test::case_t CASES[] = {
     {"a_tables_read_costs_the_same_whatever_its_size", a_tables_read_costs_the_same_whatever_its_size},
     {"judgements_visit_nodes_within_their_limit", judgements_visit_nodes_within_their_limit},
     {"the_verifier_holds_large_constants", the_verifier_holds_large_constants},
+    {"an_inline_function_is_named_after_what_holds_it", an_inline_function_is_named_after_what_holds_it},
     {"the_dump_shows_large_constants", the_dump_shows_large_constants},
     {"a_types_parts_apart_are_what_it_holds", a_types_parts_apart_are_what_it_holds},
     {"the_verifier_judges_dominance_on_random_graphs", the_verifier_judges_dominance_on_random_graphs},

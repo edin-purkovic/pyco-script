@@ -951,34 +951,17 @@ namespace pyco_script
             return false;
         }
 
-        // A name's text with each byte that is no part of valid UTF-8 written `\xFF`, which no other name can hold:
-        // what reads a name after the lexer, a message or a constant's text form (10), takes it for UTF-8 (AQ696), and
+        // A name's text with each invalid byte spelled (core::spell_utf8), which no other name can hold: what reads a
+        // name after the lexer, a message or a constant's text form (10), takes it for UTF-8 (AQ696), and
         // `diagnostics::writable` knows the spelling. False when the allocator refuses.
         [[nodiscard]] static bool _spelled(core::string_view_t text, core::string_builder_t *out)
         {
-            static const char DIGITS[] = "0123456789ABCDEF";
-            uint32_t at = 0;
-            while (at < text.length)
+            uint64_t length = core::spell_utf8(text, nullptr);
+            if (length > UINT32_MAX || !core::resize(&out->bytes, static_cast<uint32_t>(length)))
             {
-                uint32_t code_point = 0;
-                uint32_t size = core::decode_utf8(text.data + at, text.length - at, &code_point);
-                if (size == 0)
-                {
-                    unsigned char byte = static_cast<unsigned char>(text.data[at]);
-                    const char spelling[] = {'\\', 'x', DIGITS[byte >> 4], DIGITS[byte & 15]};
-                    if (!core::append(out, {.data = spelling, .length = sizeof(spelling)}))
-                    {
-                        return false;
-                    }
-                    at++;
-                    continue;
-                }
-                if (!core::append(out, {.data = text.data + at, .length = size}))
-                {
-                    return false;
-                }
-                at += size;
+                return false;
             }
+            core::spell_utf8(text, out->bytes.data);
             return true;
         }
 

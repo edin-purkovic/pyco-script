@@ -66,6 +66,11 @@ namespace pyco_script
         uint32_t decode_utf8(const char *bytes, uint32_t length, uint32_t *code_point);
         // The UTF-8 bytes of a Unicode scalar value, and how many; 0 for a surrogate or anything above U+10FFFF.
         uint32_t encode_utf8(uint32_t code_point, char bytes[4]);
+        // `text` with each byte that is no part of valid UTF-8 spelled `\xFF`, its hex digits in capitals: how many
+        // bytes that takes, and the bytes in `out` unless it is null. What the compiler writes of a source goes
+        // through it, a name (AQ696) and a diagnostic's words (AQ697), so both spell such a byte alike and are valid
+        // UTF-8.
+        uint64_t spell_utf8(string_view_t text, char *out);
         // The code points of valid UTF-8, as 22's padding counts them.
         uint32_t count_code_points(string_view_t valid_utf8);
 

@@ -226,6 +226,37 @@ namespace pyco_script
             return length;
         }
 
+        uint64_t spell_utf8(string_view_t text, char *out)
+        {
+            static const char DIGITS[] = "0123456789ABCDEF";
+            uint64_t written = 0;
+            uint32_t at = 0;
+            while (at < text.length)
+            {
+                uint32_t valid = valid_utf8_length(text.data + at, text.length - at);
+                if (out && valid > 0)
+                {
+                    memcpy(out + written, text.data + at, valid);
+                }
+                written += valid;
+                at += valid;
+                if (at < text.length)
+                {
+                    uint8_t byte = static_cast<uint8_t>(text.data[at]);
+                    if (out)
+                    {
+                        out[written] = '\\';
+                        out[written + 1] = 'x';
+                        out[written + 2] = DIGITS[byte >> 4];
+                        out[written + 3] = DIGITS[byte & 15];
+                    }
+                    written += 4;
+                    at++;
+                }
+            }
+            return written;
+        }
+
         uint32_t encode_utf8(uint32_t code_point, char bytes[4])
         {
             if (code_point < 0x80)

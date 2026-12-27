@@ -803,73 +803,62 @@ namespace pyco_script
             return kept && _structures_completed(model, ir, 0);
         }
 
-        // An inline function's own name (006/01 R7): its enclosing function's, own or written, then `.function@` and
-        // its `function` word's line and column, `main.function@7:22`.
-        // An instance's function's name (plans/006-abstraction 03 R11), which its source does not hold, the source
-        // naming its generic alone: its instance's, `largest[int]`, or a generic type's method's by its receiver's
-        // type, `stack[int].push`, so two instances of one generic are two names in bytecode.
-        static bool _instance_name(const semantic::model_t *model, program_t *ir, semantic::symbol_t symbol, bool method, function_t *function)
+        // What a function is named in bytecode but for its module's path, read from the model alone and appended to
+        // `names`: an inline function by what holds it, then `.function@` and its `function` word's line and column,
+        // `main.function@7:22` (12, 006/01 R7); a method by its receiver's type, `counter.next`; and an instance with
+        // its arguments, `largest[int]` and `stack[int].push`, so two instances of one generic are two names
+        // (plans/006-abstraction 03 R11). A constant, a field and a case, whose expressions hold inline functions, are
+        // their own names, and a length, which has none, is the definition it is written in (04 R4, AQ480), a generic
+        // one with its parameters, `box[T]`, since its instances share the length. It climbs out of one inline function
+        // or length a call, as deep as the parser lets the source nest them.
+        static bool _append_name(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, semantic::symbol_t symbol, core::string_builder_t *names)
         {
             const semantic::symbol_row_t &row = semantic::symbol(model, symbol);
-            core::string_builder_t names = {.bytes = ir->names};
-            function->own_name_first = names.bytes.count;
-            bool kept = true;
-            if (method)
+            if (row.kind == semantic::symbol_kind_t::length)
             {
-                semantic::type_t receiver = semantic::symbol(model, {symbol._value + 1}).type;
-                core::string_view_t own = core::text_of(model->interner, row.name);
-                // A definition's or an instance's, whole, as the instance keeps it (E9924's charge, AQ562).
-                kept = core::append(&names, core::at(&model->types.names, receiver._value)) && core::append_byte(&names, '.') && core::append(&names, own);
+                return _append_name(model, program, registry, row.target, names);
             }
-            else
+            if ((row.flags & semantic::SYMBOL_INLINE) != 0)
+            {
+                const syntax::tree_t *tree = core::at(&program->files, row.file);
+                source::range_t word = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
+                source::position_t position = source::position(registry, word.start);
+                return _append_name(model, program, registry, row.target, names) && core::append(names, core::text(".function@")) && core::append_unsigned(names, position.line) && core::append_byte(names, ':') &&
+                       core::append_unsigned(names, position.column);
+            }
+            if (row.kind == semantic::symbol_kind_t::method)
+            {
+                // The type's name whole, as the type keeps it (E9924's charge, AQ562).
+                semantic::type_t receiver = semantic::symbol(model, {symbol._value + 1}).type;
+                return core::append(names, core::at(&model->types.names, receiver._value)) && core::append_byte(names, '.') && core::append(names, core::text_of(model->interner, row.name));
+            }
+            if (row.kind == semantic::symbol_kind_t::function && (row.flags & semantic::SYMBOL_INSTANCE) != 0)
             {
                 const semantic::file_model_t &table = semantic::instance_table(model, row.first_field - model->files.count);
-                kept = core::append(&names, {.data = model->instance_names.data + table.name_first, .length = table.name_length});
+                return core::append(names, {.data = model->instance_names.data + table.name_first, .length = table.name_length});
             }
-            function->own_name_length = names.bytes.count - function->own_name_first;
-            ir->names = names.bytes;
-            return kept;
+            bool kept = core::append(names, core::text_of(model->interner, row.name));
+            uint32_t parameters = row.kind == semantic::symbol_kind_t::function && (row.flags & semantic::SYMBOL_GENERIC) != 0 ? row.field_count : 0;
+            for (uint32_t at = 0; at < parameters && kept; at++)
+            {
+                kept = core::append(names, core::text(at == 0 ? "[" : ", ")) && core::append(names, core::text_of(model->interner, semantic::symbol(model, {row.first_field + at}).name));
+            }
+            return kept && (parameters == 0 || core::append_byte(names, ']'));
         }
 
-        static bool _inline_name(const semantic::model_t *model, program_t *ir, const source::registry_t *registry, semantic::symbol_t enclosing, source::range_t word, function_t *function)
+        // The same, made `function`'s own name, for one the source does not name so.
+        static bool _own_name(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, const source::registry_t *registry, semantic::symbol_t symbol, function_t *function)
         {
-            uint32_t outer = 0;
-            semantic::symbol_kind_t enclosing_kind = semantic::symbol(model, enclosing).kind;
-            // A body's own constant's, a field's default's, a case's value's and a length's too (Q10, 04-2).
-            bool held = enclosing_kind == semantic::symbol_kind_t::constant || enclosing_kind == semantic::symbol_kind_t::local_constant || enclosing_kind == semantic::symbol_kind_t::field ||
-                        enclosing_kind == semantic::symbol_kind_t::enum_case || enclosing_kind == semantic::symbol_kind_t::length;
-            if (!held && !function_of(ir, enclosing, &outer))
-            {
-                return true; // the checker gives every inline function the function it is written in
-            }
-            // An enclosing inline function's own name is in `names`, which the pushes below may move: it is read by
-            // its index at each step. One a constant's expression holds is named by the constant (04 R4, AQ480).
-            // A length has no name of its own: the definition it is written in names it.
-            semantic::symbol_t named = enclosing_kind == semantic::symbol_kind_t::length ? semantic::symbol(model, enclosing).target : enclosing;
-            const semantic::symbol_row_t &constant = semantic::symbol(model, named);
-            const function_t *enclosing_function = held ? nullptr : &ir->functions.data[outer];
-            bool own = enclosing_function != nullptr && enclosing_function->own_name_length > 0;
-            uint32_t first = own ? enclosing_function->own_name_first : 0;
-            core::string_view_t written = own ? core::string_view_t{}
-                                          : held ? core::text_of(model->interner, constant.name)
-                                                 : source::text(registry, enclosing_function->name);
-            uint32_t length = own ? enclosing_function->own_name_length : written.length;
-            source::position_t position = source::position(registry, word.start);
             core::string_builder_t names = {.bytes = ir->names};
             function->own_name_first = names.bytes.count;
-            bool kept = true;
-            for (uint32_t at = 0; at < length && kept; at++)
-            {
-                kept = core::append_byte(&names, own ? names.bytes.data[first + at] : written.data[at]);
-            }
-            kept = kept && core::append(&names, core::text(".function@")) && core::append_unsigned(&names, position.line) && core::append_byte(&names, ':') && core::append_unsigned(&names, position.column);
+            bool kept = _append_name(model, program, registry, symbol, &names);
             function->own_name_length = names.bytes.count - function->own_name_first;
             ir->names = names.bytes;
             return kept;
         }
 
         static bool _table_declared(const semantic::model_t *model, const program_t *ir, const semantic::conversion_t &pair);
-        static bool _declare_table(const semantic::model_t *model, const source::registry_t *registry, program_t *ir, const semantic::conversion_t &pair);
+        static bool _declare_table(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const semantic::conversion_t &pair);
 
         // Every container of the program on its allocator, and every map on the options' seed (V13).
         static void _begin(program_t *ir, const build_options_t &options)
@@ -952,15 +941,13 @@ namespace pyco_script
             bool kept = _signature_run(model, ir, row.type, &function.signature);
             if ((row.flags & semantic::SYMBOL_INLINE) != 0)
             {
-                // An inline function (006/01 R7): no host's to call, named at its `function` word by its enclosing
-                // function's name, then `.function@` and that word's line and column.
+                // An inline function (006/01 R7): no host's to call, its place its `function` word.
                 function.callable = false;
                 function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
-                kept = kept && _inline_name(model, ir, registry, row.target, function.name, &function);
             }
-            else if ((row.flags & semantic::SYMBOL_INSTANCE) != 0)
+            if ((row.flags & (semantic::SYMBOL_INLINE | semantic::SYMBOL_INSTANCE)) != 0)
             {
-                kept = kept && _instance_name(model, ir, {symbol}, method, &function);
+                kept = kept && _own_name(model, program, ir, registry, {symbol}, &function);
             }
             // Its limits at its name; an instance's, an inline function's in one too, at the call or type that
             // asked for the instance, the note naming it (plans/006-abstraction 03 AQ453).
@@ -1063,7 +1050,7 @@ namespace pyco_script
             // Each conversion's method table, in the order the checker first met each pair.
             for (uint32_t at = 0; at < model->conversions.count && declared_all; at++)
             {
-                declared_all = _declare_table(model, registry, ir, model->conversions.data[at]);
+                declared_all = _declare_table(model, program, registry, ir, model->conversions.data[at]);
             }
             return declared_all;
         }
@@ -1160,7 +1147,7 @@ namespace pyco_script
             for (uint32_t at = 0; at < growth.conversions.count && kept; at++)
             {
                 const semantic::conversion_t &pair = model->conversions.data[growth.conversions.data[at]];
-                kept = !_table_declared(model, ir, pair) || _declare_table(model, registry, ir, pair);
+                kept = !_table_declared(model, ir, pair) || _declare_table(model, program, registry, ir, pair);
             }
             return kept;
         }
@@ -1195,21 +1182,16 @@ namespace pyco_script
         // receiver, by `&` or, for a `mutable` member, `&mutable`, then the member's parameters, its results the
         // member's; no source of its own and no host's to call, named as the method is, `meters.doubled`. Its index, or
         // UINT32_MAX when refused.
-        static uint32_t _declare_adapter(const source::registry_t *registry, program_t *ir, semantic::symbol_t method, type_t wrap, const interface_member_t &member)
+        static uint32_t _declare_adapter(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, semantic::symbol_t method, type_t wrap, const interface_member_t &member)
         {
             uint32_t own = 0;
             if (!function_of(ir, method, &own))
             {
                 return UINT32_MAX;
             }
-            source::range_t written = ir->functions.data[own].name;
             function_t function = {.symbol = method, .file = 0, .name = {}, .callable = false, .no_source = true, .built = false};
             function.adapted = wrap;
-            core::string_builder_t names = {.bytes = ir->names};
-            function.own_name_first = names.bytes.count;
-            bool kept = core::append(&names, source::text(registry, written));
-            function.own_name_length = names.bytes.count - function.own_name_first;
-            ir->names = names.bytes;
+            bool kept = _own_name(model, program, ir, registry, method, &function);
             const signature_t wanted = ir->signatures.data[member.signature];
             function.signature = {.first_type = ir->types.count, .first_mode = ir->modes.count, .parameter_count = wanted.parameter_count + 1, .result_count = wanted.result_count,
                                   .write_back_count = wanted.write_back_count};
@@ -1289,7 +1271,7 @@ namespace pyco_script
         // in its interface's members' order. A method that takes its receiver by address, a struct's or an enum's with
         // payloads, is its own function; one that takes it by value, a held scalar's, is a made function, once a method
         // (`_declare_adapter`), after the built-ins'.
-        static bool _declare_table(const semantic::model_t *model, const source::registry_t *registry, program_t *ir, const semantic::conversion_t &pair)
+        static bool _declare_table(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const semantic::conversion_t &pair)
         {
             type_t interface = _lowered(model, ir, pair.interface);
             type_t held = _lowered(model, ir, pair.held);
@@ -1324,7 +1306,7 @@ namespace pyco_script
                 else
                 {
                     const uint32_t *made = core::find(&ir->_by_made, uint64_t{method._value} << 32 | UINT32_MAX);
-                    function = made != nullptr ? *made : _declare_adapter(registry, ir, method, {*wrap}, interface_member(ir, interface, member));
+                    function = made != nullptr ? *made : _declare_adapter(model, program, registry, ir, method, {*wrap}, interface_member(ir, interface, member));
                     kept = function != UINT32_MAX;
                 }
                 kept = kept && core::push(&ir->method_table_functions, function);

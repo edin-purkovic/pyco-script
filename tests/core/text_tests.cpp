@@ -122,23 +122,30 @@ void utf8_validation_names_the_first_bad_byte(test::context_t *context)
         const char *bytes;
         uint32_t length;
         uint32_t valid;
+        const char *spelled; // each byte that is no part of valid UTF-8 as `\xFF` (AQ696)
     };
     const row_t rows[] = {
-        {"abc", 3, 3},
-        {"a\xC3\xA9z", 4, 4},        // é
-        {"ab\xC0\xAF", 4, 2},        // overlong '/'
-        {"ab\xE0\x80\xAF", 5, 2},    // overlong, 3 bytes
-        {"a\xED\xA0\x80", 4, 1},     // a surrogate, U+D800
-        {"a\xF4\x90\x80\x80", 5, 1}, // above U+10FFFF
-        {"ab\xE2\x82", 4, 2},        // cut short
-        {"ab\x80", 3, 2},            // a stray continuation byte
-        {"\xF0\x9F\x98\x80!", 5, 5}, // an emoji, 4 bytes
-        {"x\xFF", 2, 1},             // never in UTF-8
+        {"abc", 3, 3, "abc"},
+        {"a\xC3\xA9z", 4, 4, "a\xC3\xA9z"},                      // é
+        {"ab\xC0\xAF", 4, 2, "ab\\xC0\\xAF"},                    // overlong '/'
+        {"ab\xE0\x80\xAF", 5, 2, "ab\\xE0\\x80\\xAF"},          // overlong, 3 bytes
+        {"a\xED\xA0\x80", 4, 1, "a\\xED\\xA0\\x80"},            // a surrogate, U+D800
+        {"a\xF4\x90\x80\x80", 5, 1, "a\\xF4\\x90\\x80\\x80"}, // above U+10FFFF
+        {"ab\xE2\x82", 4, 2, "ab\\xE2\\x82"},                    // cut short
+        {"ab\x80", 3, 2, "ab\\x80"},                              // a stray continuation byte
+        {"\xF0\x9F\x98\x80!", 5, 5, "\xF0\x9F\x98\x80!"},      // an emoji, 4 bytes
+        {"x\xFF", 2, 1, "x\\xFF"},                                // never in UTF-8
+        {"\xFF\xC3\xA9\x09z", 5, 0, "\\xFF\xC3\xA9\x09z"},     // one before what is valid
+        {"", 0, 0, ""},
     };
     bool all = true;
     for (const row_t &row : rows)
     {
         all = all && core::valid_utf8_length(row.bytes, row.length) == row.valid;
+        // The bytes it says it takes are the bytes it writes, and no more.
+        char out[32] = {};
+        uint64_t length = core::spell_utf8({.data = row.bytes, .length = row.length}, nullptr);
+        all = all && length + 1 < sizeof(out) && core::spell_utf8({.data = row.bytes, .length = row.length}, out) == length && out[length] == 0 && strcmp(out, row.spelled) == 0;
     }
     PYCO_SCRIPT_CHECK(context, all);
     PYCO_SCRIPT_CHECK(context, core::count_code_points(core::text("aé€😀")) == 4);

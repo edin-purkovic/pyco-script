@@ -1,8 +1,6 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-01-1 (AQ673): a call's frame is aligned to 64 bytes, its own size, so none lies across a page's end, where a call
-# took almost three times as long. And a slice's block is made by the counting allocator every other list's block is, so it
-# is charged as it is given back; in the run's VM it is the allocator the block had.
-cut 007-01-1
-frame_t
-_slice_array
+# 007-01-4 (AQ697): core/text.h declares `spell_utf8`, which writes an invalid byte of a message as `\xFF`. The run's
+# source reads that header and calls nothing of it, so its object is the base's.
+cut 007-01-4
+spell_utf8

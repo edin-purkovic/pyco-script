@@ -20,8 +20,12 @@ inline_function = "function" parameters [ results ] block .
 - **A module function's name** is a value of its type: `apply(values, twice)`.
 - **An inline function** is written where the argument goes, with its whole signature:
   `apply(values, function(value int) int { return value * 2 })`. Its parameter types are always written, as every
-  function's are ([05](05-functions.md#definitions)). It is named after the function it is written in and the line and
-  column of its `function` word, `main.function@7:22`, in a trap's frames and the debug information.
+  function's are ([05](05-functions.md#definitions)). It is named after what it is written in and the line and column
+  of its `function` word, `main.function@7:22`, in a trap's frames and the debug information. In a function's text
+  that is the function, a method with its type, `counter.next`, and a generic one with its arguments, `largest[int]`;
+  in a constant's value it is the constant, in a field's default the field, and in an enum case's value the case. In a
+  fixed array's length it is the definition the length is written in, a generic one with its parameters, `box[T]`,
+  since its instances share the length.
 - **A built-in function is a value too:** the universe's functions (`min`, `abs`, `checked_add`, `assert`, `must`
   and the rest, [03](03-scalars-and-operators.md#built-in-functions)), `math`'s ([21](21-math.md)) and `strings`'
   ([22](22-strings.md)). A built-in has several forms, so the function type it is given to chooses one: the built-in

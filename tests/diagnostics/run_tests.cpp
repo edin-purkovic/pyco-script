@@ -159,6 +159,29 @@ static void a_fix_writes_only_what_a_source_can_hold(test::context_t *context)
     source::destroy(&registry);
 }
 
+static void its_words_spell_an_invalid_byte(test::context_t *context)
+{
+    // A message, a label, a note and a fix quote a source whose bytes may not be UTF-8: each such byte is `\xFF` in
+    // them, as in a name the compiler writes (01, AQ697), so a host that reads the list reads UTF-8. The list's
+    // length limit counts them as they are written.
+    source::registry_t registry = {.allocator = context->allocator};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    uint32_t file = 0;
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("f\xFFlags"), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0202, _range(&registry, file, 0, 6), core::text("f\xFFlags")));
+    PYCO_SCRIPT_CHECK(context, diagnostics::label(&list, _range(&registry, file, 0, 1), core::text("\xC3")) && diagnostics::note(&list, core::text("na\xC3\xAFve \xE2\x82")));
+    PYCO_SCRIPT_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::manual, core::text("drop \x80")) && diagnostics::edit(&list, _range(&registry, file, 1, 2), core::text("")));
+    PYCO_SCRIPT_CHECK(context, list._text_length == core::text("`f\\xFFlags` is not declared").length + 4 + 15 + 9);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry) && diagnostics::count(&list) == 1);
+    diagnostics::diagnostic_t shown = diagnostics::diagnostic(&list, 0);
+    PYCO_SCRIPT_CHECK(context, _is(shown.message, "`f\\xFFlags` is not declared"));
+    PYCO_SCRIPT_CHECK(context, shown.labels.count == 1 && _is(shown.labels.data[0].message, "\\xC3"));
+    PYCO_SCRIPT_CHECK(context, shown.notes.count == 1 && _is(shown.notes.data[0], "na\xC3\xAFve \\xE2\\x82"));
+    PYCO_SCRIPT_CHECK(context, shown.fixes.count == 1 && _is(shown.fixes.data[0].message, "drop \\x80"));
+    diagnostics::destroy(&list);
+    source::destroy(&registry);
+}
+
 static void finish_orders_by_path_then_position_then_emission(test::context_t *context)
 {
     // Files registered out of path order, and reports out of position order: the final order is a.pyco's first, by
@@ -559,10 +582,11 @@ static void a_refused_error_still_counts(test::context_t *context)
 
 static void json_escapes_and_lays_out_every_field(test::context_t *context)
 {
-    // No diagnostics; then one with no labels or fixes, two notes, and a message that needs every kind of escape.
+    // No diagnostics; then one with no labels or fixes, two notes, a message that needs every kind of escape, its
+    // invalid byte spelled as the list keeps it (AQ697), and a file's path, whose own is shown as U+FFFD.
     source::registry_t registry = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("dir/a \"b\".pyco"), core::text("x\n"), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("dir/a \"b\"\xFF.pyco"), core::text("x\n"), 0, &file) == source::add_result_t::added);
     diagnostics::list_t empty = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&empty, &registry));
     core::string_builder_t json = {.bytes = {.allocator = context->allocator}};
@@ -581,8 +605,8 @@ static void json_escapes_and_lays_out_every_field(test::context_t *context)
                            "    {\n"
                            "      \"code\": \"E0105\",\n"
                            "      \"severity\": \"error\",\n"
-                           "      \"message\": \"`q\\\"\\\\\\n\\t\\u0001\\u001b\\ufffd\xC3\xA9` starts no token\",\n"
-                           "      \"file\": \"dir/a \\\"b\\\".pyco\",\n"
+                           "      \"message\": \"`q\\\"\\\\\\n\\t\\u0001\\u001b\\\\xFF\xC3\xA9` starts no token\",\n"
+                           "      \"file\": \"dir/a \\\"b\\\"\\ufffd.pyco\",\n"
                            "      \"range\": {\n"
                            "        \"start\": { \"offset\": 0, \"line\": 1, \"column\": 1 },\n"
                            "        \"end\": { \"offset\": 1, \"line\": 1, \"column\": 2 }\n"
@@ -758,6 +782,7 @@ static const test::case_t CASES[] = {
     {"a_report_formats_its_pattern", a_report_formats_its_pattern},
     {"additions_need_a_kept_report", additions_need_a_kept_report},
     {"a_fix_writes_only_what_a_source_can_hold", a_fix_writes_only_what_a_source_can_hold},
+    {"its_words_spell_an_invalid_byte", its_words_spell_an_invalid_byte},
     {"finish_orders_by_path_then_position_then_emission", finish_orders_by_path_then_position_then_emission},
     {"warnings_go_when_an_error_remains", warnings_go_when_an_error_remains},
     {"warnings_go_only_where_their_module_has_an_error", warnings_go_only_where_their_module_has_an_error},

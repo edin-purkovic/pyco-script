@@ -70,6 +70,7 @@ static const test::case_t CASES[] = {
     {"a_value_in_parentheses_is_the_value_it_holds", a_value_in_parentheses_is_the_value_it_holds},
     {"interface_values_lower_from_the_ir_as_they_run_there", interface_values_lower_from_the_ir_as_they_run_there},
     {"a_hosts_calls_lower_from_the_ir_as_they_run_there", a_hosts_calls_lower_from_the_ir_as_they_run_there},
+    {"entries_inside_a_hosts_calls_run_there_alike", entries_inside_a_hosts_calls_run_there_alike},
     {"a_hosts_functions_stand_where_a_scripts_do", a_hosts_functions_stand_where_a_scripts_do},
     {"a_hosts_typed_functions_stand_where_a_scripts_do", a_hosts_typed_functions_stand_where_a_scripts_do},
     {"a_hosts_result_stands_apart_from_its_arguments", a_hosts_result_stands_apart_from_its_arguments},

@@ -1,44 +1,28 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-02-3 (plans/007-boundary 02): a host's functions by C++'s own types. No line of the VM's changes: the public header,
-# which the VM reads, declares the typed layer and what it calls, and the program's and the VM's headers what a type is
-# found by where C++ alone names it.
-cut 007-02-3
-<namespace>
-<none>
-ARRAY
-COUNTED
-NEVER
-TWO_TYPE_FORMS
-add_function
-add_method
-add_property
-between_t
-breach_t
-copy_argument
-count
-count_t
-counted_t
-element
-elements_of
-function_options_t
-give_one
-given_t
-held_t
-insert_entry
-keep_asked_type
-line_t
-make_array
-number
-parameter_row_t
-requires
-result
-result_row_t
-result_t
-row
-shared_t
-string_t
-taken_t
-type_spelled
-value
-values_t
+# 007-03-1 (plans/007-boundary 03): an entry inside an entry. The VM's start and end of an entry, the return's test and
+# the trap's walk of the frames, the count of steps handed to a host's call and taken back, and the report's own place;
+# the public header's options of a call.
+cut 007-03-1
+VM_NESTED_ENTRIES
+_close_memory
+_execute
+_grow_frames
+_meet_interrupt
+_run_entry
+_set_interrupt
+_sourced
+call
+call_host
+call_offset
+call_options_t
+context_t
+entry_t
+host_call_place
+host_callee_t
+may_enter
+run
+set_limits
+shrink
+static_assert
+trap_place

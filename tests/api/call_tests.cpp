@@ -382,14 +382,14 @@ void a_run_allocator_holds_the_runs_strings(test::context_t *context)
     const value_t fifty[] = {_int32(50)};
     value_t result = {};
     // A first call grows the frames' memory as it needs; the second, the same, needs none of the context's.
-    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, core::allocator_of(&run)) == call_status_t::returned && result.as.int32 == 140);
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, {.run_allocator = core::allocator_of(&run), .step_budget = 0}) == call_status_t::returned && result.as.int32 == 140);
     uint64_t context_made = core::allocation_count(&held);
     uint64_t run_made = core::allocation_count(&run);
-    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, core::allocator_of(&run)) == call_status_t::returned && result.as.int32 == 140);
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, {.run_allocator = core::allocator_of(&run), .step_budget = 0}) == call_status_t::returned && result.as.int32 == 140);
     PYCO_SCRIPT_CHECK(context, core::allocation_count(&held) == context_made && core::allocation_count(&run) > run_made && core::live_count(&run) == 0);
     // A trap gives every string back to the run's allocator, and its message is the context's: one allocation.
     const value_t five[] = {_int32(5)};
-    PYCO_SCRIPT_CHECK(context, call(machine, broken, five, 1, &result, 1, core::allocator_of(&run)) == call_status_t::trapped && same_text(trap_message(machine), "made 5"));
+    PYCO_SCRIPT_CHECK(context, call(machine, broken, five, 1, &result, 1, {.run_allocator = core::allocator_of(&run), .step_budget = 0}) == call_status_t::trapped && same_text(trap_message(machine), "made 5"));
     PYCO_SCRIPT_CHECK(context, core::allocation_count(&held) == context_made + 1 && core::live_count(&run) == 0);
     // Without one, the context's allocator is the run's.
     run_made = core::allocation_count(&run);
@@ -421,19 +421,19 @@ void an_arena_caps_a_runs_strings(test::context_t *context)
     initialize(&arena, buffer, sizeof(buffer));
     value_t result = {};
     const value_t fifty[] = {_int32(50)};
-    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, allocator_of(&arena)) == call_status_t::returned && result.as.int32 == 140 && arena.used > 0 && arena.used <= sizeof(buffer));
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, {.run_allocator = allocator_of(&arena), .step_budget = 0}) == call_status_t::returned && result.as.int32 == 140 && arena.used > 0 && arena.used <= sizeof(buffer));
     // 5,000 pieces take some 24 KB, past the cap.
     const value_t many[] = {_int32(5000)};
     reset(&arena);
     PYCO_SCRIPT_CHECK(context, arena.used == 0);
-    PYCO_SCRIPT_CHECK(context, call(machine, build, many, 1, &result, 1, allocator_of(&arena)) == call_status_t::trapped && trap(machine).kind == trap_kind_t::out_of_memory);
+    PYCO_SCRIPT_CHECK(context, call(machine, build, many, 1, &result, 1, {.run_allocator = allocator_of(&arena), .step_budget = 0}) == call_status_t::trapped && trap(machine).kind == trap_kind_t::out_of_memory);
     reset(&arena);
     const value_t seven[] = {_int32(7)};
-    PYCO_SCRIPT_CHECK(context, call(machine, broken, seven, 1, &result, 1, allocator_of(&arena)) == call_status_t::trapped && trap(machine).kind == trap_kind_t::assertion_failed);
+    PYCO_SCRIPT_CHECK(context, call(machine, broken, seven, 1, &result, 1, {.run_allocator = allocator_of(&arena), .step_budget = 0}) == call_status_t::trapped && trap(machine).kind == trap_kind_t::assertion_failed);
     reset(&arena);
     memset(buffer, 0xAB, sizeof(buffer));
     PYCO_SCRIPT_CHECK(context, same_text(trap_message(machine), "made 7"));
-    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, allocator_of(&arena)) == call_status_t::returned && result.as.int32 == 140);
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, {.run_allocator = allocator_of(&arena), .step_budget = 0}) == call_status_t::returned && result.as.int32 == 140);
     destroy(machine);
     destroy(program);
     destroy(compiler);

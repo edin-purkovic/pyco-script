@@ -4183,8 +4183,9 @@ namespace pyco_script
 
         // A call of the host's function the row names: each argument given to the caller as its leaves, and what comes
         // back written where the call writes it. False when refused.
-        static bool _host_call(_machine_t *machine, const _frame_t &frame, const ir::instruction_t &row, outcome_t *outcome, const host_caller::caller_t *host)
+        static bool _host_call(_machine_t *machine, const _frame_t &frame, const ir::instruction_t &row, outcome_t *outcome, const limits_t &limits)
         {
+            const host_caller::caller_t *host = limits.host;
             const ir::program_t *program = machine->program;
             const ir::function_t &function = program->functions.data[frame.function];
             const ir::signature_t signature = program->host_functions.data[row.immediate].signature;
@@ -4234,7 +4235,10 @@ namespace pyco_script
                 crossing += sizeof(uint64_t) * (uint64_t{passed[index].leaves.count} + passed[index].elements.count) + passed[index].text.count;
             }
             kept = kept && _pay(machine, unpaid_class_t::walked, crossing);
-            kept = kept && host->call(host->state, frame.function, row.range, row.immediate, passed, &trap);
+            host_caller::standing_t standing = {.depth = machine->frames.count, .recursion_limit = limits.recursion_limit, .deepest = outcome->deepest, .steps = outcome->steps, .step_budget = limits.step_budget};
+            kept = kept && host->call(host->state, frame.function, row.range, row.immediate, passed, &standing, &trap);
+            outcome->steps = standing.steps;
+            outcome->deepest = standing.deepest;
             access = 0;
             uint32_t scalar = 0;
             uint32_t back = signature.result_count - signature.write_back_count;
@@ -4436,7 +4440,7 @@ namespace pyco_script
                     break;
                 }
                 case ir::form_t::host_call:
-                    ran = _host_call(&machine, *frame, row, outcome, limits.host) ? ran : ran_t::refused;
+                    ran = _host_call(&machine, *frame, row, outcome, limits) ? ran : ran_t::refused;
                     break;
                 case ir::form_t::call:
                 case ir::form_t::call_indirect:

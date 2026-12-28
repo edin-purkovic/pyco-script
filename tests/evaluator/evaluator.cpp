@@ -7230,8 +7230,9 @@ namespace pyco_script
         // A call of the host's function the row at `at` names (R17's rules for its arguments, as a call's): each
         // argument given to the caller as its leaves, and what comes back written where the VM writes it. False when
         // refused.
-        static bool _host_call(_machine_t *machine, outcome_t *outcome, const _frame_t &frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at, const host_caller::caller_t *host)
+        static bool _host_call(_machine_t *machine, outcome_t *outcome, const _frame_t &frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at, const limits_t &limits)
         {
+            const host_caller::caller_t *host = limits.host;
             const bytecode::program_t *program = machine->program;
             const allocator_t *allocator = machine->texts.allocator;
             const bytecode::host_function_t called = bytecode::host_function(program, instruction.word);
@@ -7322,7 +7323,10 @@ namespace pyco_script
                 crossing += sizeof(uint64_t) * (uint64_t{passed[index].leaves.count} + passed[index].elements.count) + passed[index].text.count;
             }
             kept = kept && (!held || _pay(machine, unpaid_class_t::walked, crossing));
-            kept = kept && (!held || host->call(host->state, frame.function, range, instruction.word, passed, &trap));
+            host_caller::standing_t standing = {.depth = machine->frames.count, .recursion_limit = limits.recursion_limit, .deepest = outcome->deepest, .steps = outcome->steps, .step_budget = limits.step_budget};
+            kept = kept && (!held || host->call(host->state, frame.function, range, instruction.word, passed, &standing, &trap));
+            outcome->steps = standing.steps;
+            outcome->deepest = standing.deepest;
             uint32_t scalar = 0;
             uint32_t back = scalars;
             for (uint32_t index = 0; index < values && held && kept && trap == bytecode::trap_t::none; index++)
@@ -7718,7 +7722,7 @@ namespace pyco_script
                     break;
                 }
                 case format_t::host_call:
-                    ran = _host_call(&machine, outcome, *frame, registers, shadows, instruction, at, limits.host) ? ran : ran_t::refused;
+                    ran = _host_call(&machine, outcome, *frame, registers, shadows, instruction, at, limits) ? ran : ran_t::refused;
                     break;
                 case format_t::call:
                 case format_t::call_function:

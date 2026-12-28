@@ -962,10 +962,11 @@ namespace pyco_script
     // An execution context; null when its allocator refused. [[nodiscard]], as create_compiler.
     [[nodiscard]] context_t *create_context(const context_options_t &options = {});
     void destroy(context_t *context);
-    // The limits of the context's next entries, 0 their defaults as in context_options_t.
+    // The limits of the context's next entries, 0 their defaults as in context_options_t: asked for by a function of
+    // the host's while an entry runs, the next the host itself starts, never the one that runs nor one inside it.
     void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget);
-    // The one function a context takes from another thread: its running entry, or its next, traps with
-    // budget_exhausted at its next step or call (docs/language/05, "Limits the host sets").
+    // The one function a context takes from another thread: its running entry, and each it stands inside, or its next
+    // traps with budget_exhausted at its next step or call (docs/language/05, "Limits the host sets").
     void interrupt(context_t *context);
 
     enum class call_status_t : uint32_t
@@ -975,8 +976,21 @@ namespace pyco_script
         trapped,    // trap() says which and where, with the call stack
         mismatched, // the handle, a count or an argument's type is not the function's, or a bool is neither 0 nor 1: nothing ran
         broken_promise, // a function of the host's did what its declaration doesn't allow: trap() says where, trap_message() what
-        busy,           // a function of the host's called this while an entry of the context ran: nothing ran, and that entry ends
-                        // `broken_promise`
+        busy,           // a function of the host's that isn't `may_call_script` called this while an entry of the context
+                        // ran: nothing ran, and that entry ends `broken_promise`
+    };
+
+    struct call_options_t
+    {
+        // Gives every value the call makes (W6), 0 the context's, or the other's for an entry inside another: its
+        // strings, arrays, maps and interface values, and the scratch of its sorts, equality walks and text forms. It
+        // gets each back by the time the call returns or traps, so a host may reset an arena (arena_t) after each call
+        // instead. The context's stacks and its frames' memory stay the context's allocator's, as does a trap's
+        // message.
+        const allocator_t *run_allocator;
+        // This entry's own, 0 the context's. An entry inside another given one is bounded by it alone, its steps not
+        // counted in the other's; given none, it counts on in the other's and has what that one has left.
+        uint64_t step_budget;
     };
 
     // Calls `function` with `arguments`, one for each parameter, writing its results and then its write-backs to
@@ -984,11 +998,12 @@ namespace pyco_script
     // traps. The entry counts one level and one step. [[nodiscard]]: a trap, among them budget_exhausted and
     // out_of_memory, or a mismatch is seen only here.
     //
-    // `run_allocator` (W6), 0 the context's, gives every value the call makes (its strings, arrays, maps and interface
-    // values, and the scratch of its sorts, equality walks and text forms), and gets each back by the time the call
-    // returns or traps, so a host may reset an arena (arena_t) after each call instead. The context's stacks and its
-    // frames' memory stay the context's allocator's, as does a trap's message.
-    [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const allocator_t *run_allocator = nullptr);
+    // A function of the host's that is `may_call_script` may call this for the context that runs it (`context_of`),
+    // and the entry stands inside the one that called it (docs/language/20, "Nested entries"): on the same stack, so
+    // under the same recursion limit, and at most VM_NESTED_ENTRIES deep, past which it traps with stack_overflow and
+    // nothing ran. Its trap is that function's to read with trap(), to handle or to raise as one of its own; what was
+    // read is gone once the function returns, or starts another entry.
+    [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const call_options_t &options = {});
 
     // ---- inside a function a script called --------------------------------------------------------------------------
     //

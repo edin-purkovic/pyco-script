@@ -348,8 +348,9 @@ namespace pyco_script
         // The label of the frame at `frame` of a trap's stack, which has a source (R8): at the operation that trapped
         // for the innermost, else at the call it made toward the next, naming the function with no source that call
         // reached when the next frame is one.
-        static semantic::run_label_t _frame_label(const vm::context_t *machine, const bytecode::program_t *block, uint32_t frame)
+        static semantic::run_label_t _frame_label(const vm::context_t *machine, const bytecode::verified_program_t *verified, uint32_t frame)
         {
+            const bytecode::program_t *block = bytecode::program(verified);
             bool innermost = frame + 1 == machine->frame_count;
             semantic::run_label_t label = {.range = {}, .function = bytecode::function(block, machine->frames[frame].function).name, .through = {}, .trapped = innermost};
             if (innermost)
@@ -357,7 +358,7 @@ namespace pyco_script
                 label.range = machine->trap_range;
                 return label;
             }
-            PYCO_SCRIPT_UNUSED(bytecode::debug_range(block, machine->frames[frame].function, vm::compile_time::call_offset(machine, frame + 1), &label.range));
+            PYCO_SCRIPT_UNUSED(bytecode::debug_range(block, machine->frames[frame].function, vm::compile_time::call_offset(machine, verified, frame + 1), &label.range));
             bytecode::function_t next = bytecode::function(block, machine->frames[frame + 1].function);
             label.through = next.no_source ? next.name : core::string_view_t{};
             return label;
@@ -367,8 +368,9 @@ namespace pyco_script
         // E1801's, a host's function's call and, once they can be met, `emit` and a coroutine, X11): one a frame with a
         // source past the expression's own, from the innermost out; past sixteen, the eight innermost and the eight
         // outermost, and the count left out. Its message, a trap's own, kept with them.
-        static void _trap_labels(const vm::context_t *machine, const bytecode::program_t *block, semantic::run_report_t *report)
+        static void _trap_labels(const vm::context_t *machine, const bytecode::verified_program_t *verified, semantic::run_report_t *report)
         {
+            const bytecode::program_t *block = bytecode::program(verified);
             report->label_count = 0;
             report->labels_left_out = 0;
             uint32_t sourced = 0;
@@ -386,7 +388,7 @@ namespace pyco_script
                 }
                 if (sourced <= semantic::RUN_LABELS_MOST || at < HALF || at >= sourced - HALF)
                 {
-                    report->labels[report->label_count++] = _frame_label(machine, block, frame);
+                    report->labels[report->label_count++] = _frame_label(machine, verified, frame);
                 }
                 at++;
             }
@@ -469,7 +471,7 @@ namespace pyco_script
                 // when it is the expression's own; each call of the stack is 04-2's label.
                 report->at = vm::compile_time::trap_place(&state->machine).range;
                 source::range_t call = {};
-                if (state->machine.frame_count > 1 && bytecode::debug_range(bytecode::program(verified), state->machine.frames[0].function, vm::compile_time::call_offset(&state->machine, 1), &call))
+                if (state->machine.frame_count > 1 && bytecode::debug_range(bytecode::program(verified), state->machine.frames[0].function, vm::compile_time::call_offset(&state->machine, verified, 1), &call))
                 {
                     report->at = call;
                 }
@@ -497,7 +499,7 @@ namespace pyco_script
                     {
                         _name_host_function(&state->machine, bytecode::program(verified), report);
                     }
-                    _trap_labels(&state->machine, bytecode::program(verified), report); // read before `shrink` drops the frames
+                    _trap_labels(&state->machine, verified, report); // read before `shrink` drops the frames
                 }
             }
             else

@@ -382,7 +382,7 @@ void a_host_takes_and_gives_every_value_in_every_way(test::context_t *context)
                 vm::ran_t ran = vm::run(&machine, &relays.program, WAYS * at + way, {arguments, arguments_count}, results);
                 const uint8_t *settled = sample.settles ? sample.settled : sample.bytes;
                 const uint8_t *left = way == 2 ? given : area;
-                bool right = play.calls == 1 && play.wrong == 0 && !machine.running && machine.host_call == nullptr;
+                bool right = play.calls == 1 && play.wrong == 0 && machine.entry == nullptr && machine.host_call == nullptr;
                 if (sample.held)
                 {
                     right = right && ran == vm::ran_t::returned && (way < 2 || (size == 0 ? results[0] == sample.bits : memcmp(left, settled, size) == 0));
@@ -570,7 +570,7 @@ void what_a_host_breaks_ends_the_entry(test::context_t *context)
                 const uint64_t arguments[] = {static_cast<uint64_t>(int64_t{-3}), 5, reinterpret_cast<uintptr_t>(area)};
                 uint64_t results[2] = {};
                 vm::ran_t ran = vm::run(&machine, &relays.program, 0, {arguments, 3}, results);
-                bool right = machine.trap == trap && machine.breach == (after == 0 ? ending.breach : vm::breach_t::none) && !machine.running && machine.host_call == nullptr && machine.steps == 1 && machine.deepest == 1 &&
+                bool right = machine.trap == trap && machine.breach == (after == 0 ? ending.breach : vm::breach_t::none) && machine.entry == nullptr && machine.host_call == nullptr && machine.steps == 1 && machine.deepest == 1 &&
                              core::float_control() == own && doing.place.function == 0 && doing.place.offset == 0 && doing.place.range.start._value == 10;
                 right = right && (trap == bytecode::trap_t::none ? ran == vm::ran_t::returned && results[0] == 2 && static_cast<int64_t>(results[1]) == -3 && area[0] == 2 && area[1] == 1
                                                                  : ran == vm::ran_t::trapped && machine.trap_function == 0 && machine.trap_offset == 0 && machine.trap_range.start._value == 10);
@@ -1248,7 +1248,7 @@ void a_running_context_answers_its_host(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, machine.recursion_limit == 3 && machine.step_budget == 7 && !machine.limits_waiting);
     asking.interrupts = true;
     PYCO_SCRIPT_CHECK(context, vm::run(&machine, &relays.program, 0, {}, results) == vm::ran_t::returned && asking.recursion_limit == 3 && asking.step_budget == 7);
-    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &relays.program, 0, {}, results) == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.trap_at_entry && !machine.running);
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &relays.program, 0, {}, results) == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.trap_at_entry && machine.entry == nullptr);
     asking.interrupts = false;
     PYCO_SCRIPT_CHECK(context, vm::run(&machine, &relays.program, 0, {}, results) == vm::ran_t::returned);
     vm::destroy(&machine);

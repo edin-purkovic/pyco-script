@@ -542,7 +542,7 @@ void api_operations_fuzzed(test::context_t *context)
             core::tracking_allocator_t run = {.parent = &working, .limit_bytes = _RUN_BYTES_MOST};
             reset(&arena);
             const allocator_t *run_allocator = iteration % 2 == 0 ? core::allocator_of(&run) : allocator_of(&arena);
-            call_status_t status = call(machine->context, handle, arguments, argument_count, results, result_count, run_allocator);
+            call_status_t status = call(machine->context, handle, arguments, argument_count, results, result_count, {.run_allocator = run_allocator, .step_budget = 0});
             trap_t trapped = trap(machine->context);
             if (core::live_count(&run) != 0 || core::error_count(&run) != 0)
             {

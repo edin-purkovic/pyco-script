@@ -190,7 +190,7 @@ namespace pyco_script
             };
         } // namespace
 
-        static bool _call(void *state, uint32_t function, source::range_t range, uint32_t index, host_caller::value_t *values, bytecode::trap_t *trap)
+        static bool _call(void *state, uint32_t function, source::range_t range, uint32_t index, host_caller::value_t *values, host_caller::standing_t *standing, bytecode::trap_t *trap)
         {
             host_bridge_t *bridge = static_cast<host_bridge_t *>(state);
             vm::context_t *machine = &bridge->context.machine;
@@ -252,9 +252,17 @@ namespace pyco_script
             {
                 machine->frames[0] = {.function = function, .base = 0, .call = nullptr, .constants = nullptr, .memory = nullptr, .chunk = 0, .used = 0, .counted = 0};
                 machine->frame_count = 1;
-                machine->running = true;
+                vm::entry_t entry = {.outer = nullptr, .depth = 1, .first_frame = 0, .program = verified, .run_allocator = nullptr, .step_budget = 0, .steps = 0, .chunk = 0, .used = 0};
+                machine->entry = &entry;
+                // An entry inside this call stands one level past the oracle's, and counts on in its steps.
+                machine->recursion_limit = standing->recursion_limit - standing->depth + 1;
+                machine->step_budget = standing->step_budget;
+                machine->steps = standing->steps;
+                machine->deepest = 1;
                 *trap = vm::call_host(machine, row);
-                machine->running = false;
+                machine->entry = nullptr;
+                standing->steps = machine->steps;
+                standing->deepest = standing->depth + machine->deepest - 1 > standing->deepest ? standing->depth + machine->deepest - 1 : standing->deepest;
                 bridge->calls++;
                 bridge->host_trap = machine->host_trap;
                 bridge->breach = machine->breach;

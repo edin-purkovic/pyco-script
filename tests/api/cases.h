@@ -98,6 +98,8 @@ void a_hosts_function_makes_and_reads_values(pyco_script::test::context_t *conte
 void a_program_is_held_to_its_hosts_functions(pyco_script::test::context_t *context);
 void a_functions_type_is_its_signature(pyco_script::test::context_t *context);
 void typed_functions_take_and_give_every_value(pyco_script::test::context_t *context);
+// nested_tests.cpp: an entry a host's function starts inside the one that called it.
+void an_entry_stands_inside_another(pyco_script::test::context_t *context);
 // function_tests.cpp's own `spot_t`, in a module that has typed_tests.cpp's: `other_spot`, and a function that gives an
 // array of them.
 bool offer_another_spot(pyco_script::module_t scene);

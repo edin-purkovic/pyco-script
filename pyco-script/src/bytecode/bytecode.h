@@ -2296,6 +2296,7 @@ namespace pyco_script
             uint32_t result_count;   // the registers it gives back
             uint32_t scalar_count;   // of those, its declared results', before its write-backs
             bool walked;             // whether what it is lent for writing holds a byte T6's walk tests
+            bool nests;              // `may_call_script`: it may start an entry before it returns (03)
             core::view_t<const uint32_t> traps; // those it may raise, rising
         };
 

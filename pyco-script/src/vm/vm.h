@@ -158,6 +158,22 @@ namespace pyco_script
             allocator_t storing;
         };
 
+        // An entry while it runs (plans/007-boundary 03-1): where its own part of the context's stacks begins, and what
+        // stood in the context before it, which its end puts back. It stands on the native stack of the `run` that
+        // made it, so an entry inside an entry allocates nothing to begin.
+        struct entry_t
+        {
+            entry_t *outer; // the one it stands in, whose host function started it; null for the outermost
+            uint32_t depth; // how many stand, itself counted
+            uint32_t first_frame;
+            const bytecode::verified_program_t *program;
+            const allocator_t *run_allocator;
+            uint64_t step_budget;
+            uint64_t steps;
+            uint32_t chunk;
+            uint64_t used;
+        };
+
         // One thread's execution context (D8): its stacks and limits, and its last entry's report, which stays until
         // the next. The one field another thread may write is `_interrupted`, through interrupt().
         struct context_t
@@ -175,16 +191,17 @@ namespace pyco_script
             uint32_t register_capacity;
             frame_t *frames;
             uint32_t frame_capacity;
-            uint32_t frame_count; // after a trap, the frames as they stood, the entry's first and the trapping one's last
+            uint32_t frame_count; // after an outermost entry's trap as they stood, the trapping one's last
             memory_chunk_t *chunks; // the frames' memory, each chunk kept once made
             uint32_t chunk_capacity;
             uint32_t chunk_count;
             uint32_t chunk;   // in use
             uint64_t used;    // bytes of it
             uint32_t _interrupted;
-            // The last entry's report: its program, its trap, `none` when it returned, the trapping instruction's
-            // function and word offset and its debug range (for a trap at the entry, the function's name range, the
-            // offset 0, and `trap_at_entry`), and the steps it took and the deepest it nested.
+            // The last entry's report: its trap, `none` when it returned, the trapping instruction's function and word
+            // offset and its debug range (for a trap at the entry, the function's name range, the offset 0, and
+            // `trap_at_entry`), and the steps it took and the deepest it nested. `program` is the running entry's, or
+            // the last's; the report's own, with its frames' place among the context's, stands past the host's below.
             const bytecode::verified_program_t *program;
             bytecode::trap_t trap;
             uint32_t trap_function;
@@ -207,12 +224,13 @@ namespace pyco_script
             uint32_t first_register_capacity; // the stacks' first room, which `shrink` gives the context back
             uint32_t first_frame_capacity;
             uint32_t first_chunks; // the chunks of its first state, 1 with `first_chunk`, which `shrink` keeps
-            // The host's functions (plans/007-boundary 02), past everything a script's own code reads. `running` while
-            // an entry runs, on this thread, whatever the host then asks of the context (B5); the limits asked for
-            // meanwhile, which the next entry has. The call of the host's in progress, or null, and the row that made
-            // it (B3). The last entry's trap when it was one of the host's, by its index among the program's, or its
-            // breach, with the function that did it and which of its values.
-            bool running;
+            // The host's functions (plans/007-boundary 02), past everything a script's own code reads. The innermost
+            // entry that runs, on this thread, or null (B5); the limits asked for meanwhile, which the next entry has.
+            // The call of the host's in progress, or null, and the row that made it (B3). The last entry's trap when
+            // it was one of the host's, by its index among the program's, or its breach, with the function that did it
+            // and which of its values.
+            entry_t *entry;
+            bool interrupt_met; // an interrupt ended the outermost entry that runs, or one inside it
             bool limits_waiting;
             uint32_t waiting_recursion_limit;
             uint64_t waiting_step_budget;
@@ -225,6 +243,11 @@ namespace pyco_script
             made_t *made; // of the context's allocator, a call's past the count it began with
             uint32_t made_count;
             uint32_t made_capacity;
+            // The report's program and its frames, which stand where they stood until the context's next call: a nested
+            // entry's lie past the entry's it stood in (03 B3).
+            const bytecode::verified_program_t *trap_program;
+            uint32_t trap_first;
+            uint32_t trap_frames;
         };
 
         // The functions below are the run's VM's (vm.cpp.o). The compile-time VM (vm_compile_time.h,
@@ -276,16 +299,20 @@ namespace pyco_script
         // growth, traps with out_of_memory at the call that needed it, or at the entry. The run's values (strings,
         // arrays, maps, interface values) and its scratch come from `run_allocator` (W6), 0 the context's, and each is
         // released to it by the time the run returns, a trap's too, but for what a struct area holds (release_area).
-        [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator = nullptr);
+        // `step_budget` is this entry's alone, 0 the context's, or for an entry inside another what that one has left.
+        [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator = nullptr, uint64_t step_budget = 0);
+        // Whether an entry may start on the context: none runs, or a function of the host's that may call script does
+        // (20 "Nested entries"), whose entry then stands inside the one that called it.
+        bool may_enter(const context_t *context);
 
         // Releases the counted values a struct area of `record` holds (plans/005-data 05 R3), and zeroes it: an entry's
         // struct parameter's or result's area, which a run writes and its host owns, once it has read them, whether the
         // run returned or trapped.
         void release_area(const context_t *context, uint32_t record, uint8_t *area);
 
-        // The word offset in its caller's code of the call that made the frame at `frame` of the last entry's, which a
-        // trap leaves standing: NO_OFFSET for the entry's.
-        uint32_t call_offset(const context_t *context, uint32_t frame);
+        // The word offset in its caller's code of the call that made the frame at `frame`, one that stands or one of
+        // the report's, whose functions are `program`'s: NO_OFFSET for an entry's.
+        uint32_t call_offset(const context_t *context, const bytecode::verified_program_t *program, uint32_t frame);
 #endif
 
 #if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
@@ -339,7 +366,7 @@ namespace pyco_script
         // call's.
         struct trap_place_t
         {
-            uint32_t frame; // its index in the machine's frames, the innermost `frame_count - 1` (AQ394)
+            uint32_t frame; // its index in the machine's frames, the innermost `trap_first + trap_frames - 1` (AQ394)
             uint32_t function;
             uint32_t offset;
             source::range_t range;

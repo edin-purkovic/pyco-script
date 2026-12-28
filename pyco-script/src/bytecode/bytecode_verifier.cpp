@@ -9382,7 +9382,7 @@ namespace pyco_script
                 uint32_t scalar = 0;
                 uint32_t record = parameters;
                 verified->_host_callees[index] = {.called = nullptr, .function_data = nullptr, .results = taken.results.data, .places = next, .parameter_count = parameters, .declared_count = called.forms.count - parameters,
-                                                  .argument_count = taken.parameters.count, .result_count = taken.results.count, .scalar_count = scalars, .walked = false, .traps = called.traps};
+                                                  .argument_count = taken.parameters.count, .result_count = taken.results.count, .scalar_count = scalars, .walked = false, .nests = called.effect == host_effect_t::may_call_script, .traps = called.traps};
                 for (uint32_t at = 0; at < called.forms.count; at++)
                 {
                     uint32_t form = called.forms.data[at];

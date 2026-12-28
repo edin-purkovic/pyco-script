@@ -588,9 +588,9 @@ namespace pyco_script
             core::view_t<const uint64_t> built_in_counts();
             core::view_t<const uint64_t> parse_counts();
 #endif
-            [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator = nullptr);
+            [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator = nullptr, uint64_t step_budget = 0);
             void release_area(const context_t *context, uint32_t record, uint8_t *area);
-            uint32_t call_offset(const context_t *context, uint32_t frame);
+            uint32_t call_offset(const context_t *context, const bytecode::verified_program_t *program, uint32_t frame);
             trap_place_t trap_place(const context_t *context);
         } // namespace compile_time
     } // namespace vm

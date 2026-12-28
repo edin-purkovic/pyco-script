@@ -151,7 +151,7 @@ namespace pyco_script
     {
         // Asked for by a function of the host's while the context runs an entry, nothing is destroyed: the entry stands
         // on it, and ends `broken_promise` (plans/007-boundary 02 B5).
-        if (context && context->machine.running)
+        if (context && context->machine.entry != nullptr)
         {
             vm::breach(&context->machine, vm::breach_t::destroyed_context);
         }
@@ -680,7 +680,7 @@ namespace pyco_script
         core::destroy(&said.bytes);
     }
 
-    call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const allocator_t *run_allocator)
+    call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const call_options_t &options)
     {
         // The boundary (V8): the handle a function a host can call, an argument for each parameter of its type, and
         // room for each result and write-back. Anything else is the host's error, and nothing runs (R6). A mismatched
@@ -689,7 +689,7 @@ namespace pyco_script
         //
         // First of all, a call made by a function of the host's while the context runs an entry, before a word of that
         // entry's is touched (plans/007-boundary 02 B5).
-        if (context->machine.running)
+        if (!vm::may_enter(&context->machine))
         {
             vm::breach(&context->machine, vm::breach_t::entry);
             return call_status_t::busy;
@@ -713,7 +713,9 @@ namespace pyco_script
         context->program = function._program;
         // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
         // (R7).
-        if (vm::run(&context->machine, &function._program->verified, function._index, {bits, argument_count}, returned, run_allocator) == vm::ran_t::trapped)
+        vm::ran_t ran = vm::run(&context->machine, &function._program->verified, function._index, {bits, argument_count}, returned, options.run_allocator, options.step_budget);
+        context->program = function._program; // the last entry's to have ended, whatever others it had inside it
+        if (ran == vm::ran_t::trapped)
         {
             if (context->machine.trap == bytecode::trap_t::host_breach)
             {
@@ -757,9 +759,9 @@ namespace pyco_script
     {
         const vm::context_t &machine = context->machine;
         const bytecode::program_t *block = bytecode::program(&context->program->verified);
-        uint32_t function = machine.frames[frame].function;
-        bool innermost = frame + 1 == machine.frame_count;
-        uint32_t offset = innermost ? machine.trap_offset : vm::call_offset(&machine, frame + 1);
+        bool innermost = frame + 1 == machine.trap_first + machine.trap_frames;
+        uint32_t function = innermost ? machine.trap_function : machine.frames[frame].function; // one that didn't begin has no frame
+        uint32_t offset = innermost ? machine.trap_offset : vm::call_offset(&machine, &context->program->verified, frame + 1);
         bytecode::function_t shown = bytecode::function(block, function);
         // A function with no source has no place (006/01 R24): named alone.
         if (shown.no_source)
@@ -786,7 +788,7 @@ namespace pyco_script
 
     uint32_t trap_frame_count(const context_t *context)
     {
-        return context->program && context->machine.trap != bytecode::trap_t::none ? context->machine.frame_count : 0;
+        return context->program && context->machine.trap != bytecode::trap_t::none ? context->machine.trap_frames : 0;
     }
 
     trap_t trap_frame(const context_t *context, uint32_t index)
@@ -796,7 +798,7 @@ namespace pyco_script
         {
             return {};
         }
-        return _frame_of(context, context->machine.frame_count - 1 - index);
+        return _frame_of(context, context->machine.trap_first + context->machine.trap_frames - 1 - index);
     }
 
     // `main.pyco:7:12`, or `offset 4` without debug info.

@@ -1,0 +1,389 @@
+// tests/api/nested_tests.cpp - an entry inside an entry (docs/language/20, "Nested entries", plans/007-boundary 03-1):
+// a host's function that a script called starts another entry on the same context, and each way that one can end, what
+// it leaves for its host function to read, and what the entry it stood in then does.
+
+#include "cases.h"
+
+#include <pyco-script/pyco_script.h>
+#include <pyco-script/src/api/api.h>
+
+#include <stdio.h>
+#include <string.h>
+
+using namespace pyco_script;
+
+namespace
+{
+    // What the host's functions below use: the programs they enter, what the last nested entry told them, and what they
+    // do with one that trapped.
+    struct nest_t
+    {
+        const program_t *program;
+        const program_t *other;
+        host_trap_t lost;
+        call_status_t ended;
+        uint32_t frames;
+        uint32_t line;
+        uint32_t deepest; // how many entries stood at the most, the outermost counted
+        uint32_t standing;
+        uint32_t refused; // how many never began, past the depth or the 16: each one frame, of the function asked for
+        uintptr_t shallow; // where the thread's stack stood in the outermost entry's call, and in the deepest
+        uintptr_t deep;
+        char name[32];
+        char message[160];
+        char function[32]; // where it trapped
+    };
+
+    // One entry of the table below: which function, with what, and how it ends.
+    struct ending_t
+    {
+        const char *entry;
+        int32_t given;
+        call_status_t status;
+        int32_t gives;      // of one that returned
+        const char *trap;   // of one that trapped, its name
+        const char *inside; // the last nested entry's trap, empty for none
+        uint32_t frames;    // and its frames
+        uint32_t line;      // where it trapped, in its own program's text
+        const char *message;
+    };
+} // namespace
+
+static nest_t *_nest(host_call_t *call)
+{
+    return static_cast<nest_t *>(user_data(call));
+}
+
+static text_t _text(const char *text)
+{
+    return {.data = text, .length = static_cast<uint32_t>(strlen(text))};
+}
+
+// An entry of `program` by its name, of one int each way, started inside the call: its result, or 0 with its report
+// kept.
+static int32_t _entered(host_call_t *call, const program_t *program, const char *name, int32_t given, uint64_t step_budget = 0)
+{
+    static const parameter_t NUMBER = {.type = value_type_t::int32, .mode = parameter_mode_t::value};
+    static const value_type_t GIVES = value_type_t::int32;
+    nest_t *nest = _nest(call);
+    context_t *context = context_of(call);
+    function_t entry = find(program, _text(name), {.parameters = &NUMBER, .parameter_count = 1, .results = &GIVES, .result_count = 1});
+    const value_t argument = {.type = value_type_t::int32, .as = {.int32 = given}};
+    value_t result = {};
+    char value_at = 0;
+    nest->standing++;
+    if (nest->standing + 1 > nest->deepest)
+    {
+        nest->deepest = nest->standing + 1;
+        nest->deep = reinterpret_cast<uintptr_t>(&value_at);
+        nest->shallow = nest->standing == 1 ? nest->deep : nest->shallow;
+    }
+    nest->ended = pyco_script::call(context, entry, &argument, 1, &result, 1, {.run_allocator = nullptr, .step_budget = step_budget});
+    nest->standing--;
+    nest->frames = trap_frame_count(context);
+    nest->line = trap(context).position.line;
+    text_t trapped = trap(context).name;
+    text_t message = trap_message(context);
+    text_t function = trap(context).function;
+    snprintf(nest->function, sizeof(nest->function), "%.*s", static_cast<int>(function.length), function.data);
+    snprintf(nest->name, sizeof(nest->name), "%.*s", static_cast<int>(trapped.length), trapped.data);
+    snprintf(nest->message, sizeof(nest->message), "%.*s", static_cast<int>(message.length), message.data);
+    bool named = strcmp(nest->name, "stack_overflow") == 0 && nest->frames == 1 && strcmp(nest->function, name) == 0;
+    nest->refused += nest->ended == call_status_t::trapped && named ? 1 : 0;
+    return nest->ended == call_status_t::returned ? result.as.int32 : 0;
+}
+
+// `again(n int) int`: the program's `step` entered with `n`; -1 for one that trapped.
+static int32_t _again(host_call_t *call, int32_t n)
+{
+    int32_t gave = _entered(call, _nest(call)->program, "step", n);
+    return _nest(call)->ended == call_status_t::returned ? gave : -1;
+}
+
+// `or_lost(n int) int`: `bad` entered, and its trap made the host's own.
+static int32_t _or_lost(host_call_t *call, int32_t n)
+{
+    int32_t gave = _entered(call, _nest(call)->program, "bad", n);
+    if (_nest(call)->ended != call_status_t::returned)
+    {
+        raise(call, _nest(call)->lost);
+    }
+    return gave;
+}
+
+// `tried(n int) int`: `bad` entered twice, the first time to trap; what the second gives, and the first's line.
+static int32_t _tried(host_call_t *call, int32_t n)
+{
+    _entered(call, _nest(call)->program, "bad", n);
+    int32_t line = static_cast<int32_t>(_nest(call)->line);
+    return _entered(call, _nest(call)->program, "step", 0) + line * 1000;
+}
+
+// `elsewhere(n int) int`: the other program's `step`, whose own constants, types and strings are its own.
+static int32_t _elsewhere(host_call_t *call, int32_t n)
+{
+    return _entered(call, _nest(call)->other, "step", n);
+}
+
+// `bounded(steps int) int`: `forever` entered with a budget of its own, whose steps aren't the outer's.
+static int32_t _bounded(host_call_t *call, int32_t steps)
+{
+    _entered(call, _nest(call)->program, "forever", 0, static_cast<uint64_t>(steps));
+    return _nest(call)->ended == call_status_t::trapped ? 1 : 0;
+}
+
+// `unbounded(n int) int`: `forever` entered with none, so it counts on in the one it stands in.
+static int32_t _unbounded(host_call_t *call, int32_t n)
+{
+    _entered(call, _nest(call)->program, "forever", n);
+    return 1;
+}
+
+// `stopped(n int) int`: the context told to stop, and then an entry.
+static int32_t _stopped(host_call_t *call, int32_t n)
+{
+    interrupt(context_of(call));
+    _entered(call, _nest(call)->program, "step", n);
+    return 1;
+}
+
+// `unknown(n int) int`: an entry the program has none of.
+static int32_t _unknown(host_call_t *call, int32_t n)
+{
+    _entered(call, _nest(call)->program, "nowhere", n);
+    return _nest(call)->ended == call_status_t::mismatched ? 5 : 6;
+}
+
+// `elsewhere_bad(n int) int`: the other program's `bad`, whose trap is told by its own names and lines.
+static int32_t _elsewhere_bad(host_call_t *call, int32_t n)
+{
+    _entered(call, _nest(call)->other, "bad", n);
+    return strcmp(_nest(call)->function, "worse") == 0 && _nest(call)->ended == call_status_t::trapped ? 7 : 8;
+}
+
+// `breaking(n int) int`: `undeclared` entered, whose host's function breaks its promise: that entry's end alone.
+static int32_t _breaking(host_call_t *call, int32_t n)
+{
+    _entered(call, _nest(call)->program, "undeclared", n);
+    return _nest(call)->ended == call_status_t::broken_promise ? 8 : 9;
+}
+
+// `undeclared(n int) int`: the same as `again`, of a function that doesn't say it may.
+static int32_t _undeclared(host_call_t *call, int32_t n)
+{
+    return _entered(call, _nest(call)->program, "step", n);
+}
+
+static host_t *_host(test::context_t *context, nest_t *nest)
+{
+    host_t *host = create_host(context->allocator);
+    module_t nested = add_module(host, "nested");
+    nest->lost = add_trap(nested, "lost");
+    const function_options_t enters = {.effect = effect_t::may_call_script, .traps = {}};
+    bool offered = add_function(nested, "again", _again, enters) && add_function(nested, "or_lost", _or_lost, {.effect = effect_t::may_call_script, .traps = {.first = &nest->lost, .count = 1, .stride = 0}}) &&
+                   add_function(nested, "tried", _tried, enters) && add_function(nested, "elsewhere", _elsewhere, enters) && add_function(nested, "bounded", _bounded, enters) && add_function(nested, "unbounded", _unbounded, enters) &&
+                   add_function(nested, "stopped", _stopped, enters) && add_function(nested, "unknown", _unknown, enters) && add_function(nested, "undeclared", _undeclared) && add_function(nested, "elsewhere_bad", _elsewhere_bad, enters) &&
+                   add_function(nested, "breaking", _breaking, enters);
+    text_t errors = host_errors(host);
+    printf("%.*s", static_cast<int>(errors.length), errors.data);
+    PYCO_SCRIPT_CHECK(context, offered && is_valid(host));
+    return host;
+}
+
+static program_t *_compiled(test::context_t *context, host_t *host, const char *text, bool unoptimized)
+{
+    compiler_t *compiler = create_compiler();
+    program_t *program = nullptr;
+    compile_options_t options = {.host = host};
+    options.unoptimized = unoptimized;
+    compiled_t compiled = compile_text(compiler, _text(text), options, &program);
+    text_t listed = diagnostics_text(compiler);
+    printf("%.*s", static_cast<int>(listed.length), listed.data);
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled);
+    destroy(compiler);
+    return program;
+}
+
+static const char *const TEXT = R"(import nested
+
+export step :: function(n int) int {
+    held := "held at {n}"
+    if n <= 0 {
+        return held.length()
+    }
+    many := [held, "and {held}"]
+    inner := nested.again(n - 1)
+    return if inner < 0 then inner else inner + many[1].length() * 100
+}
+
+export bad :: function(n int) int {
+    held := ["one {n}", "two"]
+    return deeper(held, n)
+}
+
+deeper :: function(held []string, n int) int {
+    assert(n < 0, "too deep: {held[0]}")
+    return n
+}
+
+export forever :: function(n int) int {
+    count := n
+    while {
+        count = (count + 1) % 7
+    }
+}
+
+export lost :: function(n int) int {
+    kept := "kept {n}"
+    given := nested.or_lost(n)
+    return given + kept.length()
+}
+
+export tried :: function(n int) int { return nested.tried(n) }
+export elsewhere :: function(n int) int {
+    kept := ["mine {n}"]
+    return nested.elsewhere(n) * 100 + kept[0].length()
+}
+export bounded :: function(n int) int {
+    sum := 0
+    for index in 0 ..< 5 {
+        sum += nested.bounded(n) + index
+    }
+    return sum
+}
+export unbounded :: function(n int) int { return nested.unbounded(n) + 1 }
+export spent :: function(n int) int {
+    given := nested.unbounded(n)
+    for index in 0 ..< 3 {
+        given += index
+    }
+    return given
+}
+export stopped :: function(n int) int {
+    given := nested.stopped(n)
+    for index in 0 ..< 3 {
+        given += index
+    }
+    return given
+}
+export unknown :: function(n int) int { return nested.unknown(n) }
+export undeclared :: function(n int) int { return nested.undeclared(n) }
+export elsewhere_bad :: function(n int) int { return nested.elsewhere_bad(n) * 10 }
+export breaking :: function(n int) int { return nested.breaking(n) * 10 }
+export after :: function(n int) int { return n + 1 }
+)";
+
+static const char *const OTHER = "names :: struct { all []string, count int }\n\nexport step :: function(n int) int {\n    made := names { .all = [\"other {n}\", \"x\", \"yy\"], .count = n }\n    return made.all.length() * 10 + made.all[0].length() + made.count\n}\n\n\nexport bad :: function(n int) int {\n    return worse([n, 2])\n}\n\nworse :: function(many []int) int {\n    return many[many.length() + 1]\n}\n";
+
+static bool _ends(test::context_t *context, context_t *running, const program_t *program, nest_t *nest, const ending_t &ending, const allocator_t *allocator, bool *refused)
+{
+    static const parameter_t NUMBER = {.type = value_type_t::int32, .mode = parameter_mode_t::value};
+    static const value_type_t GIVES = value_type_t::int32;
+    PYCO_SCRIPT_UNUSED(context);
+    function_t entry = find(program, _text(ending.entry), {.parameters = &NUMBER, .parameter_count = 1, .results = &GIVES, .result_count = 1});
+    const value_t argument = {.type = value_type_t::int32, .as = {.int32 = ending.given}};
+    value_t result = {};
+    nest->name[0] = 0;
+    nest->message[0] = 0;
+    nest->frames = 0;
+    nest->line = 0;
+    call_status_t status = call(running, entry, &argument, 1, &result, 1, {.run_allocator = allocator, .step_budget = 0});
+    text_t named = trap(running).name;
+    if (refused != nullptr && *refused)
+    {
+        return true;
+    }
+    bool right = status == ending.status && (status != call_status_t::returned || result.as.int32 == ending.gives) && named.length == strlen(ending.trap) && memcmp(named.data, ending.trap, named.length) == 0 &&
+                 strcmp(nest->name, ending.inside) == 0 && nest->frames == ending.frames && nest->line == ending.line && strcmp(nest->message, ending.message) == 0;
+    if (!right)
+    {
+        text_t message = trap_message(running);
+        printf("%s(%d): status %u, gives %d, trap `%.*s` %.*s; inside `%s` at %u, %u frames, `%s`\n", ending.entry, ending.given, static_cast<uint32_t>(status), result.as.int32, static_cast<int>(named.length), named.data, static_cast<int>(message.length), message.data, nest->name, nest->line, nest->frames, nest->message);
+    }
+    return right;
+}
+
+void an_entry_stands_inside_another(test::context_t *context)
+{
+    nest_t nest = {};
+    host_t *host = _host(context, &nest);
+    // `step`'s text at each depth is "held at n", 9 bytes and 10 past 9, and "and " before it.
+    const ending_t ENDINGS[] = {
+        {"step", 0, call_status_t::returned, 9, "", "", 0, 0, ""},
+        {"step", 1, call_status_t::returned, 1309, "", "", 0, 0, ""},
+        {"step", 5, call_status_t::returned, 6509, "", "", 0, 0, ""},
+        {"tried", 3, call_status_t::returned, 19009, "", "", 0, 0, ""},
+        {"lost", 3, call_status_t::trapped, 0, "nested.lost", "assertion_failed", 2, 19, "too deep: one 3"},
+        {"lost", -2, call_status_t::returned, 5, "", "", 0, 0, ""},
+        {"elsewhere", 4, call_status_t::returned, 4106, "", "", 0, 0, ""},
+        {"bounded", 50, call_status_t::returned, 15, "", "budget_exhausted", 1, 25, ""},
+        {"unbounded", 2, call_status_t::returned, 2, "", "budget_exhausted", 1, 25, ""}, // with no step left to take
+        {"spent", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 25, ""},
+        {"stopped", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 3, ""},
+        {"after", 6, call_status_t::returned, 7, "", "", 0, 0, ""},
+        {"unknown", 2, call_status_t::returned, 5, "", "", 0, 0, ""},
+        {"undeclared", 2, call_status_t::broken_promise, 0, "broken_promise", "", 0, 0, ""},
+        {"after", 7, call_status_t::returned, 8, "", "", 0, 0, ""},
+        {"elsewhere_bad", 2, call_status_t::returned, 70, "", "index_out_of_bounds", 2, 14, ""},
+        {"breaking", 2, call_status_t::returned, 80, "", "broken_promise", 1, 64, "nested.undeclared called a script's function on the context that was running it, and isn't declared to"},
+        {"after", 8, call_status_t::returned, 9, "", "", 0, 0, ""},
+    };
+    uint32_t refusals = 0;
+    uint64_t stack = 0;
+    for (uint32_t which = 0; which < 4; which++) // each level, the stacks still and moved at every call
+    {
+        program_t *program = _compiled(context, host, TEXT, (which & 1) != 0);
+        program_t *other = _compiled(context, host, OTHER, (which & 1) != 0);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr && other != nullptr);
+        nest.program = program;
+        nest.other = other;
+        context_t *running = create_context({.allocator = context->allocator, .recursion_limit = 64, .step_budget = 5000, .register_capacity = 1, .user_data = &nest});
+        PYCO_SCRIPT_REQUIRE(context, running != nullptr);
+        running->machine.relocate_at_every_call = (which & 2) != 0;
+        for (const ending_t &ending : ENDINGS)
+        {
+            PYCO_SCRIPT_CHECK(context, _ends(context, running, program, &nest, ending, nullptr, nullptr));
+        }
+        // How deep they nest: the entry past the limit traps before it runs, and those it stands in go on.
+        const ending_t DEEPEST = {"step", 40, call_status_t::returned, -1, "", "", 0, 0, ""};
+        nest.deepest = 0;
+        nest.refused = 0;
+        PYCO_SCRIPT_CHECK(context, _ends(context, running, program, &nest, DEEPEST, nullptr, nullptr) && nest.deepest == VM_NESTED_ENTRIES + 1 && nest.refused == 1);
+        stack = (nest.shallow - nest.deep) / (nest.deepest - 2);
+        // And past the context's own depth, which an entry's frames and its host's calls' entries share: `step` is one
+        // level and starts one, so the seventh is refused.
+        context_t *shallow = create_context({.allocator = context->allocator, .recursion_limit = 6, .step_budget = 5000, .register_capacity = 0, .user_data = &nest});
+        PYCO_SCRIPT_REQUIRE(context, shallow != nullptr);
+        nest.deepest = 0;
+        nest.refused = 0;
+        PYCO_SCRIPT_CHECK(context, _ends(context, shallow, program, &nest, DEEPEST, nullptr, nullptr) && nest.deepest == 7 && nest.refused == 1);
+        PYCO_SCRIPT_CHECK(context, _ends(context, shallow, program, &nest, ENDINGS[2], nullptr, nullptr)); // six fit
+        destroy(shallow);
+        // Each allocation of a run refused in turn: whatever ends where, nothing is left and nothing given back twice.
+        const char *const ENTRIES[] = {"step", "lost", "tried", "elsewhere"};
+        for (const char *entry : ENTRIES)
+        {
+            for (uint64_t at = 1; at < 200; at++)
+            {
+                core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = at};
+                const ending_t any = {entry, 4, call_status_t::none, 0, "", "", 0, 0, ""};
+                bool refused = true;
+                PYCO_SCRIPT_UNUSED(_ends(context, running, program, &nest, any, core::allocator_of(&tracking), &refused));
+                bool reached = core::refused_count(&tracking) > 0;
+                PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+                core::destroy(&tracking);
+                refusals += reached ? 1 : 0;
+                if (!reached)
+                {
+                    break;
+                }
+            }
+        }
+        destroy(running);
+        destroy(program);
+        destroy(other);
+    }
+    printf("pyco-script-api-tests: entries inside entries: %u allocations refused in turn; %llu bytes of the thread's stack a level\n", refusals, static_cast<unsigned long long>(stack));
+    PYCO_SCRIPT_CHECK(context, refusals > 40);
+    destroy(host);
+}

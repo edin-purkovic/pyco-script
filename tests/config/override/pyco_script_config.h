@@ -14,6 +14,7 @@ namespace pyco_script
     constexpr size_t ARENA_FIRST_CHUNK_SIZE = 64 * 1024;
     constexpr size_t ARENA_LARGEST_CHUNK_SIZE = 16 * 1024 * 1024;
     constexpr uint32_t VM_RECURSION_LIMIT = 1024;
+    constexpr uint32_t VM_NESTED_ENTRIES = 16;
     // A second host's configuration of the VM, unlike the library's copy, so the edge check (config/override_edge.cpp)
     // holds a constant's run to the same memory limit under it (plans/006-abstraction 04 R6, AQ476).
     constexpr uint32_t VM_REGISTER_CAPACITY = 256;

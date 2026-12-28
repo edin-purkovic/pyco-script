@@ -21,12 +21,13 @@ static const char HOSTED_TEXT[] = "both :: function(a int, b bool) (int, bool) {
                                   "seen :: function(&mutable values span[int]) int {\n    values[0] = 4\n    return values.length()\n}\n\n"
                                   "table :: function(m [string: int], &mutable h [2]int) (string, [string: int]) {\n    h[0] = 2\n    return \"\", m\n}\n\n"
                                   "tick :: function() {\n}\n\n"
+                                  "again :: function(n int, c bool) int {\n    sum := n\n    for turn in 0 ..< 4 {\n        d, e := both(turn, c)\n        tick()\n        sum = wrapping_add(sum, if e then d else 1)\n    }\n    return sum\n}\n\n"
                                   "shown :: function(a int, b bool, c string, d []int, e ?int, f vec3, g [string: int], h [2]int, &i span[int]) string {\n"
                                   "    return \"{a} {b} {c} {d} {e} {f} {g} {h} {i}\"\n}\n\n"
                                   "main :: function() string {\n    a, b := both(3, true)\n    values := [1, 2, 3]\n    extra := list(&mutable values, none)\n"
                                   "    extra = list(&mutable values, extra)\n    w := vec3(1.0, 2.0, 3.0)\n    v := moved(w, &mutable w)\n    label := named(\"a label\", &mutable a)\n"
                                   "    for turn in 0 ..< 3 {\n        label = named(label, &mutable a)\n        tick()\n    }\n    h := [2]int{}\n"
-                                  "    a = wrapping_add(a, seen(&mutable h))\n    a = wrapping_add(a, seen(&mutable values))\n    text, g := table([\"one\": 1], &mutable h)\n    text, g = table(g, &mutable h)\n"
+                                  "    a = wrapping_add(a, seen(&mutable h))\n    a = wrapping_add(a, seen(&mutable values))\n    text, g := table([\"one\": 1], &mutable h)\n    text, g = table(g, &mutable h)\n    a = wrapping_add(a, again(2, b))\n"
                                   "    return shown(a, b, label + text, values, extra, v + w, g, h, values)\n}\n";
 static const char *const HOSTED[] = {"both", "list", "moved", "named", "seen", "table", "tick"};
 
@@ -56,8 +57,8 @@ static bool _append_names(ir::program_t *program, const char *module, const char
 }
 
 // Each of HOSTED made a function of the host's module `test`, which may raise both its traps, and each call of it one
-// of the host's.
-static bool _hosted(built_program_t *built)
+// of the host's; with `nests`, each may call script (20, "Nested entries").
+static bool _hosted(built_program_t *built, bool nests = false)
 {
     ir::program_t *program = &built->ir;
     static const char *const TRAPS[] = {"lost", "refused"};
@@ -72,7 +73,7 @@ static bool _hosted(built_program_t *built)
         }
         const ir::signature_t signature = program->functions.data[standing].signature;
         ir::host_function_t row = {.names_first = program->host_names.count, .module_length = 4, .name_length = static_cast<uint32_t>(strlen(HOSTED[index])), .type_text = UINT32_MAX, .signature = signature,
-                                   .effect = bytecode::host_effect_t::writes, .first_text = program->host_function_texts.count, .first_trap = program->host_function_traps.count, .trap_count = 2};
+                                   .effect = nests ? bytecode::host_effect_t::may_call_script : bytecode::host_effect_t::writes, .first_text = program->host_function_texts.count, .first_trap = program->host_function_traps.count, .trap_count = 2};
         for (uint32_t value = 0; value < signature.parameter_count + signature.result_count - signature.write_back_count && kept; value++)
         {
             ir::type_t type = program->types.data[signature.first_type + value];
@@ -191,4 +192,42 @@ void a_hosts_calls_lower_from_the_ir_as_they_run_there(test::context_t *context)
     }
     printf("pyco-script-codegen-tests: a host's calls from the IR: %u returned, %u trapped, %u broke a promise, %u ran out of memory\n", ended[0], ended[1], ended[2], ended[3]);
     PYCO_SCRIPT_CHECK(context, ended[0] > 300 && ended[1] > 0 && ended[2] > 0 && ended[3] > 0);
+}
+
+void entries_inside_a_hosts_calls_run_there_alike(test::context_t *context)
+{
+    // The same program, its host's functions free to call script (plans/007-boundary 03-1): every second call starts an
+    // entry of the program's own, drawn with its numbers and its budget, whose calls start others. It runs on the VM
+    // whichever engine calls it, at that engine's level and in its steps, and how it ended goes into what the host
+    // answers; so each engine that hands over another level or takes back another count of steps parts from the rest.
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t ended[5] = {}; // returned, a trap of the host's, a breach, past the steps, past the depth
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, HOSTED_TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && _hosted(&built, true) && (level == 0 || optimize_program(&built)));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool held = true;
+        for (uint32_t run = 0; run < 300 && held; run++)
+        {
+            const interpreter::limits_t limits = {.recursion_limit = run % 3 == 0 ? 6u : 64u, .step_budget = run % 5 == 0 ? 60u : 4000u};
+            differential::drawn_host_t host = {.seed = test::next(&random), .wrong_values = 0, .broken_calls = run % 2 == 0 ? 0u : 4u};
+            bytecode::trap_t trap = bytecode::trap_t::none;
+            differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = &host, .ends = {}};
+            core::clear(&message);
+            held = differential::hosted_alike(context->allocator, &built.ir, &built.registry, static_cast<uint32_t>(built.ir.entry), limits, &hosted, &message, &trap,
+                                              {.data = built.plain.data, .count = built.plain_count}) == differential::compared_t::alike;
+            ended[trap == bytecode::trap_t::none ? 0 : trap == bytecode::trap_t::host_trap ? 1 : trap == bytecode::trap_t::budget_exhausted ? 3 : trap == bytecode::trap_t::stack_overflow ? 4 : 2]++;
+            if (!held)
+            {
+                printf("entries inside a host's calls, level %u, run %u, host seed %llu, ended by trap %u: %.*s\n", level, run, static_cast<unsigned long long>(host.seed), static_cast<uint32_t>(trap), static_cast<int>(message.bytes.count), message.bytes.data);
+            }
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+    printf("pyco-script-codegen-tests: entries inside a host's calls: %u returned, %u trapped, %u broke a promise or ran out of memory, %u ran out of steps, %u nested too deep\n", ended[0], ended[1], ended[2], ended[3], ended[4]);
+    PYCO_SCRIPT_CHECK(context, ended[0] > 0 && ended[1] > 0 && ended[2] > 0 && ended[3] > 0);
 }

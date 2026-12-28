@@ -766,11 +766,20 @@ program, so they trap at the same place at every optimization level:
 
 ### Nested entries
 
-A `may_call_script` host function may start another entry on the same execution context before it returns. The nested
-entry shares the outer entry's depth, since they share one stack, and runs with the step budget the host passes it. A
-trap in a nested entry ends that entry and returns to the host function as an error, which it may handle or turn into a
-trap of its own: a trap never passes through host code unseen. An `awaitable` host function never starts one, since
-the host finishes its wait between entries ([23](23-coroutines.md#host-awaitables)).
+A `may_call_script` host function may start another entry on the same execution context before it returns, of the
+program that called it or of another. An `awaitable` host function never starts one, since the host finishes its wait
+between entries ([23](23-coroutines.md#host-awaitables)).
+
+- **It shares the outer entry's depth,** since they share one stack, and takes one level of it. Each entry also stands
+  on the thread's own stack, with the host's frames, so how many stand inside each other has a limit of its own, 16 in
+  this version. One past either traps with `stack_overflow` before it begins.
+- *Pending user review (plans/007-boundary 03):* **its steps count on in the outer entry's,** which goes on with what
+  they leave of its budget, unless the host passes the nested entry a budget of its own: then that alone bounds it, and
+  the outer entry's count goes on from where it was.
+- **An interrupt ends every entry that stands,** each as it reaches its next step. One that ended an entry is over when
+  the outermost ends; one that none of them met waits for the next entry.
+- **A trap in a nested entry ends that entry** and returns to the host function as an error, which it may handle or turn
+  into a trap of its own: a trap never passes through host code unseen.
 
 ## Reflection
 

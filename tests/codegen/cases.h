@@ -136,6 +136,7 @@ void a_value_in_parentheses_is_the_value_it_holds(pyco_script::test::context_t *
 void interface_values_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
 // host_tests.cpp (plans/007-boundary 02)
 void a_hosts_calls_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
+void entries_inside_a_hosts_calls_run_there_alike(pyco_script::test::context_t *context);
 void a_hosts_functions_stand_where_a_scripts_do(pyco_script::test::context_t *context);
 void a_hosts_typed_functions_stand_where_a_scripts_do(pyco_script::test::context_t *context);
 void a_hosts_result_stands_apart_from_its_arguments(pyco_script::test::context_t *context);

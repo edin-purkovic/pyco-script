@@ -37,6 +37,9 @@ namespace pyco_script
     // An execution context's recursion limit when its options give none: how deeply script calls may nest, the host's
     // call of an entry counting one level.
     constexpr uint32_t VM_RECURSION_LIMIT = 1024;
+    // How many entries of one execution context may stand inside each other, the outermost counted: a host's function
+    // that a script calls may start another, and each stands on the thread's own stack too, with the host's frames.
+    constexpr uint32_t VM_NESTED_ENTRIES = 16;
     // An execution context's first register stack, in registers, when its options give none. It grows by doubling,
     // never past what the recursion limit lets frames of 256 registers fill, so a host that wants no allocation in a
     // run gives a first capacity that large.

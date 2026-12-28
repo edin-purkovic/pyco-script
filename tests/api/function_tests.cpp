@@ -813,7 +813,7 @@ export told :: function(which int) int {
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
         value_t results[4] = {};
-        call_status_t status = call(running, kept, nullptr, 0, results, 4, core::allocator_of(&tracking));
+        call_status_t status = call(running, kept, nullptr, 0, results, 4, {.run_allocator = core::allocator_of(&tracking), .step_budget = 0});
         bool reached = core::refused_count(&tracking) > 0;
         right = (status == call_status_t::returned && !reached && results[0].as.int32 == 9) || (status == call_status_t::trapped && reached && trap(running).kind == trap_kind_t::out_of_memory && trap(running).position.line >= 32 && trap(running).position.line <= 34);
         right = right && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
@@ -1284,7 +1284,7 @@ export marks :: function(which int) (int, int, int, int, int) {
         {
             core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
             value_t results[5] = {};
-            call_status_t status = call(running, function, &given, 1, results, 5, core::allocator_of(&tracking));
+            call_status_t status = call(running, function, &given, 1, results, 5, {.run_allocator = core::allocator_of(&tracking), .step_budget = 0});
             bool reached = core::refused_count(&tracking) > 0;
             text_t message = trap_message(running);
             bool right = reached ? status == call_status_t::trapped && trap(running).kind == trap_kind_t::out_of_memory : ending.broken != nullptr ? status == call_status_t::broken_promise && same_text(message, ending.broken)

@@ -442,7 +442,7 @@ void a_trap_keeps_its_call_stack(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, OUTER_FUNCTION, {five, 1}, &result), bytecode::trap_t::division_by_zero, INNER_FUNCTION, 2, start, end, 3, 3, 3, "two calls down"));
         PYCO_SCRIPT_CHECK(context, core::allocation_count(&tracking) == before);
         PYCO_SCRIPT_CHECK(context, machine.frames[0].function == OUTER_FUNCTION && machine.frames[1].function == OUTER_FUNCTION + 1 && machine.frames[2].function == INNER_FUNCTION);
-        PYCO_SCRIPT_CHECK(context, vm::call_offset(&machine, 0) == bytecode::NO_OFFSET && vm::call_offset(&machine, 1) == 0 && vm::call_offset(&machine, 2) == 0);
+        PYCO_SCRIPT_CHECK(context, vm::call_offset(&machine, &program, 0) == bytecode::NO_OFFSET && vm::call_offset(&machine, &program, 1) == 0 && vm::call_offset(&machine, &program, 2) == 0);
         vm::destroy(&machine);
         core::destroy(&tracking);
         bytecode::destroy(&program);

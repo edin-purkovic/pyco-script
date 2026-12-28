@@ -183,6 +183,49 @@ namespace pyco_script
             }
         }
 
+        // An entry of the program's own started inside the call, by a function that may (03-1): one drawn of those that
+        // take and give scalars alone, with numbers drawn, one the outermost's call starts with a budget of its own as
+        // often as not. How it ended goes into
+        // what is drawn next, so an engine that ran it otherwise answers otherwise.
+        static void _enter(drawing_t *drawing)
+        {
+            vm::context_t *context = drawing->context;
+            const bytecode::program_t *program = bytecode::program(context->program);
+            uint32_t function = test::below(&drawing->random, bytecode::function_count(program));
+            bytecode::function_t entry = bytecode::function(program, function);
+            uint64_t arguments[bytecode::PARAMETERS_MAXIMUM] = {};
+            uint64_t results[bytecode::RESULTS_MAXIMUM] = {};
+            for (uint32_t index = 0; index < entry.parameters.count; index++)
+            {
+                if (entry.parameters.data[index] == bytecode::type_t::address)
+                {
+                    return;
+                }
+                uint32_t number = test::below(&drawing->random, entry.parameters.data[index] == bytecode::type_t::boolean ? 2 : 6);
+                float single = static_cast<float>(number);
+                double wide = number;
+                arguments[index] = number;
+                if (entry.parameters.data[index] == bytecode::type_t::float32)
+                {
+                    arguments[index] = 0;
+                    memcpy(&arguments[index], &single, sizeof(single));
+                }
+                else if (entry.parameters.data[index] == bytecode::type_t::float64)
+                {
+                    memcpy(&arguments[index], &wide, sizeof(wide));
+                }
+            }
+            bool own = test::below(&drawing->random, 2) == 0 && context->entry->depth == 1; // deeper, all it starts count together
+            vm::ran_t ran = vm::run(context, context->program, function, {arguments, entry.parameters.count}, results, nullptr, own ? 1 + test::below(&drawing->random, 400) : 0);
+            uint64_t ended = core::mix64(static_cast<uint64_t>(ran) << 32 | static_cast<uint64_t>(context->trap));
+            ended = core::mix64(ended ^ (uint64_t{context->trap_frames} << 32 | context->trap_offset));
+            for (uint32_t index = 0; index < entry.results.count && ran == vm::ran_t::returned; index++)
+            {
+                ended = core::mix64(ended ^ results[index]);
+            }
+            drawing->random.state ^= ended;
+        }
+
         static void _answer(host_call_t *call, void *function_data)
         {
             const drawn_host_t *host = static_cast<const drawn_host_t *>(function_data);
@@ -195,6 +238,10 @@ namespace pyco_script
             }
             drawing_t drawing = {.context = call->context, .host = host, .random = {.state = seed}};
             uint32_t broken = test::below(&drawing.random, 256) < host->broken_calls ? 1 + test::below(&drawing.random, 7) : 0;
+            if (callee.nests && test::below(&drawing.random, 2) == 0)
+            {
+                _enter(&drawing);
+            }
             for (uint32_t index = 0; index < callee.parameter_count; index++)
             {
                 const bytecode::host_place_t &place = callee.places[index];
@@ -256,7 +303,10 @@ namespace pyco_script
             case 6:
             {
                 uint64_t results[1] = {};
-                PYCO_SCRIPT_UNUSED(vm::run(call->context, call->context->program, 0, {}, results));
+                if (!callee.nests) // of one that may, `_enter` starts them
+                {
+                    PYCO_SCRIPT_UNUSED(vm::run(call->context, call->context->program, 0, {}, results));
+                }
                 break;
             }
             case 7:

@@ -64,6 +64,18 @@ namespace pyco_script
             return {.value = reading.value, .leaves = reading.value->elements.data + (leaf >> 32)};
         }
 
+        // Where the oracle's run stands as it calls, for an entry the host's function starts inside it
+        // (plans/007-boundary 03-1): its levels and its limit on them, and its steps and its budget. The caller counts
+        // that entry's own on.
+        struct standing_t
+        {
+            uint32_t depth;
+            uint32_t recursion_limit;
+            uint32_t deepest;
+            uint64_t steps;
+            uint64_t step_budget;
+        };
+
         // Calls the host's function at `index` of the program. `values` holds one for each parameter and then each
         // declared result, as `bytecode::host_function_t::forms` gives them: an argument goes in and, where the
         // function may write it, comes back as it left it; a result comes back. `function` and `range` say where the
@@ -72,7 +84,7 @@ namespace pyco_script
         struct caller_t
         {
             void *state;
-            bool (*call)(void *state, uint32_t function, source::range_t range, uint32_t index, value_t *values, bytecode::trap_t *trap);
+            bool (*call)(void *state, uint32_t function, source::range_t range, uint32_t index, value_t *values, standing_t *standing, bytecode::trap_t *trap);
         };
 
         // As many values as a hand-built or a generated program's functions have.

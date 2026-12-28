@@ -330,16 +330,16 @@ namespace pyco_script
         }
 
         // A function or a method, of the kind a script's is: what calls it, passes it or names it meets it as it meets
-        // a script's, and only what reads a body or a place asks whose it is. One that may call script waits for the
-        // entries within an entry (03).
+        // a script's, and only what reads a body or a place asks whose it is. One that takes a function value of the
+        // script's waits for the batches (04).
         static bool _made_function(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module)
         {
             const host::function_t &function = build->host->functions.data[index];
             bool method = function.type != host::NO_TYPE;
             symbol_t owner = method ? _type_symbol(checker, build, function.type) : symbol_t{0};
-            if (function.effect == bytecode::host_effect_t::may_call_script)
+            if (function.takes_function)
             {
-                return _made_symbol(checker, module, function.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature_t::nested_entries, .flags = method ? 0u : SYMBOL_EXPORTED}, owner)._value != 0;
+                return _made_symbol(checker, module, function.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature_t::function_arguments, .flags = method ? 0u : SYMBOL_EXPORTED}, owner)._value != 0;
             }
             type_t signature = _host_signature(checker, build, function);
             bool writes = method && build->host->parameters.data[function.first_parameter].mode == bytecode::parameter_mode_t::mutable_reference;

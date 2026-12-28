@@ -272,7 +272,7 @@ example starts with no objects, an empty log and no events.
 | `test.LIMIT` | A host constant, the `int` 100 |
 | `test.make(value int) test.object` | Makes an object holding `value`. No effect declared |
 | `test.find(serial int) ?test.object` | `reads`: the object with that serial, or `none` |
-| `test.square(value int) int` | `pure`: `value * value`, trapping with `integer_overflow` as the script's `*` would |
+| `test.square(value int) int` | `pure`: `value * value`, its low 32 bits |
 | `test.log(text string)` | Writes `text` as one line of the example's log, which `# expect log:` tags check |
 | `test.refuse()` | Traps with the host trap `test.refused` |
 | `test.run_batch(kernel function(&mutable int, int), &mutable values span[int], step int)` | `may_call_script`: runs `kernel` over `values` as a batch ([20](20-the-host.md#batches)), with `step` as the second argument for every element |

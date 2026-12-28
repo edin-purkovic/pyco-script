@@ -70,6 +70,31 @@ namespace pyco_script
         return module._host && host::add_constant(&module._host->registry, _module(module), constant);
     }
 
+    bool add_function(module_t module, const function_row_t *function)
+    {
+        return module._host && host::add_function(&module._host->registry, _module(module), function);
+    }
+
+    bool add_method(module_t module, const function_row_t *method)
+    {
+        return module._host && host::add_method(&module._host->registry, _module(module), method);
+    }
+
+    bool add_property(module_t module, const property_row_t *property)
+    {
+        return module._host && host::add_property(&module._host->registry, _module(module), property);
+    }
+
+    host_trap_t add_trap(module_t module, const char *name)
+    {
+        return {._name = module._host ? host::add_trap(&module._host->registry, _module(module), name) : 0};
+    }
+
+    host_type_t type_of(host_t *host, const shared_type_t *type)
+    {
+        return {._name = host ? host::type_of(&host->registry, type) : 0};
+    }
+
     bool api::add_later(module_t module, const char *type, const char *name, host::later_kind_t kind)
     {
         host::registry_t *registry = &module._host->registry;

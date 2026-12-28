@@ -9,6 +9,7 @@
 #include "../semantic/fixed_matrix.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco_script;
 
@@ -1256,6 +1257,37 @@ void text_forms_of_many_fields_of_one_type_run_alike(test::context_t *context)
                                "main :: function() (int, string) {\n    value := w{}\n    text := \"{value}\"\n    return text.length(), text[0 ..< 60]\n}\n";
     PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "many fields of one type as text"));
     PYCO_SCRIPT_CHECK(context, runs_as(context, TEXT, "returned 541, \"w { .a = p { .a = q { .n = 1 }, .b = q { .n = 1 }, .c = q { \"", "many fields of one type as text"));
+}
+
+void dropped_values_that_do_nothing_are_not_built(test::context_t *context)
+{
+    // What `_` drops (04 "Discarding a result") and does nothing is not built: a constant, whatever its type and when
+    // it has none, as `3` has where nothing gives it one (AQ719), and a name that stands for a function (AQ720). Each
+    // kind alone, and first and last of two values; and what does something still does it, once and in its place.
+    static const char *const DROPPED[] = {
+        "3", "-2.5", "5_000_000_000", "(3)", "1 + 2 * 3", "\"s\"", "\"{3} {HALF}\"", "true", "1 < 2", "int8(3)", "math.PI", "COUNT", "HALF", "HALF * 2 + COUNT", "WORD", "WORDS", "WORDS[1]", "AT", "AT.x", "[1, 2]", "[0.5, 1]", "[2]int{}", "[\"a\": 1]",
+        "point { .x = 3 }", "tone.low", "shape.line(3)", "vec3(1.0)", "UP", "UP.xy", "if YES then 1 else 2", "if YES then \"a\" else \"b\"",
+        "grown", "(grown)", "largest[int]", "(largest[float])", "work", "(work)", "items", "held", "held.x", "\"{n}\"", "[n]", "1 << n", "if n > 1 then 1 else 2.5",
+    };
+    static const char HEAD[] = "import math\n\nHALF :: 0.5\nCOUNT :: 3\nYES :: true\nWORD :: \"w\"\nWORDS :: [\"a\", \"b\"]\nAT :: point { .x = 1 }\nUP :: vec3 { .y = 1 }\n\npoint :: struct { x int, y int = 2 }\n\ntone :: enum { low, high }\n\n"
+                               "shape :: enum { dot, line(length int) }\n\nlargest :: function[T: ordered](a T, b T) T {\n    return if a > b then a else b\n}\n\ngrown :: function(n int) int {\n    return n + 1\n}\n\n"
+                               "main :: function() int {\n    at := AT\n    numbers := [1, 2]\n    return dropped(numbers, grown, at)\n}\n\ndropped :: function(&items span[int], work function(int) int, &held point) int {\n    n := 4\n";
+    static const char *const FORMS[][2] = {{"    _ = ", "\n"}, {"    _, n = ", ", 4\n"}, {"    n, _ = 4, ", "\n"}, {"    _, m := ", ", 4\n    n = m\n"}, {"    m, _ := 4, ", "\n    n = m\n"}};
+    for (const char *dropped : DROPPED)
+    {
+        for (const char *const *form : FORMS)
+        {
+            bool wide = strcmp(dropped, "5_000_000_000") == 0 && strstr(form[0], ":=") != nullptr; // a declaration's takes its default type
+            char line[96] = {};
+            char text[1536] = {};
+            snprintf(line, sizeof(line), "%s%s%s", form[0], dropped, form[1]);
+            snprintf(text, sizeof(text), "%s%s    return n + 3\n}\n", HEAD, line);
+            PYCO_SCRIPT_CHECK(context, wide || runs_as(context, text, "returned 7", line));
+        }
+    }
+    static const char DOES[] = "counted :: function(&mutable n int, more int) int {\n    n = n * 10 + more\n    return n\n}\n\nnamed :: function(&mutable n int, more int) string {\n    n = n * 10 + more\n    return \"at {n}\"\n}\n\n"
+                               "main :: function() (int, int) {\n    n := 0\n    _ = counted(&mutable n, 1)\n    _, kept, _ := named(&mutable n, 2), counted(&mutable n, 3), counted(&mutable n, 4)\n    _, _ = counted(&mutable n, 5), 7\n    return n, kept\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_as(context, DOES, "returned 12345, 123", "what is dropped and does something"));
 }
 
 void deep_trees_run_alike(test::context_t *context)

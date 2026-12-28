@@ -90,6 +90,14 @@ void a_program_over_a_host_ends_as_its_twin(pyco_script::test::context_t *contex
 void a_handle_is_copied_compared_and_kept(pyco_script::test::context_t *context);
 void a_program_records_what_it_uses_of_its_host(pyco_script::test::context_t *context);
 void a_host_refuses_what_the_specification_does(pyco_script::test::context_t *context);
+// function_tests.cpp (plans/007-boundary 02)
+void a_host_offers_functions_by_plain_rows(pyco_script::test::context_t *context);
+void a_host_refuses_what_no_function_is(pyco_script::test::context_t *context);
+void a_refusal_while_functions_are_offered_ends_clean(pyco_script::test::context_t *context);
+void a_hosts_function_makes_and_reads_values(pyco_script::test::context_t *context);
+void a_program_is_held_to_its_hosts_functions(pyco_script::test::context_t *context);
+void a_handle_names_by_name(pyco_script::test::context_t *context);
+void a_hosts_function_writes_an_element(pyco_script::test::context_t *context);
 void a_host_is_closed_by_its_first_compile(pyco_script::test::context_t *context);
 void a_hosts_modules_name_each_others_types(pyco_script::test::context_t *context);
 void a_note_writes_a_hosts_declaration_out(pyco_script::test::context_t *context);

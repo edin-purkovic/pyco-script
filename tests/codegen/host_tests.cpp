@@ -110,9 +110,10 @@ static bool _hosted(built_program_t *built)
     return kept;
 }
 
-static void _give(bytecode::verified_program_t *program, void *user)
+static bool _give(bytecode::verified_program_t *program, void *user)
 {
     differential::give_drawn_host(program, static_cast<const differential::drawn_host_t *>(user));
+    return true;
 }
 
 // Whether `text` holds `line`; printed when it does not.
@@ -136,7 +137,7 @@ void a_hosts_calls_lower_from_the_ir_as_they_run_there(test::context_t *context)
     // other now and then a wrong value or a call broken, so entries end each way there is. No pass drops a call or
     // moves one past another, or the engines, each called as its own form says, would part.
     test::random_t random = {.state = test::seed(context)};
-    uint32_t ended[3] = {}; // returned, a trap of the host's, a breach
+    uint32_t ended[4] = {}; // returned, a trap of the host's, a breach, out of memory
     for (uint32_t level = 0; level < 2; level++)
     {
         built_program_t built = {};
@@ -171,13 +172,12 @@ void a_hosts_calls_lower_from_the_ir_as_they_run_there(test::context_t *context)
         {
             differential::drawn_host_t host = {.seed = test::next(&random), .wrong_values = run % 2 == 0 ? 0u : 4u, .broken_calls = run % 2 == 0 ? 0u : 16u};
             bytecode::trap_t trap = bytecode::trap_t::none;
-            uint32_t host_trap = 0;
-            vm::breach_t breach = vm::breach_t::none;
+            differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = &host, .ends = {}};
             core::clear(&message);
-            held = differential::hosted_alike(context->allocator, &built.ir, &built.registry, static_cast<uint32_t>(built.ir.entry), limits, _give, &host, &message, &trap, &host_trap, &breach,
+            held = differential::hosted_alike(context->allocator, &built.ir, &built.registry, static_cast<uint32_t>(built.ir.entry), limits, &hosted, &message, &trap,
                                               {.data = built.plain.data, .count = built.plain_count}) == differential::compared_t::alike &&
-                   (trap == bytecode::trap_t::none || trap == bytecode::trap_t::host_trap || trap == bytecode::trap_t::host_breach) && (run % 2 == 1 || trap == bytecode::trap_t::none);
-            ended[trap == bytecode::trap_t::none ? 0 : trap == bytecode::trap_t::host_trap ? 1 : 2]++;
+                   (trap == bytecode::trap_t::none || trap == bytecode::trap_t::host_trap || trap == bytecode::trap_t::host_breach || trap == bytecode::trap_t::out_of_memory) && (run % 2 == 1 || trap == bytecode::trap_t::none);
+            ended[trap == bytecode::trap_t::none ? 0 : trap == bytecode::trap_t::host_trap ? 1 : trap == bytecode::trap_t::host_breach ? 2 : 3]++;
             if (!held)
             {
                 printf("a host's calls, level %u, run %u, host seed %llu, ended by trap %u: %.*s\n%.*s\n", level, run, static_cast<unsigned long long>(host.seed), static_cast<uint32_t>(trap), static_cast<int>(message.bytes.count), message.bytes.data,
@@ -189,6 +189,6 @@ void a_hosts_calls_lower_from_the_ir_as_they_run_there(test::context_t *context)
         core::destroy(&message.bytes);
         destroy(&built);
     }
-    printf("pyco-script-codegen-tests: a host's calls from the IR: %u returned, %u trapped, %u broke a promise\n", ended[0], ended[1], ended[2]);
-    PYCO_SCRIPT_CHECK(context, ended[0] > 300 && ended[1] > 0 && ended[2] > 0);
+    printf("pyco-script-codegen-tests: a host's calls from the IR: %u returned, %u trapped, %u broke a promise, %u ran out of memory\n", ended[0], ended[1], ended[2], ended[3]);
+    PYCO_SCRIPT_CHECK(context, ended[0] > 300 && ended[1] > 0 && ended[2] > 0 && ended[3] > 0);
 }

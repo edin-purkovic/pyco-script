@@ -22,9 +22,6 @@
 #
 # Empty lines and lines that start with `#` are not entries.
 
-18-compile-time-evaluation.md#calls-at-compile-time 5123b3f09a4faa43 host_functions
-18-compile-time-evaluation.md#calls-at-compile-time 7c0021087c676abb host_functions
-18-compile-time-evaluation.md#calls-at-compile-time 3c40f1612ca3d252 host_functions
 19-annotations.md#where-annotations-go 3434c473241e0ece annotations
 19-annotations.md#where-annotations-go 4f691ec7d1d5ce5d annotations
 19-annotations.md#where-annotations-go a9d1777e03a5c57d annotations
@@ -39,17 +36,6 @@
 19-annotations.md#checking 9f976f0f986333ef annotations
 19-annotations.md#checking 1f1e976893ec9f69 annotations
 19-annotations.md#arguments 347606b494c44992 annotations
-20-the-host.md#handles acc9ac2d36bf9d71 host_functions
-20-the-host.md#host-methods 09423cbc60426199 host_functions
-20-the-host.md#host-methods fb47acf28e32b7e6 host_functions
-20-the-host.md#host-methods dc274abf63e2b6b6 host_functions
-20-the-host.md#host-methods 2ba18ae163293df7 host_functions
-20-the-host.md#host-methods 32550041a87bdf4f host_functions
-20-the-host.md#host-methods 404f69b3d4daad73 host_functions
-20-the-host.md#host-methods 9d0194725cef66c2 host_functions
-20-the-host.md#host-functions bec66c76aa6c1ad9 host_functions
-20-the-host.md#effects 3a931e9d752f7259 host_functions
-20-the-host.md#host-traps 394a77bb59628a1a host_functions
 20-the-host.md#events-and-emit 9bc8b0ff374f9152 events
 20-the-host.md#events-and-emit 080d193756681afb events
 20-the-host.md#events-and-emit 98cdc8a070bd5a0b events

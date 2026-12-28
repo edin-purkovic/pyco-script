@@ -44,7 +44,14 @@ namespace pyco_script
             core::at(&checker->type_declared, symbol._value).state = _resolution_state_t::resolved;
             core::at(&checker->signature_declared, symbol._value).state = _resolution_state_t::resolved;
             core::at(&checker->body_declared, symbol._value).state = _resolution_state_t::resolved;
-            bool named = owner._value != 0 ? core::insert(&checker->members, _member_key(owner, name), symbol) : core::insert(&core::at(&checker->scopes, module).names, name, symbol);
+            // One with no spelling is reached through another symbol alone, a property's functions through it.
+            bool named = spelling.length == 0 || (owner._value != 0 ? core::insert(&checker->members, _member_key(owner, name), symbol) : core::insert(&core::at(&checker->scopes, module).names, name, symbol));
+            // A type's members but its fields and its cases, each with the one before it, for E0604's nearest.
+            if (spelling.length > 0 && (row.kind == symbol_kind_t::method || row.kind == symbol_kind_t::property))
+            {
+                const uint32_t *last = core::find(&checker->last_method, owner._value);
+                named = named && (last == nullptr || core::insert(&checker->earlier_method, symbol._value, *last)) && core::insert(&checker->last_method, owner._value, symbol._value);
+            }
             return named ? symbol : symbol_t{0};
         }
 
@@ -59,8 +66,10 @@ namespace pyco_script
             }
             const host::type_t &row = build->host->types.data[index];
             type_table_t *types = &checker->model->types;
-            type_t element = row.kind == host::type_kind_t::optional || row.kind == host::type_kind_t::fixed || row.kind == host::type_kind_t::array || row.kind == host::type_kind_t::map ? _shared_type(checker, build, row.element) : TYPE_ERROR;
-            type_t value = row.kind == host::type_kind_t::map ? _shared_type(checker, build, row.value) : TYPE_ERROR;
+            bool pair = row.kind == host::type_kind_t::map || row.kind == host::type_kind_t::result;
+            bool made_of = pair || row.kind == host::type_kind_t::optional || row.kind == host::type_kind_t::fixed || row.kind == host::type_kind_t::array || row.kind == host::type_kind_t::span;
+            type_t element = made_of ? _shared_type(checker, build, row.element) : TYPE_ERROR;
+            type_t value = pair ? _shared_type(checker, build, row.value) : TYPE_ERROR;
             bool kept = !same(element, TYPE_NONE) && !same(value, TYPE_NONE);
             type_t made = TYPE_NONE;
             switch (row.kind)
@@ -89,6 +98,13 @@ namespace pyco_script
             case host::type_kind_t::map:
                 kept = kept && intern_map(types, element, value, &made);
                 break;
+            case host::type_kind_t::span:
+                kept = kept && intern_span(types, element, &made);
+                break;
+            case host::type_kind_t::result:
+                kept = kept && intern_result(types, element, value, &made);
+                break;
+            case host::type_kind_t::function:
             case host::type_kind_t::enumeration:
             case host::type_kind_t::handle:
             case host::type_kind_t::structure:
@@ -194,6 +210,10 @@ namespace pyco_script
             case host::type_kind_t::map:
                 core::at(nodes, node) = {.kind = run_kind_t::map, .bits = 0, .first = 0, .count = 0};
                 return true;
+            case host::type_kind_t::span:
+            case host::type_kind_t::result:
+            case host::type_kind_t::function:
+                return true; // no constant's (registry.cpp's `_shared_type`)
             case host::type_kind_t::vector:
             {
                 // Its numbers, or a matrix's columns, each a vector's numbers (15).
@@ -269,6 +289,84 @@ namespace pyco_script
             return value._value != 0 && _made_symbol(checker, module, name, {.kind = symbol_kind_t::constant, .type = type, .value = value, .flags = SYMBOL_EXPORTED}, {0})._value != 0;
         }
 
+        // A function's signature as a script's own has one (12): its parameters in their order, a method's receiver the
+        // first of them, and its result, none or several. TYPE_NONE when the allocator refuses.
+        static type_t _host_signature(_checker_t *checker, _host_build_t *build, const host::function_t &function)
+        {
+            static_assert(static_cast<uint32_t>(parameter_mode_t::mutable_reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::mutable_reference) &&
+                              static_cast<uint32_t>(parameter_mode_t::reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::reference),
+                          "the checker's modes are the bytecode's by their numbers");
+            core::array_t<type_t> parameters = {.allocator = checker->allocator};
+            core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+            core::array_t<type_t> results = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t at = 0; at < function.parameter_count && kept; at++)
+            {
+                const host::parameter_t &parameter = build->host->parameters.data[function.first_parameter + at];
+                type_t type = _shared_type(checker, build, parameter.type);
+                kept = !same(type, TYPE_NONE) && core::push(&parameters, type) && core::push(&modes, static_cast<parameter_mode_t>(parameter.mode));
+            }
+            for (uint32_t at = 0; at < function.result_count && kept; at++)
+            {
+                type_t type = _shared_type(checker, build, build->host->results.data[function.first_result + at]);
+                kept = !same(type, TYPE_NONE) && core::push(&results, type);
+            }
+            type_t result = kept && results.count == 1 ? results.data[0] : TYPE_NONE;
+            type_t signature = TYPE_NONE;
+            kept = kept && (results.count == 1 || intern_results(&checker->model->types, {.data = results.data, .count = results.count}, &result)) &&
+                   intern_signature(&checker->model->types, {.data = parameters.data, .count = parameters.count}, {.data = modes.data, .count = modes.count}, result, &signature);
+            core::destroy(&parameters);
+            core::destroy(&modes);
+            core::destroy(&results);
+            return kept ? signature : TYPE_NONE;
+        }
+
+        // The symbol of a type of the host's, which its methods and its properties are members of.
+        static symbol_t _type_symbol(_checker_t *checker, const _host_build_t *build, uint32_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t owner = core::at(&build->types, type);
+            return is_handle(types, owner) ? symbol_t{handle_symbol(types, owner)} : symbol_t{structure_symbol(types, owner)};
+        }
+
+        // A function or a method, of the kind a script's is: what calls it, passes it or names it meets it as it meets
+        // a script's, and only what reads a body or a place asks whose it is. One that may call script waits for the
+        // entries within an entry (03).
+        static bool _made_function(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module)
+        {
+            const host::function_t &function = build->host->functions.data[index];
+            bool method = function.type != host::NO_TYPE;
+            symbol_t owner = method ? _type_symbol(checker, build, function.type) : symbol_t{0};
+            if (function.effect == bytecode::host_effect_t::may_call_script)
+            {
+                return _made_symbol(checker, module, function.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature_t::nested_entries, .flags = method ? 0u : SYMBOL_EXPORTED}, owner)._value != 0;
+            }
+            type_t signature = _host_signature(checker, build, function);
+            bool writes = method && build->host->parameters.data[function.first_parameter].mode == bytecode::parameter_mode_t::mutable_reference;
+            symbol_t made = same(signature, TYPE_NONE) ? symbol_t{0}
+                                                       : _made_symbol(checker, module, function.of_property ? core::string_view_t{} : function.name,
+                                                                      {.kind = method ? symbol_kind_t::method : symbol_kind_t::function, .type = signature, .flags = SYMBOL_EXPORTED | (writes ? SYMBOL_MUTABLE : 0u), .first_field = index}, owner);
+            if (made._value != 0)
+            {
+                _signed_apart(checker, made);
+            }
+            return made._value != 0;
+        }
+
+        // A property, then its getter and its setter, each a method the host declared.
+        static bool _made_property(_checker_t *checker, _host_build_t *build, const host::property_t &property, uint32_t module)
+        {
+            type_t type = _shared_type(checker, build, property.value);
+            bool written = property.set != host::NO_FUNCTION;
+            symbol_t made = same(type, TYPE_NONE) ? symbol_t{0} : _made_symbol(checker, module, property.name, {.kind = symbol_kind_t::property, .type = type, .flags = SYMBOL_EXPORTED, .field_count = written ? 2u : 1u}, _type_symbol(checker, build, property.type));
+            if (made._value == 0)
+            {
+                return false;
+            }
+            _row(checker, made).first_field = made._value + 1;
+            return _made_function(checker, build, property.get, module) && (!written || _made_function(checker, build, property.set, module));
+        }
+
         // A name this version can't use yet, which ends the compile that reaches it (01 Q7).
         static bool _made_later(_checker_t *checker, _host_build_t *build, const host::later_t &later, uint32_t module)
         {
@@ -320,6 +418,18 @@ namespace pyco_script
                 uint32_t module = build.modules.data[constant.module];
                 kept = module == UINT32_MAX || _made_constant(checker, &build, constant, module, host::own_name(host, constant.name, constant.module));
             }
+            for (uint32_t index = 0; met && kept && index < host->functions.count; index++)
+            {
+                const host::function_t &function = host->functions.data[index];
+                uint32_t module = build.modules.data[function.module];
+                kept = module == UINT32_MAX || function.of_property || _made_function(checker, &build, index, module);
+            }
+            for (uint32_t index = 0; met && kept && index < host->properties.count; index++)
+            {
+                const host::property_t &property = host->properties.data[index];
+                uint32_t module = build.modules.data[host->functions.data[property.get].module];
+                kept = module == UINT32_MAX || _made_property(checker, &build, property, module);
+            }
             for (uint32_t index = 0; met && kept && index < host->later.count; index++)
             {
                 const host::later_t &later = host->later.data[index];
@@ -338,11 +448,30 @@ namespace pyco_script
         // The most fields or cases a note writes, past which it says how many more there are.
         constexpr uint32_t _MEMBERS_SHOWN = 8;
 
+        // A host's function as a note writes it, `test.square` and its signature with its parameters' names.
+        static bool _append_host_function(const host::declarations_t *host, uint32_t index, core::string_builder_t *out)
+        {
+            const host::function_t &function = host->functions.data[index];
+            return core::append_byte(out, '`') && core::append(out, function.type == host::NO_TYPE ? host->modules.data[function.module].path : host->types.data[function.type].name) && core::append_byte(out, '.') &&
+                   core::append(out, function.name) && core::append(out, core::text("` is the host's: `")) && host::append_signature(out, host, index) && core::append_byte(out, '`');
+        }
+
         void _label_declared(_checker_t *checker, const symbol_row_t &row, core::string_view_t text)
         {
             if (has_place(row))
             {
                 diagnostics::label(checker->diagnostics, _range(_context(checker, place_of(row).file), place_of(row).name_node), text);
+                return;
+            }
+            if (row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method)
+            {
+                core::string_builder_t *signed_as = _scratch(checker);
+                if (!_append_host_function(checker->program->source.host, row.first_field, signed_as))
+                {
+                    _refused(checker);
+                    return;
+                }
+                diagnostics::note(checker->diagnostics, core::view(signed_as));
                 return;
             }
             // A member's declaration is its type's: `test.level` is the host's: `enum uint8 { low, high }`.
@@ -368,6 +497,43 @@ namespace pyco_script
                 return;
             }
             diagnostics::note(checker->diagnostics, core::view(note));
+        }
+
+        // ---- properties (20) ----------------------------------------------------------------------------------------
+
+        uint32_t _property_before(const _checker_t *checker, const _context_t &context, uint32_t node, uint32_t end)
+        {
+            for (uint32_t index = _kind(context, node) == syntax::node_kind_t::postfix ? end : 0; index > 1; index--)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index - 1);
+                symbol_t named = _kind(context, suffix) == syntax::node_kind_t::selector ? core::at(&context.side->symbols, _place(context, suffix)) : symbol_t{0};
+                if (named._value != 0 && core::at(&checker->model->symbols, named._value).kind == symbol_kind_t::property)
+                {
+                    return index - 1;
+                }
+            }
+            return 0;
+        }
+
+        void _property_lent(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t at, source::range_t range)
+        {
+            diagnostics::report(checker->diagnostics, diagnostics::code_t::e2002, range);
+            core::string_builder_t *note = _scratch(checker);
+            core::string_view_t name = core::text_of(checker->interner, _row(checker, core::at(&context.side->symbols, _place(context, syntax::child(context.tree, node, at)))).name);
+            if (!core::append(note, core::text("each read of `")) || !core::append(note, name) || !core::append(note, core::text("` is a value the host gives: read it into a local, change that, and assign it back")))
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("change it through a local"));
+        }
+
+        void _use_property(_checker_t *checker, symbol_t property, bool written)
+        {
+            symbol_t called = {_row(checker, property).first_field + (written ? 1u : 0u)};
+            _use(checker, property);
+            _use(checker, called);
         }
 
         // ---- what a program uses of its host (Y3, Q6) ---------------------------------------------------------------
@@ -402,6 +568,14 @@ namespace pyco_script
                 {
                     kept = core::push(pending, map_key(types, next)) && core::push(pending, map_value(types, next));
                 }
+                else if (is_span(types, next))
+                {
+                    kept = core::push(pending, span_element(types, next));
+                }
+                else if (is_result(types, next))
+                {
+                    kept = core::push(pending, result_success(types, next)) && core::push(pending, result_error(types, next));
+                }
             }
             return kept;
         }
@@ -419,6 +593,23 @@ namespace pyco_script
                     continue;
                 }
                 kept = row.kind != symbol_kind_t::constant || _mark_type(checker, row.type, &pending);
+                if (row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method)
+                {
+                    // Every type it takes and gives, one no value of the script's is of among them, since the program
+                    // is held to the function's whole signature (02 N1).
+                    const type_table_t *types = &checker->model->types;
+                    type_t result = result_type(types, row.type);
+                    bool several = kind_of(types, result) == type_kind_t::results;
+                    for (uint32_t at = 0; at < parameter_count(types, row.type) && kept; at++)
+                    {
+                        kept = _mark_type(checker, parameter_type(types, row.type, at), &pending);
+                    }
+                    for (uint32_t at = 0; several && at < result_count(types, result) && kept; at++)
+                    {
+                        kept = _mark_type(checker, result_at(types, result, at), &pending);
+                    }
+                    kept = kept && (several || _mark_type(checker, result, &pending));
+                }
                 for (uint32_t field = 0; row.kind == symbol_kind_t::structure && field < row.field_count && kept; field++)
                 {
                     kept = _mark_type(checker, _row(checker, {symbol + field}).type, &pending);

@@ -1159,7 +1159,7 @@ namespace pyco_script
             type_t base = representation(types, type);
             symbol_t owner = is_distinct(types, type) ? symbol_t{distinct_symbol(types, type)}
                                                       : (is_structure(types, type) ? _structure_of(checker, type) : (is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : symbol_t{0}));
-            owner = is_interface(types, type) ? symbol_t{interface_symbol(types, type)} : owner;
+            owner = is_interface(types, type) ? symbol_t{interface_symbol(types, type)} : is_handle(types, type) ? symbol_t{handle_symbol(types, type)} : owner;
             if (owner._value == 0)
             {
                 return;
@@ -1198,6 +1198,7 @@ namespace pyco_script
             core::string_view_t lead = kind == symbol_kind_t::field ? core::text("the nearest field is `")
                                        : kind == symbol_kind_t::enum_case ? core::text("the nearest case is `")
                                        : kind == symbol_kind_t::member ? core::text("the nearest member is `")
+                                       : kind == symbol_kind_t::property ? core::text("the nearest property is `")
                                                                        : core::text("the nearest method is `");
             if (!core::append(note, lead) || !core::append(note, core::text_of(checker->interner, _row(checker, nearest).name)) || !core::append(note, core::text("`")))
             {
@@ -6338,6 +6339,7 @@ namespace pyco_script
                          .defers = 0,
                          .undefined = {.allocator = allocator, .seed = options.map_seed},
                          .dead = false,
+                         .set_alone = 0,
                          .writing_target = false,
                          .map_insert = false,
                          .indexed = {.allocator = allocator, .seed = options.map_seed},

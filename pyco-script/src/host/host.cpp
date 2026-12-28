@@ -30,6 +30,39 @@ namespace pyco_script
             return _find(declarations->constant_names, name);
         }
 
+        uint32_t find_function(const declarations_t *declarations, core::string_view_t scope, bool member, core::string_view_t name, const allocator_t *scratch, bool *refused)
+        {
+            core::string_builder_t whole = {.bytes = {.allocator = scratch}};
+            bool kept = core::append(&whole, scope) && core::append_byte(&whole, '.') && core::append(&whole, name);
+            uint32_t found = kept ? _find(member ? declarations->member_names : declarations->function_names, core::view(&whole)) : UINT32_MAX;
+            core::destroy(&whole.bytes);
+            *refused = *refused || !kept;
+            return found;
+        }
+
+        static const char *_passed(bytecode::parameter_mode_t mode)
+        {
+            return mode == bytecode::parameter_mode_t::value ? "" : mode == bytecode::parameter_mode_t::reference ? "&" : "&mutable ";
+        }
+
+        bool append_signature(core::string_builder_t *out, const declarations_t *declarations, uint32_t function)
+        {
+            const function_t &row = declarations->functions.data[function];
+            bool kept = core::append(out, core::text("function("));
+            for (uint32_t at = 0; at < row.parameter_count && kept; at++)
+            {
+                const parameter_t &parameter = declarations->parameters.data[row.first_parameter + at];
+                kept = core::append(out, core::text(at == 0 ? "" : ", ")) && core::append(out, core::text(_passed(parameter.mode))) && core::append(out, parameter.name) && core::append(out, core::text(parameter.name.length == 0 ? "" : " ")) &&
+                       core::append(out, declarations->types.data[parameter.type].name);
+            }
+            kept = kept && core::append(out, core::text(row.result_count == 0 ? ")" : row.result_count == 1 ? ") " : ") ("));
+            for (uint32_t at = 0; at < row.result_count && kept; at++)
+            {
+                kept = core::append(out, core::text(at == 0 ? "" : ", ")) && core::append(out, declarations->types.data[declarations->results.data[row.first_result + at]].name);
+            }
+            return kept && core::append(out, core::text(row.result_count > 1 ? ")" : ""));
+        }
+
         core::string_view_t own_name(const declarations_t *declarations, core::string_view_t name, uint32_t module)
         {
             uint32_t before = declarations->modules.data[module].path.length + 1; // the path and its dot
@@ -143,23 +176,29 @@ namespace pyco_script
             _say(held, shown < text.length ? "...\"" : "\"");
         }
 
-        // A type the program holds, as a script writes it: a form's own name where it has one; `?` before an optional's
-        // value's, whose form is always an earlier one.
+        // A type the program holds, as a script writes it: a form's own name where it has one, but a span's, which its
+        // empty value's text needs and is an array's; `?` before an optional's value's, whose form is always an
+        // earlier one.
         static void _say_form(_held_t *held, uint32_t index)
         {
             const bytecode::text_form_t *form = &bytecode::text_form(held->program, index);
-            while (form->kind == bytecode::text_kind_t::optional)
+            bool span = false;
+            while (form->kind == bytecode::text_kind_t::optional || form->kind == bytecode::text_kind_t::span)
             {
-                _say(held, "?");
+                span = span || form->kind == bytecode::text_kind_t::span;
+                _say(held, form->kind == bytecode::text_kind_t::span ? "span[" : "?");
                 form = &bytecode::text_form(held->program, bytecode::text_child(held->program, form->first_child).form);
             }
             if (form->kind == bytecode::text_kind_t::scalar)
             {
                 bytecode::type_t type = static_cast<bytecode::type_t>(form->operand);
                 _say(held, type == bytecode::type_t::int32 ? core::text("int") : type == bytecode::type_t::float32 ? core::text("float") : bytecode::type_name(type));
-                return;
             }
-            _say(held, form->kind == bytecode::text_kind_t::string ? core::text("string") : bytecode::text_name(held->program, form->name_first, form->name_length));
+            else
+            {
+                _say(held, form->kind == bytecode::text_kind_t::string ? core::text("string") : bytecode::text_name(held->program, form->name_first, form->name_length));
+            }
+            _say(held, span ? "]" : ""); // no span is held by a type, so there is one at most
         }
 
         // `type is vec3, and vec4 in this host`, after whose it is.
@@ -226,10 +265,24 @@ namespace pyco_script
                     *same = own.kind == bytecode::text_kind_t::map;
                     parts = 2;
                     break;
+                case type_kind_t::span:
+                    *same = own.kind == bytecode::text_kind_t::span;
+                    parts = 1;
+                    break;
+                case type_kind_t::result:
+                    *same = own.kind == bytecode::text_kind_t::result; // each of its two a payload's form of one value
+                    parts = 2;
+                    break;
+                case type_kind_t::function:
+                    *same = false; // no program calls what takes one (03)
+                    break;
                 }
                 for (uint32_t part = 0; part < parts && *same && kept; part++)
                 {
-                    kept = core::push(&pairs, bytecode::text_child(held->program, own.first_child + part).form) && core::push(&pairs, part == 0 ? host.element : host.value);
+                    uint32_t child = bytecode::text_child(held->program, own.first_child + part).form;
+                    const bytecode::text_form_t &payload = bytecode::text_form(held->program, child);
+                    *same = host.kind != type_kind_t::result || payload.child_count == 1;
+                    kept = !*same || (core::push(&pairs, host.kind == type_kind_t::result ? bytecode::text_child(held->program, payload.first_child).form : child) && core::push(&pairs, part == 0 ? host.element : host.value));
                 }
             }
             core::destroy(&pairs);
@@ -648,6 +701,212 @@ namespace pyco_script
             return _same_value(held, used, constant);
         }
 
+        // ---- a function ---------------------------------------------------------------------------------------------
+
+        // A type a signature has, as a script writes it: `int or test.level` among them, which has no name of its own.
+        static void _say_signed(_held_t *held, uint32_t index)
+        {
+            const bytecode::text_form_t &form = bytecode::text_form(held->program, index);
+            if (form.kind != bytecode::text_kind_t::result)
+            {
+                _say_form(held, index);
+                return;
+            }
+            for (uint32_t part = 0; part < 2; part++)
+            {
+                const bytecode::text_form_t &payload = bytecode::text_form(held->program, bytecode::text_child(held->program, form.first_child + part).form);
+                _say(held, part == 0 ? "" : " or ");
+                _say_form(held, bytecode::text_child(held->program, payload.first_child).form);
+            }
+        }
+
+        // Where a function the program calls stands in the host, `test.object.` or `test.`, and its own name.
+        static core::string_view_t _scope_of(const _held_t *held, const bytecode::host_function_t &called)
+        {
+            if (called.type_form == bytecode::NO_TYPE_FORM)
+            {
+                return called.module;
+            }
+            const bytecode::text_form_t &type = bytecode::text_form(held->program, called.type_form);
+            return bytecode::text_name(held->program, type.name_first, type.name_length);
+        }
+
+        // A property's `set` is `value=` in the program alone.
+        static void _begin_function(_held_t *held, const bytecode::host_function_t &called)
+        {
+            bool sets = called.name.data[called.name.length - 1] == '=';
+            _say(held, _scope_of(held, called));
+            _say(held, ".");
+            _say(held, core::string_view_t{.data = called.name.data, .length = called.name.length - (sets ? 1 : 0)});
+            _say(held, sets ? "'s `set`: " : ": ");
+        }
+
+        // The traps of one side that the other's function does not name: the first is said.
+        static bool _same_traps(_held_t *held, const bytecode::host_function_t &called, const function_t &function)
+        {
+            for (uint32_t at = 0; at < called.traps.count + function.trap_count; at++)
+            {
+                bool own = at < called.traps.count;
+                bool both = false;
+                const bytecode::host_trap_t used = own ? bytecode::host_trap(held->program, called.traps.data[at]) : bytecode::host_trap_t{};
+                const trap_t *declared = own ? nullptr : &held->host->traps.data[held->host->raised.data[function.first_trap + at - called.traps.count]];
+                for (uint32_t other = 0; other < (own ? function.trap_count : called.traps.count) && !both; other++)
+                {
+                    const bytecode::host_trap_t named = own ? used : bytecode::host_trap(held->program, called.traps.data[other]);
+                    const trap_t &row = own ? held->host->traps.data[held->host->raised.data[function.first_trap + other]] : *declared;
+                    both = core::equal(named.name, row.name) && core::equal(named.module, held->host->modules.data[row.module].path);
+                }
+                if (!both)
+                {
+                    _begin_function(held, called);
+                    _say(held, "it may raise `");
+                    _say(held, own ? used.whole : held->host->modules.data[declared->module].path);
+                    if (!own)
+                    {
+                        _say(held, ".");
+                        _say(held, declared->name);
+                    }
+                    _say(held, own ? "`, and may not in this host" : "` in this host, and might not when the program was compiled");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static bool _same_used_function(_held_t *held, uint32_t index)
+        {
+            const bytecode::host_function_t called = bytecode::host_function(held->program, index);
+            const bytecode::signature_t taken = bytecode::signature(held->program, called.signature);
+            uint32_t found = find_function(held->host, _scope_of(held, called), called.type_form != bytecode::NO_TYPE_FORM, called.name, held->scratch, &held->refused);
+            if (found == UINT32_MAX)
+            {
+                _begin_function(held, called);
+                _say(held, "this host declares no such function");
+                return false;
+            }
+            const function_t &function = held->host->functions.data[found];
+            bool same = called.forms.count == function.parameter_count + function.result_count;
+            for (uint32_t at = 0; at < called.forms.count && same; at++)
+            {
+                bool parameter = at < function.parameter_count;
+                uint32_t type = parameter ? held->host->parameters.data[function.first_parameter + at].type : held->host->results.data[function.first_result + at - function.parameter_count];
+                same = (!parameter || taken.modes.data[at] == held->host->parameters.data[function.first_parameter + at].mode) && _same_type(held, called.forms.data[at], type, &same) && same;
+            }
+            if (held->refused)
+            {
+                return false;
+            }
+            if (!same)
+            {
+                // The program's by its forms, a result's among them the first past its parameters, whose addresses the
+                // signature lists last.
+                uint32_t records = 0;
+                for (uint32_t slot = 0; slot < taken.slots.count; slot++)
+                {
+                    records += taken.slots.data[slot].kind == bytecode::slot_kind_t::result ? 1 : 0;
+                }
+                uint32_t parameters = taken.parameters.count - records;
+                uint32_t results = called.forms.count - parameters;
+                _begin_function(held, called);
+                _say(held, "it is `function(");
+                for (uint32_t at = 0; at < called.forms.count; at++)
+                {
+                    _say(held, at == parameters ? (results > 1 ? ") (" : ") ") : at == 0 ? "" : ", ");
+                    _say(held, at < parameters ? _passed(taken.modes.data[at]) : "");
+                    _say_signed(held, called.forms.data[at]);
+                }
+                _say(held, results == 1 ? "`, and `" : ")`, and `");
+                held->refused = held->refused || !append_signature(held->difference, held->host, found);
+                _say(held, "` in this host");
+                return false;
+            }
+            if (called.effect != function.effect)
+            {
+                _begin_function(held, called);
+                _say(held, "its effect is `");
+                _say(held, bytecode::host_effect_name(called.effect));
+                _say(held, "`, and `");
+                _say(held, bytecode::host_effect_name(function.effect));
+                _say(held, "` in this host");
+                return false;
+            }
+            return _same_traps(held, called, function);
+        }
+
+        // Each type of the host's that `form` and `type`, one type to both, are made of, its form kept by its name:
+        // a value of it is what a function may have to make, an array of a struct's field's type included. Each type is
+        // gone into once, so a struct that names another many times costs its fields.
+        static bool _keep_forms(bytecode::verified_program_t *program, const declarations_t *declarations, uint32_t form, uint32_t type, core::array_t<uint32_t> *pairs)
+        {
+            const bytecode::program_t *block = bytecode::program(program);
+            core::clear(pairs);
+            bool kept = core::push(pairs, form) && core::push(pairs, type);
+            while (kept && pairs->count > 0)
+            {
+                uint32_t number = pairs->data[pairs->count - 1];
+                uint32_t own = pairs->data[pairs->count - 2];
+                pairs->count -= 2;
+                const type_t &host = declarations->types.data[number];
+                uint64_t known = bytecode::name_hash(host.name);
+                if (bytecode::host_type_form(program, known) != bytecode::NO_TYPE_FORM)
+                {
+                    continue;
+                }
+                kept = bytecode::set_host_type_form(program, known, own);
+                const bytecode::text_form_t shown = bytecode::text_form(block, own);
+                bool structure = host.kind == type_kind_t::structure;
+                for (uint32_t child = 0; structure && child < shown.child_count && kept; child++)
+                {
+                    kept = core::push(pairs, bytecode::text_child(block, shown.first_child + child).form) && core::push(pairs, declarations->fields.data[host.first + child].type);
+                }
+                const uint32_t parts[2] = {host.element, host.value};
+                bool pair = host.kind == type_kind_t::map || host.kind == type_kind_t::result;
+                bool made = pair || host.kind == type_kind_t::optional || host.kind == type_kind_t::fixed || host.kind == type_kind_t::array || host.kind == type_kind_t::span;
+                for (uint32_t part = 0; made && part < (pair ? 2u : 1u) && kept; part++)
+                {
+                    uint32_t child = bytecode::text_child(block, shown.first_child + part).form;
+                    child = host.kind == type_kind_t::result ? bytecode::text_child(block, bytecode::text_form(block, child).first_child).form : child; // a payload's one value
+                    kept = core::push(pairs, child) && core::push(pairs, parts[part]);
+                }
+            }
+            return kept;
+        }
+
+        bool give_functions(bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch)
+        {
+            const bytecode::program_t *block = bytecode::program(program);
+            uint32_t functions = bytecode::host_function_count(block);
+            bool refused = false;
+            bytecode::forget_host(program);
+            core::array_t<uint32_t> pairs = {.allocator = scratch};
+            for (uint32_t index = 0; index < functions && !refused; index++)
+            {
+                const bytecode::host_function_t called = bytecode::host_function(block, index);
+                bool member = called.type_form != bytecode::NO_TYPE_FORM;
+                const bytecode::text_form_t type = member ? bytecode::text_form(block, called.type_form) : bytecode::text_form_t{};
+                uint32_t found = find_function(declarations, member ? bytecode::text_name(block, type.name_first, type.name_length) : called.module, member, called.name, scratch, &refused);
+                if (found != UINT32_MAX)
+                {
+                    const function_t &function = declarations->functions.data[found];
+                    bytecode::set_host_function(program, index, function.called, function.function_data);
+                    for (uint32_t at = 0; at < called.forms.count && !refused; at++)
+                    {
+                        uint32_t taken = at < function.parameter_count ? declarations->parameters.data[function.first_parameter + at].type : declarations->results.data[function.first_result + at - function.parameter_count];
+                        core::string_view_t name = at < function.parameter_count ? declarations->parameters.data[function.first_parameter + at].name : core::string_view_t{};
+                        refused = !_keep_forms(program, declarations, called.forms.data[at], taken, &pairs) || !bytecode::keep_host_name(program, name);
+                    }
+                }
+            }
+            core::destroy(&pairs);
+            // The names of the types its functions make values of, for a breach that says which one it was.
+            for (uint32_t at = 0; at < declarations->asked.count && functions > 0 && !refused; at++)
+            {
+                refused = !bytecode::keep_asked_type(program, declarations->types.data[declarations->asked.data[at]].name);
+            }
+            PYCO_SCRIPT_ASSERT(refused || bytecode::host_functions_given(program), "a program held to a host has each function it calls there");
+            return !refused;
+        }
+
         held_t held_against(const bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch, core::string_builder_t *difference)
         {
             _held_t held = {.verified = program, .program = bytecode::program(program), .host = declarations, .scratch = scratch, .difference = difference, .refused = false};
@@ -660,6 +919,10 @@ namespace pyco_script
             for (uint32_t index = 0; index < bytecode::host_constant_count(held.program) && same; index++)
             {
                 same = _same_used_constant(&held, index);
+            }
+            for (uint32_t index = 0; index < bytecode::host_function_count(held.program) && same; index++)
+            {
+                same = _same_used_function(&held, index);
             }
             return held.refused ? held_t::refused : same ? held_t::alike : held_t::different;
         }

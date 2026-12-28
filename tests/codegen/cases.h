@@ -41,6 +41,7 @@ void a_constant_splat_costs_no_row(pyco_script::test::context_t *context);
 void vector_constants_read_in_place_run_alike(pyco_script::test::context_t *context);
 void constructions_read_through_a_selector_run_alike(pyco_script::test::context_t *context);
 void compound_writes_through_an_element_run_alike(pyco_script::test::context_t *context);
+void dropped_values_that_do_nothing_are_not_built(pyco_script::test::context_t *context);
 void deep_trees_run_alike(pyco_script::test::context_t *context);
 void text_forms_of_many_fields_of_one_type_run_alike(pyco_script::test::context_t *context);
 void sources_meeting_their_destination_by_any_road_run_alike(pyco_script::test::context_t *context);
@@ -127,12 +128,21 @@ void the_ir_verifier_holds_the_captures_read_only(pyco_script::test::context_t *
 void a_write_back_through_a_function_value_runs_alike(pyco_script::test::context_t *context);
 void a_trap_inside_a_called_value_releases_its_frames(pyco_script::test::context_t *context);
 void function_values_from_source_run_alike(pyco_script::test::context_t *context);
+void another_modules_function_is_a_value(pyco_script::test::context_t *context);
+void another_modules_types_convert(pyco_script::test::context_t *context);
 void a_value_in_parentheses_is_the_value_it_holds(pyco_script::test::context_t *context);
 
 // codegen/interface_tests.cpp: interface values below the checker (plans/006-abstraction 02 R1 to R6, R12).
 void interface_values_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
 // host_tests.cpp (plans/007-boundary 02)
 void a_hosts_calls_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
+void a_hosts_functions_stand_where_a_scripts_do(pyco_script::test::context_t *context);
+void a_hosts_result_stands_apart_from_its_arguments(pyco_script::test::context_t *context);
+void a_property_is_written_as_a_field_is(pyco_script::test::context_t *context);
+void a_hosts_methods_stand_behind_an_interface(pyco_script::test::context_t *context);
+void a_hosts_names_are_reached_in_every_way(pyco_script::test::context_t *context);
+void a_hosts_method_is_called_on_what_a_scripts_is(pyco_script::test::context_t *context);
+void a_function_is_one_value_by_every_name(pyco_script::test::context_t *context);
 void an_empty_interface_value_traps_at_its_call(pyco_script::test::context_t *context);
 void the_ir_verifier_holds_interface_values(pyco_script::test::context_t *context);
 void the_ir_verifier_holds_the_equality_marks(pyco_script::test::context_t *context);

@@ -249,7 +249,7 @@ PYCO_SCRIPT_CODE(w1701, "nothing uses the module `{0}`")
 PYCO_SCRIPT_CODE(w1702, "nothing uses `{0}`")
 
 // 18 Compile-time evaluation
-PYCO_SCRIPT_CODE(e1801, "the constant reaches something that can't run at compile time")
+PYCO_SCRIPT_CODE(e1801, "the constant reaches `{0}`, which can't run at compile time")
 PYCO_SCRIPT_CODE(e1802, "the constant traps with `{0}`")
 PYCO_SCRIPT_CODE(e1803, "a constant can't hold an interface value or a result")
 
@@ -267,7 +267,7 @@ PYCO_SCRIPT_CODE(e1910, "an annotation goes on a declaration")
 
 // 20 The host
 PYCO_SCRIPT_CODE(e2001, "the property has no setter")
-PYCO_SCRIPT_CODE(e2002, "a property can't be a `&mutable` argument or a mutable method's receiver")
+PYCO_SCRIPT_CODE(e2002, "a property's value can't be changed in place")
 PYCO_SCRIPT_CODE(e2003, "an event is called with `emit`")
 PYCO_SCRIPT_CODE(e2004, "`emit` of something that is not an event")
 PYCO_SCRIPT_CODE(e2005, "an event is not a value")

@@ -1,0 +1,1475 @@
+// tests/codegen/host_twin_tests.cpp - a host's functions in every place a script's stand (docs/language/20, "Host
+// functions", plans/007-boundary 02): each program is made twice, once calling the host's functions and once a
+// script's of the same names that do the same, and the two end alike at both levels, on every engine. Every type that
+// crosses is met with a value from every place a value comes from, constants and live ones both.
+
+#include "programs.h"
+
+#include "differential/host_bridge.h"
+
+#include <pyco-script/pyco_script.h>
+#include <pyco-script/src/api/api.h>
+
+#include <stdio.h>
+#include <string.h>
+
+using namespace pyco_script;
+
+namespace
+{
+    enum class level_t : uint8_t
+    {
+        low = 1,
+        high = 4,
+    };
+
+    struct spot_t
+    {
+        float32_t x;
+        int32_t count;
+    };
+
+    // Holds what a script counts, and the host's own bytes nowhere.
+    struct bag_t
+    {
+        string_t name;
+        array_t<int32_t> items;
+        optional_t<level_t> level;
+    };
+
+    struct thing_t
+    {
+        uint64_t bits;
+    };
+
+    // A type that crosses: its name in a function's, how a script writes it, a scalar's kind or a record's bytes, a
+    // constant value of it, a live one of `n`, and whether the constant alone has the type, so a module's constant can
+    // be made of it.
+    struct crossing_t
+    {
+        const char *id;
+        const char *script;
+        value_type_t scalar;
+        uint32_t size;
+        const char *constant;
+        const char *live;
+        bool typed;
+    };
+} // namespace
+
+static constexpr crossing_t TYPES[] = {
+    {"bool", "bool", value_type_t::boolean, 1, "true", "n > 2", true},
+    {"int8", "int8", value_type_t::int8, 1, "int8(-5)", "int8(n)", true},
+    {"int16", "int16", value_type_t::int16, 2, "int16(-300)", "int16(n)", true},
+    {"int", "int", value_type_t::int32, 4, "7", "n + 40", true},
+    {"int64", "int64", value_type_t::int64, 8, "int64(-9000000000)", "int64(n) * 9000000000", true},
+    {"uint8", "uint8", value_type_t::uint8, 1, "uint8(200)", "uint8(n)", true},
+    {"uint16", "uint16", value_type_t::uint16, 2, "uint16(60000)", "uint16(n)", true},
+    {"uint32", "uint32", value_type_t::uint32, 4, "uint32(4000000000)", "uint32(n)", true},
+    {"uint64", "uint64", value_type_t::uint64, 8, "uint64(12000000000)", "uint64(n)", true},
+    {"float", "float", value_type_t::float32, 4, "1.5", "float(n) * 0.25", true},
+    {"float64", "float64", value_type_t::float64, 8, "float64(2.25)", "float64(n) * 0.5", true},
+    {"level", "probe.level", value_type_t::uint8, 1, "probe.level.high", "(if n > 2 then probe.level.high else probe.level.low)", true},
+    {"thing", "probe.thing", value_type_t::uint64, 8, nullptr, "probe.thing{}", false},
+    {"string", "string", value_type_t::none, sizeof(string_t), "\"abc\"", "\"n is {n}\"", true},
+    {"vec2", "vec2", value_type_t::none, sizeof(vector2_t), "vec2(1.0, 2.0)", "vec2(float(n), 0.5)", true},
+    {"vec3", "vec3", value_type_t::none, sizeof(vector3_t), "vec3(1.0, 2.0, 3.0)", "vec3(float(n), 0.5, 2.0)", true},
+    {"vec4", "vec4", value_type_t::none, sizeof(vector4_t), "vec4(1.0, 2.0, 3.0, 4.0)", "vec4(float(n), 0.5, 2.0, 1.0)", true},
+    {"mat3", "mat3", value_type_t::none, sizeof(matrix3_t), "mat3{}", "mat3(vec3(float(n), 0.0, 1.0), vec3(1.0, 2.0, 0.0), vec3(0.0, 0.0, 3.0))", true},
+    {"spot", "probe.spot", value_type_t::none, sizeof(spot_t), "probe.spot { .x = 1.5, .count = 3 }", "probe.spot { .x = float(n), .count = n }", true},
+    {"bag", "probe.bag", value_type_t::none, sizeof(bag_t), "probe.bag { .name = \"a bag\", .items = [1, 2], .level = probe.level.low }", "probe.bag { .name = \"bag {n}\", .items = [n, n + 1, n + 2] }", true},
+    {"maybe_int", "?int", value_type_t::none, sizeof(optional_t<int32_t>), "5", "(if n > 90 then none else n + 1)", false},
+    {"maybe_text", "?string", value_type_t::none, sizeof(optional_t<string_t>), "\"held\"", "\"held {n}\"", false},
+    {"maybe_spot", "?probe.spot", value_type_t::none, sizeof(optional_t<spot_t>), "none", "probe.spot { .x = 0.5, .count = n }", false},
+    {"three", "[3]int", value_type_t::none, sizeof(int32_t[3]), "[1, 2, 3]", "[n, n + 1, 9]", false},
+    {"ints", "[]int", value_type_t::none, sizeof(array_t<int32_t>), "[1, 2, 3]", "[n, n + 1]", true},
+    {"texts", "[]string", value_type_t::none, sizeof(array_t<string_t>), "[\"a\", \"b\"]", "[\"a\", \"n {n}\"]", true},
+    {"spots", "[]probe.spot", value_type_t::none, sizeof(array_t<spot_t>), "[probe.spot { .x = 1.0, .count = 2 }]", "[probe.spot { .x = 1.0, .count = n }, probe.spot{}]", true},
+    {"ages", "[string: int]", value_type_t::none, sizeof(map_t<string_t, int32_t>), "[\"ana\": 1, \"bo\": 2]", "[\"ana\": n, \"n {n}\": 2]", true},
+};
+
+// ---- the host ------------------------------------------------------------------------------------------------------
+
+static value_t _given(host_call_t *call, uint32_t index, value_type_t type)
+{
+    return {.type = type, .as = argument(call, index, type)};
+}
+
+static void _give_int(host_call_t *call, int32_t number)
+{
+    give(call, 0, {.type = value_type_t::int32, .as = {.int32 = number}});
+}
+
+// `same(value T) T` and `seen(&value T) T`: what they are given.
+static void _same(host_call_t *call, void *data)
+{
+    const crossing_t &type = *static_cast<const crossing_t *>(data);
+    if (type.scalar != value_type_t::none)
+    {
+        give(call, 0, _given(call, 0, type.scalar));
+        return;
+    }
+    const void *bytes = argument_bytes(call, 0, type.size);
+    if (bytes != nullptr)
+    {
+        give_bytes(call, 0, bytes, type.size);
+    }
+}
+
+// `swap(&mutable at T, value T) T`: gives what stood at `at`, and leaves `value` there.
+static void _swap(host_call_t *call, void *data)
+{
+    const crossing_t &type = *static_cast<const crossing_t *>(data);
+    if (type.scalar != value_type_t::none)
+    {
+        value_t value = _given(call, 1, type.scalar);
+        give(call, 0, _given(call, 0, type.scalar));
+        write(call, 0, value);
+        return;
+    }
+    uint8_t held[2][128];
+    for (uint32_t index = 0; index < 2; index++)
+    {
+        const void *bytes = argument_bytes(call, index, type.size);
+        if (bytes == nullptr)
+        {
+            return;
+        }
+        memcpy(held[index], bytes, type.size);
+    }
+    give_bytes(call, 0, held[0], type.size); // before what it holds may be let go
+    write_bytes(call, 0, held[1], type.size);
+}
+
+// `two(first T, count int, second T) (T, int)`: the second, and one more than the count.
+static void _two(host_call_t *call, void *data)
+{
+    const crossing_t &type = *static_cast<const crossing_t *>(data);
+    give(call, 1, {.type = value_type_t::int32, .as = {.int32 = argument(call, 1, value_type_t::int32).int32 + 1}});
+    if (type.scalar != value_type_t::none)
+    {
+        give(call, 0, _given(call, 2, type.scalar));
+        return;
+    }
+    uint8_t held[128];
+    const void *bytes = argument_bytes(call, 2, type.size);
+    if (bytes != nullptr)
+    {
+        memcpy(held, bytes, type.size);
+        give_bytes(call, 0, held, type.size);
+    }
+}
+
+static bool _add(module_t probe, const char *name, const crossing_t &type, const char *signature, void (*called)(host_call_t *call, void *function_data))
+{
+    char whole[48];
+    char written[160];
+    snprintf(whole, sizeof(whole), "%s_%s", name, type.id);
+    // `$` is the type.
+    uint32_t length = 0;
+    for (const char *at = signature; *at != 0; at++)
+    {
+        length += static_cast<uint32_t>(snprintf(written + length, sizeof(written) - length, *at == '$' ? "%s" : "%.1s", *at == '$' ? type.script : at));
+    }
+    const function_row_t row = {.name = whole, .signature = written, .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = called, .function_data = const_cast<crossing_t *>(&type), .effect = effect_t::writes, .traps = nullptr, .trap_count = 0};
+    return add_function(probe, &row);
+}
+
+static host_t *_probe()
+{
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_enum<level_t>(probe, "level", {{"low", level_t::low}, {"high", level_t::high}});
+    add_handle<thing_t>(probe, "thing");
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    add_type(probe, "bag", {field("name", &bag_t::name), field("items", &bag_t::items), field("level", &bag_t::level)});
+    for (const crossing_t &type : TYPES)
+    {
+        PYCO_SCRIPT_UNUSED(_add(probe, "same", type, "function(value $) $", _same) && _add(probe, "seen", type, "function(&value $) $", _same) && _add(probe, "swap", type, "function(&mutable at $, value $) $", _swap) &&
+                           _add(probe, "two", type, "function(first $, count int, second $) ($, int)", _two)); // `is_valid` tells
+    }
+    return host;
+}
+
+static bool _give(bytecode::verified_program_t *program, void *user)
+{
+    return host::give_functions(program, static_cast<const host::declarations_t *>(user), nullptr);
+}
+
+// ---- the programs --------------------------------------------------------------------------------------------------
+
+// Where a value comes from, an expression of `main`'s: `$C` the type's constant and `$L` its live value.
+static constexpr const char *SOURCES[] = {
+    "$C", "CONSTANT", "$L", "local", "held.value", "many[1]", "boxes[1].value", "make_$i(n)", "$Hsame_$i($L)", "parameter",
+};
+
+// `$T` the type, `$i` its name in a function's, `$H` what the functions' names have before them, `$X` the value and
+// `$L` another of the type's.
+static const char *const TEXT = R"(import probe
+
+box_$i :: struct { value $T, tag int }
+
+make_$i :: function(n int) $T { return $L }
+fixed_$i :: function(n int) $T { return if n > 0 then make_$i(n) else make_$i(1) }
+through_$i :: function(value $T) $T { return $Hsame_$i(value) }
+by_reference_$i :: function(&value $T) $T { return $Hseen_$i(value) }
+wrapped_$i :: function(value $T, there bool) [1]$T { return if there then [$Hsame_$i(value)] else [value] }
+applied_$i :: function(called function($T) $T, value $T) $T { return called(value) }
+
+uses :: function(parameter $T, n int) string {
+    out := ""
+    local := make_$i(n + 1)
+    held := box_$i { .value = make_$i(n + 2), .tag = 1 }
+    many := [make_$i(n), make_$i(n + 3)]
+    boxes := [box_$i { .value = make_$i(1), .tag = n }, box_$i { .value = make_$i(n + 4), .tag = 2 }]
+    out += "{$Hsame_$i($X)};"
+    first := $Hsame_$i($X)
+    out += "{first};"
+    out += "{$Hsame_$i($Hsame_$i($X))};{through_$i($Hsame_$i($X))};"
+    out += "{$Hseen_$i($X)};{by_reference_$i($X)};"
+    out += "{wrapped_$i($X, n > 1)};{applied_$i($Hsame_$i, $X)};"
+    made := box_$i { .value = $Hsame_$i($X), .tag = 3 }
+    listed := [$Hsame_$i($X), make_$i(n)]
+    named := ["one": $Hsame_$i($X)]
+    out += "{made};{listed};{named};"
+    chosen := if n > 1 then $Hsame_$i($X) else make_$i(n)
+    out += "{chosen};"
+    second, count := $Htwo_$i(make_$i(n), n, $X)
+    out += "{second};{count};"
+    spare := make_$i(n + 5)
+    out += "{$Hswap_$i(&mutable spare, $X)};{spare};"
+    out += "{$Hswap_$i(&mutable held.value, $X)};{held};"
+    out += "{$Hswap_$i(&mutable many[0], $X)};{many};"
+    out += "{$Hswap_$i(&mutable boxes[0].value, $X)};{boxes};"
+    spare = $Hsame_$i($X)
+    held.value = $Hsame_$i(spare)
+    many[1] = $Hsame_$i(held.value)
+    out += "{spare};{held};{many};"
+    for round in 0 ..< 3 {
+        spare = $Hsame_$i(make_$i(round))
+        out += "{spare};"
+    }
+    $E
+    return out
+}
+
+main :: function() string {
+    return uses(make_$i(3), 5) + uses(make_$i(2), 1)
+}
+)";
+
+static const char *const CONSTANT_TEXT = "CONSTANT :: $C\n";
+static const char *const EQUAL_TEXT = "out += \"{$Hsame_$i($X) == spare};{if $Hsame_$i(spare) == spare then 1 else 2};\"";
+static const char *const TWIN_TEXT = R"(
+same_$i :: function(value $T) $T { return value }
+seen_$i :: function(&value $T) $T { return value }
+swap_$i :: function(&mutable at $T, value $T) $T {
+    old := at
+    at = value
+    return old
+}
+two_$i :: function(first $T, count int, second $T) ($T, int) { return second, count + 1 }
+)";
+
+// `text` written with each `$` letter's words, a word's own letters written in turn.
+static bool _written(core::string_builder_t *out, const char *text, const crossing_t &type, const char *source, bool hosted)
+{
+    bool kept = true;
+    for (const char *at = text; *at != 0 && kept; at++)
+    {
+        if (*at != '$')
+        {
+            kept = core::append_byte(out, *at);
+            continue;
+        }
+        at++;
+        kept = *at == 'T'   ? core::append(out, core::text(type.script))
+               : *at == 'i' ? core::append(out, core::text(type.id))
+               : *at == 'H' ? core::append(out, core::text(hosted ? "probe." : ""))
+               : *at == 'L' ? core::append(out, core::text(type.live))
+               : *at == 'C' ? core::append(out, core::text(type.constant))
+               : *at == 'X' ? _written(out, source, type, source, hosted)
+                            : *at == 'E' && _written(out, EQUAL_TEXT, type, source, hosted);
+    }
+    return kept;
+}
+
+// What `text`'s `main` gives on every engine at `level`, the engines held alike, into `out`; false, and said, when it
+// can't be built or they part.
+static bool _runs_with(test::context_t *context, const char *text, const host::declarations_t *host, uint32_t level, differential::compared_host_t *hosted, core::string_builder_t *out, const char *library = nullptr)
+{
+    built_program_t built = {};
+    const ir_file_t files[2] = {{"main.pyco", text}, {"lib.pyco", library}};
+    build_hosted(context->allocator, files, library != nullptr ? 2 : 1, host, &built);
+    if (level == 1 && built.built)
+    {
+        optimize_program(&built);
+    }
+    core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+    interpreter::outcome_t outcome = {.allocator = context->allocator};
+    bool alike = built.built && built.ir.entry >= 0;
+    if (!alike)
+    {
+        PYCO_SCRIPT_UNUSED(listing(&built, &difference) && core::append(&difference, core::view(&built.violation)));
+    }
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 200000};
+    bytecode::verified_program_t program = {};
+    if (alike)
+    {
+        uint32_t entry = static_cast<uint32_t>(built.ir.entry);
+        interpreter::ran_t ran = interpreter::ran_t::refused;
+        alike = differential::interpret(context->allocator, &built.ir, &built.registry, entry, limits, hosted, &outcome, &ran, &difference, plain_forms(&built)) == differential::compared_t::alike && ran == interpreter::ran_t::ran &&
+                differential::run_alike(context->allocator, &built.ir, &built.registry, entry, limits, &outcome, &program, &difference, nullptr, plain_forms(&built), hosted) == differential::compared_t::alike;
+    }
+    if (!alike || outcome.trap != ir::trap_t::none)
+    {
+        printf("level %u, trap %u: %.*s\n%s\n", level, static_cast<uint32_t>(outcome.trap), static_cast<int>(difference.bytes.count), difference.bytes.data, text);
+        alike = false;
+    }
+    alike = alike && core::append(out, {.data = reinterpret_cast<const char *>(outcome.text.data), .length = outcome.text.count});
+    bytecode::destroy(&program);
+    interpreter::destroy(&outcome);
+    core::destroy(&difference.bytes);
+    destroy(&built);
+    return alike;
+}
+
+static bool _runs(test::context_t *context, const char *text, const host::declarations_t *host, uint32_t level, core::string_builder_t *out)
+{
+    differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = const_cast<host::declarations_t *>(host), .ends = {}};
+    return _runs_with(context, text, host, level, &hosted, out);
+}
+
+void a_hosts_functions_stand_where_a_scripts_do(test::context_t *context)
+{
+    host_t *host = _probe();
+    text_t errors = host_errors(host);
+    if (errors.length > 0)
+    {
+        printf("%.*s", static_cast<int>(errors.length), errors.data);
+    }
+    PYCO_SCRIPT_REQUIRE(context, is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    uint32_t programs = 0;
+    uint32_t apart = 0;
+    for (const crossing_t &type : TYPES)
+    {
+        for (const char *source : SOURCES)
+        {
+            if ((type.constant == nullptr && source[1] == 'C') || (source[0] == 'C' && !type.typed))
+            {
+                continue;
+            }
+            core::string_builder_t texts[2] = {{.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}};
+            core::string_builder_t gives[4] = {{.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}};
+            bool held = true;
+            for (uint32_t twin = 0; twin < 2 && held; twin++)
+            {
+                held = _written(&texts[twin], TEXT, type, source, twin == 0) && (!type.typed || _written(&texts[twin], CONSTANT_TEXT, type, source, twin == 0)) && (twin == 0 || _written(&texts[twin], TWIN_TEXT, type, source, false)) && core::append_byte(&texts[twin], '\0');
+                for (uint32_t level = 0; level < 2 && held; level++)
+                {
+                    held = _runs(context, texts[twin].bytes.data, &declared, level, &gives[2 * twin + level]);
+                }
+            }
+            for (uint32_t other = 1; other < 4 && held; other++)
+            {
+                if (!core::equal(core::view(&gives[0]), core::view(&gives[other])) || gives[0].bytes.count == 0)
+                {
+                    printf("%s from `%s`: the host's program at O0 gives\n%.*s\nand %s\n%.*s\n%s\n", type.id, source, static_cast<int>(gives[0].bytes.count), gives[0].bytes.data, other == 1 ? "optimized" : other == 2 ? "its twin at O0" : "its twin optimized",
+                           static_cast<int>(gives[other].bytes.count), gives[other].bytes.data, texts[0].bytes.data);
+                    held = false;
+                }
+            }
+            programs++;
+            apart += held ? 0 : 1;
+            for (core::string_builder_t &text : texts)
+            {
+                core::destroy(&text.bytes);
+            }
+            for (core::string_builder_t &given : gives)
+            {
+                core::destroy(&given.bytes);
+            }
+            if (apart > 3)
+            {
+                break;
+            }
+        }
+    }
+    printf("pyco-script-codegen-tests: a host's functions and their twins: %u programs, %u apart\n", programs, apart);
+    PYCO_SCRIPT_CHECK(context, programs > 200 && apart == 0);
+    destroy(host);
+}
+
+// ---- N3 ------------------------------------------------------------------------------------------------------------
+
+// `turned(&at spot) spot`: gives a first result, reads its argument again, and gives the one that is right.
+static void _turned(host_call_t *call, void *)
+{
+    const spot_t wrong = {.x = -1.0f, .count = -1};
+    give_bytes(call, 0, &wrong, sizeof(wrong));
+    const void *at = argument_bytes(call, 0, sizeof(spot_t));
+    if (at != nullptr)
+    {
+        spot_t read = {};
+        memcpy(&read, at, sizeof(read));
+        const spot_t turned = {.x = static_cast<float32_t>(read.count), .count = static_cast<int32_t>(read.x)};
+        give_bytes(call, 0, &turned, sizeof(turned));
+    }
+}
+
+void a_hosts_result_stands_apart_from_its_arguments(test::context_t *context)
+{
+    // N3: a result that goes where an argument stands is written once the function has returned, so what it reads of
+    // its argument after giving a result is still the argument: a variable, a field, an element, and a property's
+    // own way of it, at both levels on every engine.
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    const function_row_t row = {.name = "turned", .signature = "function(&at probe.spot) probe.spot", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _turned, .function_data = nullptr, .effect = effect_t::pure, .traps = nullptr, .trap_count = 0};
+    PYCO_SCRIPT_REQUIRE(context, add_function(probe, &row) && is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    static const char *const PROGRAM = R"pyco(import probe
+
+row :: struct { at probe.spot }
+
+main :: function() string {
+    spot := probe.spot { .x = 3.0, .count = 7 }
+    held := row { .at = spot }
+    many := [spot, spot]
+    spot = probe.turned(spot)
+    held.at = probe.turned(held.at)
+    many[1] = probe.turned(many[1])
+    many[0] = probe.turned(many[1])
+    return "{spot} {held.at} {many}"
+}
+)pyco";
+    static const char *const WANTED = "probe.spot { .x = 7.0, .count = 3 } probe.spot { .x = 7.0, .count = 3 } [probe.spot { .x = 3.0, .count = 7 }, probe.spot { .x = 7.0, .count = 3 }]";
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
+        bool ran = _runs(context, PROGRAM, &declared, level, &gives);
+        if (ran && !core::equal(core::view(&gives), core::text(WANTED)))
+        {
+            printf("level %u gives %.*s\n", level, static_cast<int>(gives.bytes.count), gives.bytes.data);
+            ran = false;
+        }
+        PYCO_SCRIPT_CHECK(context, ran);
+        core::destroy(&gives.bytes);
+    }
+    destroy(host);
+}
+
+// ---- properties against a script's own fields ----------------------------------------------------------------------
+
+namespace
+{
+    struct object_t
+    {
+        int32_t value;
+        vector3_t position;
+        vector3_t velocity;
+        spot_t spot;
+        int32_t grid[3];
+        matrix3_t basis;
+        optional_t<int32_t> maybe;
+        char name[512]; // the host's own copy of a string, its bytes and their count
+        uint32_t name_length;
+    };
+
+    // What one run's host holds, and how often it was asked.
+    struct world_t
+    {
+        object_t objects[16];
+        uint32_t count;
+        uint32_t gets;
+        uint32_t sets;
+    };
+
+    struct worlds_t
+    {
+        const host::declarations_t *host;
+        world_t runs[differential::HOSTED_RUNS];
+        uint32_t begun;
+    };
+
+    struct property_case_t
+    {
+        const char *name;
+        const char *type;
+        uint32_t offset;
+        uint32_t size; // 0 for the string
+    };
+
+    // A statement of a program, `$` the object it is of, and the gets and the sets it makes: 20's one of each for each
+    // target, and a get for each read.
+    struct statement_t
+    {
+        const char *text;
+        uint32_t gets;
+        uint32_t sets;
+    };
+} // namespace
+
+static constexpr property_case_t PROPERTIES[] = {
+    {"value", "int", __builtin_offsetof(object_t, value), sizeof(int32_t)},
+    {"position", "vec3", __builtin_offsetof(object_t, position), sizeof(vector3_t)},
+    {"velocity", "vec3", __builtin_offsetof(object_t, velocity), sizeof(vector3_t)},
+    {"spot", "probe.spot", __builtin_offsetof(object_t, spot), sizeof(spot_t)},
+    {"grid", "[3]int", __builtin_offsetof(object_t, grid), sizeof(int32_t[3])},
+    {"basis", "mat3", __builtin_offsetof(object_t, basis), sizeof(matrix3_t)},
+    {"maybe", "?int", __builtin_offsetof(object_t, maybe), sizeof(optional_t<int32_t>)},
+    {"name", "string", 0, 0},
+};
+
+static constexpr statement_t STATEMENTS[] = {
+    {"$.value = n + 1", 0, 1},
+    {"$.value += n", 1, 1},
+    {"$.value++", 1, 1},
+    {"$.value--", 1, 1},
+    {"$.value *= $.value % 5", 2, 1},
+    {"$.value <<= 1", 1, 1},
+    {"$.value, $.spot.count = $.spot.count, $.value", 3, 2},
+    {"$.position = vec3(float(n), 1.0, 2.0)", 0, 1},
+    {"$.position.x = 1.5", 1, 1},
+    {"$.position.x, $.position.y = $.position.y, $.position.x", 4, 2},
+    {"$.position.y += $.velocity.x + 0.5", 2, 1},
+    {"$.position.z++", 1, 1},
+    {"$.position.zx = vec2(4.0, 5.0)", 1, 1},
+    {"$.position.xy *= 0.5", 1, 1},
+    {"$.position *= 0.5", 1, 1},
+    {"$.position += $.velocity", 2, 1},
+    {"$.velocity = $.position * 0.25", 1, 1},
+    {"$.velocity -= vec3(0.5)", 1, 1},
+    {"$.spot = probe.spot { .x = float(n), .count = n }", 0, 1},
+    {"$.spot.count--", 1, 1},
+    {"$.spot.x += float($.spot.count)", 2, 1},
+    {"$.grid[1] = n", 1, 1},
+    {"$.grid[n % 3] += $.value % 100", 2, 1},
+    {"$.grid[0]++", 1, 1},
+    {"$.grid = [n, 2, 3]", 0, 1},
+    {"$.grid[index(n)], $.value = $.value % 50, $.grid[2]", 3, 2},
+    {"$.basis.c1 = $.position", 2, 1},
+    {"$.basis.c0.y = 0.5", 1, 1},
+    {"$.basis *= 0.5", 1, 1},
+    {"$.maybe = none", 0, 1},
+    {"$.maybe = $.value % 9", 1, 1},
+    {"$.name = \"n{n}\"", 0, 1},
+    {"$.name += \"x\"", 1, 1},
+    {"$.name += \"{$.value % 7}\"", 2, 1},
+    {"for each in $.grid { out += \"{each}-\" }", 1, 0},
+    {"for &each in $.grid { out += \"{each}-\" }", 1, 0},
+    {"if got := $.maybe { $.value = got } else { $.value = 0 }", 1, 1},
+    {"out += \"{read($.position)}\"", 1, 0},
+    {"defer { $.value = n }", 0, 1},
+    {"out += \"{maybe_of($)?.position ?? vec3(0.0)}\"", 1, 0},
+    {"out += \"{maybe_of($)?.name?.length() ?? -1}\"", 1, 0},
+    {"out += \"{kept[1]?.name?.contains(touched(&mutable count)) ?? false}\"", 1, 0}, // read once, before its argument
+};
+
+static world_t *_world(host_call_t *call)
+{
+    return static_cast<world_t *>(user_data(call));
+}
+
+static object_t *_object(host_call_t *call)
+{
+    uint64_t bits = argument(call, 0, value_type_t::uint64).uint64;
+    return &_world(call)->objects[bits % 16];
+}
+
+static void _make_object(host_call_t *call, void *)
+{
+    world_t *world = _world(call);
+    uint32_t index = world->count++ % 16;
+    object_t &made = world->objects[index];
+    made = {};
+    made.value = argument(call, 0, value_type_t::int32).int32;
+    made.basis.columns[0].x = 1.0f;
+    made.basis.columns[1].y = 1.0f;
+    made.basis.columns[2].z = 1.0f;
+    give(call, 0, {.type = value_type_t::uint64, .as = {.uint64 = index}});
+}
+
+static void _get(host_call_t *call, void *data)
+{
+    const property_case_t &property = *static_cast<const property_case_t *>(data);
+    const object_t *object = _object(call);
+    _world(call)->gets++;
+    if (property.size == 0)
+    {
+        string_t name = {};
+        if (make_text(call, {.data = object->name, .length = object->name_length}, &name))
+        {
+            give_bytes(call, 0, &name, sizeof(name));
+        }
+        return;
+    }
+    if (property.size == sizeof(int32_t))
+    {
+        give(call, 0, {.type = value_type_t::int32, .as = {.int32 = object->value}});
+        return;
+    }
+    give_bytes(call, 0, reinterpret_cast<const uint8_t *>(object) + property.offset, property.size);
+}
+
+static void _set(host_call_t *call, void *data)
+{
+    const property_case_t &property = *static_cast<const property_case_t *>(data);
+    object_t *object = _object(call);
+    _world(call)->sets++;
+    if (property.size == 0)
+    {
+        string_t name = {};
+        memcpy(&name, argument_bytes(call, 1, sizeof(name)), sizeof(name));
+        text_t text = text_of(name);
+        object->name_length = text.length < sizeof(object->name) ? text.length : static_cast<uint32_t>(sizeof(object->name));
+        if (object->name_length > 0)
+        {
+            memcpy(object->name, text.data, object->name_length);
+        }
+        return;
+    }
+    if (property.size == sizeof(int32_t))
+    {
+        object->value = argument(call, 1, value_type_t::int32).int32;
+        return;
+    }
+    memcpy(reinterpret_cast<uint8_t *>(object) + property.offset, argument_bytes(call, 1, property.size), property.size);
+}
+
+static bool _give_worlds(bytecode::verified_program_t *program, void *user)
+{
+    return host::give_functions(program, static_cast<worlds_t *>(user)->host, nullptr);
+}
+
+static void *_begin_world(void *user, uint32_t run)
+{
+    worlds_t *worlds = static_cast<worlds_t *>(user);
+    worlds->begun = (run == 0 ? 0 : worlds->begun) | 1u << run;
+    worlds->runs[run] = {};
+    return &worlds->runs[run];
+}
+
+static bool _worlds_alike(void *user, core::string_builder_t *difference)
+{
+    const worlds_t *worlds = static_cast<const worlds_t *>(user);
+    for (uint32_t run = 1; run < differential::HOSTED_RUNS; run++)
+    {
+        const world_t &world = worlds->runs[run];
+        if ((worlds->begun & 1u << run) != 0 && (world.gets != worlds->runs[0].gets || world.sets != worlds->runs[0].sets || world.count != worlds->runs[0].count))
+        {
+            PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the host was asked otherwise in run ")) && core::append_unsigned(difference, run));
+            return false;
+        }
+    }
+    return true;
+}
+
+static host_t *_object_host()
+{
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    add_handle<thing_t>(probe, "thing");
+    function_row_t row = {.name = "make", .signature = "function(value int) probe.thing", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _make_object, .function_data = nullptr, .effect = effect_t::writes, .traps = nullptr, .trap_count = 0};
+    add_function(probe, &row);
+    for (const property_case_t &property : PROPERTIES)
+    {
+        char get[64];
+        char set[80];
+        snprintf(get, sizeof(get), "function(of probe.thing) %s", property.type);
+        snprintf(set, sizeof(set), "function(of probe.thing, &to %s)", property.type);
+        property_row_t made = {.name = property.name, .get = row, .set = row};
+        made.get.signature = get;
+        made.get.called = _get;
+        made.get.function_data = const_cast<property_case_t *>(&property);
+        made.get.effect = effect_t::reads;
+        made.set.signature = set;
+        made.set.called = _set;
+        made.set.function_data = const_cast<property_case_t *>(&property);
+        add_property(probe, &made);
+    }
+    return host;
+}
+
+void a_property_is_written_as_a_field_is(test::context_t *context)
+{
+    // 20's "Properties" and U7: statements drawn over a host's object, and over a struct of a script's own with a
+    // field for each property, end alike at both levels on every engine; and the host is asked as often as the
+    // statements say, one get and one set for each target. The object is met through a variable, a field, an element
+    // and `this`.
+    host_t *host = _object_host();
+    text_t errors = host_errors(host);
+    printf("%.*s", static_cast<int>(errors.length), errors.data);
+    PYCO_SCRIPT_REQUIRE(context, is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    test::random_t random = {.state = test::seed(context)};
+    static const char *const PLACES[] = {"thing", "held.who", "many[1]", "rows[0].who", "this.who"};
+    static const char *const SHOWN = "out += \"{$.value} {$.position} {$.velocity} {$.spot} {$.grid} {$.basis} {$.maybe ?? -1} {$.name};\"\n"; // eight gets
+    static worlds_t worlds = {};
+    worlds.host = &declared;
+    uint32_t met[PYCO_SCRIPT_COUNT_OF(STATEMENTS)] = {};
+    bool held = true;
+    for (uint32_t program = 0; program < 60 && held; program++)
+    {
+        // The statements first, then each program's own words around them.
+        core::string_builder_t bodies[2] = {{.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}}; // `main`'s and the method's
+        uint32_t gets = 0;
+        uint32_t sets = 0;
+        for (uint32_t at = 0; at < 14; at++)
+        {
+            uint32_t which = program * 14 + at < PYCO_SCRIPT_COUNT_OF(STATEMENTS) ? program * 14 + at : static_cast<uint32_t>(test::next(&random) % PYCO_SCRIPT_COUNT_OF(STATEMENTS));
+            const char *place = PLACES[test::next(&random) % PYCO_SCRIPT_COUNT_OF(PLACES)];
+            core::string_builder_t *body = &bodies[place[0] == 't' && place[2] == 'i' && place[3] == 's' ? 1 : 0];
+            const char *texts[2] = {STATEMENTS[which].text, SHOWN};
+            for (const char *text : texts)
+            {
+                for (const char *letter = text; *letter != 0; letter++)
+                {
+                    held = held && (*letter == '$' ? core::append(body, core::text(place)) : core::append_byte(body, *letter));
+                }
+                held = held && core::append_byte(body, '\n');
+            }
+            gets += STATEMENTS[which].gets + 8;
+            sets += STATEMENTS[which].sets;
+            met[which]++;
+        }
+        core::string_builder_t gives[4] = {{.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}};
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        for (uint32_t twin = 0; twin < 2 && held; twin++)
+        {
+            core::clear(&text.bytes);
+            held = core::append(&text, core::text("import probe\n\n")) &&
+                   core::append(&text, core::text(twin == 0 ? "object :: probe.thing\n\nmake :: function(value int) object { return probe.make(value) }\n"
+                                                            : "object :: struct { value int, position vec3, velocity vec3, spot probe.spot, grid [3]int, basis mat3, maybe ?int, name string }\n\n"
+                                                              "make :: function(value int) object { return object { .value = value } }\n")) &&
+                   core::append(&text, core::text("row :: struct { who object }\n\nread :: function(&at vec3) vec3 { return at * 2.0 }\nindex :: function(n int) int { return n % 3 }\n"
+                                                  "maybe_of :: function(at object) ?object { return at }\ntouched :: function(&mutable count int) string {\n    count++\n    return \"x\"\n}\n\n"
+                                                  "row.step :: mutable function(n int) string {\n    out := \"\"\n    count := 0\n    kept := [maybe_of(make(1)), maybe_of(make(8))]\n")) &&
+                   core::append(&text, core::view(&bodies[1])) && core::append(&text, core::text("    return out\n}\n\nsteps :: function(n int) string {\n    out := \"\"\n    thing := make(n)\n    held := row { .who = make(2) }\n"
+                                                                                                 "    many := [make(3), make(4)]\n    rows := [row { .who = make(5) }]\n    method := row { .who = make(6) }\n    count := 0\n    kept := [maybe_of(make(1)), maybe_of(make(8))]\n    out += method.step(n)\n")) &&
+                   core::append(&text, core::view(&bodies[0])) && core::append(&text, core::text("    return out\n}\n\nmain :: function() string { return steps(7) }\n")) && core::append_byte(&text, '\0');
+            for (uint32_t level = 0; level < 2 && held; level++)
+            {
+                differential::compared_host_t hosted = {.give = _give_worlds, .begin = _begin_world, .alike = _worlds_alike, .user = &worlds, .ends = {}};
+                held = _runs_with(context, text.bytes.data, &declared, level, &hosted, &gives[2 * twin + level]);
+                if (held && twin == 0 && (worlds.runs[2].gets != gets || worlds.runs[2].sets != sets))
+                {
+                    printf("level %u: %u gets and %u sets, where the statements make %u and %u\n%s\n", level, worlds.runs[2].gets, worlds.runs[2].sets, gets, sets, text.bytes.data);
+                    held = false;
+                }
+            }
+        }
+        for (uint32_t other = 1; other < 4 && held; other++)
+        {
+            if (!core::equal(core::view(&gives[0]), core::view(&gives[other])))
+            {
+                printf("a property's program %u and %u:\n%.*s\n%.*s\n%s\n", 0u, other, static_cast<int>(gives[0].bytes.count), gives[0].bytes.data, static_cast<int>(gives[other].bytes.count), gives[other].bytes.data, text.bytes.data);
+                held = false;
+            }
+        }
+        for (core::string_builder_t &given : gives)
+        {
+            core::destroy(&given.bytes);
+        }
+        core::destroy(&text.bytes);
+        core::destroy(&bodies[0].bytes);
+        core::destroy(&bodies[1].bytes);
+    }
+    for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(STATEMENTS); which++)
+    {
+        PYCO_SCRIPT_CHECK(context, !held || met[which] > 0);
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    destroy(host);
+}
+
+// ---- behind an interface --------------------------------------------------------------------------------------------
+
+// `spot.measured(&at spot, by int) int` and `thing.measured(of thing, by int) int`.
+static void _measured(host_call_t *call, void *data)
+{
+    int32_t by = argument(call, 1, value_type_t::int32).int32;
+    if (data != nullptr)
+    {
+        _give_int(call, static_cast<int32_t>(argument(call, 0, value_type_t::uint64).uint64) + by);
+        return;
+    }
+    spot_t at = {};
+    memcpy(&at, argument_bytes(call, 0, sizeof(at)), sizeof(at));
+    _give_int(call, at.count * by + static_cast<int32_t>(at.x));
+}
+
+// `spot.grown(&mutable at spot, by int) spot`: gives what it was.
+static void _grown(host_call_t *call, void *)
+{
+    int32_t by = argument(call, 1, value_type_t::int32).int32;
+    spot_t *at = static_cast<spot_t *>(lent_bytes(call, 0, sizeof(spot_t)));
+    spot_t before = *at;
+    at->count += by;
+    give_bytes(call, 0, &before, sizeof(before));
+}
+
+void a_hosts_methods_stand_behind_an_interface(test::context_t *context)
+{
+    // B7: a handle's method and a value type's, by `&` and by `&mutable`, each called through an interface value, a
+    // table of its own, beside a script's; and a method of the host's by its own name.
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    add_handle<thing_t>(probe, "thing");
+    function_row_t row = {.name = "measured", .signature = "function(&at probe.spot, times int) int", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _measured, .function_data = nullptr, .effect = effect_t::pure, .traps = nullptr, .trap_count = 0};
+    bool offered = add_method(probe, &row);
+    row.signature = "function(of probe.thing, times int) int";
+    row.function_data = host;
+    offered = add_method(probe, &row) && offered;
+    row = {.name = "grown", .signature = "function(&mutable at probe.spot, times int) probe.spot", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _grown, .function_data = nullptr, .effect = effect_t::writes, .traps = nullptr, .trap_count = 0};
+    offered = add_method(probe, &row) && offered;
+    text_t errors = host_errors(host);
+    printf("%.*s", static_cast<int>(errors.length), errors.data);
+    PYCO_SCRIPT_REQUIRE(context, offered && is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    static const char *const PROGRAM = R"pyco(import probe
+
+measured :: interface { measured :: function(times int) int }
+growing :: interface {
+    measured :: function(times int) int,
+    grown :: mutable function(times int) probe.spot,
+}
+own :: struct { count int }
+
+own.measured :: function(times int) int { return this.count * times }
+
+total :: function(items []measured) int {
+    sum := 0
+    for item in items {
+        sum = sum * 100 + item.measured(3)
+    }
+    return sum
+}
+
+main :: function() string {
+    spot := probe.spot { .x = 2.0, .count = 5 }
+    held := growing(spot)
+    before := held.grown(10)
+    out := "{before} {held.measured(1)} {spot} {spot.grown(1)} {spot} {probe.thing{}.measured(7)} "
+    return out + "{total([measured(spot), probe.thing{}, own { .count = 7 }])} {held.measured(3)}"
+}
+)pyco";
+    static const char *const WANTED = "probe.spot { .x = 2.0, .count = 5 } 17 probe.spot { .x = 2.0, .count = 5 } probe.spot { .x = 2.0, .count = 5 } probe.spot { .x = 2.0, .count = 6 } 7 200321 47";
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
+        bool ran = _runs(context, PROGRAM, &declared, level, &gives);
+        if (ran && !core::equal(core::view(&gives), core::text(WANTED)))
+        {
+            printf("level %u gives %.*s\n", level, static_cast<int>(gives.bytes.count), gives.bytes.data);
+            ran = false;
+        }
+        PYCO_SCRIPT_CHECK(context, ran);
+        core::destroy(&gives.bytes);
+    }
+    destroy(host);
+}
+
+// ---- how its names are reached --------------------------------------------------------------------------------------
+
+// `twice(n int) int`, `thing_of(n int) thing` and the property `bits`, of `thing`.
+static void _twice(host_call_t *call, void *)
+{
+    _give_int(call, argument(call, 0, value_type_t::int32).int32 * 2);
+}
+
+static void _thing_of(host_call_t *call, void *)
+{
+    give(call, 0, {.type = value_type_t::uint64, .as = {.uint64 = static_cast<uint64_t>(argument(call, 0, value_type_t::int32).int32)}});
+}
+
+static void _bits(host_call_t *call, void *)
+{
+    _give_int(call, static_cast<int32_t>(argument(call, 0, value_type_t::uint64).uint64));
+}
+
+void a_hosts_names_are_reached_in_every_way(test::context_t *context)
+{
+    // What a host's module declares, by the module's name, by another given it and by its own name, listed in the
+    // import: a function called and as a value, a type in every place a type is written, a conversion to it, a
+    // generic's argument, a constant, an enum's case; and a method and a property, whose names are the type's alone.
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_enum<level_t>(probe, "level", {{"low", level_t::low}, {"high", level_t::high}});
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    add_handle<thing_t>(probe, "thing");
+    bool offered = add_constant(probe, "LIMIT", 5);
+    function_row_t row = {.name = "twice", .signature = "function(n int) int", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _twice, .function_data = nullptr, .effect = effect_t::pure, .traps = nullptr, .trap_count = 0};
+    offered = add_function(probe, &row) && offered;
+    row.name = "thing_of";
+    row.signature = "function(n int) probe.thing";
+    row.called = _thing_of;
+    offered = add_function(probe, &row) && offered;
+    row.name = "measured";
+    row.signature = "function(&at probe.spot, times int) int";
+    row.called = _measured;
+    offered = add_method(probe, &row) && offered;
+    property_row_t bits = {.name = "bits", .get = row, .set = {}};
+    bits.get.signature = "function(of probe.thing) int";
+    bits.get.called = _bits;
+    offered = add_property(probe, &bits) && offered;
+    text_t errors = host_errors(host);
+    printf("%.*s", static_cast<int>(errors.length), errors.data);
+    PYCO_SCRIPT_REQUIRE(context, offered && is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    // `$` is what stands before each name of the module's.
+    static const char *const PROGRAM = R"pyco(
+
+measured :: interface { measured :: function(times int) int }
+boxed[T] :: struct { held T, beside []T }
+row :: struct { at $spot, who ?$thing, levels [$level: int] }
+object :: $thing
+mine :: distinct $spot
+owned :: distinct $thing
+
+TOP :: $LIMIT * 2
+HIGH :: $level.high
+START :: $spot { .x = 1.5, .count = $LIMIT }
+
+apply :: function(how function(int) int, n int) int { return how(n) }
+moved :: function(&mutable at $spot, more int) $spot {
+    at.count += more
+    return at
+}
+called :: function(at_level $level) string {
+    return match at_level {
+        .low => "low"
+        .high => "high"
+    }
+}
+first :: function[T](values []T) T { return values[0] }
+bits_of :: function(made object) int { return made.bits }
+mine.wide :: function() int { return $spot(this).count + $LIMIT }
+
+main :: function() string {
+    here := $spot { .x = 2.0, .count = 5 }
+    before := moved(&mutable here, $twice(1))
+    made := $thing_of(9)
+    held := row { .at = here, .who = $thing_of($LIMIT), .levels = [$level.low: 1, HIGH: 2] }
+    things := []$thing{}
+    things.push($thing_of(3))
+    things.push($thing{})
+    inside := boxed[$spot] { .held = START, .beside = [here, $spot{}] }
+    own := mine(here)
+    kept := owned($thing_of(8))
+    out := "{apply(function(n int) int { return $twice(n) + 1 }, 3)} {apply($twice, 4)} {here} {bits_of(made)} {held.at.measured(2)} {held.who?.bits ?? 0} {held.levels[$level.high] ?? 0} "
+    out += "{before.count} {things.length()} {things[0].bits} {things[1] == $thing{}} {inside.held.count} {inside.beside[0].count} {first[$spot](inside.beside).measured(1)} "
+    out += "{called($level.low)} {called(HIGH)} {called($level(4))} {TOP} {START.x} {own.wide()} {$spot(own).measured(3)} {$thing(kept).bits} {$twice($thing_of(2).bits)} "
+    return out + "{measured($spot { .count = 4 }).measured($LIMIT)} {$spot { .x = 3.0 }.measured(1)}"
+}
+)pyco";
+    static const char *const WANTED = "7 8 probe.spot { .x = 2.0, .count = 7 } 9 16 5 2 7 2 3 true 5 7 9 low high high 10 1.5 12 23 8 4 20 3";
+    static const char *const WAYS[][2] = {
+        {"import probe", "probe."},
+        {"import probe as other", "other."},
+        {"import probe { twice, thing_of, spot, thing, level, LIMIT }", ""},
+    };
+    for (const char *const(&way)[2] : WAYS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = core::append(&text, core::text(way[0]));
+        for (const char *at = PROGRAM; *at != 0 && written; at++)
+        {
+            written = *at == '$' ? core::append(&text, core::text(way[1])) : core::append_byte(&text, *at);
+        }
+        written = written && core::append_byte(&text, '\0');
+        for (uint32_t level = 0; level < 2 && written; level++)
+        {
+            core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
+            bool ran = _runs(context, text.bytes.data, &declared, level, &gives);
+            if (ran && !core::equal(core::view(&gives), core::text(WANTED)))
+            {
+                printf("%s, level %u gives %.*s\n", way[0], level, static_cast<int>(gives.bytes.count), gives.bytes.data);
+                ran = false;
+            }
+            PYCO_SCRIPT_CHECK(context, ran);
+            core::destroy(&gives.bytes);
+        }
+        PYCO_SCRIPT_CHECK(context, written);
+        core::destroy(&text.bytes);
+    }
+    destroy(host);
+}
+
+// ---- what a method is called on -------------------------------------------------------------------------------------
+
+namespace
+{
+    // A type of the host's with methods: how its functions take it, a value of it holding `n`, a constant one, and the
+    // same type as a script declares it, with the same methods.
+    struct receiver_t
+    {
+        const char *type;
+        const char *changes; // `mutable ` where its `changed` writes it
+        const char *made;
+        const char *constant;
+        const char *twin;
+    };
+
+    // Its properties are a value of each.
+    struct holder_t
+    {
+        uint64_t number;
+    };
+} // namespace
+
+static constexpr receiver_t RECEIVERS[] = {
+    {"spot", "mutable ", "$spot { .x = 0.5, .count = n }", "$spot { .count = 7 }",
+     "spot :: struct { x float, count int }\nspot.read :: function(n int) int { return this.count * 10 + n }\nspot.changed :: mutable function(n int) int {\n    this.count += n\n    return this.count\n}\n"},
+    {"bag", "mutable ", "$bag { .name = \"b{n}\", .items = [n, 1] }", "$bag { .name = \"abc\", .items = [5] }",
+     "bag :: struct { name string, items []int, level ?$level }\nbag.read :: function(n int) int {\n    sum := this.name.length()\n    for item in this.items {\n        sum = sum * 3 + item\n    }\n    return sum * 10 + n\n}\n"
+     "bag.changed :: mutable function(n int) int {\n    this.items.push(n)\n    return this.items.length()\n}\n"},
+    {"thing", "", "$thing_of(n)", nullptr,
+     "thing :: struct { bits int }\nthing.read :: function(n int) int { return this.bits * 10 + n }\nthing.changed :: function(n int) int { return this.bits + n }\nthing_of :: function(n int) thing { return thing { .bits = n } }\n"},
+};
+
+// Each place a method's value stands in, `$` before the module's names, `$T` the type, `$M` its `mutable`.
+static const char *const RECEIVER_TEXT = R"(
+row :: struct { at $T, tag int }
+nested :: struct { row row, more []row }
+seen :: interface { read :: function(n int) int }
+both :: interface {
+    read :: function(n int) int,
+    changed :: $Mfunction(n int) int,
+}
+own :: distinct $T
+
+make :: function(n int) $T { return $V }
+maybe :: function(n int) ?$T { return if n > 1 then make(n) else none }
+index :: function(n int) int { return n % 2 }
+through :: function(&at $T, n int) int { return at.read(n) }
+into :: function(&mutable at $T, n int) int { return at.changed(n) * 100 + at.read(n) }
+valued :: function(at $T, n int) int { return at.read(n) }
+across :: function(&mutable places span[$T], n int) int { return places[0].changed(n) * 100 + places[index(n)].read(n) }
+called :: function(what function(int) int, n int) int { return what(n) }
+reads :: function[X: seen](value X, n int) int { return value.read(n) }
+changes :: function[X: both](&mutable value X, n int) int { return value.changed(n) * 100 + value.read(n) }
+own.read_own :: function(n int) int { return $T(this).read(n) }
+row.inside :: mutable function(n int) int { return this.at.changed(n) * 100 + this.at.read(n) }
+
+main :: function() string {
+    out := ""
+    local := make(3)
+    out += "variable {local.read(1)} {local.changed(2)} {local.read(local.read(4))}\n"
+    held := row { .at = make(4), .tag = 1 }
+    out += "field {held.at.read(1)} {held.at.changed(2)} {held.at.read(3)} {held.inside(1)}\n"
+    deep := nested { .row = held, .more = [held, row { .at = make(5) }] }
+    out += "path {deep.row.at.changed(2)} {deep.more[1].at.changed(3)} {deep.more[index(1)].at.read(index(3))} {deep.row.at.read(0)}\n"
+    many := [make(6), make(7)]
+    out += "element {many[0].read(1)} {many[1].changed(2)} {many[index(3)].read(index(1))} {many[index(2)].changed(many.length())}\n"
+    out += "span {across(&mutable many, 3)} {across(&mutable many[1 ..< 2], 2)}\n"
+    named := ["one": make(8)]
+    out += "map {named["one"]?.read(1) ?? -1} {named["two"]?.read(1) ?? -1}\n"
+    there := maybe(9)
+    nothing := maybe(1)
+    out += "step {there?.read(1) ?? -1} {there?.changed(2) ?? -1} {there?.read(3) ?? -1} {nothing?.read(1) ?? -1} {nothing?.changed(1) ?? -1} {maybe(4)?.read(1) ?? -1}\n"
+    out += "result {make(5).read(1)} {maybe(5)?.read(2) ?? -1} {(nothing ?? make(6)).read(1)} {(if many.length() > 1 then make(2) else make(3)).read(1)}\n"
+    out += "converted {$T(own(make(4))).read(3)} {own(local).read_own(2)}\n"
+    n := 6
+    out += "literal {($V).read(n)}\n"
+    for item in many {
+        out += "loop {item.read(1)} "
+    }
+    for &mutable item in many {
+        out += "each {item.changed(1)} {item.read(2)} "
+    }
+    if found := there {
+        out += "bound {found.read(1)}\n"
+    }
+    out += "passed {through(local, 1)} {into(&mutable local, 2)} {valued(local, 3)} {into(&mutable many[index(1)], 4)} {into(&mutable held.at, 5)}\n"
+    out += "inside {called(function(m int) int { return local.read(m) }, 6)}\n"
+    out += "constraint {reads(local, 1)} {changes(&mutable local, 2)} {reads(make(3), 1)}\n"
+    first := seen(local)
+    second := both(local)
+    out += "interface {first.read(1)} {second.changed(2)} {second.read(3)} {local.read(4)} {seen(make(2)).read(5)}\n"
+    list := [both(make(1)), local]
+    out += "interfaces {list[0].changed(2)} {list[index(1)].read(3)} {list[1].changed(1)}\n"
+    out += "property {$holder_of(3).$P.read(1)} {$holder_of(4).$P.read(2)}\n"$K
+    return out
+}
+)";
+static const char *const RECEIVER_CONSTANT = "\n    out += \"constant {START.read(1)} {START.read(index(3))}\\n\"";
+
+static int32_t _bag_read(const bag_t *bag)
+{
+    uint32_t count = 0;
+    const int32_t *items = static_cast<const int32_t *>(elements_of(&bag->items, &count));
+    int32_t sum = static_cast<int32_t>(text_of(bag->name).length);
+    for (uint32_t at = 0; at < count; at++)
+    {
+        sum = sum * 3 + items[at];
+    }
+    return sum;
+}
+
+static void _read(host_call_t *call, void *data)
+{
+    const receiver_t *of = static_cast<const receiver_t *>(data);
+    int32_t n = argument(call, 1, value_type_t::int32).int32;
+    int32_t held = 0;
+    if (of == &RECEIVERS[0])
+    {
+        spot_t spot = {};
+        memcpy(&spot, argument_bytes(call, 0, sizeof(spot)), sizeof(spot));
+        held = spot.count;
+    }
+    else if (of == &RECEIVERS[1])
+    {
+        bag_t bag = {};
+        memcpy(&bag, argument_bytes(call, 0, sizeof(bag)), sizeof(bag));
+        held = _bag_read(&bag);
+    }
+    else
+    {
+        held = static_cast<int32_t>(argument(call, 0, value_type_t::uint64).uint64);
+    }
+    _give_int(call, held * 10 + n);
+}
+
+static host_type_t _numbers; // `[]int` of the host of the case below
+
+static void _changed(host_call_t *call, void *data)
+{
+    const receiver_t *of = static_cast<const receiver_t *>(data);
+    int32_t n = argument(call, 1, value_type_t::int32).int32;
+    if (of == &RECEIVERS[0])
+    {
+        spot_t *spot = static_cast<spot_t *>(lent_bytes(call, 0, sizeof(spot_t)));
+        spot->count += n;
+        _give_int(call, spot->count);
+        return;
+    }
+    if (of == &RECEIVERS[2])
+    {
+        _give_int(call, static_cast<int32_t>(argument(call, 0, value_type_t::uint64).uint64) + n);
+        return;
+    }
+    bag_t bag = {};
+    memcpy(&bag, argument_bytes(call, 0, sizeof(bag)), sizeof(bag));
+    uint32_t count = 0;
+    const int32_t *items = static_cast<const int32_t *>(elements_of(&bag.items, &count));
+    int32_t numbers[32] = {};
+    memcpy(numbers, items, count * sizeof(int32_t));
+    numbers[count] = n;
+    if (make_array(call, _numbers, numbers, count + 1, sizeof(int32_t), &bag.items))
+    {
+        write_bytes(call, 0, &bag, sizeof(bag));
+        _give_int(call, static_cast<int32_t>(count + 1));
+    }
+}
+
+// A holder's properties: a spot, a bag or a thing that holds the holder's number.
+static void _held_receiver(host_call_t *call, void *data)
+{
+    const receiver_t *of = static_cast<const receiver_t *>(data);
+    int32_t n = static_cast<int32_t>(argument(call, 0, value_type_t::uint64).uint64);
+    if (of == &RECEIVERS[0])
+    {
+        const spot_t spot = {.x = 0.5f, .count = n};
+        give_bytes(call, 0, &spot, sizeof(spot));
+        return;
+    }
+    if (of == &RECEIVERS[2])
+    {
+        give(call, 0, {.type = value_type_t::uint64, .as = {.uint64 = static_cast<uint64_t>(n)}});
+        return;
+    }
+    bag_t bag = {};
+    const char name[2] = {'b', static_cast<char>('0' + n)};
+    const int32_t numbers[] = {n, 1};
+    if (make_text(call, {.data = name, .length = 2}, &bag.name) && make_array(call, _numbers, numbers, 2, sizeof(int32_t), &bag.items))
+    {
+        give_bytes(call, 0, &bag, sizeof(bag));
+    }
+}
+
+static host_t *_receiver_host()
+{
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_enum<level_t>(probe, "level", {{"low", level_t::low}, {"high", level_t::high}});
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    add_type(probe, "bag", {field("name", &bag_t::name), field("items", &bag_t::items), field("level", &bag_t::level)});
+    add_handle<thing_t>(probe, "thing");
+    add_handle<holder_t>(probe, "holder");
+    const shared_type_t numbers = {.text = "[]int", .form = shared_form_t::written, .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
+    _numbers = type_of(host, &numbers);
+    function_row_t row = {.name = "thing_of", .signature = "function(n int) probe.thing", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _thing_of, .function_data = nullptr, .effect = effect_t::pure, .traps = nullptr, .trap_count = 0};
+    add_function(probe, &row);
+    row.name = "holder_of";
+    row.signature = "function(n int) probe.holder";
+    add_function(probe, &row);
+    for (const receiver_t &receiver : RECEIVERS)
+    {
+        bool written = receiver.changes[0] != 0;
+        char signature[2][80];
+        snprintf(signature[0], sizeof(signature[0]), "function(%sat probe.%s, n int) int", written ? "&" : "", receiver.type);
+        snprintf(signature[1], sizeof(signature[1]), "function(%sat probe.%s, n int) int", written ? "&mutable " : "", receiver.type);
+        row.function_data = const_cast<receiver_t *>(&receiver);
+        row.name = "read";
+        row.signature = signature[0];
+        row.called = _read;
+        add_method(probe, &row);
+        row.name = "changed";
+        row.signature = signature[1];
+        row.called = _changed;
+        row.effect = effect_t::writes;
+        add_method(probe, &row);
+        row.effect = effect_t::reads;
+        snprintf(signature[0], sizeof(signature[0]), "function(at probe.holder) probe.%s", receiver.type);
+        char name[16];
+        snprintf(name, sizeof(name), "the_%s", receiver.type);
+        property_row_t property = {.name = name, .get = row, .set = {}};
+        property.get.signature = signature[0];
+        property.get.called = _held_receiver;
+        add_property(probe, &property);
+    }
+    return host;
+}
+
+// `text` of `receiver` with each `$` letter's words, a word's own written in turn, and `probe.` for a `$` before a name
+// where `hosted`.
+static bool _written_receiver(core::string_builder_t *out, const char *text, const receiver_t &receiver, bool hosted)
+{
+    bool kept = true;
+    for (const char *at = text; *at != 0 && kept; at++)
+    {
+        if (*at != '$')
+        {
+            kept = core::append_byte(out, *at);
+            continue;
+        }
+        char letter = at[1];
+        at += letter >= 'A' && letter <= 'Z' ? 1 : 0;
+        kept = letter == 'T'   ? core::append(out, core::text(hosted ? "probe." : "")) && core::append(out, core::text(receiver.type))
+               : letter == 'M' ? core::append(out, core::text(receiver.changes))
+               : letter == 'V' ? _written_receiver(out, receiver.made, receiver, hosted)
+               : letter == 'P' ? core::append(out, core::text("the_")) && core::append(out, core::text(receiver.type))
+               : letter == 'K' ? receiver.constant == nullptr || core::append(out, core::text(RECEIVER_CONSTANT))
+                               : core::append(out, core::text(hosted ? "probe." : ""));
+    }
+    return kept;
+}
+
+void a_hosts_method_is_called_on_what_a_scripts_is(test::context_t *context)
+{
+    // AQ712: a value type's methods, by `&` and by `&mutable`, of scalars and of what a script counts, and a handle's,
+    // on a value from every place one stands: each program beside its twin, whose types and methods are the script's.
+    host_t *host = _receiver_host();
+    text_t errors = host_errors(host);
+    printf("%.*s", static_cast<int>(errors.length), errors.data);
+    PYCO_SCRIPT_REQUIRE(context, is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    for (const receiver_t &receiver : RECEIVERS)
+    {
+        core::string_builder_t gives[4] = {{.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}};
+        bool held = true;
+        for (uint32_t twin = 0; twin < 2 && held; twin++)
+        {
+            bool hosted = twin == 0;
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            held = core::append(&text, core::text("import probe\n\n")) && (hosted || core::append(&text, core::text("level :: enum { low, high }\n"))) && (hosted || _written_receiver(&text, receiver.twin, receiver, false));
+            if (!hosted)
+            {
+                held = held && core::append(&text, core::text("holder :: struct { the_")) && core::append(&text, core::text(receiver.type)) && core::append_byte(&text, ' ') && core::append(&text, core::text(receiver.type)) &&
+                       core::append(&text, core::text(" }\nholder_of :: function(n int) holder { return holder { .the_")) && core::append(&text, core::text(receiver.type)) && core::append(&text, core::text(" = make(n) } }\n"));
+            }
+            held = held && (receiver.constant == nullptr || (core::append(&text, core::text("START :: ")) && _written_receiver(&text, receiver.constant, receiver, hosted) && core::append_byte(&text, '\n'))) && _written_receiver(&text, RECEIVER_TEXT, receiver, hosted) &&
+                   core::append_byte(&text, '\0');
+            for (uint32_t level = 0; level < 2 && held; level++)
+            {
+                held = _runs(context, text.bytes.data, &declared, level, &gives[2 * twin + level]);
+            }
+            core::destroy(&text.bytes);
+        }
+        for (uint32_t other = 1; other < 4 && held; other++)
+        {
+            if (!core::equal(core::view(&gives[0]), core::view(&gives[other])) || gives[0].bytes.count < 200)
+            {
+                printf("%s: the host's at O0 gives\n%.*s\nand %s\n%.*s\n", receiver.type, static_cast<int>(gives[0].bytes.count), gives[0].bytes.data, other == 1 ? "optimized" : other == 2 ? "its twin at O0" : "its twin optimized",
+                       static_cast<int>(gives[other].bytes.count), gives[other].bytes.data);
+                held = false;
+            }
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        for (core::string_builder_t &given : gives)
+        {
+            core::destroy(&given.bytes);
+        }
+    }
+    destroy(host);
+}
+
+// ---- a function as a value, by every name it has --------------------------------------------------------------------
+
+namespace
+{
+    // A way a function is named: what the program imports for it, and the names of a key of a number, of a spot and of
+    // a spot by `&`; whether a constant may call it; and whether its key is the number, not the number negated.
+    struct named_t
+    {
+        const char *imports;
+        const char *number;
+        const char *spot;
+        const char *reference;
+        bool constant;
+        bool rising;
+    };
+} // namespace
+
+static void _negated(host_call_t *call, void *)
+{
+    _give_int(call, -argument(call, 0, value_type_t::int32).int32);
+}
+
+// `count_of(at spot) int` and `seen_count(&at spot) int`, the count negated.
+static void _count_of(host_call_t *call, void *)
+{
+    spot_t at = {};
+    memcpy(&at, argument_bytes(call, 0, sizeof(at)), sizeof(at));
+    _give_int(call, -at.count);
+}
+
+void a_function_is_one_value_by_every_name(test::context_t *context)
+{
+    // AQ709, AQ717: a function passed as an argument, passed on, and as `sort_by`'s key over an array and a fixed
+    // array, of numbers and of structs, by value and by `&`; in a function, a constant's run, a generic's instance and
+    // a method behind an interface; by its own name, a listed one, a module's, a module's under another name, a host's
+    // and an instance's, each in parentheses too. The answers are worked out, and no list begins as it ends.
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    function_row_t row = {.name = "negated", .signature = "function(n int) int", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _negated, .function_data = nullptr, .effect = effect_t::pure, .traps = nullptr, .trap_count = 0};
+    bool offered = add_function(probe, &row);
+    row.name = "count_of";
+    row.signature = "function(at probe.spot) int";
+    row.called = _count_of;
+    offered = add_function(probe, &row) && offered;
+    row.name = "seen_count";
+    row.signature = "function(&at probe.spot) int";
+    offered = add_function(probe, &row) && offered;
+    PYCO_SCRIPT_REQUIRE(context, offered && is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    static const char *const LIBRARY = R"pyco(import probe
+
+export negated :: function(n int) int { return -n }
+export count_of :: function(at probe.spot) int { return -at.count }
+export seen_count :: function(&at probe.spot) int { return -at.count }
+export same :: function[T](value T) T { return value }
+)pyco";
+    const named_t WAYS[] = {
+        {"", "own_negated", "own_count_of", "own_seen_count", true, false},
+        {"import lib { negated, count_of, seen_count }\n", "negated", "count_of", "seen_count", true, false},
+        {"import lib\n", "lib.negated", "lib.count_of", "lib.seen_count", true, false},
+        {"import lib as far\n", "far.negated", "far.count_of", "far.seen_count", true, false},
+        {"", "probe.negated", "probe.count_of", "probe.seen_count", false, false},
+        {"", "own_same[int]", "own_count_of", "own_seen_count", true, true},
+        {"import lib { same }\n", "same[int]", "own_count_of", "own_seen_count", true, true},
+        {"import lib\n", "lib.same[int]", "lib.count_of", "lib.seen_count", true, true},
+        {"import lib as far\n", "far.same[int]", "far.count_of", "far.seen_count", true, true},
+    };
+    // `$N`, `$S` and `$R` the three names, `$C` whether the last lines run.
+    static const char *const PROGRAM = R"pyco(
+own_negated :: function(n int) int { return -n }
+own_count_of :: function(at probe.spot) int { return -at.count }
+own_seen_count :: function(&at probe.spot) int { return -at.count }
+own_same :: function[T](value T) T { return value }
+
+apply :: function(called function(int) int, n int) int { return called(n) }
+passed_on :: function(called function(int) int, n int) int { return apply(called, n) + 100 }
+sorted_with :: function(items []int, key function(int) int) []int {
+    kept := items
+    kept.sort_by(key)
+    return kept
+}
+of_spot :: function(called function(probe.spot) int, at probe.spot) int { return called(at) }
+by_spot :: function(called function(&probe.spot) int, &at probe.spot) int { return called(at) }
+numbers :: function() string {
+    items := [2, 3, 1, 4]
+    items.sort_by($N)
+    fixed := [3]int{}
+    fixed[0] = 2
+    fixed[1] = 9
+    fixed[2] = 5
+    fixed.sort_by($N)
+    lists := [[1, 3, 2], [4, 6, 5]]
+    lists[1].sort_by($N)
+    return "{items} {fixed} {lists} {sorted_with([7, 9, 8], $N)} {apply($N, 4)} {passed_on($N, 5)}"
+}
+spots :: function() string {
+    first := [probe.spot { .count = 1 }, probe.spot { .count = 3 }, probe.spot { .count = 2 }]
+    second := first
+    third := [2]probe.spot{}
+    third[1].count = 7
+    first.sort_by($S)
+    second.sort_by($R)
+    third.sort_by($R)
+    return "{first[0].count}{first[1].count}{first[2].count} {second[0].count}{second[1].count}{second[2].count} {third[0].count} {of_spot($S, first[0])} {by_spot($R, first[1])}"
+}
+in_generic :: function[T](value T) int { return apply($N, 6) }
+speaking :: interface { said :: function() string }
+speaker :: struct { items []int }
+speaker.said :: function() string {
+    kept := this.items
+    kept.sort_by($N)
+    return "{kept} {apply($N, 8)}"
+}
+)pyco";
+    static const char *const CONSTANTS = "NUMBERS :: numbers()\nmain :: function() string { return NUMBERS + \" \" + spots() + \" {in_generic(\"\")} \" + speaking(speaker { .items = [5, 6, 4] }).said() + (if numbers() == NUMBERS then \"\" else \" apart\") }\n";
+    static const char *const LIVE = "main :: function() string { return numbers() + \" \" + spots() + \" {in_generic(\"\")} \" + speaking(speaker { .items = [5, 6, 4] }).said() }\n";
+    static const char *const WANTED[2] = {"[4, 3, 2, 1] [9, 5, 2] [[1, 3, 2], [6, 5, 4]] [9, 8, 7] -4 95 321 321 7 -3 -2 -6 [6, 5, 4] -8", "[1, 2, 3, 4] [2, 5, 9] [[1, 3, 2], [4, 5, 6]] [7, 8, 9] 4 105 321 321 7 -3 -2 6 [4, 5, 6] 8"};
+    uint32_t programs = 0;
+    for (const named_t &way : WAYS)
+    {
+        for (uint32_t parenthesized = 0; parenthesized < 3; parenthesized++)
+        {
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            bool written = core::append(&text, core::text("import probe\n")) && core::append(&text, core::text(way.imports));
+            for (const char *at = PROGRAM; *at != 0 && written; at++)
+            {
+                if (*at != '$')
+                {
+                    written = core::append_byte(&text, *at);
+                    continue;
+                }
+                at++;
+                const char *name = *at == 'N' ? way.number : *at == 'S' ? way.spot : way.reference;
+                written = core::append(&text, core::text(parenthesized == 0 ? "" : parenthesized == 1 ? "(" : "((")) && core::append(&text, core::text(name)) && core::append(&text, core::text(parenthesized == 0 ? "" : parenthesized == 1 ? ")" : "))"));
+            }
+            written = written && core::append(&text, core::text(way.constant ? CONSTANTS : LIVE)) && core::append_byte(&text, '\0');
+            for (uint32_t level = 0; level < 2 && written; level++)
+            {
+                differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = const_cast<host::declarations_t *>(&declared), .ends = {}};
+                core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
+                bool ran = _runs_with(context, text.bytes.data, &declared, level, &hosted, &gives, way.imports[0] != 0 ? LIBRARY : nullptr);
+                if (ran && !core::equal(core::view(&gives), core::text(WANTED[way.rising ? 1 : 0])))
+                {
+                    printf("%s in %u parentheses at level %u gives %.*s\n", way.number, parenthesized, level, static_cast<int>(gives.bytes.count), gives.bytes.data);
+                    ran = false;
+                }
+                programs++;
+                PYCO_SCRIPT_CHECK(context, ran);
+                core::destroy(&gives.bytes);
+            }
+            PYCO_SCRIPT_CHECK(context, written);
+            core::destroy(&text.bytes);
+        }
+    }
+    printf("pyco-script-codegen-tests: a function by every name it has: %u programs\n", programs);
+    destroy(host);
+}

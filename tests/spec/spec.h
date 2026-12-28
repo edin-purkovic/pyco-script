@@ -6,6 +6,7 @@
 
 #include "test/test.h"
 
+#include "differential/tested_host.h"
 #include "interpreter/interpreter.h"
 #include "semantic/accounting.h"
 
@@ -232,7 +233,12 @@ namespace pyco_script
             source::range_t vm_range;
             core::array_t<uint8_t> vm_message; // its trap's message's bytes (005/05 R28), when vm_has_message
             bool vm_has_message;
+            uint32_t vm_host_trap; // the host's own, by its number in the program, when that is what its trap was
             uint64_t map_seed; // the seed the VM's run hashes its maps' keys under (005/07 R21): 0, the judge's
+            // The test host of the runs the engines make, and what it held in the VM's as a host runs it, its log the
+            // one the tags are judged by.
+            differential::tested_host_t host;
+            test_host::run_t held;
             semantic::layout_giver_t layouts; // what gives the program's structs their layouts (plans/007-boundary 01): none, the judge's
             interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
             bytecode::verified_program_t bytecode; // the entry's program's at O0, which the optimized one names alike (AQ10)
@@ -268,7 +274,8 @@ namespace pyco_script
             unreported, // a tag within the reach that no diagnostic matches
             untagged,   // a diagnostic within the reach that no tag matches
             unreached,  // a diagnostic beyond the reach that no tag matches exactly (plans/003 04, on 003-04-2's Q1)
-            unmet,      // a value or trap tag the run does not meet (R10)
+            unmet,      // a value, trap or log tag the run does not meet (R10)
+            unlogged,   // a line the run logged past those tagged, `index` its place in the log
             internal,   // the IR built or optimized breaks one of its rules, or its two runs differ: `internal` says why
         };
 

@@ -92,6 +92,10 @@ same storage**, or the function would see one thing under two names, one of them
   bounds traps (`index_out_of_bounds`) after every argument's value is made. A method's element receiver,
   `cells[i].grow()`, is found last the same way, after the call's arguments ([06](06-structs-and-methods.md#methods)),
   and so is one reached through `?.`, whose optional is tested before them ([08](08-optionals-and-results.md)).
+- *Pending user review (plans/007-boundary 02):* **what a `&mutable` argument lends of a string, an array or a map is
+  the variable's own by the time the call is made,** made so once every argument has been evaluated, for a whole value
+  and a span as for an element. So a copy that another argument took, an inline function's capture among them, holds
+  what it held, whatever the call writes.
 - **A path in parentheses is a value.** So it is wherever the parentheses stand, around the whole path, `(cells[i])`,
   or around where it starts, `(cells)[i]` and `(player).name`. Passed by reference, or as a method's receiver, a value
   is what it was where it is written, in its order with the call's other arguments: it overlaps nothing, and what the

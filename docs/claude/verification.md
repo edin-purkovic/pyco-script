@@ -387,14 +387,15 @@ build/debug/bin/pyco-script-spec-tests every_example_agrees_with_its_tags  # the
   that M3 reports, the warnings and E0501 among them, 20's E2006 and E2007, and E9902: 77 codes. A tag matches one
   diagnostic of its code and severity whose range is the whole range the tag names.
 - **Beyond the reach,** a diagnostic must still match a tag exactly, so nothing the compiler says is false, and every
-  tag is pending, met or not, as are the emitted and log tags, the runner's test host's, M5's (03 R3, amended on
+  tag is pending, met or not, as are the emitted tags, the runner's test host's events, 007/05's (03 R3, amended on
   003-04-2's Q1). In a compilation that ended `unsupported`, a tag of the checker's table may go unmet, since it may
   stand in what was not checked; the syntax phases always finish, so their tags stay exact (04 R5).
 - **A run's tags are judged by the VM** (plans/003 09, V16 as amended): an example whose compilation ends `compiled`
   with no error is built into the IR, every function verified, and `main` run by `tests/interpreter/` at O0 under the
   runner's limits, `RUNNER_RECURSION_LIMIT` (1,000 levels) and `RUNNER_STEP_BUDGET` (1,000,000 steps) in
   `tests/spec/spec.h`, the one definition the VM runs under too. Its bytecode at O0 is run on the VM as a host runs it,
-  and that run is the one judged, the interpreter's and the evaluator's held to it (below): a value tag is met by
+  and that run is the one judged, the interpreter's and the evaluator's held to it (below), each with the test host's
+  objects and log of its own: a log tag is met by the line of its place, and a line no tag names fails; a value tag is met by
   `main`'s results in 03's text form, joined by `, `; a trap tag by the trap of its name at an operation on the tag's
   line of the tag's file. A verifier's violation fails the example with the violation's text, and so does IR the
   interpreter can't run.

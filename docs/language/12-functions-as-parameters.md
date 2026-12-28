@@ -68,6 +68,30 @@ being plain data that can be saved and carried across a reload ([23](23-coroutin
 
 Because a function value never outlives its call, it needs no allocation: its captures stay in the caller's frame.
 
+Dropping one keeps nothing, so a name that stands for a function may be dropped, however it is reached: `_ = work` is
+how a body says that it leaves a parameter unused, and `_ = shapes.area` or `_ = largest[int]` does as little. An
+inline function still stands only as an argument, and a built-in's name only where a function type is expected (E1103).
+
+```pyco
+import shapes
+
+measured :: function(work function(int) int, value int) int {
+    _ = work
+    kept, _ := value, shapes.doubled
+    return kept
+}
+
+main :: function() int {
+    _ = shapes.doubled
+    return measured(shapes.doubled, 4)
+}
+# expect: 4
+# file: shapes.pyco
+export doubled :: function(value int) int {
+    return value * 2
+}
+```
+
 ```pyco
 apply :: function(values []int, transform function(int) int) []int {
     result := []int{}

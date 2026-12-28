@@ -2,6 +2,8 @@
 
 #include "differential.h"
 
+#include "host_bridge.h"
+
 #include <string.h>
 
 namespace pyco_script
@@ -514,8 +516,15 @@ namespace pyco_script
             _work_ratios = ratios;
         }
 
+        // Whether two runs that `trap` ended were ended alike by the host's functions, called as often.
+        static bool _ends_alike(bytecode::trap_t trap, const hosted_end_t &one, const hosted_end_t &other)
+        {
+            return one.calls == other.calls && (trap != bytecode::trap_t::host_trap || one.host_trap == other.host_trap) &&
+                   (trap != bytecode::trap_t::host_breach || (one.breach == other.breach && one.breach_value == other.breach_value));
+        }
+
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
-                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work, uint64_t expected_made)
+                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work, uint64_t expected_made, compared_host_t *hosted)
         {
             // Each struct parameter or result of the entry an area of the caller's, zeroed, its address the argument
             // (01-3, R10): the struct parameters' in order, then the results', as the entry's slots number them.
@@ -578,7 +587,8 @@ namespace pyco_script
                 // The context's stacks from a tracker of their own, uncapped, so a refusal there, as a sweep makes, is
                 // told from R1's out_of_memory as the run's is (AQ161).
                 core::tracking_allocator_t stacks = {.parent = allocator};
-                vm::context_t context = {};
+                context_t machine = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = hosted == nullptr || hosted->begin == nullptr ? nullptr : hosted->begin(hosted->user, 2 + mode)};
+                vm::context_t &context = machine.machine;
                 // The second run's maps hash their keys under a seed of the program's own bytes (plans/005-data 07 R3,
                 // R21), so every program compared runs under seed 0 and another, each alike the oracles, which hash
                 // nothing.
@@ -654,6 +664,12 @@ namespace pyco_script
                 else if (!same(expected, ran, &context, results.data, difference))
                 {
                     PYCO_SCRIPT_UNUSED(core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    compared = compared_t::different;
+                }
+                else if (hosted != nullptr && ran == vm::ran_t::trapped &&
+                         !_ends_alike(context.trap, {.calls = hosted->ends[1].calls, .host_trap = context.host_trap, .breach = context.breach, .breach_value = context.breach_value}, hosted->ends[1]))
+                {
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the host's function ended the VM's run by another trap or breach than the evaluator's")));
                     compared = compared_t::different;
                 }
                 else if (ran != vm::ran_t::trapped)
@@ -834,10 +850,44 @@ namespace pyco_script
             return compared;
         }
 
+        compared_t interpret(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, compared_host_t *hosted, interpreter::outcome_t *outcome,
+                             interpreter::ran_t *ran, core::string_builder_t *difference, core::view_t<const ir::function_t> plain)
+        {
+            if (ir->host_functions.count == 0 || hosted == nullptr)
+            {
+                *ran = interpreter::run(ir, entry, {.data = nullptr, .count = 0}, limits, outcome);
+                return compared_t::alike;
+            }
+            diagnostics::list_t diagnostics = {.allocator = allocator};
+            bytecode::verified_program_t program = {};
+            host_bridge_t bridge = {};
+            compared_t compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
+            if (compared == compared_t::alike)
+            {
+                bool bridged = hosted->give(&program, hosted->user) && make_bridge(allocator, &program, &bridge, hosted->begin == nullptr ? nullptr : hosted->begin(hosted->user, 0));
+                if (bridged)
+                {
+                    interpreter::limits_t interpreting = limits;
+                    interpreting.host = &bridge.caller;
+                    *ran = interpreter::run(ir, entry, {.data = nullptr, .count = 0}, interpreting, outcome);
+                    hosted->ends[0] = end_of(&bridge);
+                    destroy(&bridge);
+                }
+                compared = bridged ? compared_t::alike : compared_t::refused;
+                bytecode::destroy(&program);
+            }
+            diagnostics::destroy(&diagnostics);
+            return compared;
+        }
+
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work, core::view_t<const ir::function_t> plain)
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work, core::view_t<const ir::function_t> plain, compared_host_t *hosted)
         {
             compared_t compared = generates_alike(allocator, ir, registry, program, difference, plain);
+            hosted = ir->host_functions.count == 0 ? nullptr : hosted;
+            host_bridge_t bridge = {};
+            bool bridged = compared == compared_t::alike && hosted != nullptr && hosted->give(program, hosted->user) && make_bridge(allocator, program, &bridge, hosted->begin == nullptr ? nullptr : hosted->begin(hosted->user, 1));
+            compared = compared == compared_t::alike && hosted != nullptr && !bridged ? compared_t::refused : compared;
             if (compared == compared_t::alike)
             {
                 work_allocator_t evaluator_work = {.parent = allocator, .work = work == nullptr ? nullptr : &work->evaluator, .view = {}};
@@ -850,10 +900,15 @@ namespace pyco_script
                 {
                     evaluator::destroy(&outcome);
                     core::destroy(&evaluated);
+                    if (bridged)
+                    {
+                        destroy(&bridge);
+                    }
                     return compared_t::refused;
                 }
                 evaluator::limits_t evaluating = {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = work == nullptr ? nullptr : &work->evaluator_unpaid.made,
-                                                  .unpaid_limit = work == nullptr ? 0 : work->evaluator_unpaid.limit};
+                                                  .unpaid_limit = work == nullptr ? 0 : work->evaluator_unpaid.limit,
+                                                  .host = bridged ? &bridge.caller : nullptr};
                 uint64_t evaluator_before = work == nullptr ? 0 : work->evaluator.made;
                 evaluator::ran_t ran = run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, evaluating, &outcome, evaluator::mode_t::trusting);
                 uint64_t evaluator_made = work == nullptr ? 0 : work->evaluator.made - evaluator_before;
@@ -876,14 +931,31 @@ namespace pyco_script
                 {
                     compared = compared_t::different;
                 }
+                else if (bridged && !_ends_alike(outcome.trap, end_of(&bridge), hosted->ends[0]))
+                {
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the host was called otherwise from the IR than from the bytecode")));
+                    compared = compared_t::different;
+                }
                 else
                 {
+                    if (bridged)
+                    {
+                        hosted->ends[1] = end_of(&bridge);
+                    }
                     compared = vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), difference, work,
-                                        evaluator_made);
+                                        evaluator_made, hosted);
+                }
+                if (compared == compared_t::alike && bridged && hosted->alike != nullptr && !hosted->alike(hosted->user, difference))
+                {
+                    compared = compared_t::different;
                 }
                 core::destroy(&arguments);
                 evaluator::destroy(&outcome);
                 core::destroy(&evaluated);
+            }
+            if (bridged)
+            {
+                destroy(&bridge);
             }
             return compared;
         }

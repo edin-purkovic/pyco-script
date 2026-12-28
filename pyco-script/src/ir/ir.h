@@ -871,6 +871,7 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> _by_symbol;    // a function symbol's id to its index
             core::hash_map_t<uint32_t, uint32_t> _by_captures;  // an inline function's symbol to its captures' type (006/01 R6)
             core::hash_map_t<uint64_t, uint32_t> _by_made;      // a built-in's made function by its symbol and form (R22)
+            core::hash_map_t<uint32_t, uint32_t> _by_host;      // a host's function's row by its symbol (007-boundary 02)
             // A held scalar's struct of it alone, which a method table's function takes (006/02 R5): the scalar's type
             // here to the struct's.
             core::hash_map_t<uint32_t, uint32_t> _by_wrap;

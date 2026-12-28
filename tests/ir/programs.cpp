@@ -42,7 +42,7 @@ static bool _read(void *user_data, core::string_view_t path, core::string_view_t
     return false;
 }
 
-void compile_program(const allocator_t *allocator, const allocator_t *ir_allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built)
+void compile_program(const allocator_t *allocator, const allocator_t *ir_allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const host::declarations_t *host)
 {
     *built = {
         .files = files,
@@ -60,7 +60,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
         .plain = {.allocator = ir_allocator},
         .plain_count = 0,
     };
-    semantic::resolver_source_t source = {.user_data = built, .list = _list, .read = _read, .host = test_host::declarations()};
+    semantic::resolver_source_t source = {.user_data = built, .list = _list, .read = _read, .host = host != nullptr ? host : test_host::declarations()};
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
     compile_time::state_t running = compile_time::state(allocator, &built->program, &built->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     semantic::check_options_t options = {.required_entry = entry ? core::text("main") : core::string_view_t{}, .runner = compile_time::runner(&running)};
@@ -82,9 +82,9 @@ bool build_ir(built_program_t *built)
     return kept && !built->model.run_faulted && (!built->compiled || constructed);
 }
 
-static void _build(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, const ir::whole_limits_t &limits, built_program_t *built)
+static void _build(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, const ir::whole_limits_t &limits, built_program_t *built, const host::declarations_t *host = nullptr)
 {
-    compile_program(allocator, allocator, files, count, entry, built);
+    compile_program(allocator, allocator, files, count, entry, built, host);
     built->whole_limits = limits;
     built->built = build_ir(built) && built->compiled;
     built->built = built->built && ir::verify_program(&built->ir, &built->violation) == ir::verified_t::held;
@@ -103,6 +103,11 @@ void build_text(const allocator_t *allocator, const char *text, built_program_t 
 {
     const ir_file_t file = {"main.pyco", text};
     _build(allocator, &file, 1, true, limits, built);
+}
+
+void build_hosted(const allocator_t *allocator, const ir_file_t *files, uint32_t count, const host::declarations_t *host, built_program_t *built)
+{
+    _build(allocator, files, count, true, {}, built, host);
 }
 
 void destroy(built_program_t *built)

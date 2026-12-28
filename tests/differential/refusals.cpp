@@ -140,8 +140,9 @@ namespace
         }
         hosted.program = compiled != nullptr;
         hosted.compiled_at = pyco_script::core::allocation_count(tracking);
+        pyco_script::test_host::run_t run = {}; // what the test host's functions keep, on the heap whatever is refused
         // From one register, so the call grows them and allocates, and a refusal can land inside it.
-        pyco_script::context_t *context = compiled && input->calls ? pyco_script::create_context({.allocator = allocator, .recursion_limit = 64, .step_budget = 20000, .register_capacity = 1}) : nullptr;
+        pyco_script::context_t *context = compiled && input->calls ? pyco_script::create_context({.allocator = allocator, .recursion_limit = 64, .step_budget = 20000, .register_capacity = 1, .user_data = &run}) : nullptr;
         hosted.context = context != nullptr;
         hosted.context_at = pyco_script::core::allocation_count(tracking);
         if (context)
@@ -168,6 +169,7 @@ namespace
             }
         }
         pyco_script::destroy(context);
+        pyco_script::test_host::destroy(&run);
         pyco_script::destroy(compiled);
         pyco_script::destroy(compiler);
         return hosted;

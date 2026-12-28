@@ -35,8 +35,9 @@ struct built_program_t
 };
 
 // Resolves and checks `files` from `allocator`, `main` the required entry when `entry`: `compiled` says whether it
-// compiled with no error. Its IR, not yet built, allocates from `ir_allocator`, so a refusal there is the IR's alone.
-void compile_program(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *ir_allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built);
+// compiled with no error. `host` is the runner's test host when not given. Its IR, not yet built, allocates from
+// `ir_allocator`, so a refusal there is the IR's alone.
+void compile_program(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *ir_allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const pyco_script::host::declarations_t *host = nullptr);
 // Builds a compiled program's IR, then finishes its diagnostics, E9908's included. False when an allocator refused.
 bool build_ir(built_program_t *built);
 // Compiles and builds `files`, `main` the required entry when `entry`, every function verified. Each step runs only if
@@ -44,6 +45,8 @@ bool build_ir(built_program_t *built);
 void build_program(const pyco_script::allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const pyco_script::ir::whole_limits_t &limits = {});
 // One file, main.pyco, with `main` required; its constants held whole within `limits`, when given.
 void build_text(const pyco_script::allocator_t *allocator, const char *text, built_program_t *built, const pyco_script::ir::whole_limits_t &limits = {});
+// The same of a program compiled with a host of the case's own, in place of the runner's.
+void build_hosted(const pyco_script::allocator_t *allocator, const ir_file_t *files, uint32_t count, const pyco_script::host::declarations_t *host, built_program_t *built);
 void destroy(built_program_t *built);
 
 // R36's constants held by their structure, every builder path of them (programs.cpp), for the IR's and codegen's

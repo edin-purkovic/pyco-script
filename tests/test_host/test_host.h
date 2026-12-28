@@ -1,8 +1,8 @@
 #pragma once
 // test_host/test_host.h - the runner's test host (docs/language/README, "The runner's test host"): the module `test`,
 // offered through pyco_script.h alone, as a game offers its own (plans/007-boundary Y7). What this version can't use
-// yet, its functions, its object's members, its event and what coroutines wait for, is known by name through
-// `api::add_later`, so an example that reaches one ends `unsupported` by what it waits for.
+// yet, its batch, its event and what coroutines wait for, is known by name through `api::add_later`, so an example that
+// reaches one ends `unsupported` by what it waits for.
 
 #include <pyco-script/src/host/host.h>
 
@@ -34,8 +34,24 @@ namespace pyco_script
 
         constexpr int32_t LIMIT = 100; // `test.LIMIT`
 
-        // `test` added to `host`; false when a declaration was refused.
-        bool offer(host_t *host);
+        // What `test` holds in one run of a program: its objects' numbers, the first's serial 1, and its log. A run's
+        // context has it as its `user_data`, so each engine's run of a program has its own, and they are compared.
+        struct run_t
+        {
+            core::array_t<int32_t> values;
+            core::string_builder_t log;    // its lines, one after the other
+            core::array_t<uint32_t> lines; // where each ends
+        };
+
+        void begin(run_t *run); // with no object and an empty log, whatever it held
+        void destroy(run_t *run);
+        core::string_view_t line(const run_t *run, uint32_t index);
+        // Whether two runs wrote the same log and left the same objects.
+        bool same(const run_t *one, const run_t *other);
+
+        // `test` added to `host`, with its trap in `*refused`, which stays where it is for as long as a program that
+        // calls `test.refuse` runs; false when a declaration was refused.
+        bool offer(host_t *host, host_trap_t *refused);
 
         // The one every compile of the suites is given, made at its first use and never destroyed, as a game's is; and
         // what it declares, for those that compile through the library's own stages.

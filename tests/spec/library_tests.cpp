@@ -7,6 +7,7 @@
 
 #include "differential/differential.h"
 #include "differential/drawn_layouts.h"
+#include "differential/tested_host.h"
 #include "fuzzer/fuzzer.h"
 #include "generator/generator.h"
 #include "test_host/test_host.h"
@@ -384,8 +385,23 @@ static uint32_t _runs_work_capped = 0; // the runs the input's work passed over 
 static uint32_t _runs_unpaid = 0;      // the runs the input's unpaid work passed over (AQ201), the interpreter's or the evaluator's
 static uint32_t _runs_unpaid_interpreter = 0; // of them the interpreter's, whose side runs first (AQ204's calibration)
 
+// interpreter::run of the entry, its host's functions the test host's. A program that calls them is generated first,
+// and one codegen refuses there, at a limit of its own, is no run: `capped`, passed over as the cap's end is.
+static interpreter::ran_t _interpret(test::context_t *context, const source::registry_t *registry, const ir::program_t *built, const interpreter::limits_t &limits, differential::compared_host_t *hosted,
+                                     interpreter::outcome_t *outcome, core::string_builder_t *out, core::view_t<const ir::function_t> plain)
+{
+    interpreter::ran_t ran = interpreter::ran_t::refused;
+    differential::compared_t compared = differential::interpret(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, hosted, outcome, &ran, out, plain);
+    if (compared == differential::compared_t::limited)
+    {
+        core::clear(&out->bytes);
+        return interpreter::ran_t::capped;
+    }
+    return compared == differential::compared_t::alike ? ran : interpreter::ran_t::refused;
+}
+
 static bool _bytecode_alike(test::context_t *context, const source::registry_t *registry, const ir::program_t *built, bool runs, const interpreter::outcome_t *expected, const interpreter::limits_t &limits, const char *stage,
-                            differential::input_work_t *work, bytecode::verified_program_t *program, const char **what, core::view_t<const ir::function_t> plain = {})
+                            differential::input_work_t *work, bytecode::verified_program_t *program, const char **what, differential::compared_host_t *hosted, core::view_t<const ir::function_t> plain = {})
 {
     for (uint32_t function = 0; function < built->functions.count; function++)
     {
@@ -398,7 +414,7 @@ static bool _bytecode_alike(test::context_t *context, const source::registry_t *
     differential::compared_t compared = differential::compared_t::alike;
     if (runs)
     {
-        compared = differential::run_alike(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, expected, program, &out, work, plain);
+        compared = differential::run_alike(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, expected, program, &out, work, plain, hosted);
         _runs_work_capped += compared == differential::compared_t::work_capped ? 1 : 0;
         _runs_unpaid += compared == differential::compared_t::unpaid ? 1 : 0;
     }
@@ -516,9 +532,11 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     interpreter::outcome_t unoptimized = {.allocator = context->allocator};
     interpreter::outcome_t optimized = {.allocator = context->allocator};
     _last_ran = false;
+    differential::tested_host_t tested = {};
+    differential::make_tested_host(&tested);
     if (runs)
     {
-        interpreter::ran_t ran = interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &unoptimized);
+        interpreter::ran_t ran = _interpret(context, registry, built, limits, &tested.hosted, &unoptimized, &out, {});
         _last_ran = ran == interpreter::ran_t::ran;
         _last_trap = static_cast<uint32_t>(unoptimized.trap);
         if (ran == interpreter::ran_t::capped)
@@ -545,7 +563,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     }
     bytecode::verified_program_t built_bytecode = {};
     bytecode::verified_program_t optimized_bytecode = {};
-    sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &work, &built_bytecode, what);
+    sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &work, &built_bytecode, what, &tested.hosted);
     // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5). Each
     // function is copied first, as built, and the optimized bytecode generated with the copies, as the compiler gives
     // them, so it is the bytecode a host gets (AQ286).
@@ -576,7 +594,8 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         *what = "optimized IR using a capability the built IR does not";
     }
     core::clear(&out.bytes);
-    interpreter::ran_t optimized_ran = sound && runs ? interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &optimized) : interpreter::ran_t::ran;
+    core::view_t<const ir::function_t> plain_forms = {.data = plain.data, .count = plain_count == built->functions.count ? plain_count : 0};
+    interpreter::ran_t optimized_ran = sound && runs ? _interpret(context, registry, built, limits, &tested.hosted, &optimized, &out, plain_forms) : interpreter::ran_t::ran;
     if (optimized_ran == interpreter::ran_t::capped)
     {
         runs = false; // the optimized program's run past the cap too (AQ198): passed over, its bytecode still generated
@@ -599,8 +618,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "optimized IR that ran unlike the built IR";
     }
-    core::view_t<const ir::function_t> plain_forms = {.data = plain.data, .count = plain_count == built->functions.count ? plain_count : 0};
-    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &work, &optimized_bytecode, what, plain_forms);
+    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &work, &optimized_bytecode, what, &tested.hosted, plain_forms);
     core::clear(&out.bytes);
     // A program not generated at both levels (a function left unbuilt, a limit met, a refusal) has no two to compare.
     if (sound && bytecode::program(&built_bytecode)->block != nullptr && bytecode::program(&optimized_bytecode)->block != nullptr && !differential::named_alike(bytecode::program(&built_bytecode), bytecode::program(&optimized_bytecode), &out))
@@ -609,6 +627,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "optimized bytecode that names its functions unlike the built bytecode";
     }
+    differential::destroy(&tested);
     bytecode::destroy(&optimized_bytecode);
     bytecode::destroy(&built_bytecode);
     for (uint32_t function = 0; function < plain_count; function++)

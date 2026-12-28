@@ -207,6 +207,8 @@ namespace pyco_script
                 return core::text("field");
             case symbol_kind_t::method:
                 return core::text("method");
+            case symbol_kind_t::property:
+                return core::text("property");
             case symbol_kind_t::alias:
                 return core::text("alias");
             case symbol_kind_t::distinct_type:

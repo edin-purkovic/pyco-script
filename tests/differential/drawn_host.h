@@ -14,8 +14,8 @@ namespace pyco_script
         {
             uint64_t seed;
             // Of 256: how often a value is one its type does not hold; and how often a call breaks something else, a
-            // result not given or given twice or as another type, a trap raised, its own or another's, an entry
-            // started.
+            // result not given or given twice or as another type, a trap raised, its own, another's or for want of
+            // memory, an entry started.
             uint32_t wrong_values;
             uint32_t broken_calls;
         };

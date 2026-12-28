@@ -710,10 +710,10 @@ void a_host_refuses_what_the_specification_does(test::context_t *context)
     const shared_type_t whole = _written("int");
     const shared_type_t no_element = {.text = nullptr, .form = shared_form_t::optional, .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
     const shared_type_t no_value = {.text = nullptr, .form = shared_form_t::map, .length = 0, .identity = nullptr, .element = &whole, .value = nullptr};
-    const shared_type_t no_form = {.text = nullptr, .form = static_cast<shared_form_t>(6), .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
+    const shared_type_t no_form = {.text = nullptr, .form = static_cast<shared_form_t>(8), .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
     REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_element, .offset = 0, .size = 0}), "scene.one: the field `at`: a part of its type is null");
     REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_value, .offset = 0, .size = 0}), "scene.one: the field `at`: a part of its type is null");
-    REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_form, .offset = 0, .size = 0}), "scene.one: the field `at`: its type's form is 6, past the last, 5");
+    REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_form, .offset = 0, .size = 0}), "scene.one: the field `at`: its type's form is 8, past the last, 7");
     shared_type_t nested[66];
     nested[0] = whole;
     for (uint32_t level = 1; level < 66; level++)

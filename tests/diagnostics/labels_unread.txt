@@ -5,7 +5,6 @@
 E0406 label none: the word is of a loop's label
 E0407 label none: the word is of a loop's label
 W0402 label none: the word is of a loop's label
-E1801 label none: no source reaches a call of the host's before the checker takes one (007/02-2), whose case holds it
 E1902 note later: annotations
 E2305 label later: coroutines
 E2307 label later: coroutines

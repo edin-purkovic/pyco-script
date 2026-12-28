@@ -3,6 +3,8 @@
 
 #include "programs.h"
 
+#include "differential/tested_host.h"
+
 #include <stdio.h>
 
 using namespace pyco_script;
@@ -39,17 +41,21 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     }
     uint32_t entry = static_cast<uint32_t>(built->ir.entry);
     interpreter::outcome_t expected = {.allocator = context->allocator};
-    bool alike = interpreter::run(&built->ir, entry, {.data = nullptr, .count = 0}, limits, &expected) == interpreter::ran_t::ran;
+    differential::tested_host_t tested = {};
+    differential::make_tested_host(&tested);
+    interpreter::ran_t ran = interpreter::ran_t::refused;
+    bool alike = differential::interpret(context->allocator, &built->ir, &built->registry, entry, limits, &tested.hosted, &expected, &ran, difference, plain_forms(built)) == differential::compared_t::alike && ran == interpreter::ran_t::ran;
     if (!alike)
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the interpreter did not run it")));
     }
-    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference, nullptr, plain_forms(built)) : differential::compared_t::refused;
+    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference, nullptr, plain_forms(built), &tested.hosted) : differential::compared_t::refused;
     if (alike && compared != differential::compared_t::alike)
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" (compared ")) && core::append_unsigned(difference, static_cast<uint32_t>(compared)) && core::append(difference, core::text(")")));
         alike = false;
     }
+    differential::destroy(&tested);
     interpreter::destroy(&expected);
     bytecode::destroy(&generated);
     return alike;

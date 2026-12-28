@@ -218,6 +218,7 @@ namespace pyco_script
             uint32_t defers;                                // the deferred blocks around the statement being checked
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
             bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
+            uint32_t set_alone;                             // the suffix a plain `=` writes, whose property's getter it doesn't call (20), or 0
             bool writing_target;                            // an assignment's target is being checked: a write through a map's element is E0905 (005/07 R4)
             bool map_insert;                                // the target just checked is a map's index, `scores[key]`, an insert (R4)
             uint32_t span_argument;                         // the argument bound to a span parameter being checked, or 0 (AQ266)
@@ -1076,6 +1077,19 @@ namespace pyco_script
         // A label at a member's declaration, a field's or a case's; for a host's, which stands in no file, a note that
         // writes its type's declaration out: "`test.level` is the host's: `enum uint8 { low, high }`" (H3).
         void _label_declared(_checker_t *checker, const symbol_row_t &row, core::string_view_t text);
+        // A postfix's range from its start to its suffix `last`, and whether a suffix is a `?.` step's selector (08).
+        source::range_t _through(const _context_t &context, uint32_t node, uint32_t last);
+        bool _is_step(const _context_t &context, uint32_t suffix);
+        // The last suffix of `node`, checked already, before suffix `end` that names a property of the host's (20), or
+        // 0: what stands past it is a part of a value the host gave, and no variable's.
+        uint32_t _property_before(const _checker_t *checker, const _context_t &context, uint32_t node, uint32_t end);
+        // E2002 at `range`: a part of the property at suffix `at` of `node` lent for writing.
+        void _property_lent(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t at, source::range_t range);
+        // A function of the host's named as a value (12): made a function of the program's own, as a built-in is
+        // (`built_in_value_t`), its body the call.
+        void _host_function_value(_checker_t *checker, symbol_t function);
+        // The use of a property's getter, or its setter (`written`), a host's function as any it calls.
+        void _use_property(_checker_t *checker, symbol_t property, bool written);
         // Every type of the host's that a constant or a type marked SYMBOL_HOST_USED is made of, marked too, at the
         // check's end (01 Q6). False when the allocator refuses.
         [[nodiscard]] bool _mark_host_uses(_checker_t *checker);

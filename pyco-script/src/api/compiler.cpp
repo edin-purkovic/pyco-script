@@ -204,6 +204,11 @@ namespace pyco_script
             bytecode::destroy(&verified);
             return compiled;
         }
+        if (options.host && !host::give_functions(&verified, &declared, allocator))
+        {
+            bytecode::destroy(&verified);
+            return compiled_t::refused;
+        }
         program_t *made = api::make_program(allocator, &verified);
         if (!made)
         {

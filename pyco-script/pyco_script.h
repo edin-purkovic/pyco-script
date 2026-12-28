@@ -221,6 +221,15 @@ namespace pyco_script
         void *_block;
     };
 
+    // `span[T]`, elements side by side that a function was lent for as long as a call: the first, how many, and the
+    // bytes from one to the next, which are its size. It is a parameter's alone, never a field's.
+    template <typename element> struct span_t
+    {
+        element *first;
+        uint32_t count;
+        uint32_t stride;
+    };
+
     // A host's own type that stands for one of the above, of the same size, alignment and layout:
     // `template <> struct pyco_script::stands_for<my_vector> { using type = pyco_script::vector3_t; };`
     template <typename own> struct stands_for;
@@ -274,6 +283,8 @@ namespace pyco_script
         fixed,       // `length` of `element`
         array,       // of `element`
         map,         // from `element` to `value`
+        span,        // of `element`: a parameter's alone, by `&` or `&mutable`
+        result,      // `element or value`, what a success gives and what a failure does: a function's one result alone
     };
 
     struct shared_type_t
@@ -348,6 +359,78 @@ namespace pyco_script
     bool add_enum(module_t module, const enum_row_t *enumeration);
     bool add_handle(module_t module, const handle_row_t *handle);
     bool add_constant(module_t module, const constant_row_t *constant);
+
+    // ---- functions ----
+
+    // What a function of the host's may do to it (20, "Effects"), which is the host's word: one that says less than
+    // the function does makes a program's result depend on how it was optimized.
+    enum class effect_t : uint32_t
+    {
+        writes = 0,      // may change the host: every call happens, in order
+        reads,           // only looks at it: a call whose result nobody uses may be dropped
+        pure,            // depends on its arguments alone: equal calls may be made once
+        may_call_script, // may run script code before it returns
+    };
+
+    // A trap of the host's own, `scene.no_parent`, which its functions may raise: each names those it does. The zero
+    // trap is none. It is known by its name alone, whole, so one made for a host serves every host that declares that
+    // name, as one made anew for a reloaded script does.
+    struct host_trap_t
+    {
+        uint64_t _name; // its hash
+    };
+
+    // The call in progress, for the function a script called: good until that function returns.
+    struct host_call_t;
+
+    struct parameter_row_t
+    {
+        const char *name; // for a diagnostic, or null
+        shared_type_t type;
+        parameter_mode_t mode;
+    };
+
+    // A function of the host's. Its signature is a text, a function's type as a script writes it with its parameters
+    // named, `function(target scene.node, &mutable near span[scene.node]) (int, bool)`; or, where `signature` is null,
+    // its parameters' and results' rows. `called` gets `function_data` as it stands here.
+    struct function_row_t
+    {
+        const char *name;
+        const char *signature;
+        const parameter_row_t *parameters;
+        uint32_t parameter_count;
+        const shared_type_t *results;
+        uint32_t result_count;
+        void (*called)(host_call_t *call, void *function_data);
+        void *function_data;
+        effect_t effect;
+        const host_trap_t *traps; // those it may raise, and no other
+        uint32_t trap_count;
+    };
+
+    // Field syntax over two functions, on a handle: `get` takes the handle and gives the property's type, and `set`
+    // takes both. Their own names are not read. A `set` that is all zero is none, and the property read-only.
+    struct property_row_t
+    {
+        const char *name;
+        function_row_t get;
+        function_row_t set;
+    };
+
+    bool add_function(module_t module, const function_row_t *function);
+    // A method of its first parameter's type: a handle, taken by value, or a struct the host declared.
+    bool add_method(module_t module, const function_row_t *method);
+    bool add_property(module_t module, const property_row_t *property);
+    host_trap_t add_trap(module_t module, const char *name);
+
+    // A type of the host's, its own or one made of others, by which a function makes an array or a map while a script
+    // calls it: asked for once, here. It too is known by its name alone, `[]scene.node`, so it serves every host that
+    // declares that name, with this one gone too. The zero type is none, a refused one's.
+    struct host_type_t
+    {
+        uint64_t _name; // its hash
+    };
+    host_type_t type_of(host_t *host, const shared_type_t *type);
 
     // ---- the same, from C++'s own types ----
 
@@ -834,6 +917,7 @@ namespace pyco_script
         uint32_t recursion_limit;     // how deeply calls nest, the entry one level: 0 = pyco_script_config.h's VM_RECURSION_LIMIT
         uint64_t step_budget;         // 0 = none: an entry runs until it returns, traps or is interrupted
         uint32_t register_capacity;   // the first registers: 0 = VM_REGISTER_CAPACITY; one that holds all the limit lets a run use never grows
+        void *user_data;              // the host's own, which `user_data` gives each of its functions a script calls
     };
 
     struct context_t; // an execution context, one thread's (D8)
@@ -868,6 +952,71 @@ namespace pyco_script
     // returns or traps, so a host may reset an arena (arena_t) after each call instead. The context's stacks and its
     // frames' memory stay the context's allocator's, as does a trap's message.
     [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const allocator_t *run_allocator = nullptr);
+
+    // ---- inside a function a script called --------------------------------------------------------------------------
+    //
+    // Each takes the call its function was given, and is used only until that function returns. A value is counted from
+    // 0, the arguments as the signature lists its parameters and the results as it lists them. What a function does
+    // that its declaration doesn't allow ends the script's entry once it has returned, `call` then answers
+    // `broken_promise`, and the trap's message says what it was: a value read or given as another type than its own, a
+    // result never given, a trap raised that it doesn't name.
+
+    // A number, a `bool`, an enum's value or a handle: an argument, of `type`, 0 where it is of another; and a result.
+    scalar_t argument(host_call_t *call, uint32_t index, value_type_t type);
+    void give(host_call_t *call, uint32_t index, const value_t &result);
+    // Any other value by its bytes, `size` of them, as its type lies in memory: a `vec3`, a `test.particle`, a
+    // `string_t`, an `optional_t`; for a span, its `span_t`. Null where it takes another size, or is a scalar's. Good
+    // until the function returns. **A span whose elements hold a string, an array or a map is read there, and written
+    // by `write_element` alone:** the script counts what each holds, and bytes put over one are counted by nobody.
+    const void *argument_bytes(host_call_t *call, uint32_t index, uint32_t size);
+    void give_bytes(host_call_t *call, uint32_t index, const void *result, uint32_t size);
+    // A `string` result from its text, copied: with no memory for it the entry ends `out_of_memory`, and a text that is
+    // no UTF-8 is a value its type doesn't have.
+    void give_text(host_call_t *call, uint32_t index, text_t text);
+    // What a script lent by `&mutable`, written over: a scalar, any other value, or in place, where nothing in its type
+    // holds a string, an array or a map, whose counts the script keeps.
+    void write(host_call_t *call, uint32_t index, const value_t &value);
+    void write_bytes(host_call_t *call, uint32_t index, const void *value, uint32_t size);
+    void *lent_bytes(host_call_t *call, uint32_t index, uint32_t size);
+    // The elements of an array a script lent by `&mutable`, to write in place, `*count` of them, each of
+    // `element_size` bytes: where an element is a number, a vector or a struct of those. Any other array is written
+    // whole. Null, with a count of 0, for an empty array too.
+    void *lent_elements(host_call_t *call, uint32_t index, uint32_t element_size, uint32_t *count);
+    // One element, from 0, of a span, an array or a fixed array a script lent by `&mutable`, written over by the `size`
+    // bytes of a value of its type, whatever that holds.
+    void write_element(host_call_t *call, uint32_t index, uint32_t element, const void *value, uint32_t size);
+
+    // A string, an array or a map made here is the call's: it lasts until the function returns, and what the function
+    // gives, writes or puts into another holds it from then on. Each answers false, and leaves what it was to write as
+    // it was, where the context's allocator refuses, where the value is past the most a script's may hold, where a text
+    // is no UTF-8, and where an element, a key or a value is one its type doesn't have, as a `bool` of 2 is. A type
+    // that no function the program calls takes, gives or holds, the zero type among them, or parts of another size are
+    // the function's mistake: they end the entry `broken_promise`, whose message names the type.
+    [[nodiscard]] bool make_text(host_call_t *call, text_t text, string_t *string);
+    // `array` an `array_t`, `type` its own, `[]scene.node`, and `elements` its elements side by side, `element_size`
+    // bytes each.
+    [[nodiscard]] bool make_array(host_call_t *call, host_type_t type, const void *elements, uint32_t count, uint32_t element_size, void *array);
+    // An entry put into `map`, a `map_t` of `type`, over the one of its key: `{}` is the empty map one begins from. A
+    // script's own map stays as it is, and `map` is then another.
+    [[nodiscard]] bool insert_entry(host_call_t *call, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map);
+
+    // What a string, an `array_t` or a `map_t` holds, to read: good as long as it is, and no longer than the call. A
+    // string's text has no zero byte after it.
+    text_t text_of(const string_t &string);
+    const void *elements_of(const void *array, uint32_t *count);
+    uint32_t entry_count(const void *map);
+    // The entry at or after `*position`, 0 at first, in the order the keys were put in, and `*position` past it; false
+    // once there is none.
+    [[nodiscard]] bool next_entry(const void *map, uint64_t *position, const void **key, const void **value);
+
+    // The script's entry stops with `trap` once the function returns, whatever it gave. Of two, the first.
+    void raise(host_call_t *call, host_trap_t trap);
+    // The same with the language's own `out_of_memory`, as an entry ends that finds no memory for a string it makes:
+    // for a function that can't do without a value its maker had no memory for.
+    void raise_out_of_memory(host_call_t *call);
+    context_t *context_of(host_call_t *call);
+    void *user_data(host_call_t *call); // its context's
+    position_t called_from(host_call_t *call); // where the script calls it
 
     enum class trap_kind_t : uint32_t
     {

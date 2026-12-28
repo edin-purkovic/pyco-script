@@ -7611,7 +7611,11 @@ namespace pyco_script
                 breach(context, breach_t::float_environment, 0);
             }
             bytecode::trap_t ended = bytecode::trap_t::none;
-            if (call.breach == breach_t::none && call.raised != 0)
+            if (call.breach == breach_t::none && call.raised == RAISED_OUT_OF_MEMORY)
+            {
+                ended = bytecode::trap_t::out_of_memory;
+            }
+            else if (call.breach == breach_t::none && call.raised != 0)
             {
                 bool named = false;
                 for (uint32_t trap = 0; trap < callee.traps.count; trap++)

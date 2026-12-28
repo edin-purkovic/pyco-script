@@ -14,7 +14,7 @@ namespace pyco_script
         // to give back once the call has ended. As deep as its type nests. False when refused.
         static bool _raw(host_bridge_t *bridge, uint32_t form, uint8_t *to, host_caller::reading_t *from)
         {
-            vm::context_t *machine = &bridge->machine;
+            vm::context_t *machine = &bridge->context.machine;
             const bytecode::verified_program_t *verified = machine->program;
             const bytecode::program_t *program = bytecode::program(verified);
             const bytecode::text_form_t &row = bytecode::text_form(program, form);
@@ -193,7 +193,7 @@ namespace pyco_script
         static bool _call(void *state, uint32_t function, source::range_t range, uint32_t index, host_caller::value_t *values, bytecode::trap_t *trap)
         {
             host_bridge_t *bridge = static_cast<host_bridge_t *>(state);
-            vm::context_t *machine = &bridge->machine;
+            vm::context_t *machine = &bridge->context.machine;
             const bytecode::verified_program_t *verified = bridge->program;
             const bytecode::program_t *program = bytecode::program(verified);
             const bytecode::host_callee_t &callee = bytecode::host_callee(verified, index);
@@ -299,13 +299,13 @@ namespace pyco_script
             return kept;
         }
 
-        bool make_bridge(const allocator_t *allocator, const bytecode::verified_program_t *program, host_bridge_t *bridge)
+        bool make_bridge(const allocator_t *allocator, const bytecode::verified_program_t *program, host_bridge_t *bridge, void *user_data)
         {
-            *bridge = {.machine = {}, .caller = {.state = bridge, .call = _call}, .allocator = allocator, .program = program, .caseless = *program, .calls = 0, .host_trap = 0, .breach = vm::breach_t::none, .breach_value = 0};
+            *bridge = {.context = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = user_data}, .caller = {.state = bridge, .call = _call}, .allocator = allocator, .program = program, .caseless = *program, .calls = 0, .host_trap = 0, .breach = vm::breach_t::none, .breach_value = 0};
             bytecode::program_t *copied = &bridge->caseless._program;
             copied->block = static_cast<uint8_t *>(core::allocate(allocator, copied->size, bytecode::PLACE_ALIGNMENT));
             if (copied->block == nullptr ||
-                !vm::create({.allocator = allocator, .recursion_limit = 1, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = 0, .first_chunk = false}, &bridge->machine))
+                !vm::create({.allocator = allocator, .recursion_limit = 1, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = 0, .first_chunk = false}, &bridge->context.machine))
             {
                 core::free(allocator, copied->block, copied->size, bytecode::PLACE_ALIGNMENT);
                 return false;
@@ -316,82 +316,38 @@ namespace pyco_script
                 bytecode::text_form_t *row = const_cast<bytecode::text_form_t *>(&bytecode::text_form(copied, index));
                 row->kind = row->kind == bytecode::text_kind_t::enumeration ? bytecode::text_kind_t::scalar : row->kind;
             }
-            bridge->machine.program = program;
-            bridge->machine.run_allocator = allocator;
+            bridge->context.machine.program = program;
+            bridge->context.machine.run_allocator = allocator;
             return true;
         }
 
         void destroy(host_bridge_t *bridge)
         {
-            vm::destroy(&bridge->machine);
+            vm::destroy(&bridge->context.machine);
             core::free(bridge->allocator, bridge->caseless._program.block, bridge->caseless._program.size, bytecode::PLACE_ALIGNMENT);
         }
 
-        compared_t hosted_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, given_host_t give, void *user,
-                                core::string_builder_t *difference, bytecode::trap_t *trap, uint32_t *host_trap, vm::breach_t *breach, core::view_t<const ir::function_t> plain)
+        hosted_end_t end_of(const host_bridge_t *bridge)
+        {
+            return {.calls = bridge->calls, .host_trap = bridge->host_trap, .breach = bridge->breach, .breach_value = bridge->breach_value};
+        }
+
+        compared_t hosted_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, compared_host_t *hosted, core::string_builder_t *difference,
+                                bytecode::trap_t *trap, core::view_t<const ir::function_t> plain)
         {
             bytecode::verified_program_t program = {};
-            compared_t compared = generates_alike(allocator, ir, registry, &program, difference, plain);
-            if (compared != compared_t::alike)
-            {
-                return compared;
-            }
-            give(&program, user);
-            host_bridge_t bridges[2] = {};
             interpreter::outcome_t expected = {.allocator = allocator};
-            evaluator::outcome_t outcome = {.allocator = allocator};
-            core::array_t<uint64_t> arguments = {.allocator = allocator};
-            bool bridged[2] = {make_bridge(allocator, &program, &bridges[0]), make_bridge(allocator, &program, &bridges[1])};
-            bool ready = bridged[0] && bridged[1] && entry_arguments(bytecode::program(&program), entry, &arguments);
-            if (ready)
+            interpreter::ran_t ran = interpreter::ran_t::refused;
+            compared_t compared = interpret(allocator, ir, registry, entry, limits, hosted, &expected, &ran, difference, plain);
+            compared = compared == compared_t::alike && ran != interpreter::ran_t::ran ? compared_t::refused : compared;
+            if (compared == compared_t::alike)
             {
-                interpreter::limits_t interpreting = limits;
-                interpreting.host = &bridges[0].caller;
-                ready = interpreter::run(ir, entry, {.data = nullptr, .count = 0}, interpreting, &expected) == interpreter::ran_t::ran;
+                *trap = static_cast<bytecode::trap_t>(expected.trap);
+                compared = run_alike(allocator, ir, registry, entry, limits, &expected, &program, difference, nullptr, plain, hosted);
             }
-            if (ready)
-            {
-                const evaluator::limits_t evaluating = {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = nullptr, .unpaid_limit = 0, .host = &bridges[1].caller};
-                evaluator::ran_t ran = evaluator::run(bytecode::program(&program), entry, {.data = arguments.data, .count = arguments.count}, evaluating, &outcome, evaluator::mode_t::trusting);
-                if (ran == evaluator::ran_t::gap)
-                {
-                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the evaluator found a gap of the verifier's: ")) && core::append(difference, evaluator::assumption_name(outcome.broken)));
-                    compared = compared_t::different;
-                }
-                else if (ran != evaluator::ran_t::ran)
-                {
-                    ready = false;
-                }
-                else if (!same(&expected, &outcome, difference))
-                {
-                    compared = compared_t::different;
-                }
-                else if (bridges[0].calls != bridges[1].calls || (outcome.trap == bytecode::trap_t::host_trap && bridges[0].host_trap != bridges[1].host_trap) ||
-                         (outcome.trap == bytecode::trap_t::host_breach && (bridges[0].breach != bridges[1].breach || bridges[0].breach_value != bridges[1].breach_value)))
-                {
-                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the host was called otherwise from the IR than from the bytecode")));
-                    compared = compared_t::different;
-                }
-                else
-                {
-                    compared = vm_alike(allocator, &program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, 0, difference);
-                }
-                *trap = outcome.trap;
-                *host_trap = bridges[1].host_trap;
-                *breach = bridges[1].breach;
-            }
-            core::destroy(&arguments);
-            evaluator::destroy(&outcome);
             interpreter::destroy(&expected);
-            for (uint32_t side = 0; side < 2; side++)
-            {
-                if (bridged[side])
-                {
-                    destroy(&bridges[side]);
-                }
-            }
             bytecode::destroy(&program);
-            return ready ? compared : compared_t::refused;
+            return compared;
         }
     } // namespace differential
 } // namespace pyco_script

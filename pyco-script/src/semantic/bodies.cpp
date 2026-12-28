@@ -327,6 +327,13 @@ namespace pyco_script
 
         // ---- declarations -------------------------------------------------------------------------------------------
 
+        // Whether `_` drops the value at `index` of `count` (04 "Discarding a result"): it is kept nowhere, so a span
+        // or a function's name escapes by none (11, 12, AQ720).
+        static bool _dropped(const _context_t &context, uint32_t targets, uint32_t index, uint32_t count)
+        {
+            return count == syntax::child_count(context.tree, targets) && _kind(context, syntax::child(context.tree, targets, index)) == syntax::node_kind_t::blank;
+        }
+
         // `a, b := x, y` (02 "Local declarations"): every value first, left to right, an untyped one at its default
         // type, then each name a local of its value's type. `_` drops its value, and a declaration of `_` alone is
         // E0404.
@@ -358,7 +365,10 @@ namespace pyco_script
                     uint32_t value = syntax::child(context.tree, values, index);
                     _operand_t operand = _expression(checker, context, value, TYPE_NONE);
                     operand = _defaulted(checker, context, value, operand);
-                    PYCO_SCRIPT_UNUSED(_escapes(checker, context, value, &operand, "stored in a variable")); // `view := values` (11)
+                    if (!_dropped(context, bindings, index, count))
+                    {
+                        PYCO_SCRIPT_UNUSED(_escapes(checker, context, value, &operand, "stored in a variable")); // `view := values` (11)
+                    }
                     if (index < names && count == names)
                     {
                         core::at(&types, index) = operand.type;
@@ -684,17 +694,24 @@ namespace pyco_script
             return operand;
         }
 
+        static bool _through_handle(_checker_t *checker, const _context_t &context, uint32_t target, type_t type, uint32_t first = 1);
+        static type_t _handle_target(_checker_t *checker, const _context_t &context, uint32_t target, bool plain);
+
         // A write through `this`, of `this` itself or of a path from it (06 "Methods"): its type, when the method is
         // `mutable`; else E0608 at the target, whose machine fix makes the method `mutable function`. E0613 outside a
         // method, as a read of it is. The receiver is written, never used (05 R5). The path is checked as a variable's
         // is, as a target (E0905 through a map's element), and a map's index as its last suffix inserts (AQ260).
-        PYCO_SCRIPT_NOINLINE static type_t _this_target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t written)
+        PYCO_SCRIPT_NOINLINE static type_t _this_target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t written, bool plain)
         {
             symbol_t receiver = _receiver(checker, context);
             if (receiver._value == 0)
             {
                 _results_or_value(checker, context, written, TYPE_NONE);
                 return TYPE_ERROR;
+            }
+            if (_kind(context, written) == syntax::node_kind_t::postfix && _through_handle(checker, context, written, _row(checker, receiver).type))
+            {
+                return _handle_target(checker, context, written, plain); // writes nothing of `this` (20)
             }
             if (_row(checker, receiver).kind == symbol_kind_t::capture)
             {
@@ -821,19 +838,24 @@ namespace pyco_script
             return true;
         }
 
-        // Whether a path of fields from a variable of `type` passes through a handle, whose member is the host's
-        // object's (20 "Properties"): a write of it writes no variable, so a constant or a by-value parameter takes
-        // one.
-        static bool _through_handle(_checker_t *checker, const _context_t &context, uint32_t target, type_t type)
+        // Whether a path of fields and elements from suffix `first`, on a variable of `type`, passes through a handle,
+        // whose member is the host's object's (20 "Properties"): a write of it writes no variable, so a constant or a
+        // by-value parameter takes one, and what the variable holds is read, a use of it.
+        static bool _through_handle(_checker_t *checker, const _context_t &context, uint32_t target, type_t type, uint32_t first)
         {
             const type_table_t *types = &checker->model->types;
             uint32_t count = syntax::child_count(context.tree, target);
-            for (uint32_t index = 1; index < count; index++)
+            for (uint32_t index = first; index < count; index++)
             {
                 uint32_t suffix = syntax::child(context.tree, target, index);
                 if (is_handle(types, representation(types, type)))
                 {
                     return true;
+                }
+                if (_kind(context, suffix) == syntax::node_kind_t::bracket && (is_array(types, type) || is_fixed(types, type) || is_span(types, type)))
+                {
+                    type = is_array(types, type) ? array_element(types, type) : is_fixed(types, type) ? fixed_element(types, type) : span_element(types, type);
+                    continue;
                 }
                 if (_kind(context, suffix) != syntax::node_kind_t::selector || !is_structure(types, representation(types, type)))
                 {
@@ -849,20 +871,88 @@ namespace pyco_script
             return false;
         }
 
+        // What the last property a target's path names is written with (20 "Properties"): its type, or that of the part
+        // past it, which is got, changed and set. E2001 for one without a setter; E2002 where the part is an element of
+        // a dynamic array or a map's key, whose write would copy the host's whole array; E0413 for a target that names
+        // no property, or reaches one through `?.`, which reads and names no place (08, AQ713). The path is checked
+        // already, as a value.
+        static type_t _property_target(_checker_t *checker, const _context_t &context, uint32_t target, type_t type)
+        {
+            uint32_t count = syntax::child_count(context.tree, target);
+            uint32_t at = _property_before(checker, context, target, count);
+            if (same(type, TYPE_ERROR))
+            {
+                return TYPE_ERROR;
+            }
+            bool stepped = false;
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, target, index);
+                stepped = stepped || (_kind(context, suffix) == syntax::node_kind_t::selector && _is_step(context, suffix));
+            }
+            if (at == 0 || stepped)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0413, _range(context, target));
+                return TYPE_ERROR;
+            }
+            symbol_t property = core::at(&context.side->symbols, _place(context, syntax::child(context.tree, target, at)));
+            if (_row(checker, property).field_count < 2)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e2001, at + 1 == count ? _range(context, target) : _through(context, target, at));
+                return TYPE_ERROR;
+            }
+            for (uint32_t index = at + 1; index < count; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, target, index);
+                bool element = _kind(context, suffix) == syntax::node_kind_t::bracket;
+                if (element && !is_fixed(&checker->model->types, core::at(&context.side->types, _place(context, suffix))))
+                {
+                    _property_lent(checker, context, target, at, _range(context, target));
+                    return TYPE_ERROR;
+                }
+                if (!element && _kind(context, suffix) != syntax::node_kind_t::selector)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0413, _range(context, target));
+                    return TYPE_ERROR;
+                }
+            }
+            if (!_swizzle_written(checker, context, target))
+            {
+                return TYPE_ERROR;
+            }
+            _use_property(checker, property, true);
+            return type;
+        }
+
+        // A target whose path goes through a handle, checked as the value it reads: up to its last property it is one,
+        // and `plain`, an `=`, does not read what it writes whole.
+        static type_t _handle_target(_checker_t *checker, const _context_t &context, uint32_t target, bool plain)
+        {
+            uint32_t set_alone = checker->current->set_alone;
+            checker->current->set_alone = plain ? syntax::child(context.tree, target, syntax::child_count(context.tree, target) - 1) : 0;
+            _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
+            checker->current->set_alone = set_alone;
+            return _property_target(checker, context, target, operand.type);
+        }
+
         // A field of a variable, or of a field of one, to any depth (06 "Fields"): its type, read as an expression,
         // when its variable can be written, which is then written, never used (S4); the variable's own error
         // otherwise, as `_named_target` gives it: E0204 for a constant's, E0507 and E0512 for a parameter's. A
         // vector's swizzle in it as `_swizzle_written` allows (005/08 R5).
-        PYCO_SCRIPT_NOINLINE static type_t _field_target(_checker_t *checker, const _context_t &context, uint32_t target)
+        PYCO_SCRIPT_NOINLINE static type_t _field_target(_checker_t *checker, const _context_t &context, uint32_t target, bool plain)
         {
             uint32_t name = syntax::child(context.tree, target, 0);
             if (_kind(context, name) == syntax::node_kind_t::receiver)
             {
-                return _this_target(checker, context, target, target);
+                return _this_target(checker, context, target, target, plain);
             }
             symbol_t found = _lookup(checker, context, _name(context, name));
             symbol_t symbol = _meaning(checker, found);
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            if (symbol._value != 0 && !same(_row(checker, symbol).type, TYPE_ERROR) && _through_handle(checker, context, target, _row(checker, symbol).type))
+            {
+                return _handle_target(checker, context, target, plain);
+            }
             bool writable = kind == symbol_kind_t::local || (kind == symbol_kind_t::parameter && _row(checker, symbol).mode == parameter_mode_t::mutable_reference);
             if (!writable)
             {
@@ -870,7 +960,7 @@ namespace pyco_script
                 // kind but these two, and only when its type is known: one in error (a host's type, M5's) is quiet. The
                 // fields after it are still checked, as a read.
                 bool known = symbol._value != 0 && !same(_row(checker, symbol).type, TYPE_ERROR);
-                if ((known && !_through_handle(checker, context, target, _row(checker, symbol).type)) || symbol._value == 0)
+                if (known || symbol._value == 0)
                 {
                     PYCO_SCRIPT_UNUSED(_named_target(checker, context, name, 0));
                 }
@@ -895,17 +985,18 @@ namespace pyco_script
             return _written_type(checker, context, target, operand.type);
         }
 
-        static type_t _target_checked(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment);
+        static type_t _target_checked(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment, bool plain);
 
         // An assignment's target, then its path's use, a write, which a reference loop over it refuses (E1101). A
         // postfix target is checked as an expression, whose own end checks its path (`_postfix`), so only another
-        // target's is checked here: once, where checking it here as well reported E1101 twice (AQ256).
-        PYCO_SCRIPT_NOINLINE static type_t _target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment)
+        // target's is checked here: once, where checking it here as well reported E1101 twice (AQ256). `plain` for an
+        // `=`, which reads nothing of what it writes whole.
+        PYCO_SCRIPT_NOINLINE static type_t _target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment, bool plain)
         {
             uint32_t saved = checker->current->path_checked;
             bool postfix = _kind(context, target) == syntax::node_kind_t::postfix;
             checker->current->path_checked = postfix ? syntax::child(context.tree, target, 0) : target;
-            type_t type = _target_checked(checker, context, target, assignment);
+            type_t type = _target_checked(checker, context, target, assignment, plain);
             checker->current->path_checked = saved;
             if (!postfix)
             {
@@ -914,7 +1005,7 @@ namespace pyco_script
             return type;
         }
 
-        static type_t _target_checked(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment)
+        static type_t _target_checked(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment, bool plain)
         {
             switch (_kind(context, target))
             {
@@ -925,13 +1016,29 @@ namespace pyco_script
             case syntax::node_kind_t::name:
                 return _named_target(checker, context, target, assignment);
             case syntax::node_kind_t::receiver:
-                return _this_target(checker, context, target, target);
+                return _this_target(checker, context, target, target, plain);
             default:
                 break;
+            }
+            // A handle that a call gives has its properties written (20), whatever module the call's function is in.
+            bool called = false;
+            uint32_t count = _kind(context, target) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, target) : 0;
+            for (uint32_t index = 1; index + 1 < count; index++)
+            {
+                called = called || _kind(context, syntax::child(context.tree, target, index)) == syntax::node_kind_t::arguments;
+            }
+            if (called && _kind(context, syntax::child(context.tree, target, count - 1)) != syntax::node_kind_t::arguments)
+            {
+                return _handle_target(checker, context, target, plain);
             }
             symbol_t module = {0};
             if (_kind(context, target) == syntax::node_kind_t::postfix && _is_qualified(checker, context, target, &module))
             {
+                symbol_t constant = _meaning(checker, _export(checker, context, target, module, false));
+                if (constant._value != 0 && _row(checker, constant).kind == symbol_kind_t::constant && !same(_row(checker, constant).type, TYPE_ERROR) && _through_handle(checker, context, target, _row(checker, constant).type, 2))
+                {
+                    return _handle_target(checker, context, target, plain); // `scene.ROOT.value = 1`
+                }
                 // `shapes.LIMIT = 1`, or a field of one, `shapes.ORIGIN.x = 1`: an export, which no assignment reaches.
                 _use(checker, module);
                 _record_symbol(context, syntax::child(context.tree, target, 0), module);
@@ -954,17 +1061,21 @@ namespace pyco_script
             }
             if (_kind(context, target) == syntax::node_kind_t::postfix && _field_path(context, target))
             {
-                return _field_target(checker, context, target);
+                return _field_target(checker, context, target, plain);
             }
             bool through = false;
             if (_kind(context, target) == syntax::node_kind_t::postfix && _element_path(context, target, &through))
             {
                 // Written as a field is, through its elements too, each an element reference (06 R4): the variable's
                 // own error if it can't be, else the element's type.
-                return _field_target(checker, context, target);
+                return _field_target(checker, context, target, plain);
             }
             // A call, a parenthesized expression, an element (M4's), anything else: checked as an expression, then not
-            // a variable.
+            // a variable. A handle in parentheses has its properties written all the same (20).
+            if (count > 1 && _kind(context, syntax::child(context.tree, target, count - 1)) != syntax::node_kind_t::arguments)
+            {
+                return _handle_target(checker, context, target, plain);
+            }
             _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
             if (!same(operand.type, TYPE_ERROR))
             {
@@ -990,7 +1101,7 @@ namespace pyco_script
             }
             for (uint32_t index = 0; index < target_count; index++)
             {
-                core::at(&types, index) = _target(checker, context, syntax::child(context.tree, targets, index), assignment);
+                core::at(&types, index) = _target(checker, context, syntax::child(context.tree, targets, index), assignment, true);
             }
             if (count == 1 && target_count == 1 && same(core::at(&types, 0), TYPE_NONE))
             {
@@ -1039,7 +1150,7 @@ namespace pyco_script
                     type_t wanted = index < target_count && count == target_count ? core::at(&types, index) : TYPE_NONE;
                     _operand_t operand = _expression(checker, context, value, wanted);
                     // A span assigned whole, `values = other`, would keep it (11): E1103 at the value.
-                    if (_escapes(checker, context, value, &operand, "stored in a variable"))
+                    if (!_dropped(context, targets, index, count) && _escapes(checker, context, value, &operand, "stored in a variable"))
                     {
                         continue;
                     }
@@ -1157,7 +1268,7 @@ namespace pyco_script
                 return;
             }
             checker->current->map_insert = false;
-            type_t type = _target(checker, context, target, 0);
+            type_t type = _target(checker, context, target, 0, false);
             _operator_t operation = _compound_operator(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, 1))));
             if (checker->current->map_insert)
             {
@@ -1196,7 +1307,7 @@ namespace pyco_script
                 return;
             }
             checker->current->map_insert = false;
-            type_t type = _target(checker, context, target, 0);
+            type_t type = _target(checker, context, target, 0, false);
             if (same(type, TYPE_ERROR))
             {
                 return;
@@ -1828,6 +1939,10 @@ namespace pyco_script
         static symbol_t _walk_root(_checker_t *checker, const _context_t &context, uint32_t subject)
         {
             uint32_t base = subject;
+            if (_property_before(checker, context, subject, _kind(context, subject) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, subject) : 0) != 0)
+            {
+                return {0}; // a value of the host's (20)
+            }
             while (_kind(context, base) == syntax::node_kind_t::postfix)
             {
                 base = syntax::child(context.tree, base, 0);
@@ -1893,6 +2008,16 @@ namespace pyco_script
         // binding's index (AQ259).
         static void _held_place(_checker_t *checker, const _context_t &context, uint32_t subject, source::range_t at, bool writable)
         {
+            uint32_t property = _property_before(checker, context, subject, _kind(context, subject) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, subject) : 0);
+            if (property != 0)
+            {
+                // A value its host gave (20): read where it stands for the whole of the block, and never lent to it.
+                if (writable)
+                {
+                    _property_lent(checker, context, subject, property, at);
+                }
+                return;
+            }
             if (!_reference_subject(checker, context, subject))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0909, at);
@@ -2127,6 +2252,8 @@ namespace pyco_script
             {
                 uint32_t spanned = 0;
                 symbol_t held = _use_path(checker, context, subject, &checker->current->loop_steps, &spanned);
+                bool property = _property_before(checker, context, subject, _kind(context, subject) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, subject) : 0) != 0;
+                held = property ? symbol_t{0} : held; // a value of its own, which no write in the block reaches (20)
                 if (held._value != 0 && !core::push(&checker->current->loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->current->loop_steps.count - hold_steps, .subject = subject, .element = {0}, .binding = false, .writes_only = !reference}))
                 {
                     _refused(checker);
@@ -2568,6 +2695,7 @@ namespace pyco_script
                          .defers = 0,
                          .undefined = {.allocator = allocator, .seed = seed},
                          .dead = false,
+                         .set_alone = 0,
                          .writing_target = false,
                          .map_insert = false,
                          .indexed = {.allocator = allocator, .seed = seed},

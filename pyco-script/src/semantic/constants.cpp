@@ -2918,6 +2918,10 @@ namespace pyco_script
                         _meet(&reach, types, _row(checker, core::at(&model->captures, row.first_field + capture)).type);
                     }
                 }
+                if (!has_place(row))
+                {
+                    continue; // a function of the host's, whose call ends the run (E1801)
+                }
                 symbol_t outer = function;
                 while (_row(checker, outer).flags & SYMBOL_INLINE)
                 {
@@ -3463,8 +3467,11 @@ namespace pyco_script
                 else if (end == run_end_t::called_host)
                 {
                     // 18, 02 B8: at the constant, naming the host's function, each call of the stack a label.
+                    // A property's setter is the property here, as a script names it, and never its row's `value=`.
                     core::string_builder_t *called = _scratch(checker);
-                    if (core::append(called, report.host_scope) && core::append(called, core::text(".")) && core::append(called, report.host_name))
+                    core::string_view_t name = report.host_name;
+                    name.length -= core::ends_with(name, core::text("=")) ? 1 : 0;
+                    if (core::append(called, report.host_scope) && core::append(called, core::text(".")) && core::append(called, name))
                     {
                         _report_run_stack(checker, code_t::e1801, report.at.end._value != 0 ? report.at : expression, core::view(called), report);
                     }

@@ -715,10 +715,11 @@ static const char ALLOCATING[] = "point :: struct { x int, name string }\n"
 
 // Each allocation of `function`'s run refused in turn: each refusal ends out_of_memory with nothing leaked, its row
 // marked in `seen`, and past the last the run ends as it does unrefused. False, printed, when one did not; `swept`
-// counts the refusals.
-static bool _rows_refused(test::context_t *context, const bytecode::verified_program_t *program, uint32_t function, bool *seen, uint64_t *swept)
+// counts the refusals. The stacks move at every call, but where `still`: a host's function moves them itself then, and
+// goes on where they could not be.
+static bool _rows_refused(test::context_t *context, const bytecode::verified_program_t *program, uint32_t function, bool *seen, uint64_t *swept, bool still = false)
 {
-    const vm::options_t options = {.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = true};
+    const vm::options_t options = {.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = !still};
     // Room for every result a swept program gives (006/01's give three), compared whole.
     uint64_t whole[16] = {};
     {
@@ -821,6 +822,37 @@ namespace
     };
 } // namespace
 
+// A call of a host's function, `test.made() bool`, which makes a string and drops it, and ends the entry with no memory
+// where it can't (plans/007-boundary 02).
+namespace
+{
+    const type_t MADE_RESULTS[] = {type_t::boolean};
+    const instruction_t MADE_CODE[] = {
+        {.opcode = opcode_t::host_call, .a = 0, .b = 0, .c = 1, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const hand_function_t MADE_FUNCTIONS[] = {
+        {.name = "main", .parameters = {}, .results = {MADE_RESULTS, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {MADE_CODE, 2}, .name_range = {}, .modes = {}, .slots = {},
+         .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    };
+    const hand_text_form_t MADE_FORMS[] = {{bytecode::text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::boolean), {}}};
+    const uint32_t MADE_RESULT_FORMS[] = {0};
+    const bytecode::signature_t MADE_SIGNATURES[] = {{.parameters = {}, .modes = {}, .results = {MADE_RESULTS, 1}, .write_back_count = 0, .slots = {}}};
+    const bytecode::host_function_t MADE_CALLED[] = {{.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("made"), .signature = 0, .effect = bytecode::host_effect_t::reads, .forms = {MADE_RESULT_FORMS, 1}, .traps = {}}};
+    const hand_memory_t MADE_MEMORY = {.records = {}, .constants = {}, .strings = {}, .text_forms = {MADE_FORMS, 1}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {MADE_SIGNATURES, 1}, .method_tables = {}, .host_types = {}, .host_constants = {}, .host_functions = {MADE_CALLED, 1}, .host_traps = {}};
+} // namespace
+
+static void _makes_a_string(host_call_t *call, void *)
+{
+    uint64_t word = 0;
+    if (!vm::make_string(call->context, "made and dropped", 16, &word))
+    {
+        call->raised = vm::RAISED_OUT_OF_MEMORY;
+        return;
+    }
+    vm::give_scalar(call, 0, 1);
+}
+
 void every_allocating_row_is_refused_at_its_row(test::context_t *context)
 {
     built_program_t built = {};
@@ -848,6 +880,10 @@ void every_allocating_row_is_refused_at_its_row(test::context_t *context)
     bytecode::verified_program_t interfaced = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, INTERFACE_FUNCTIONS, 5, false, &interfaced, &INTERFACE_MEMORY));
     clean = _rows_refused(context, &interfaced, 0, seen, &swept) && clean;
+    bytecode::verified_program_t making = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, MADE_FUNCTIONS, 1, true, &making, &MADE_MEMORY));
+    bytecode::set_host_function(&making, 0, _makes_a_string, nullptr);
+    clean = _rows_refused(context, &making, 0, seen, &swept, true) && clean;
     uint32_t rows = 0;
     uint32_t missed = 0;
     for (uint32_t index = 0; index < OPCODES; index++)
@@ -870,6 +906,7 @@ void every_allocating_row_is_refused_at_its_row(test::context_t *context)
     bytecode::destroy(&valued);
     bytecode::destroy(&sorted);
     bytecode::destroy(&interfaced);
+    bytecode::destroy(&making);
     bytecode::destroy(&shared);
     bytecode::destroy(&program);
     destroy(&built);

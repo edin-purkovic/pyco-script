@@ -989,6 +989,10 @@ namespace pyco_script
                     _not_inferred(checker, context, symbol, 0, node, range);
                     return ERROR_OPERAND;
                 }
+                if (!has_place(row))
+                {
+                    _host_function_value(checker, symbol);
+                }
                 return {.type = row.type, .value = {0}};
             case symbol_kind_t::built_in_function:
                 // A built-in is a value only where a function type is expected, which chooses its form (R18, R21).
@@ -1014,6 +1018,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             case symbol_kind_t::field: // in a namespace of its own, which only a selector or a literal reaches
             case symbol_kind_t::method:
+            case symbol_kind_t::property:
             case symbol_kind_t::enum_case:
             case symbol_kind_t::member:
                 return ERROR_OPERAND;

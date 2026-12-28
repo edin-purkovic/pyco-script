@@ -45,6 +45,15 @@ error, never a script's. The host API refuses:
     1, an enum's value no case has, a string that is not UTF-8), or whose string, array or map inside a struct is not
     the empty one;
   - anything registered once a program was compiled with the host;
+- *Pending user review (plans/007-boundary 02):* what follows here, up to the coroutines' line:
+  - a function whose signature is no function's type ([05](05-functions.md#definitions)), or names a type the host did
+    not declare before it, a type parameter or an interface;
+  - a `pure` or `reads` function with a parameter it writes, a `&mutable` one, since a call that is dropped would drop
+    the write;
+  - a function that names a trap of another host's, or one trap twice ([below](#host-traps));
+  - a method whose first parameter is no handle and no value type of the host's, or is a handle not passed by value;
+  - a property of anything but a handle, or one with no getter; and two members of one type with one name, a field, a
+    method or a property;
 - an `awaitable` host function that is also `may_call_script`, or whose result is not a task type, and the misuses of
   coroutine roots [23](23-coroutines.md#steps-depth-and-events) lists.
 
@@ -167,15 +176,24 @@ rather than `scene.set_position(target, scene.position(target) + velocity * dt)`
 
 - **One getter call per read and one setter call per write,** in the order of evaluation of
   [04](04-statements.md#assignment), and nothing cached: a property is a host call, and the reader should know it is.
-- **A write into a property's components is read, change, write.** `target.position.x = 1.0` gets `position`, sets its
-  `x` and calls the setter with the result. Compound assignments, `++`, `--` and swizzle writes work the same way, and
-  each such statement makes exactly one get and one set of its target.
-- **The get comes where the target is evaluated,** before the value, and the set after it, as 04 orders every compound
-  assignment. Reads of properties inside the value are gets of their own.
-- **A property is not a variable.** It can be an `&` argument, read into a temporary for the call, but not a `&mutable`
-  argument or the receiver of a mutable method (E2002), whose note says to read it into a local, change that, and assign
-  it back.
+- **A write into a part of a property is read, change, write.** `target.position.x = 1.0` gets `position`, sets its `x`
+  and calls the setter with the result. A swizzle, a field and an element of a fixed array are written the same way, and
+  each target of a statement makes exactly one get and one set.
+- **`=` makes the get right before the set** (*pending user review, plans/007-boundary U7*), after every value of the
+  statement and target by target, so `target.position.x, target.position.y = 1.0, 2.0` writes both. A whole property,
+  `target.position = p`, is set alone.
+- **A compound assignment, `++` and `--` make the get where the target is evaluated,** before the value, and the set
+  after it, as 04 orders them. Reads of properties inside the value are gets of their own, and what the value changes in
+  the same property is written over.
+- **A property is not a variable.** It can be an `&` argument, or what a `&` loop or binding reads, a temporary for the
+  call or the block, but not a `&mutable` argument, a `&mutable` loop's or binding's collection, or the receiver of a
+  mutable method (E2002), whose note says to read it into a local, change that, and assign it back.
+- **An element of a dynamic array and a map's key are not written through a property** (*pending user review,
+  plans/007-boundary U7*): `target.items[0] = 3` would copy the host's whole array for one write, so it is E2002 too.
 - **A property without a setter is read-only**, and assigning it is an error (E2001).
+- **Through `?.` a property is only read,** `target?.value ?? 0`, as a field is
+  ([08](08-optionals-and-results.md#getting-the-value-out)). It names no place to write (E0413), so the handle is bound
+  first: `if found := target { found.value = 1 }`.
 - Properties exist on handles only. A value type has real fields, and a property there would look like a field without
   being one.
 
@@ -231,10 +249,53 @@ The get of `thing.value` comes first and reads 4; `overwrite` then sets 100, and
 ```pyco
 import test
 
+overwrite :: function(target test.object) int {
+    target.value = 100
+    return 1
+}
+
+main :: function() (int, int) {
+    first := test.make(4)
+    second := test.make(5)
+    first.value, second.value = overwrite(second), first.value
+    return first.value, second.value
+}
+# expect: 1, 4
+```
+
+Both values are evaluated before either set, the second reading 4, and the sets then write over what `overwrite` set.
+
+```pyco
+import test
+
 main :: function() int {
     thing := test.make(4)
     thing.serial = 5   # expect error E2001 at "thing.serial"
     return thing.serial
+}
+```
+
+```pyco
+import test
+
+main :: function() (int, int) {
+    missing := test.find(9)?.value ?? -1
+    thing := test.make(4)
+    if found := test.find(thing.serial) {
+        found.value = 6
+    }
+    return missing, test.find(1)?.value ?? -1
+}
+# expect: -1, 6
+```
+
+```pyco
+import test
+
+main :: function() int {
+    thing := test.make(4)
+    test.find(1)?.value = 6   # expect error E0413 at "test.find(1)?.value"
+    return thing.value
 }
 ```
 
@@ -352,11 +413,14 @@ main :: function() (int, int, ?test.object) {
 ### Host traps
 
 A host function that can fail should say so in its result, with a `?T` or a `T or E`, so the script handles it with
-`try`, `match`, `??` or `if` ([07](07-enums-and-match.md#match), [08](08-optionals-and-results.md)). When failing
-must stop the entry, the host function **traps with a host trap**, a name the host registered, written `module.name`, so
-it never collides with a language trap. It stops the entry as every trap does ([README](README.md#normative-terms)): at
-the call, with the script's call stack, and nothing after it runs. Host traps join `stack_overflow`, `budget_exhausted`
-and `out_of_memory` as the traps whose occurrence the host decides ([05](05-functions.md#limits-the-host-sets)).
+`try`, `match`, `??` or `if` ([07](07-enums-and-match.md#match), [08](08-optionals-and-results.md)). When failing must
+stop the entry, the host function **traps with a host trap**, a name the host registered, written `module.name`, so it
+never collides with a language trap. *Pending user review (plans/007-boundary 02):* a host function raises the host's
+own traps alone, and only those its declaration names. A function that names none can't trap, so a call of it is dropped
+where its effect allows; a call of one that names any is never dropped, whatever its effect. A host trap stops the entry
+as every trap does ([README](README.md#normative-terms)): at the call, with the script's call stack, and nothing after
+it runs. Host traps join `stack_overflow`, `budget_exhausted` and `out_of_memory` as the traps whose occurrence the host
+decides ([05](05-functions.md#limits-the-host-sets)).
 
 ```pyco
 import test
@@ -366,6 +430,29 @@ main :: function() int {
     return 1
 }
 ```
+
+### What a host function keeps
+
+*Pending user review (plans/007-boundary 02), the whole section.* A host function runs inside a script's entry, and what
+it gives back is used as if a script had made it. So the call is held to its declaration once the function has returned,
+in every build, and a function that broke it ends the entry there. That is a fault of the host's and no trap of the
+script's: the host is told which function it was and what it did, and nothing after the call runs. A host function:
+
+- **reads each argument as its own type, and gives every result it declares,** each a value its type has: a `bool` that
+  is 0 or 1, an enum's value or tag of one of its cases, and the same for what it writes through a `&mutable` parameter;
+- **makes strings of valid UTF-8 alone** ([10](10-strings.md)): asked for one of any other bytes, the host API
+  makes none and says so, and the function chooses what to do, but bytes it gives as a result are a value its type
+  doesn't have;
+- **traps with a trap its declaration names** ([above](#host-traps));
+- **starts no entry on the context that is running it,** unless it is `may_call_script`, and destroys neither that
+  context nor its program;
+- **leaves the thread's floating-point environment as it found it,** and throws no C++ exception out of itself.
+
+A function that has no memory for what it makes may end the entry with `out_of_memory`, as the script's own making would
+([05](05-functions.md#limits-the-host-sets)): the one trap of the language's that a host's function ends an entry by.
+
+What a host lent or gave a script before the fault, or before a trap, holds valid values and nothing more is promised of
+it.
 
 ## Events and emit
 
@@ -666,6 +753,9 @@ program, so they trap at the same place at every optimization level:
 - **a comparison past the budget, or interrupted, traps with `budget_exhausted` at the comparison**, the budget and
   the interrupt read at each pair, so a comparison of long arrays stops within one pair;
 - **depth counts the calls of script functions as written**, inlined ones included;
+- *Pending user review (plans/007-boundary 02):* **a call of a host function is no step and no level,** a property's get
+  and set among them, so a loop that calls the host is bounded by its own iterations; a call through a function value or
+  an interface counts one step and one level whatever it reaches, a host's function too;
 - **a call that meets both limits traps with `stack_overflow`**, since a call not made is no step;
 - **the host's call of an entry counts one step and one level**, as any call of a script function does;
 - **an entry that resumes a coroutine** counts both from where its tasks stopped

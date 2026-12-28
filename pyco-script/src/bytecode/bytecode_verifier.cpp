@@ -9245,14 +9245,21 @@ namespace pyco_script
             core::free(verified->_allocator, verified->_host_places, sizeof(host_place_t) * verified->_host_place_count, alignof(host_place_t));
             core::free(verified->_allocator, verified->_checked_forms, sizeof(bool) * verified->_checked_form_count, alignof(bool));
             core::free(verified->_allocator, verified->_case_values, sizeof(uint64_t) * verified->_case_value_count, alignof(uint64_t));
+            core::free(verified->_allocator, verified->_given_traps, sizeof(uint64_t) * verified->_given_trap_count, alignof(uint64_t));
             verified->_host_callees = nullptr;
             verified->_host_places = nullptr;
             verified->_checked_forms = nullptr;
             verified->_case_values = nullptr;
+            verified->_given_traps = nullptr;
+            core::destroy(&verified->_given_types);
+            core::destroy(&verified->_asked_types);
+            core::destroy(&verified->_given_names);
+            core::destroy(&verified->_given_name_ends);
             verified->_host_callee_count = 0;
             verified->_host_place_count = 0;
             verified->_checked_form_count = 0;
             verified->_case_value_count = 0;
+            verified->_given_trap_count = 0;
         }
 
         // Whether each form holds what T6's walk tests, by its bytes where it stands: a `bool`, a presence, a tag, an
@@ -9346,7 +9353,14 @@ namespace pyco_script
             uint32_t children = text_child_count(program);
             verified->_case_values = children > 0 ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * children, alignof(uint64_t))) : nullptr;
             verified->_case_value_count = verified->_case_values != nullptr ? children : 0;
-            if (verified->_host_callee_count != count || verified->_host_place_count != places || verified->_checked_form_count != forms || verified->_case_value_count != children || !_order_cases(verified))
+            uint32_t traps = host_trap_count(program);
+            verified->_given_traps = traps > 0 ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * traps, alignof(uint64_t))) : nullptr;
+            verified->_given_trap_count = verified->_given_traps != nullptr ? traps : 0;
+            for (uint32_t trap = 0; trap < verified->_given_trap_count; trap++)
+            {
+                verified->_given_traps[trap] = name_hash(host_trap(program, trap).whole);
+            }
+            if (verified->_given_trap_count != traps || verified->_host_callee_count != count || verified->_host_place_count != places || verified->_checked_form_count != forms || verified->_case_value_count != children || !_order_cases(verified))
             {
                 return false; // `destroy` gives back what was made
             }
@@ -9417,6 +9431,95 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < verified->_host_callee_count && called != nullptr, "a function of the program's host, given its address");
             verified->_host_callees[index].called = called;
             verified->_host_callees[index].function_data = function_data;
+        }
+
+        uint64_t name_hash(core::string_view_t name)
+        {
+            return core::hash_bytes(name.data, name.length, 0);
+        }
+
+        uint64_t host_trap_hash(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_given_trap_count, "a trap of the program's host");
+            return verified->_given_traps[index];
+        }
+
+        void forget_host(verified_program_t *verified)
+        {
+            core::destroy(&verified->_given_types);
+            core::destroy(&verified->_given_names);
+            core::destroy(&verified->_given_name_ends);
+            core::destroy(&verified->_asked_types);
+            verified->_given_types.allocator = verified->_allocator;
+            verified->_given_names.allocator = verified->_allocator;
+            verified->_given_name_ends.allocator = verified->_allocator;
+            verified->_asked_types.allocator = verified->_allocator;
+        }
+
+        bool set_host_type_form(verified_program_t *verified, uint64_t type, uint32_t form)
+        {
+            PYCO_SCRIPT_ASSERT(type != 0 && form < text_form_count(&verified->_program), "a type of the program's host, and its form");
+            return core::insert(&verified->_given_types, type, form);
+        }
+
+        uint32_t host_type_form(const verified_program_t *verified, uint64_t type)
+        {
+            const uint32_t *form = core::find(&verified->_given_types, type);
+            return form != nullptr ? *form : NO_TYPE_FORM;
+        }
+
+        bool keep_host_name(verified_program_t *verified, core::string_view_t name)
+        {
+            bool kept = core::reserve_grown(&verified->_given_names, uint64_t{verified->_given_names.count} + name.length);
+            for (uint32_t at = 0; at < name.length && kept; at++)
+            {
+                kept = core::push(&verified->_given_names, name.data[at]);
+            }
+            return kept && core::push(&verified->_given_name_ends, verified->_given_names.count);
+        }
+
+        static core::string_view_t _given_name(const verified_program_t *verified, uint32_t place)
+        {
+            if (place >= verified->_given_name_ends.count)
+            {
+                return {};
+            }
+            uint32_t first = place == 0 ? 0 : verified->_given_name_ends.data[place - 1];
+            return {.data = verified->_given_names.data + first, .length = verified->_given_name_ends.data[place] - first};
+        }
+
+        core::string_view_t host_value_name(const verified_program_t *verified, uint32_t index, uint32_t at)
+        {
+            return _given_name(verified, static_cast<uint32_t>(host_callee(verified, index).places - verified->_host_places) + at);
+        }
+
+        bool keep_asked_type(verified_program_t *verified, core::string_view_t name)
+        {
+            PYCO_SCRIPT_ASSERT(verified->_given_name_ends.count == verified->_host_place_count + verified->_asked_types.count, "every value's name kept before a type's");
+            return core::push(&verified->_asked_types, name_hash(name)) && keep_host_name(verified, name);
+        }
+
+        uint32_t asked_type(const verified_program_t *verified, uint64_t type)
+        {
+            for (uint32_t at = 0; at < verified->_asked_types.count; at++)
+            {
+                if (verified->_asked_types.data[at] == type)
+                {
+                    return at;
+                }
+            }
+            return UINT32_MAX;
+        }
+
+        core::string_view_t asked_type_name(const verified_program_t *verified, uint32_t at)
+        {
+            return at < verified->_asked_types.count ? _given_name(verified, verified->_host_place_count + at) : core::string_view_t{};
+        }
+
+        bool form_checked(const verified_program_t *verified, uint32_t form)
+        {
+            PYCO_SCRIPT_ASSERT(form < verified->_checked_form_count, "a form of a program that calls its host's functions");
+            return verified->_checked_forms[form];
         }
 
         bool host_functions_given(const verified_program_t *verified)

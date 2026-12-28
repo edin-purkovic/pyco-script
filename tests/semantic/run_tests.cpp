@@ -477,6 +477,11 @@ static const test::case_t CASES[] = {
     {"an_interface_value_is_laid_out_as_two_words", an_interface_value_is_laid_out_as_two_words},
     {"built_in_methods_are_judged_as_members", built_in_methods_are_judged_as_members},
     {"an_interface_reference_parameter_takes_its_value_by_its_mode", an_interface_reference_parameter_takes_its_value_by_its_mode},
+    {"a_hosts_functions_are_called_as_a_scripts_are", a_hosts_functions_are_called_as_a_scripts_are},
+    {"a_property_is_no_variable", a_property_is_no_variable},
+    {"a_constant_calls_no_host", a_constant_calls_no_host},
+    {"a_property_lends_nothing", a_property_lends_nothing},
+    {"a_private_method_is_its_modules", a_private_method_is_its_modules},
 };
 
 int main(int argument_count, char **arguments)

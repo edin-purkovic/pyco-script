@@ -23,6 +23,7 @@ PYCO_SCRIPT_FEATURE(compile_time_calls, 18, "M4b") // a call of a script functio
 PYCO_SCRIPT_FEATURE(math_module, 21, "M4a")        // `import math`
 PYCO_SCRIPT_FEATURE(strings_module, 22, "M4a")     // `import strings`
 PYCO_SCRIPT_FEATURE(host_functions, 20, "M5")      // a host's function, method or property, by its name
+PYCO_SCRIPT_FEATURE(nested_entries, 20, "M5")      // a host's function that may call script, by its name
 PYCO_SCRIPT_FEATURE(events, 20, "M5")              // `emit`
 PYCO_SCRIPT_FEATURE(annotations, 19, "M5")         // `@name` on a definition or a parameter
 PYCO_SCRIPT_FEATURE(coroutines, 23, "M7")          // `async`, `await`, task types

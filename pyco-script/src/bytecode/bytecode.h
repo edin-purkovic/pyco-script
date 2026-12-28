@@ -2385,10 +2385,12 @@ namespace pyco_script
             host_place_t *_host_places;
             bool *_checked_forms;
             uint64_t *_case_values;
+            uint64_t *_given_traps; // for each trap of its host's, its whole name's hash, by which a function raises it
             uint32_t _host_callee_count;
             uint32_t _host_place_count;
             uint32_t _checked_form_count;
             uint32_t _case_value_count;
+            uint32_t _given_trap_count;
             uint32_t _field_count;
             uint32_t _function_count;
             // The compile-time program's, whose tables grow with it (plans/006-abstraction 04 R3 (b), R19): each
@@ -2403,6 +2405,14 @@ namespace pyco_script
             uint32_t _array_room;
             uint32_t _map_room;
             core::array_t<uint64_t> _grown_blocks;
+            // What `host::give_functions` keeps of the host for the functions a call uses, by names alone, since a host
+            // may be gone and another stand at its address (AQ714): each type's text form here by its name's hash; the
+            // names of its functions' parameters, one after the other, with where each ends, in the order of
+            // `_host_places`; and the types its functions make values of, whose names follow those.
+            core::hash_map_t<uint64_t, uint32_t> _given_types;
+            core::array_t<char> _given_names;
+            core::array_t<uint32_t> _given_name_ends;
+            core::array_t<uint64_t> _asked_types;
         };
 
         // The function at `index`'s call record, inline, since every call reads it.
@@ -2422,6 +2432,28 @@ namespace pyco_script
         // program is run, and once; `host_functions_given` is whether each has its own, without which no entry runs.
         void set_host_function(verified_program_t *verified, uint32_t index, void (*called)(host_call_t *call, void *function_data), void *function_data);
         bool host_functions_given(const verified_program_t *verified);
+        // What a host's type or trap is known by wherever a pointer or a number would be some host's: its whole name's
+        // hash, `[]scene.node` or `scene.refused`, the same in every host and every run. 0 is no name's: a host
+        // refuses one that has it, as it refuses the second of two of one hash.
+        uint64_t name_hash(core::string_view_t name);
+        uint64_t host_trap_hash(const verified_program_t *verified, uint32_t index); // of the program's trap `index`
+        // The text form of each of the host's types that the functions it calls take, give or hold (N5), by its name's
+        // hash; NO_TYPE_FORM for any other. Given a host anew, the last's are forgotten first, the names below too.
+        // False when the allocator refuses.
+        void forget_host(verified_program_t *verified);
+        [[nodiscard]] bool set_host_type_form(verified_program_t *verified, uint64_t type, uint32_t form);
+        uint32_t host_type_form(const verified_program_t *verified, uint64_t type);
+        // The name of each value of each of the host's functions in turn, an empty one for a result, and then that of
+        // value `at` of function `index`; empty until they are kept. False when the allocator refuses.
+        [[nodiscard]] bool keep_host_name(verified_program_t *verified, core::string_view_t name);
+        core::string_view_t host_value_name(const verified_program_t *verified, uint32_t index, uint32_t at);
+        // The name of a type the host's functions make values of, kept after every value's, for a breach that names it:
+        // its place among them by its hash, UINT32_MAX for any other, and its name by that place, empty past them.
+        [[nodiscard]] bool keep_asked_type(verified_program_t *verified, core::string_view_t name);
+        uint32_t asked_type(const verified_program_t *verified, uint64_t type);
+        core::string_view_t asked_type_name(const verified_program_t *verified, uint32_t at);
+        // Whether a value of `form` holds a byte T6's walk tests: a `bool`, a presence, a tag or an enum's value.
+        bool form_checked(const verified_program_t *verified, uint32_t form);
 
         // ---- what a host wrote, held to its type (host_values.cpp, plans/007-boundary 02 T6, N1) --------------------
         //

@@ -212,6 +212,39 @@ namespace pyco_script
         evaluator::ran_t run_evaluator(core::tracking_allocator_t *run, const bytecode::program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, evaluator::outcome_t *outcome,
                                        evaluator::mode_t mode);
 
+        // ---- a program that calls its host's functions (plans/007-boundary 02 B9) -----------------------------------
+
+        // How the oracle's run with a host ended, by its bridge (host_bridge.h): the calls it made, and the last
+        // trap of the host's own or breach, as the VM's context says them.
+        struct hosted_end_t
+        {
+            uint32_t calls;
+            uint32_t host_trap;
+            vm::breach_t breach;
+            uint32_t breach_value;
+        };
+
+        // The runs a program is compared over: the interpreter's, the evaluator's and the VM's two.
+        constexpr uint32_t HOSTED_RUNS = 4;
+
+        // The host of a comparison. `give` gives a program the functions it calls, false when it could not. `begin`,
+        // or null, gives run `run` what its context's `user_data` is, made anew; `alike`, or null, whether the runs
+        // begun since the interpreter's left the same behind them, else how they differ.
+        struct compared_host_t
+        {
+            bool (*give)(bytecode::verified_program_t *program, void *user);
+            void *(*begin)(void *user, uint32_t run);
+            bool (*alike)(void *user, core::string_builder_t *difference);
+            void *user;
+            hosted_end_t ends[2]; // the interpreter's and the evaluator's, once they have run
+        };
+
+        // interpreter::run of `entry` of `ir`, as `*ran` says, with the host of `hosted` when the program calls one's
+        // functions: the interpreter calls them through the program's bytecode, which is generated first, with `plain`
+        // as `generates_alike` takes it. Anything but `alike` is codegen's or the allocator's word, and nothing ran.
+        [[nodiscard]] compared_t interpret(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, compared_host_t *hosted,
+                                           interpreter::outcome_t *outcome, interpreter::ran_t *ran, core::string_builder_t *difference, core::view_t<const ir::function_t> plain = {});
+
         // `entry` of `program` run by the VM with `arguments`, under `limits`, each at least 1, which the VM reads as
         // the evaluator does, and held to `expected`, the evaluator's run of it: once as a host would run it, and once
         // with both stacks moved at every call (09 R2's test mode), so a pointer one kept past a call is a use after
@@ -223,16 +256,20 @@ namespace pyco_script
         // refuses is `work_capped`, unless that run made more than WORK_RUN_TIMES times `expected_made`, what the
         // evaluator's run of it made on its side (AQ293), a difference; and a run it does not refuse is a difference
         // past that too, where `expected_made` is at least WORK_RATIO_FLOOR (AQ296).
+        // With `hosted`, each run's context holds a `user_data` of its own from it, and ends as `hosted` says the
+        // evaluator's did.
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
-                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work = nullptr, uint64_t expected_made = 0);
+                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work = nullptr, uint64_t expected_made = 0, compared_host_t *hosted = nullptr);
 
         // generates_alike(), into `program`, then `entry` run on the program by the evaluator, trusting it since it is
         // verified, under the cap (run_evaluator), and held to `expected`, the IR interpreter's run on the same IR
         // under the same limits, and by the VM, held to the evaluator's (vm_alike). The evaluator capped is `capped`.
         // With `work`, an input's (AQ200), the evaluator's run takes its evaluator side and the VM's its VM side; one
-        // its side refused is `work_capped`.
+        // its side refused is `work_capped`. A program that calls its host's functions is given them by `hosted`, and
+        // `expected` is `interpret`'s run with it: the calls, the trap or the breach that ended each run and what the
+        // runs left are held alike too.
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work = nullptr, core::view_t<const ir::function_t> plain = {});
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work = nullptr, core::view_t<const ir::function_t> plain = {}, compared_host_t *hosted = nullptr);
 
         // Whether one program's bytecode at O0 and optimized names its functions alike (plans/003 08 AQ10): the same
         // functions by the same names, and each name found by `find` in both or in neither, at one index, since

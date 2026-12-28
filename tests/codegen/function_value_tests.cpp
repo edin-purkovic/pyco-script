@@ -4,6 +4,8 @@
 
 #include "programs.h"
 
+#include "differential/tested_host.h"
+
 #include <stdio.h>
 
 using namespace pyco_script;
@@ -555,4 +557,70 @@ void a_value_in_parentheses_is_the_value_it_holds(test::context_t *context)
         snprintf(name, sizeof(name), "a function value in parentheses, program %u", index);
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index], name));
     }
+}
+
+// Whether `files`' `main` gives `wanted`, scalars alone, on the IR and as bytecode at both levels; printed when not.
+static bool _modules_give(test::context_t *context, const ir_file_t *files, uint32_t count, core::view_t<const uint64_t> wanted, const char *name)
+{
+    bool all = true;
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        built_program_t built = {};
+        build_program(context->allocator, files, count, true, &built);
+        core::string_builder_t said = {.bytes = {.allocator = context->allocator}};
+        const interpreter::limits_t limits = {.recursion_limit = 16, .step_budget = 1000};
+        bool held = built.built && (level == 0 || optimize_program(&built)) && bytecode_runs_alike(context, &built, limits, &said);
+        differential::tested_host_t tested = {};
+        differential::make_tested_host(&tested);
+        interpreter::outcome_t outcome = {.allocator = context->allocator};
+        interpreter::ran_t ran = interpreter::ran_t::refused;
+        held = held && differential::interpret(context->allocator, &built.ir, &built.registry, static_cast<uint32_t>(built.ir.entry), limits, &tested.hosted, &outcome, &ran, &said, plain_forms(&built)) == differential::compared_t::alike;
+        held = held && outcome.results.count == wanted.count;
+        for (uint32_t index = 0; index < wanted.count && held; index++)
+        {
+            held = outcome.results.data[index] == wanted.data[index];
+        }
+        if (!held)
+        {
+            PYCO_SCRIPT_UNUSED(listing(&built, &said));
+            printf("%s, level %u: %.*s%.*s\n", name, level, static_cast<int>(said.bytes.count), said.bytes.data, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+        }
+        all = all && held;
+        interpreter::destroy(&outcome);
+        differential::destroy(&tested);
+        core::destroy(&said.bytes);
+        destroy(&built);
+    }
+    return all;
+}
+
+void another_modules_function_is_a_value(test::context_t *context)
+{
+    // AQ709: a function passed by the name its module gives it, `lib.twice`, in parentheses, an instance of a generic
+    // named with its type argument, a member of a selective import, one of the host's and one of the language's own
+    // modules, each at both levels.
+    static const ir_file_t FILES[] = {
+        {"main.pyco", "import lib\nimport lib { thrice }\nimport math\nimport test\n\napply :: function(called function(int) int, value int) int {\n    return called(value)\n}\n\n"
+                      "root :: function(called function(float) float, value float) float {\n    return called(value)\n}\n\n"
+                      "main :: function() (int, int, int, int, int, int, float) {\n    values := [1, 3, 2]\n    values.sort_by(lib.negated)\n"
+                      "    return apply(lib.twice, 4), apply((lib.twice), 5), apply(lib.same[int], 6), apply(thrice, 7), apply(test.square, 8), values[0], root(math.sqrt, 81.0)\n}\n"},
+        {"lib.pyco", "export twice :: function(value int) int {\n    return value * 2\n}\n\nexport thrice :: function(value int) int {\n    return value * 3\n}\n\n"
+                     "export negated :: function(value int) int {\n    return -value\n}\n\nexport same :: function[T](value T) T {\n    return value\n}\n"},
+    };
+    static const uint64_t WANTED[] = {8, 10, 6, 21, 64, 3, 0x41100000};
+    PYCO_SCRIPT_CHECK(context, _modules_give(context, FILES, PYCO_SCRIPT_COUNT_OF(FILES), {.data = WANTED, .count = PYCO_SCRIPT_COUNT_OF(WANTED)}, "another module's function"));
+}
+
+void another_modules_types_convert(test::context_t *context)
+{
+    // AQ710: a conversion to a struct and to an interface by the name its module gives it, beside a distinct
+    // type's and an enum's, and a host's struct's.
+    static const ir_file_t FILES[] = {
+        {"main.pyco", "import lib\nimport test\n\nmine :: distinct lib.point\nyours :: distinct test.particle\n\n"
+                      "main :: function() (int, int, int, int, int, int, float) {\n    held := mine(lib.point { .x = 3 })\n    speck := yours(test.particle { .position = vec3(2.5) })\n    spot := lib.point { .x = 5 }\n"
+                      "    return lib.point(held).x, lib.point(held).sum(), lib.seen(spot).sum(), lib.seen(spot).sum() + lib.next(lib.seen(spot)), int(lib.tone(1)), int(lib.meters(4)), test.particle(speck).position.y\n}\n"},
+        {"lib.pyco", "export point :: struct { x int }\n\nexport point.sum :: function() int {\n    return this.x + 1\n}\n\nexport seen :: interface { sum :: function() int }\n\nexport tone :: enum { low = 1 }\n\nexport meters :: distinct int\n\nexport next :: function(held seen) int {\n    return held.sum() + 1\n}\n"},
+    };
+    static const uint64_t WANTED[] = {3, 4, 6, 13, 1, 4, 0x40200000};
+    PYCO_SCRIPT_CHECK(context, _modules_give(context, FILES, PYCO_SCRIPT_COUNT_OF(FILES), {.data = WANTED, .count = PYCO_SCRIPT_COUNT_OF(WANTED)}, "another module's types"));
 }

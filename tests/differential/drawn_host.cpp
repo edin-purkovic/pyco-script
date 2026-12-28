@@ -194,7 +194,7 @@ namespace pyco_script
                 seed = callee.places[index].record == bytecode::NO_RECORD ? core::mix64(seed ^ vm::arguments_of(call)[callee.places[index].at]) : seed;
             }
             drawing_t drawing = {.context = call->context, .host = host, .random = {.state = seed}};
-            uint32_t broken = test::below(&drawing.random, 256) < host->broken_calls ? 1 + test::below(&drawing.random, 6) : 0;
+            uint32_t broken = test::below(&drawing.random, 256) < host->broken_calls ? 1 + test::below(&drawing.random, 7) : 0;
             for (uint32_t index = 0; index < callee.parameter_count; index++)
             {
                 const bytecode::host_place_t &place = callee.places[index];
@@ -259,6 +259,9 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(vm::run(call->context, call->context->program, 0, {}, results));
                 break;
             }
+            case 7:
+                call->raised = vm::RAISED_OUT_OF_MEMORY;
+                break;
             default:
                 break;
             }

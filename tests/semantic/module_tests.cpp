@@ -356,9 +356,32 @@ void imports_reach_constants_across_modules(test::context_t *context)
     destroy_program(&compiled);
 }
 
+void a_private_method_is_its_modules(test::context_t *context)
+{
+    // AQ711, 17's "Exports": a method that isn't exported is called in its module alone, whoever asked for the generic
+    // that calls it; a struct's, a distinct type's and an enum's, through `?.` and with no call; E0604 at its name.
+    static const char *const LIB = "export point :: struct { x int }\n\npoint.sum :: function() int {\n    return this.x\n}\n\nexport point.twice :: function() int {\n    return this.sum() * 2\n}\n\nexport meters :: distinct int\n\n"
+                                   "meters.half :: function() int {\n    return int(this) / 2\n}\n\nexport meters.whole :: function() int {\n    return this.half() * 2\n}\n\nexport tone :: enum { low, high }\n\ntone.next :: function() tone {\n    return tone.high\n}\n\nexport tone.after :: function() tone {\n    return this.next()\n}\n\nsummed :: interface { sum :: function() int }\n\n"
+                                   "export box[T] :: struct { held T }\n\nbox[T].first :: function() T {\n    return this.held\n}\n\nexport box[T].taken :: function() T {\n    return this.first()\n}\n\nexport total :: function(spot point) int {\n    return summed(spot).sum() + spot.sum()\n}\n";
+    const program_case_t PROGRAMS[] = {
+        {"its module's own calls", {{"main.pyco", "import lib\n\nmain :: function() int {\n    spot := lib.point { .x = 3 }\n    return spot.twice() + lib.total(spot) + lib.box[int] { .held = 2 }.taken()\n}\n"}, {"lib.pyco", LIB}}, 2, ""},
+        {"a constraint's, bound where its type is given", {{"main.pyco", "import lib\n\nown :: struct { x int }\n\nown.sum :: function() int {\n    return this.x\n}\n\nmain :: function() int {\n    return lib.adds(own { .x = 3 })\n}\n"}, {"lib.pyco", "export summing :: interface { sum :: function() int }\n\nexport adds :: function[T: summing](value T) int {\n    return value.sum()\n}\n"}}, 2, ""},
+        {"a struct's", {{"main.pyco", "import lib\n\nmain :: function() int {\n    spot := lib.point { .x = 3 }\n    return spot.sum()\n}\n"}, {"lib.pyco", LIB}}, 2, "E0604 main.pyco:5 `sum`\n  note `point.sum` exists but is not exported\n"},
+        {"a distinct type's", {{"main.pyco", "import lib\n\nmain :: function() int {\n    return lib.meters(4).half()\n}\n"}, {"lib.pyco", LIB}}, 2, "E0604 main.pyco:4 `half`\n  note `meters.half` exists but is not exported\n"},
+        {"an enum's", {{"main.pyco", "import lib { tone }\n\nmain :: function() tone {\n    return tone.low.next()\n}\n"}, {"lib.pyco", LIB}}, 2, "E0604 main.pyco:4 `next`\n  note `tone.next` exists but is not exported\n"},
+        {"an instance's", {{"main.pyco", "import lib\n\nmain :: function() int {\n    held := lib.box[int] { .held = 2 }\n    return held.first()\n}\n"}, {"lib.pyco", LIB}}, 2, "E0604 main.pyco:5 `first`\n  note `box[int].first` exists but is not exported\n"},
+        {"through `?.`", {{"main.pyco", "import lib\n\nmaybe :: function() ?lib.point {\n    return lib.point { .x = 3 }\n}\n\nmain :: function() int {\n    return maybe()?.sum() ?? 0\n}\n"}, {"lib.pyco", LIB}}, 2, "E0604 main.pyco:8 `sum`\n  note `point.sum` exists but is not exported\n"},
+        {"not called", {{"main.pyco", "import lib\n\nmain :: function() int {\n    spot := lib.point { .x = 3 }\n    held := spot.sum\n    return 1\n}\n"}, {"lib.pyco", LIB}}, 2, "E0604 main.pyco:5 `sum`\n  note `point.sum` exists but is not exported\n"},
+        // AQ710: what a type's name through its module still doesn't do.
+        {"a struct from another value", {{"main.pyco", "import lib\n\nmain :: function() int {\n    return lib.point(3).x\n}\n"}, {"lib.pyco", LIB}}, 2, "E0607 main.pyco:4 `.point`\n"},
+        {"a type's function", {{"main.pyco", "import lib\n\nmain :: function() int {\n    return lib.point.twice()\n}\n"}, {"lib.pyco", LIB}}, 2, "E0607 main.pyco:4 `lib.point`\n  note a type has no functions of its own in this version: a plain function does that\n"},
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
 void unsupported_modules_end_the_compilation(test::context_t *context)
 {
-    // A host's function, its handle's member, its event and what a coroutine waits for end the compilation
+    // A host's batch, its event and what a coroutine waits for end the compilation
     // `unsupported` where a script reaches one (plans/007-boundary 01 Q7), and so does a task's type; the status names
     // the first in path and source order. An import of the host's module ends nothing.
     struct case_t
@@ -368,14 +391,7 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
         const char *feature;
     };
     const case_t CASES[] = {
-        {{{"main.pyco", "import test\n\nmain :: function() int {\n    return test.square(2)\n}\n"}}, 1, "host_functions"},
-        {{{"main.pyco", "import test\n\nmain :: function() int {\n    call := test.square\n    return call(2)\n}\n"}}, 1, "host_functions"},
-        {{{"main.pyco", "import test { log }\n\nmain :: function() {\n    log(\"text\")\n}\n"}}, 1, "host_functions"},
-        {{{"main.pyco", "import test\n\nread :: function(object test.object) int {\n    return object.value\n}\n"}}, 1, "host_functions"},
-        {{{"main.pyco", "import test\n\nread :: function(object test.object) int {\n    return object.doubled()\n}\n"}}, 1, "host_functions"},
-        // A write of the host's object, which no variable is: a by-value parameter's, and one in a field of another.
-        {{{"main.pyco", "import test\n\nwrite :: function(object test.object) {\n    object.value = 1\n}\n"}}, 1, "host_functions"},
-        {{{"main.pyco", "import test\n\nrow :: struct { who test.object }\n\nwrite :: function(&held row) {\n    held.who.value += 1\n}\n"}}, 1, "host_functions"},
+        {{{"main.pyco", "import test\n\nadd :: function(&mutable value int, step int) {\n    value += step\n}\n\nexport main :: function(&mutable values []int) {\n    test.run_batch(add, &mutable values, 1)\n}\n"}}, 1, "host_functions"},
         {{{"main.pyco", "import test\n\nmain :: function() {\n    test.happened(1)\n}\n"}}, 1, "events"},
         {{{"main.pyco", "import test\n\nmain :: function() {\n    wait := test.turns(1)\n}\n"}}, 1, "coroutines"},
         {{{"main.pyco", "import shapes\n\npending :: async[int]\n"}, {"shapes.pyco", "import math\n"}}, 2, "coroutines"},

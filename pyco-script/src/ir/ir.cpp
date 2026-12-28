@@ -320,6 +320,7 @@ namespace pyco_script
             core::destroy(&program->names);
             core::destroy(&program->_by_captures);
             core::destroy(&program->_by_made);
+            core::destroy(&program->_by_host);
             core::destroy(&program->_by_wrap);
             core::destroy(&program->_by_table);
             core::destroy(&program->_by_built_in);

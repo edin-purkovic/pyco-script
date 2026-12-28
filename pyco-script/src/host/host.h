@@ -26,6 +26,9 @@ namespace pyco_script
             enumeration, // cases of the integer type `scalar`, a run of `count` from `first`
             handle,      // 64 bits a script copies and compares and never reads
             structure,   // fields, a run of `count` from `first`, `size` bytes at `alignment`
+            span,        // of `element`: a parameter's alone, as the two below are a function's (02)
+            result,      // `element or value`
+            function,    // a function's type, by its text: what takes one may call script, which waits for 03
         };
 
         // No module, for a type that is no declaration of the host's: `int`, `?test.level`.
@@ -76,6 +79,54 @@ namespace pyco_script
             uint32_t module; // the one that declares it
         };
 
+        // A trap of the host's own, and a function (20 "Host functions"), its parameters, its results and the traps it
+        // may raise each a run of the lists below.
+        struct trap_t
+        {
+            core::string_view_t name; // its own
+            uint32_t module;
+        };
+
+        struct parameter_t
+        {
+            core::string_view_t name; // empty where the host gave none
+            uint32_t type;
+            bytecode::parameter_mode_t mode;
+        };
+
+        // No type, for a function that is its module's own.
+        constexpr uint32_t NO_TYPE = UINT32_MAX;
+        // No function, for a property nothing writes.
+        constexpr uint32_t NO_FUNCTION = UINT32_MAX;
+
+        struct function_t
+        {
+            core::string_view_t name; // its own; a property's getter's the property's, and its setter's that and `=`
+            uint32_t module;
+            uint32_t type; // the handle or value type it is a member of, or NO_TYPE
+            uint32_t first_parameter;
+            uint32_t parameter_count;
+            uint32_t first_result; // in `results`, a type each
+            uint32_t result_count;
+            bytecode::host_effect_t effect;
+            uint32_t first_trap; // in `raised`, indexes of `traps`, rising
+            uint32_t trap_count;
+            bool takes_function; // a parameter is a function's type
+            bool of_property;    // a property's getter or setter, which a script names by the property alone
+            void (*called)(host_call_t *call, void *function_data);
+            void *function_data;
+        };
+
+        // Field syntax on a handle, over a function that gets it and one that sets it.
+        struct property_t
+        {
+            core::string_view_t name;
+            uint32_t type;  // the handle's
+            uint32_t value; // the property's own type
+            uint32_t get;
+            uint32_t set; // or NO_FUNCTION
+        };
+
         // A name the host declares and this version can't yet use, each found as any other is, whose use ends the
         // compile `unsupported`: a function or a handle's member until stage 02 builds them, an event until 05, and
         // what coroutines wait for until M7. Only the tests' host has any, and no public call makes one.
@@ -118,16 +169,32 @@ namespace pyco_script
             core::view_t<const field_t> fields;
             core::view_t<const case_t> cases;
             core::view_t<const constant_t> constants;
+            core::view_t<const trap_t> traps;
+            core::view_t<const function_t> functions;
+            core::view_t<const parameter_t> parameters;
+            core::view_t<const uint32_t> results;
+            core::view_t<const uint32_t> raised;
+            core::view_t<const property_t> properties;
             core::view_t<const later_t> later;
             const names_t *module_paths;   // each module by its path
             const names_t *type_names;     // each type by its name, the host's own and those made of them alike
             const names_t *constant_names; // each constant by its name with its module's path
+            const names_t *function_names; // each module's own function, by its name with the module's path
+            const names_t *member_names;   // each type's method, getter and setter, by the type's name and its own
+            const names_t *trap_names;     // each trap by its name with its module's path
+            core::view_t<const uint32_t> asked; // the types a function may make values of (`type_of`), each once
         };
 
         // The module of a dotted path, the host's own type or the constant that `name` names; UINT32_MAX for none.
         uint32_t find_module(const declarations_t *declarations, core::string_view_t path);
         uint32_t find_type(const declarations_t *declarations, core::string_view_t name);
         uint32_t find_constant(const declarations_t *declarations, core::string_view_t name);
+
+        // The function `name` of `scope`, a module's path, or a type's name for a member of it; UINT32_MAX for none,
+        // and when `scratch` refuses, `*refused` then set.
+        uint32_t find_function(const declarations_t *declarations, core::string_view_t scope, bool member, core::string_view_t name, const allocator_t *scratch, bool *refused);
+        // A function's signature as a sentence writes it: `function(count int, &mutable near scene.node) (int, bool)`.
+        [[nodiscard]] bool append_signature(core::string_builder_t *out, const declarations_t *declarations, uint32_t function);
 
         // A declaration's name without its module's path: `level` of `test.level`.
         core::string_view_t own_name(const declarations_t *declarations, core::string_view_t name, uint32_t module);
@@ -144,12 +211,19 @@ namespace pyco_script
             refused,   // an allocator refused
         };
 
-        // Whether `declarations` hold every type and constant the program uses of its host as it was compiled against
-        // them (Y3, D18): a constant's type and value; an enum's integer and its cases, their values and their order,
-        // since a script's default is the first and its matches name them all; a handle still one; a value type's size,
-        // its alignment and its fields, their order, their types and their offsets. What the host declares besides, the
-        // program never saw. The first difference is said in one sentence, its declaration's name first:
-        // `test.particle: velocity stands at 12, and at 16 in this host`. The scratch, `scratch`'s, is given back.
+        // Whether `declarations` hold every type, constant and function the program uses of its host as it was compiled
+        // against them (Y3, D18; 02 B1): a function's signature, its effect, which says what the optimizer may have
+        // dropped, and the traps it may raise; a constant's type and value; an enum's integer and its cases, their
+        // values and their order, since a script's default is the first and its matches name them all; a handle still
+        // one; a value type's size, its alignment and its fields, their order, their types and their offsets. What the
+        // host declares besides, the program never saw. The first difference is said in one sentence, its declaration's
+        // name first: `test.particle: velocity stands at 12, and at 16 in this host`. The scratch, `scratch`'s, is
+        // given back.
         held_t held_against(const bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch, core::string_builder_t *difference);
+
+        // Each function of the host's a program calls given its address and its `function_data`, which the program
+        // keeps, so the host may be destroyed (P1). The program is held to the host already, or was compiled with it.
+        // False when `scratch` refuses.
+        [[nodiscard]] bool give_functions(bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch);
     } // namespace host
 } // namespace pyco_script

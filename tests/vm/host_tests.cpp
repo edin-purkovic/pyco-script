@@ -431,6 +431,8 @@ namespace
         rounds_toward_zero,
         reads_past_its_arguments,
         breaks_twice,
+        runs_out_of_memory,
+        breaks_and_runs_out_of_memory,
     };
 
     struct ending_t
@@ -457,6 +459,8 @@ namespace
         {"the rounding changed", deed_t::rounds_toward_zero, bytecode::trap_t::host_breach, vm::breach_t::float_environment, 0},
         {"an argument past the last read", deed_t::reads_past_its_arguments, bytecode::trap_t::host_breach, vm::breach_t::argument, 2},
         {"two promises broken, the first said", deed_t::breaks_twice, bytecode::trap_t::host_breach, vm::breach_t::destroyed_context, 0},
+        {"no memory for what it makes", deed_t::runs_out_of_memory, bytecode::trap_t::out_of_memory, vm::breach_t::none, 0},
+        {"a promise broken with no memory left", deed_t::breaks_and_runs_out_of_memory, bytecode::trap_t::host_breach, vm::breach_t::destroyed_context, 0},
     };
 
     struct doing_t
@@ -530,6 +534,13 @@ static void _pair(host_call_t *call, void *function_data)
     case deed_t::breaks_twice:
         vm::breach(call->context, vm::breach_t::destroyed_context);
         vm::give_scalar(call, 7, 0);
+        break;
+    case deed_t::breaks_and_runs_out_of_memory:
+        vm::breach(call->context, vm::breach_t::destroyed_context);
+        call->raised = vm::RAISED_OUT_OF_MEMORY;
+        break;
+    case deed_t::runs_out_of_memory:
+        call->raised = vm::RAISED_OUT_OF_MEMORY;
         break;
     }
 }
@@ -1364,9 +1375,9 @@ void a_host_that_answers_anything_is_met_alike(test::context_t *context)
         core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
         evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::trusting);
         alike = ran == evaluator::ran_t::ran && differential::vm_alike(context->allocator, &program, 0, {}, limits, &outcome, 0, &difference) == differential::compared_t::alike;
-        bool named = outcome.trap == bytecode::trap_t::none || outcome.trap == bytecode::trap_t::host_trap || outcome.trap == bytecode::trap_t::host_breach;
+        bool named = outcome.trap == bytecode::trap_t::none || outcome.trap == bytecode::trap_t::host_trap || outcome.trap == bytecode::trap_t::host_breach || outcome.trap == bytecode::trap_t::out_of_memory;
         alike = alike && named && (run % 2 == 1 || outcome.trap == bytecode::trap_t::none);
-        ended[outcome.trap == bytecode::trap_t::none ? 0 : outcome.trap == bytecode::trap_t::host_trap ? 1 : 2]++;
+        ended[outcome.trap == bytecode::trap_t::none ? 0 : outcome.trap == bytecode::trap_t::host_breach ? 2 : 1]++;
         kinds |= outcome.trap == bytecode::trap_t::host_breach ? 1u << static_cast<uint32_t>(bridge.breach) : 0u;
         if (!alike)
         {

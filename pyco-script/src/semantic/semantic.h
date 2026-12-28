@@ -353,6 +353,10 @@ namespace pyco_script
             structure,              // a struct (06): `type` its type, `field_count` its fields, the symbols after it
             field,                  // a struct's field: `type` its type, `value` its default, `target` its struct
             method,                 // a type's method (06): `type` its signature, the receiver first; `target` its type's symbol
+            // A property of a host's handle (20): `type` its value's, `target` the handle's symbol. Its getter and,
+            // when `field_count` is 2, its setter are the methods from `first_field`, right after it, which no name
+            // reaches.
+            property,
             alias,                  // another name of a type (16): `type` its target's, the same handle (005/02 R5)
             distinct_type,          // a distinct type (16): `type` its own, over its base (005/02 R4)
             enumeration,            // an enum (07): `type` its type, `field_count` its cases, the symbols after it (005/03 R1)
@@ -528,7 +532,7 @@ namespace pyco_script
             symbol_t target;        // an imported name's: the definition it names, 0 when its import is in error; a field's: its struct, or its case for a payload's; a case's: its enum
             uint32_t target_module; // a module name's: the program's module it reaches
             uint32_t field_count;   // a struct's: its fields, whose symbols follow its own in declaration order; an enum's: its cases, likewise; a case's: its payload's fields
-            uint32_t first_field;   // a case's: its payload's first field, every case's fields after all the cases, in order (005/03 R1); an enum's: its first case's
+            uint32_t first_field;   // a case's: its payload's first field, every case's fields after all the cases, in order (005/03 R1); an enum's: its first case's; a host's function's: its place among the host's (007-boundary 02)
             uint32_t constraints;   // a constraint's bits, or a type parameter's built-in constraints' (CONSTRAINT_*, 03 R6)
             uint32_t declared;      // a struct's whose layout is given to it (plans/007-boundary 01 H5): 1 plus its first word in the model's `layout_words`, 0 for one laid out by its fields' types
         };

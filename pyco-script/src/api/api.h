@@ -62,6 +62,7 @@ namespace pyco_script
         vm::context_t machine;
         const program_t *program;
         core::string_builder_t rendered; // render_trap's
+        void *user_data;                 // the host's own (context_options_t)
     };
 
     namespace api

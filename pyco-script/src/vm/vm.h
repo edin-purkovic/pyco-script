@@ -104,7 +104,16 @@ namespace pyco_script
             entry,             // an entry started while it runs
             destroyed_context, // the context's destruction asked for while it runs
             float_environment, // the float environment left changed
+            counted_value,     // a value that holds a count asked for to be written in place, by the public header's
+            past_the_last,     // an element written past those it was lent
+            // The makers' (the public header's `make_array`, `insert_entry`), each with its type's place among those
+            // the host asked for (`bytecode::asked_type`), UINT32_MAX for another:
+            unused_type, // a type that no function the program calls takes, gives or holds
+            wrong_parts, // one made of parts of another type or size, or as an array where it is a map
         };
+
+        // What `host_call_t::raised` is for a function that ran out of memory: the entry ends as a script's own does.
+        constexpr uint32_t RAISED_OUT_OF_MEMORY = UINT32_MAX - 1;
 
         // A string, an array or a map a host's function made in the call in progress, one count of it the context's
         // until the call ends (02): what is returned or stored takes a count of its own.
@@ -356,7 +365,7 @@ namespace pyco_script
         uint32_t window;         // its first register's place in the context's registers
         uint32_t function;       // among the program's
         uint32_t made;           // where its own part of what the context's calls made begins
-        uint32_t raised;         // 1 more than the trap it raised, among the program's, or 0
+        uint32_t raised;         // 1 more than the trap it raised, among the program's, or 0; or vm::RAISED_OUT_OF_MEMORY
         vm::breach_t breach;     // its first
         uint32_t breach_value;   // which of its parameters or declared results, where the breach is of one
         // A bit for each declared result: the scalars', which `results` holds, and the records', whose addresses are

@@ -7,7 +7,7 @@
 
 #include "host_caller/host_caller.h"
 
-#include <pyco-script/src/vm/vm.h>
+#include <pyco-script/src/api/api.h>
 
 namespace pyco_script
 {
@@ -15,7 +15,7 @@ namespace pyco_script
     {
         struct host_bridge_t
         {
-            vm::context_t machine;
+            context_t context; // the public header's, whose `user_data` a host's function asks for
             host_caller::caller_t caller; // what the oracle's limits hold
             const allocator_t *allocator;
             const bytecode::verified_program_t *program;
@@ -30,18 +30,14 @@ namespace pyco_script
         };
 
         // A bridge to `program`'s host, whose functions are given (`bytecode::host_functions_given`). It stays where it
-        // is while its caller is used. False when the allocator refused.
-        [[nodiscard]] bool make_bridge(const allocator_t *allocator, const bytecode::verified_program_t *program, host_bridge_t *bridge);
+        // is while its caller is used. `user_data` is its context's, the run's own. False when the allocator refused.
+        [[nodiscard]] bool make_bridge(const allocator_t *allocator, const bytecode::verified_program_t *program, host_bridge_t *bridge, void *user_data = nullptr);
         void destroy(host_bridge_t *bridge);
+        hosted_end_t end_of(const host_bridge_t *bridge);
 
-        // What a host gives the functions a program calls of it, `user` its own.
-        using given_host_t = void (*)(bytecode::verified_program_t *program, void *user);
-
-        // The `entry` of `ir` run by the interpreter, then on the bytecode the IR generates by the evaluator and by the
-        // VM, each calling the same functions, `give`'s, through a context of its own, held alike as `run_alike` holds
-        // them: that generates before anything runs, since a host's function is called through the program's. `*trap`,
-        // `*host_trap` and `*breach` say how the entry ended, the last two with the bridge's words.
-        [[nodiscard]] compared_t hosted_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, given_host_t give, void *user,
-                                              core::string_builder_t *difference, bytecode::trap_t *trap, uint32_t *host_trap, vm::breach_t *breach, core::view_t<const ir::function_t> plain = {});
+        // The `entry` of `ir` interpreted and then run as `run_alike` runs it, with the host of `hosted`, whose `ends`
+        // say how. `*trap` is what ended it.
+        [[nodiscard]] compared_t hosted_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, compared_host_t *hosted,
+                                              core::string_builder_t *difference, bytecode::trap_t *trap, core::view_t<const ir::function_t> plain = {});
     } // namespace differential
 } // namespace pyco_script

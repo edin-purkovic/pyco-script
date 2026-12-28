@@ -9,6 +9,7 @@
 #include "differential/differential.h"
 #include "test_host/test_host.h"
 
+#include <pyco-script/src/api/api.h>
 #include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/vm/vm.h>
 
@@ -126,6 +127,8 @@ namespace pyco_script
             case code_t::e0521:
             case code_t::e0522:
             case code_t::e1715:
+            case code_t::e2001:
+            case code_t::e2002:
             case code_t::e2006:
             case code_t::e2007:
             case code_t::e9902:
@@ -175,6 +178,7 @@ namespace pyco_script
             case code_t::e0811:
             case code_t::e1001:
             case code_t::e1006:
+            case code_t::e1801:
             case code_t::e1802:
             case code_t::e1803:
             case code_t::e9903:
@@ -268,8 +272,7 @@ namespace pyco_script
         // ---- compiling ----------------------------------------------------------------------------------------------
 
         // The example's files as the resolver's source (17): a directory lists the files directly in it, and the
-        // runner's test host declares `test` (README "The runner's test host"), which M5 builds, so its import ends the
-        // compilation `unsupported` (03 R4).
+        // runner's test host declares `test` (README "The runner's test host").
         struct _example_source_t
         {
             const specification_t *specification;
@@ -324,7 +327,7 @@ namespace pyco_script
         {
             interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
             core::string_builder_t difference = {.bytes = {.allocator = compiled->allocator}};
-            differential::compared_t compared = differential::run_alike(compiled->allocator, &compiled->ir, &compiled->registry, static_cast<uint32_t>(compiled->ir.entry), limits, expected, program, &difference, nullptr, plain);
+            differential::compared_t compared = differential::run_alike(compiled->allocator, &compiled->ir, &compiled->registry, static_cast<uint32_t>(compiled->ir.entry), limits, expected, program, &difference, nullptr, plain, &compiled->host.hosted);
             bool kept = compared != differential::compared_t::refused;
             if (compared == differential::compared_t::different || compared == differential::compared_t::limited)
             {
@@ -334,6 +337,21 @@ namespace pyco_script
             {
                 // No example holds strings or arrays near the run's cap (N16), so one that meets it is internal.
                 kept = core::append(&compiled->internal, core::text(prefix)) && core::append(&compiled->internal, core::text("a run passed the run's cap of RUN_BYTES_MOST"));
+            }
+            core::destroy(&difference.bytes);
+            return kept;
+        }
+
+        // The IR interpreted, its host's functions the test host's; what codegen has to say of a program that calls
+        // them, which is generated first, is `internal`'s. False when an allocator refused.
+        static bool _interpret(compiled_t *compiled, const interpreter::limits_t &limits, interpreter::outcome_t *outcome, interpreter::ran_t *ran, core::view_t<const ir::function_t> plain = {})
+        {
+            core::string_builder_t difference = {.bytes = {.allocator = compiled->allocator}};
+            differential::compared_t compared = differential::interpret(compiled->allocator, &compiled->ir, &compiled->registry, static_cast<uint32_t>(compiled->ir.entry), limits, &compiled->host.hosted, outcome, ran, &difference, plain);
+            bool kept = compared != differential::compared_t::refused;
+            if (kept && compared != differential::compared_t::alike)
+            {
+                kept = core::append(&compiled->internal, core::text("the program's bytecode, by which it calls its host: ")) && core::append(&compiled->internal, core::view(&difference));
             }
             core::destroy(&difference.bytes);
             return kept;
@@ -383,7 +401,16 @@ namespace pyco_script
                 return core::append(&compiled->internal, core::text("the optimized program uses a capability the built one does not"));
             }
             interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
-            interpreter::ran_t ran = interpreter::run(&compiled->ir, static_cast<uint32_t>(compiled->ir.entry), {.data = nullptr, .count = 0}, limits, &compiled->optimized);
+            const core::view_t<const ir::function_t> plain = {.data = compiled->plain.data, .count = compiled->plain_count};
+            interpreter::ran_t ran = interpreter::ran_t::refused;
+            if (!_interpret(compiled, limits, &compiled->optimized, &ran, plain))
+            {
+                return false;
+            }
+            if (compiled->internal.bytes.count > 0)
+            {
+                return true;
+            }
             if (ran == interpreter::ran_t::refused)
             {
                 return false;
@@ -408,7 +435,7 @@ namespace pyco_script
             }
             // AQ10: the optimized program's bytecode names its functions as O0's does.
             bytecode::verified_program_t program = {};
-            kept = _run_bytecode(compiled, &compiled->optimized, "the optimized program's bytecode: ", &program, {.data = compiled->plain.data, .count = compiled->plain_count});
+            kept = _run_bytecode(compiled, &compiled->optimized, "the optimized program's bytecode: ", &program, plain);
             core::string_builder_t named = {.bytes = {.allocator = compiled->allocator}};
             if (kept && compiled->internal.bytes.count == 0 && !differential::named_alike(bytecode::program(&compiled->bytecode), bytecode::program(&program), &named))
             {
@@ -429,7 +456,9 @@ namespace pyco_script
             const bytecode::program_t *program = bytecode::program(&compiled->bytecode);
             uint32_t entry = static_cast<uint32_t>(compiled->ir.entry);
             const bytecode::function_t function = bytecode::function(program, entry);
-            vm::context_t machine = {};
+            test_host::begin(&compiled->held);
+            context_t context = {.allocator = compiled->allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = compiled->allocator}}, .user_data = &compiled->held};
+            vm::context_t &machine = context.machine;
             if (!vm::create({.allocator = compiled->allocator, .recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET, .register_capacity = 0, .relocate_at_every_call = false, .map_seed = compiled->map_seed},
                             &machine))
             {
@@ -474,6 +503,7 @@ namespace pyco_script
             // example may expect (005/06-2c).
             kept = kept && !(ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory && (core::past_limit(&run) > 0 || core::refused_count(&run) > 0));
             compiled->vm_trap = ran == vm::ran_t::trapped ? machine.trap : bytecode::trap_t::none;
+            compiled->vm_host_trap = machine.host_trap;
             compiled->vm_range = ran == vm::ran_t::trapped ? vm::trap_place(&machine).range : machine.trap_range; // reported where it has a source (006/01 R24)
             // Its message, copied out before the context's next run frees it (005/05 R28).
             compiled->vm_has_message = ran == vm::ran_t::trapped && machine.has_message;
@@ -553,7 +583,15 @@ namespace pyco_script
                 return true;
             }
             interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
-            interpreter::ran_t ran = interpreter::run(&compiled->ir, static_cast<uint32_t>(compiled->ir.entry), {.data = nullptr, .count = 0}, limits, &compiled->outcome);
+            interpreter::ran_t ran = interpreter::ran_t::refused;
+            if (!_interpret(compiled, limits, &compiled->outcome, &ran))
+            {
+                return false;
+            }
+            if (compiled->internal.bytes.count > 0)
+            {
+                return true;
+            }
             if (ran == interpreter::ran_t::refused)
             {
                 return false;
@@ -597,6 +635,9 @@ namespace pyco_script
             compiled->vm_range = {};
             compiled->vm_message = {.allocator = allocator};
             compiled->vm_has_message = false;
+            compiled->vm_host_trap = 0;
+            differential::make_tested_host(&compiled->host);
+            compiled->held = {};
             compiled->optimized = {.allocator = allocator};
             compiled->bytecode = {};
             compiled->plain = {.allocator = allocator};
@@ -705,11 +746,18 @@ namespace pyco_script
         }
 
         // A scalar of the declared type `type`: an enum's case in 07's form, `priority.high`, with its module's path
-        // when it is not the root's (005/03 R1), a distinct enum's under its parentheses; any other in 03's form.
+        // when it is not the root's (005/03 R1), a distinct enum's under its parentheses; a handle's bits in hex under
+        // its name, `test.object(0x0000000000000002)` (20); any other in 03's form.
         static bool _append_declared(core::string_builder_t *out, const compiled_t *compiled, semantic::type_t type, uint64_t bits, ir::type_t lowered)
         {
             const semantic::type_table_t *types = &compiled->model.types;
             semantic::type_t base = semantic::representation(types, type);
+            if (semantic::is_handle(types, base))
+            {
+                const semantic::symbol_row_t &handle = semantic::symbol(&compiled->model, {semantic::handle_symbol(types, base)});
+                return core::append(out, compiled->program.modules.data[handle.module].path) && core::append(out, core::text(".")) && core::append(out, core::text_of(&compiled->interner, handle.name)) && core::append(out, core::text("(0x")) &&
+                       core::append_unsigned(out, bits, {.base = 16, .width = 16, .zero_pad = true}) && core::append(out, core::text(")"));
+            }
             if (!semantic::is_enumeration(types, base))
             {
                 return _append_scalar(out, bits, lowered);
@@ -1177,6 +1225,8 @@ namespace pyco_script
             core::destroy(&compiled->vm_text);
             core::destroy(&compiled->vm_elements);
             core::destroy(&compiled->vm_message);
+            differential::destroy(&compiled->host);
+            test_host::destroy(&compiled->held);
             bytecode::destroy(&compiled->bytecode);
             for (uint32_t function = 0; function < compiled->plain_count; function++)
             {
@@ -1237,13 +1287,13 @@ namespace pyco_script
             for (uint32_t tag = 0; tag < shown.tag_count && kept; tag++)
             {
                 const tag_t &expected = specification->tags.data[shown.first_tag + tag];
-                if (expected.kind == tag_kind_t::value || expected.kind == tag_kind_t::trap)
+                if (expected.kind == tag_kind_t::value || expected.kind == tag_kind_t::trap || expected.kind == tag_kind_t::log)
                 {
                     continue; // the run's (compare_run)
                 }
                 if (!_is_diagnostic(expected.kind))
                 {
-                    _waits_for(comparison, phase_t::run); // the test host's events and log, M5's
+                    _waits_for(comparison, phase_t::run); // the test host's events, 05's
                 }
                 else if (!reached(expected.code))
                 {
@@ -1278,6 +1328,22 @@ namespace pyco_script
             return line;
         }
 
+        // Whether the judged run, the VM's, wrote the line `at` of its log, as a tag quotes it.
+        static bool _logged(const compiled_t *compiled, uint32_t at, core::string_view_t quoted, bool *met)
+        {
+            *met = false;
+            if (at >= compiled->held.lines.count)
+            {
+                return true;
+            }
+            core::string_view_t line = test_host::line(&compiled->held, at);
+            core::string_builder_t written = {.bytes = {.allocator = compiled->allocator}};
+            bool kept = _append_quoted(&written, {.data = reinterpret_cast<const uint8_t *>(line.data), .count = line.length}, uint64_t{line.length});
+            *met = kept && core::equal(core::view(&written), quoted);
+            core::destroy(&written.bytes);
+            return kept;
+        }
+
         // Whether the judged run, the VM's, meets a value or trap tag.
         static bool _meets(const specification_t *specification, const compiled_t *compiled, const tag_t &expected, bool *met)
         {
@@ -1295,8 +1361,9 @@ namespace pyco_script
                 core::destroy(&written.bytes);
                 return kept;
             }
-            // A trap of the tag's name at an operation on its line (README "Examples").
-            core::string_view_t name = bytecode::trap_name(compiled->vm_trap);
+            // A trap of the tag's name at an operation on its line (README "Examples"), the host's own by the name it
+            // has there.
+            core::string_view_t name = compiled->vm_trap == bytecode::trap_t::host_trap ? bytecode::host_trap(bytecode::program(&compiled->bytecode), compiled->vm_host_trap).whole : bytecode::trap_name(compiled->vm_trap);
             if (!trapped || !core::equal(name, expected.text))
             {
                 *met = false;
@@ -1329,10 +1396,11 @@ namespace pyco_script
             {
                 return core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::internal, .index = 0});
             }
+            uint32_t lines = 0; // of the log, met or not
             for (uint32_t tag = 0; tag < shown.tag_count && kept; tag++)
             {
                 const tag_t &expected = specification->tags.data[shown.first_tag + tag];
-                if (expected.kind != tag_kind_t::value && expected.kind != tag_kind_t::trap)
+                if (expected.kind != tag_kind_t::value && expected.kind != tag_kind_t::trap && expected.kind != tag_kind_t::log)
                 {
                     continue;
                 }
@@ -1342,11 +1410,15 @@ namespace pyco_script
                     continue;
                 }
                 bool met = false;
-                kept = _meets(specification, compiled, expected, &met);
+                kept = expected.kind == tag_kind_t::log ? _logged(compiled, lines++, expected.text, &met) : _meets(specification, compiled, expected, &met);
                 if (kept && !met)
                 {
                     kept = core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::unmet, .index = shown.first_tag + tag});
                 }
+            }
+            if (kept && lines < compiled->held.lines.count)
+            {
+                kept = core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::unlogged, .index = lines});
             }
             return kept;
         }

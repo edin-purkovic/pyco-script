@@ -24,10 +24,22 @@ namespace pyco_script
             core::array_t<field_t> fields;
             core::array_t<case_t> cases;
             core::array_t<constant_t> constants;
+            core::array_t<trap_t> traps;
+            core::array_t<function_t> functions;
+            core::array_t<parameter_t> parameters;
+            core::array_t<uint32_t> results;
+            core::array_t<uint32_t> raised;
+            core::array_t<property_t> properties;
             core::array_t<later_t> later;
+            core::array_t<uint32_t> asked; // the types `type_of` answered, each once
             names_t module_paths;
             names_t type_names;
             names_t constant_names;
+            names_t function_names; // a module's own, by its name with the module's path
+            names_t member_names;   // a type's methods and properties, by the type's name and theirs
+            names_t trap_names;     // by its name with its module's path
+            core::hash_map_t<uint64_t, uint32_t> type_hashes; // each type and each trap by its name's hash, no two alike
+            core::hash_map_t<uint64_t, uint32_t> trap_hashes;
             core::hash_map_t<uint64_t, uint32_t> identities; // a declared type by the address its row gave
             names_t spellings;                               // and by how its own language writes it
             core::string_builder_t errors;                   // a line for each refusal
@@ -47,6 +59,13 @@ namespace pyco_script
         bool add_enum(registry_t *registry, uint32_t module, const enum_row_t *enumeration);
         bool add_handle(registry_t *registry, uint32_t module, const handle_row_t *handle);
         bool add_constant(registry_t *registry, uint32_t module, const constant_row_t *constant);
+        bool add_function(registry_t *registry, uint32_t module, const function_row_t *function);
+        bool add_method(registry_t *registry, uint32_t module, const function_row_t *method);
+        bool add_property(registry_t *registry, uint32_t module, const property_row_t *property);
+        // A trap, and a type its functions make values of, the host's own or one made of others, each by its name's
+        // hash (bytecode::name_hash); 0 for one refused.
+        uint64_t add_trap(registry_t *registry, uint32_t module, const char *name);
+        uint64_t type_of(registry_t *registry, const shared_type_t *type);
 
         // A name whose use ends a compile `unsupported` (later_t): the tests' hosts' alone. `type` is the type it is a
         // member of, UINT32_MAX for the module's own.
@@ -76,8 +95,21 @@ namespace pyco_script
         // `reason` for one it isn't. `*refused` is set when an allocator refuses.
         uint32_t read_type(registry_t *registry, core::string_view_t text, core::string_builder_t *reason, bool *refused);
 
-        // The type of these parts, once in the registry: an optional, a fixed array of `length`, an array or a map of
-        // types it holds; UINT32_MAX with the reason for one that can't be. `value` is a map's alone.
+        // A function's signature as text, `function(target scene.node, &mutable near span[scene.node]) (int, bool)`:
+        // its parameters, each with its name, and its results' types, added to the lists. False with the reason for a
+        // text that is none, or with `*refused` when an allocator refuses. The names' texts are the registry's.
+        bool read_signature(registry_t *registry, core::string_view_t text, core::array_t<parameter_t> *parameters, core::array_t<uint32_t> *results, core::string_builder_t *reason, bool *refused);
+
+        // Whether a type stands in a function's signature alone, never in memory: a span, a `T or E` or a function's
+        // type (20 "Host layouts").
+        bool in_signatures_alone(type_kind_t kind);
+
+        // A function's type, known by its text alone (`type_kind_t::function`); UINT32_MAX when the allocator refuses.
+        uint32_t function_type(registry_t *registry, core::string_view_t text, bool *refused);
+
+        // The type of these parts, once in the registry: an optional, a fixed array of `length`, an array, a map, a
+        // span or a `T or E` of types it holds; UINT32_MAX with the reason for one that can't be. `value` is a map's
+        // and a `T or E`'s alone.
         uint32_t made_type(registry_t *registry, type_kind_t kind, uint32_t element, uint32_t value, uint32_t length, core::string_builder_t *reason, bool *refused);
     } // namespace host
 } // namespace pyco_script

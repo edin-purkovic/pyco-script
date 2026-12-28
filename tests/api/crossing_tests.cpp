@@ -245,6 +245,9 @@ static const char FUNCTIONS[] = "make_0 :: function() $ { return @0 }\n"
                                 "first :: function(v $, &w $) ($, int, $) { return w, 7, v }\n"
                                 "all :: function(&v span[$]) string {\n    out := \"\"\n    for x in v {\n        out += \"{x};\"\n    }\n    return out\n}\n"
                                 "fill :: function(&mutable v span[$], from $) {\n    for &mutable x in v {\n        x = from\n    }\n}\n"
+                                "each :: function(id int, v $, &w $, &mutable x $, name string, until int) ($, string, $) {\n    said := \"{name}{id}:{v};{w};{x}\"\n    x = v\n    outside.look(id)\n"
+                                "    left := 100 / (until - id)\n    return w, if left > 1000 then \"\" else said, v\n}\n"
+                                "whole :: function(&v span[$], &s span[string], &w span[$]) string {\n    out := \"\"\n    for index in 0 ..< v.length() {\n        out += \"{v[index]}|{s[index]}|{w[index]}/\"\n    }\n    return out\n}\n"
                                 "stays :: function(v $) bool {\n    before := \"{v}\"\n    outside.write_over()\n    return \"{v}\" == before\n}\n";
 
 static bool _written(core::string_builder_t *out, const char *text, const crossed_t &crossed)
@@ -281,6 +284,10 @@ namespace
         core::string_builder_t signature;
         void *standing = nullptr; // what `_write_over` writes
         bool written = false;     // and whether it did
+        uint8_t *lent[3] = {};    // what a batch is lent, and its texts so far, for `_look`
+        const string_t *said = nullptr;
+        const char *expected = nullptr; // the first of them
+        bool looked = false;
     };
 } // namespace
 
@@ -437,6 +444,121 @@ static void _write_over(host_call_t *call, void *function_data)
     crossing->written = pyco_script::call(context_of(call), _find(crossing, "init_1", "function(&mutable v $)"), value, 1) == call_status_t::returned;
 }
 
+// The host's function that each element of a batch calls. In the third, the first's result is in the host's memory, and
+// nothing the batch was lent may be let go, of an element that is done, of one to come or of one it only reads.
+static void _look(host_call_t *call, void *function_data)
+{
+    crossing_t *crossing = *static_cast<crossing_t **>(function_data);
+    if (argument(call, 0, value_type_t::int32).int32 != 2 || crossing->said == nullptr)
+    {
+        return;
+    }
+    const host_type_t type = type_spelled(crossing->crossed->type);
+    const text_t first = text_of(crossing->said[0]);
+    bool right = first.length == strlen(crossing->expected) && memcmp(first.data, crossing->expected, first.length) == 0;
+    for (uint8_t *lent : crossing->lent)
+    {
+        right = right && !destroy(context_of(call), crossing->program, type, lent, crossing->size) && !destroy(context_of(call), crossing->program, type, lent + 4 * crossing->size, crossing->size);
+    }
+    crossing->looked = right;
+}
+
+// Which of the type's two values an element has of what a batch takes by value, by `&` and by `&mutable`.
+static uint32_t _which(uint32_t of, uint32_t element)
+{
+    return of == 2 ? element / 2 % 2 : (of + element) % 2;
+}
+
+// A batch of five over the type, each value of an element's own, ended by a trap at each element in turn and by none.
+static bool _batches(crossing_t *crossing, const uint8_t *const *made, const text_t *wanted)
+{
+    constexpr uint32_t COUNT = 5;
+    static uint8_t lent[3][COUNT * _BYTES_MOST];
+    static uint8_t given[2][COUNT * _BYTES_MOST];
+    static char expected[COUNT * 8 * _BYTES_MOST];
+    static char first[4 * _BYTES_MOST];
+    static const text_t NAMES[COUNT] = {{.data = "one ", .length = 4}, {.data = nullptr, .length = 0}, {.data = "a longer name than fits ", .length = 24}, {.data = "", .length = 0}, {.data = "last ", .length = 5}};
+    const host_type_t type = type_spelled(crossing->crossed->type);
+    const function_t each = _find(crossing, "each", "function(id int, v $, &w $, &mutable x $, name string, until int) ($, string, $)");
+    const function_t whole = _find(crossing, "whole", "function(&v span[$], &s span[string], &w span[$]) string");
+    const uint32_t size = crossing->size;
+    int32_t ids[COUNT] = {0, 1, 2, 3, 4};
+    bool right = true;
+    for (uint32_t ends = 0; ends <= COUNT && right; ends++)
+    {
+        for (uint32_t element = 0; element < COUNT; element++)
+        {
+            for (uint32_t of = 0; of < 3; of++)
+            {
+                right = copy(crossing->program, type, lent[of] + element * size, made[_which(of, element)], size) && right;
+            }
+        }
+        memset(given, 0, sizeof(given));
+        string_t said[COUNT] = {};
+        int32_t until = ends < COUNT ? static_cast<int32_t>(ends) : 50;
+        const text_t *const texts[3] = {&wanted[_which(0, 0)], &wanted[_which(1, 0)], &wanted[_which(2, 0)]};
+        snprintf(first, sizeof(first), "one 0:%.*s;%.*s;%.*s", static_cast<int>(texts[0]->length), texts[0]->data, static_cast<int>(texts[1]->length), texts[1]->data, static_cast<int>(texts[2]->length), texts[2]->data);
+        crossing->lent[0] = lent[0];
+        crossing->lent[1] = lent[1];
+        crossing->lent[2] = lent[2];
+        crossing->said = said;
+        crossing->expected = first;
+        crossing->looked = false;
+        const argument_kind_t value = argument_kind_t::value;
+        const batch_value_t values[] = {{.value = {.address = ids, .size = sizeof(int32_t), .kind = value}, .stride = sizeof(int32_t)},
+                                        {.value = {.address = lent[0], .size = size, .kind = value}, .stride = size},
+                                        {.value = {.address = lent[1], .size = size, .kind = value}, .stride = size},
+                                        {.value = {.address = lent[2], .size = size, .kind = argument_kind_t::owned}, .stride = size},
+                                        {.value = {.address = NAMES, .size = sizeof(text_t), .kind = argument_kind_t::text}, .stride = sizeof(text_t)},
+                                        {.value = {.address = &until, .size = sizeof(until), .kind = value}, .stride = 0},
+                                        {.value = {.address = given[0], .size = size, .kind = value}, .stride = size},
+                                        {.value = {.address = said, .size = sizeof(string_t), .kind = value}, .stride = sizeof(string_t)},
+                                        {.value = {.address = given[1], .size = size, .kind = value}, .stride = size}};
+        const call_status_t status = run_batch(crossing->running, each, COUNT, values, 9);
+        bool ended = status == (ends < COUNT ? call_status_t::trapped : call_status_t::returned) && elements_done(crossing->running) == ends && (ends < 2 || crossing->looked);
+        if (!ended)
+        {
+            const text_t why = trap_message(crossing->running);
+            printf("a batch that ends at %u: status %u, %u done, %s: `%.*s`\n", ends, static_cast<uint32_t>(status), elements_done(crossing->running), crossing->looked ? "looked at" : "not looked at", static_cast<int>(why.length), why.data);
+        }
+        crossing->said = nullptr;
+        // What the elements that are done gave, all of it by one entry, since it stands until the next has ended.
+        uint32_t length = 0;
+        for (uint32_t element = 0; element < ends; element++)
+        {
+            const text_t *const of[3] = {&wanted[_which(0, element)], &wanted[_which(1, element)], &wanted[_which(2, element)]};
+            length += static_cast<uint32_t>(snprintf(expected + length, sizeof(expected) - length, "%.*s|%.*s%u:%.*s;%.*s;%.*s|%.*s/", static_cast<int>(of[1]->length), of[1]->data, static_cast<int>(NAMES[element].length), NAMES[element].length > 0 ? NAMES[element].data : "", element,
+                                                   static_cast<int>(of[0]->length), of[0]->data, static_cast<int>(of[1]->length), of[1]->data, static_cast<int>(of[2]->length), of[2]->data, static_cast<int>(of[0]->length), of[0]->data));
+        }
+        const span_t<uint8_t> gave[] = {{.first = given[0], .count = ends, .stride = size}, {.first = given[1], .count = ends, .stride = size}};
+        const span_t<string_t> texts_given = {.first = said, .count = ends, .stride = sizeof(string_t)};
+        string_t all = {};
+        const argument_t reading[] = {{.address = &gave[0], .size = sizeof(gave[0]), .kind = value}, {.address = &texts_given, .size = sizeof(texts_given), .kind = value}, {.address = &gave[1], .size = sizeof(gave[1]), .kind = value}, {.address = &all, .size = sizeof(all), .kind = value}};
+        right = ended && right && _returns(crossing, whole, reading, 4);
+        if (right && (text_of(all).length != length || memcmp(text_of(all).data, expected, length) != 0))
+        {
+            printf("a batch that ends at %u gave `%.*s`\nnot `%.*s`\n", ends, static_cast<int>(text_of(all).length), text_of(all).data, static_cast<int>(length), expected);
+            right = false;
+        }
+        // What it wrote, and what it hadn't come to; what it only read is as it was.
+        for (uint32_t element = 0; element < COUNT; element++)
+        {
+            const uint32_t wrote = element < ends ? _which(0, element) : _which(2, element);
+            right = right && (element == ends || _reads(crossing, element % 2 == 0, lent[2] + element * size, wanted[wrote])) && _reads(crossing, true, lent[0] + element * size, wanted[_which(0, element)]) &&
+                    _reads(crossing, true, lent[1] + element * size, wanted[_which(1, element)]);
+            for (uint8_t (&of)[COUNT * _BYTES_MOST] : lent)
+            {
+                right = destroy(crossing->running, crossing->program, type, of + element * size, size) && right;
+            }
+        }
+        for (uint32_t byte = ends * size; byte < COUNT * size && right; byte++)
+        {
+            right = given[0][byte] == 0 && given[1][byte] == 0;
+        }
+    }
+    return right;
+}
+
 static bool _crosses(crossing_t *crossing)
 {
     static char texts[3][_BYTES_MOST];
@@ -475,6 +597,8 @@ static bool _crosses(crossing_t *crossing)
     // Kept past the entry that ends its time, in place of what the host held.
     right = right && _returns(crossing, _find(crossing, "make_1", "function() $"), giving, 1) && assign(crossing->running, crossing->program, type, first, given, crossing->size) && _reads(crossing, false, second, wanted[1]) && _reads(crossing, true, first, wanted[1]);
     right = right && _returns(crossing, init, owning, 1);
+    const uint8_t *const made[] = {first, second};
+    right = right && _batches(crossing, made, wanted);
     // Exchanged where they stand, and back.
     function_t swap = _find(crossing, "swap", "function(&mutable v $, &mutable w $)");
     right = right && _returns(crossing, swap, owning, 2) && _reads(crossing, false, first, wanted[1]) && _reads(crossing, false, second, wanted[0]) && _returns(crossing, swap, owning, 2);
@@ -520,7 +644,8 @@ static bool _crossed(test::context_t *context, const char *declared, const cross
         host_t *host = create_host(context->allocator);
         module_t outside = add_module(host, "outside");
         const function_row_t over = {.name = "write_over", .signature = "function()", .called = _write_over, .function_data = &standing, .effect = effect_t::may_call_script};
-        kept = kept && add_function(outside, &over);
+        const function_row_t look = {.name = "look", .signature = "function(id int)", .called = _look, .function_data = &standing, .effect = effect_t::may_call_script};
+        kept = kept && add_function(outside, &over) && add_function(outside, &look);
         compiler_t *compiler = create_compiler({.allocator = context->allocator});
         program_t *program = nullptr;
         compile_options_t options = {};

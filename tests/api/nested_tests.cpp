@@ -397,6 +397,8 @@ namespace
         int32_t total;
         call_status_t called;
         call_status_t ran;
+        char each[64];
+        call_status_t spanned;
     };
 } // namespace
 
@@ -421,6 +423,17 @@ static void _texted(host_call_t *call)
     texted->total = 0;
     const batch_value_t spans[] = {{.value = _of(&numbers[0]), .stride = 4}, {.value = values[0], .stride = 0}, {.value = values[1], .stride = 0}, {.value = _of(&texted->total), .stride = 0}};
     texted->ran = run_batch(context, find(texted->program, "measured", "function(n int, a string, &b string, &mutable total int)"), 4, spans, 4);
+    // And one for each element, by value and by `&`, whose results are strings.
+    const text_t many[] = {_text("a"), _text(""), _text("ccc")};
+    string_t all[3] = {};
+    const batch_value_t each[] = {{.value = _of(&many[0], argument_kind_t::text), .stride = sizeof(text_t)}, {.value = _of(&many[0], argument_kind_t::text), .stride = sizeof(text_t)}, {.value = _of(&all[0]), .stride = sizeof(string_t)}};
+    texted->spanned = run_batch(context, find(texted->program, "joined", "function(a string, &b string) string"), 3, each, 3);
+    texted->each[0] = 0;
+    for (const string_t &one : all)
+    {
+        const size_t length = strlen(texted->each);
+        snprintf(texted->each + length, sizeof(texted->each) - length, "%.*s;", static_cast<int>(text_of(one).length), text_of(one).data);
+    }
 }
 
 void an_entry_inside_another_is_given_texts(test::context_t *context)
@@ -445,6 +458,7 @@ void an_entry_inside_another_is_given_texts(test::context_t *context)
         const argument_t result[] = {_of(&gave)};
         PYCO_SCRIPT_CHECK(context, call(running, find(program, "outer", "function() int"), result, 1) == call_status_t::returned && gave == 3);
         PYCO_SCRIPT_CHECK(context, texted.called == call_status_t::returned && strcmp(texted.joined, "onethree") == 0 && texted.ran == call_status_t::returned && texted.total == 10 * 35);
+        PYCO_SCRIPT_CHECK(context, texted.spanned == call_status_t::returned && strcmp(texted.each, "aa;;cccccc;") == 0);
         destroy(running);
         PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
         core::destroy(&tracking);

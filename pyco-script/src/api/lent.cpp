@@ -53,19 +53,11 @@ namespace pyco_script
             return after < one.size || after + other.size > stride;
         }
 
-        // Whether `range` lies in a block that the value at `place`, or an element of its span, holds to any depth: of
-        // one given by value too, whose blocks the entry's own copy shares.
-        static bool _is_reached(const vm::context_t &machine, const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const void *address, uint64_t size, const range_t &range)
+        // Whether `range` lies in a block that value `index`, an element of its span or a batch's element's, holds to
+        // any depth: of one given by value too, whose blocks the entry's own copy shares.
+        static bool _is_reached(const vm::context_t &machine, const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const vm::given_t &given, uint32_t index, const range_t &range)
         {
-            const uint8_t *at = static_cast<const uint8_t *>(address);
-            const range_t lent = is_span(program, place) ? range_of(program, place, address, size) : range_t{.from = at, .to = at + size, .writes = place.writes, .stride = 0, .size = size};
-            if (!place.counted || lent.from == lent.to)
-            {
-                return false;
-            }
-            uint32_t type = is_span(program, place) ? bytecode::record(bytecode::program(program), place.record).fields.data[0] : bytecode::RECORD_BASE + place.record;
-            uint64_t stride = bytecode::record_layout(program, type - bytecode::RECORD_BASE).size;
-            return vm::is_reached(&machine, program, type, lent.from, static_cast<uint64_t>(lent.to - lent.from) / stride, range.from, range.to);
+            return place.counted && vm::is_reached(&machine, program, vm::elements_given(program, place, given, index), range.from, range.to);
         }
 
         // What the script lent to the host's function in progress, at `place`; empty for a scalar.
@@ -98,7 +90,9 @@ namespace pyco_script
             for (uint32_t at = 0; at < parameters && reached; at++)
             {
                 const bytecode::host_place_t &place = machine.host_call->callee->places[at];
-                if (place.writes && place.counted && _lent_on(machine, place, &address, &size).from != nullptr && _is_reached(machine, machine.program, place, address, size, range))
+                const bool written = place.writes && place.counted && _lent_on(machine, place, &address, &size).from != nullptr;
+                const argument_t value = {.address = address, .size = static_cast<uint32_t>(size), .kind = argument_kind_t::value};
+                if (written && _is_reached(machine, machine.program, place, {.values = &value, .spans = nullptr, .count = 1}, 0, range))
                 {
                     return {.how = lent_t::on, .holder = {}, .writes = true};
                 }
@@ -115,9 +109,10 @@ namespace pyco_script
                 {
                     const bytecode::host_place_t &place = entry->callee->places[at];
                     const argument_t &value = entry->values[at];
-                    const uint32_t stride = entry->batch != nullptr ? entry->batch->spans[at].stride : 0;
-                    const range_t held = stride != 0 ? range_of_elements(place, value.address, value.size, stride, entry->batch->count) : range_of(program, place, value.address, value.size);
-                    if (((range.writes || held.writes) && overlaps(range, held)) || (reached && _is_reached(machine, program, place, value.address, value.size, range)))
+                    const vm::given_t given = {.values = entry->values, .spans = entry->batch != nullptr ? entry->batch->spans : nullptr, .count = entry->batch != nullptr ? entry->batch->count : 1};
+                    const uint32_t stride = given.spans != nullptr ? given.spans[at].stride : 0;
+                    const range_t held = stride != 0 ? range_of_elements(place, value.address, value.size, stride, given.count) : range_of(program, place, value.address, value.size);
+                    if (((range.writes || held.writes) && overlaps(range, held)) || (reached && _is_reached(machine, program, place, given, at, range)))
                     {
                         return {.how = lent_t::held, .holder = bytecode::function(bytecode::program(program), entry->callee->function).name, .writes = held.writes};
                     }

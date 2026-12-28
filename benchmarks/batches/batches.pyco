@@ -1,0 +1,19 @@
+# What a batch costs its host an element (plans/007-boundary 04-2): one function run over many elements of the host's
+# memory in one entry, through pyco_script.h's typed lines, each beside a C++ loop that does the same (batches.cpp).
+
+export mover :: struct { speed float, name string, travelled float }
+
+export nothing :: function() {
+}
+
+# `particles/particles.pyco`'s step, its loop the host's.
+export moved :: function(&mutable position vec3, &velocity vec3, dt float) { position += velocity * dt }
+
+# Three components of an entity, one of them written, as a system of an engine's reads its chunks.
+export pushed :: function(&mutable velocity vec3, &force vec3, &mass float, dt float) { velocity += force * (dt / mass) }
+
+export mover.update :: mutable function(dt float) { this.travelled += this.speed * dt }
+
+export added :: function(a int, b int) int { return a + b }
+
+export named :: function(id int) string { return "result {id}" }

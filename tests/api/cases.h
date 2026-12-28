@@ -147,6 +147,8 @@ void a_batch_is_a_loop_of_calls(pyco_script::test::context_t *context);
 void a_batchs_elements_are_apart_as_their_bytes_are(pyco_script::test::context_t *context);
 void a_batch_ends_at_its_element(pyco_script::test::context_t *context);
 void a_batch_is_refused_before_its_first_element(pyco_script::test::context_t *context);
+void a_batch_holds_what_a_call_does(pyco_script::test::context_t *context);
+void typed_batches_run_over_each(pyco_script::test::context_t *context);
 void a_hosts_struct_is_held_where_an_entry_is_found(pyco_script::test::context_t *context);
 void a_hosts_own_values_are_lent_as_its_types_say(pyco_script::test::context_t *context);
 

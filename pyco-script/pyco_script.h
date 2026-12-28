@@ -1235,6 +1235,15 @@ namespace pyco_script
         uint32_t stride;
     };
     [[nodiscard]] call_status_t run_batch(context_t *context, function_t function, uint32_t count, const batch_value_t *values, uint32_t value_count, const call_options_t &options = {});
+    // The same for values that each say how many elements they have, `SAME_FOR_ALL` for one that every element shares:
+    // a batch of that many where they agree, `mismatched` where two don't. The typed `run_batch` below is made of it.
+    constexpr uint32_t SAME_FOR_ALL = UINT32_MAX;
+    struct counted_value_t
+    {
+        batch_value_t value;
+        uint32_t count;
+    };
+    [[nodiscard]] call_status_t run_counted(context_t *context, function_t function, const counted_value_t *values, uint32_t value_count, const call_options_t &options = {});
     // How many elements of the last batch are done, however it ended; 0 after a `call`.
     uint32_t elements_done(const context_t *context);
 
@@ -2195,6 +2204,202 @@ namespace pyco_script
     template <typename signature, typename... given> [[nodiscard]] call_status_t call(context_t *context, const entry_t<signature> &entry, given &&...values)
     {
         return call(context, call_options_t{}, entry, static_cast<given &&>(values)...);
+    }
+
+    // The same over many elements: an `each` where every element has a value of its own, and the value itself where one
+    // is the same for all. A member of an array of the host's own structs is an `each` by its address in the first and
+    // the struct's size.
+    //
+    //     const entry_t<void(vec3_t &, const vec3_t &, float32_t)> step = ...;
+    //     status = run_batch(context, step, each(&bodies[0].position, count, sizeof(body_t)), each(velocities, count),
+    //     0.016f);
+    //
+    // Where the entry gives a result, an `each` of them comes first. A `T &` takes an `each` of `T`, or of
+    // `owned_t<T>`, and `owned(each(states, count))` says that plain structs are the host's own; a text an `each` of
+    // `text_t`. Two of different counts are `mismatched`, and nothing runs.
+    template <typename type> struct each_t
+    {
+        type *first;
+        uint32_t count;
+        uint32_t stride; // from one to the next, in bytes
+    };
+    template <typename type> each_t<type> each(type *first, uint32_t count, uint32_t stride = static_cast<uint32_t>(sizeof(type)))
+    {
+        return {.first = first, .count = count, .stride = stride};
+    }
+    template <typename type, size_t size> each_t<type> each(type (&values)[size])
+    {
+        return {.first = values, .count = static_cast<uint32_t>(size), .stride = static_cast<uint32_t>(sizeof(type))};
+    }
+    template <typename type> each_t<type> each(const span_t<type> &values)
+    {
+        return {.first = values.first, .count = values.count, .stride = values.stride};
+    }
+
+    namespace typed
+    {
+        template <typename type> struct own_each_t
+        {
+            each_t<type> _each;
+        };
+
+        template <typename given> struct each_of_t
+        {
+            static constexpr bool EACH = false;
+        };
+        template <typename type> struct each_of_t<each_t<type>>
+        {
+            static constexpr bool EACH = true;
+        };
+        template <typename type> struct each_of_t<own_each_t<type>>
+        {
+            static constexpr bool EACH = true;
+        };
+        template <typename given> inline constexpr bool EACH = each_of_t<given>::EACH;
+        template <typename given> inline constexpr bool EACH<given &> = EACH<given>;
+        template <typename given> inline constexpr bool EACH<const given> = EACH<given>;
+
+        // What a parameter is of, and whether the script writes it.
+        template <typename taken> struct element_t
+        {
+            using plain = taken;
+            static constexpr bool WRITTEN = false;
+            static constexpr bool SPAN = false;
+        };
+        template <typename taken> struct element_t<const taken &> : element_t<taken>
+        {
+        };
+        template <typename taken> struct element_t<taken &>
+        {
+            using plain = taken;
+            static constexpr bool WRITTEN = true;
+            static constexpr bool SPAN = false;
+        };
+        template <typename taken> struct element_t<span_t<taken>>
+        {
+            using plain = span_t<taken>;
+            static constexpr bool WRITTEN = false;
+            static constexpr bool SPAN = true;
+        };
+        template <typename type> struct unwritten_t
+        {
+            using plain = type;
+            static constexpr bool CONSTANT = false;
+        };
+        template <typename type> struct unwritten_t<const type>
+        {
+            using plain = type;
+            static constexpr bool CONSTANT = true;
+        };
+
+        template <typename taken, typename given> counted_value_t of_each(const each_t<given> &each, bool owned)
+        {
+            using plain = typename element_t<taken>::plain;
+            using held = typename unwritten_t<given>::plain;
+            constexpr bool WRITTEN = element_t<taken>::WRITTEN;
+            constexpr bool TEXT = same_t<plain, text_t>::SAME;
+            constexpr bool OWNED = same_t<owned_t<plain>, held>::SAME;
+            constexpr bool NUMBERS = number<plain>() != value_type_t::none && number<plain>() == number<held>() && !__is_enum(plain) && !__is_enum(held);
+            static_assert(!element_t<taken>::SPAN, "a batch has no span for each element: give one that is the same for all, or an entry over spans to `call`");
+            static_assert(element_t<taken>::SPAN || same_t<plain, held>::SAME || OWNED || (NUMBERS && !WRITTEN), "an `each` is of its parameter's own type, as the entry's signature has it");
+            static_assert(!WRITTEN || !unwritten_t<given>::CONSTANT, "an entry writes this parameter, a `T &`: give it an `each` of values that aren't `const`");
+            argument_kind_t kind = TEXT ? argument_kind_t::text : WRITTEN && (owned || OWNED) ? argument_kind_t::owned : argument_kind_t::value;
+            if constexpr (WRITTEN)
+            {
+                kind = KIND<plain> == argument_kind_t::owned ? argument_kind_t::owned : kind;
+            }
+            return {.value = {.value = {.address = each.first, .size = static_cast<uint32_t>(sizeof(given)), .kind = kind}, .stride = each.stride}, .count = each.count};
+        }
+
+        // What a batch is given for a parameter, `each` or not; `passed`, a text's or a span's, lives until it has run.
+        template <typename taken, typename given, bool EACH_ELEMENT = EACH<given>> struct batched_t
+        {
+            passed_t<taken> passed;
+
+            batched_t(given &&value) : passed(static_cast<given &&>(value))
+            {
+            }
+            counted_value_t value() const
+            {
+                return {.value = {.value = passed.argument(), .stride = 0}, .count = SAME_FOR_ALL};
+            }
+        };
+        template <typename taken, typename given> struct batched_t<taken, given, true>
+        {
+            counted_value_t made;
+
+            template <typename type> batched_t(const each_t<type> &each) : made(of_each<taken>(each, false))
+            {
+            }
+            template <typename type> batched_t(const own_each_t<type> &each) : made(of_each<taken>(each._each, true))
+            {
+                static_assert(element_t<taken>::WRITTEN, "`owned` lends what an entry writes, a `T &`: give this parameter the `each` itself");
+            }
+            counted_value_t value() const
+            {
+                return made;
+            }
+        };
+
+        // `values` a batch of an entry's signature, its parameters' and then its results'.
+        template <typename signature> struct batch_line_t;
+        template <typename result, typename... taken> struct batch_line_t<result(taken...)>
+        {
+            static constexpr uint32_t PARAMETER_COUNT = sizeof...(taken);
+            static constexpr uint32_t RESULT_COUNT = received_t<result>::COUNT;
+
+            static void put(const each_t<result> &results, counted_value_t *values)
+            {
+                if constexpr (RESULT_COUNT > 0)
+                {
+                    // An `each` of none may have no address; where one has no address and a count, `run_batch` says so.
+                    alignas(result) uint8_t none[sizeof(result)];
+                    argument_t places[RESULT_COUNT] = {};
+                    received_t<result>::put(results.first != nullptr ? results.first : reinterpret_cast<result *>(none), places);
+                    for (uint32_t index = 0; index < RESULT_COUNT; index++)
+                    {
+                        places[index].address = results.first != nullptr ? places[index].address : nullptr;
+                        values[index] = {.value = {.value = places[index], .stride = results.stride}, .count = results.count};
+                    }
+                }
+            }
+            template <typename... given> static call_status_t run(context_t *context, const call_options_t &options, function_t function, const each_t<result> &results, const batched_t<taken, given> &...each)
+            {
+                counted_value_t values[PARAMETER_COUNT + RESULT_COUNT + 1] = {each.value()..., {}};
+                put(results, values + PARAMETER_COUNT);
+                return run_counted(context, function, values, PARAMETER_COUNT + RESULT_COUNT, options);
+            }
+        };
+    } // namespace typed
+
+    template <typename type> typed::own_each_t<type> owned(const each_t<type> &values)
+    {
+        return {._each = values};
+    }
+
+    template <typename result, typename... taken, typename results_t, typename... given>
+        requires(!typed::same_t<result, void>::SAME)
+    [[nodiscard]] call_status_t run_batch(context_t *context, const call_options_t &options, const entry_t<result(taken...)> &entry, const results_t &results, given &&...values)
+    {
+        static_assert(typed::same_t<results_t, each_t<result>>::SAME, "a batch gives a result for each element: an `each` of the entry's result type comes first");
+        static_assert(sizeof...(given) == sizeof...(taken), "a batch is given a value or an `each` for each parameter of its entry's signature, after where its results go");
+        if constexpr (sizeof...(given) == sizeof...(taken) && typed::same_t<results_t, each_t<result>>::SAME)
+        {
+            return typed::batch_line_t<result(taken...)>::template run<given...>(context, options, entry.function, results, typed::batched_t<taken, given>(static_cast<given &&>(values))...);
+        }
+    }
+    template <typename... taken, typename... given> [[nodiscard]] call_status_t run_batch(context_t *context, const call_options_t &options, const entry_t<void(taken...)> &entry, given &&...values)
+    {
+        static_assert(sizeof...(given) == sizeof...(taken), "a batch is given a value or an `each` for each parameter of its entry's signature");
+        static_assert((typed::EACH<given> || ...), "a batch runs over an `each(...)`: with none it is a `call`");
+        if constexpr (sizeof...(given) == sizeof...(taken))
+        {
+            return typed::batch_line_t<void(taken...)>::template run<given...>(context, options, entry.function, {}, typed::batched_t<taken, given>(static_cast<given &&>(values))...);
+        }
+    }
+    template <typename signature, typename... given> [[nodiscard]] call_status_t run_batch(context_t *context, const entry_t<signature> &entry, given &&...values)
+    {
+        return run_batch(context, call_options_t{}, entry, static_cast<given &&>(values)...);
     }
 
     enum class trap_kind_t : uint32_t

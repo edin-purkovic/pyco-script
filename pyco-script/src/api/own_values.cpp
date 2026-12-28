@@ -181,7 +181,7 @@ namespace pyco_script
         const argument_t value = {.address = at, .size = static_cast<uint32_t>(own.layout.size), .kind = argument_kind_t::owned};
         uint32_t index = 0;
         bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
-        return _is_together(context->machine, said) && _is_hosts(vm::held_by(&context->machine, own.program, callee, &value, &index, &kind), said);
+        return _is_together(context->machine, said) && _is_hosts(vm::held_by(&context->machine, own.program, callee, {.values = &value, .spans = nullptr, .count = 1}, &index, &kind), said);
     }
 
     // The form of a type that has no default in what a value of `form` holds by value, an interface's (06, E0615), or

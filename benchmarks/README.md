@@ -242,6 +242,11 @@ The note of a stage that measures sets the three side by side.
   across translation units that does the same: a line of nanoseconds an entry each, no row of the table, since what
   is timed is the call and no kernel. `the_entries_are_timed` holds each to what it gives; the boundary's own two
   lines, by plain rows, stand above them.
+- **What a batch costs an element** (plans/007-boundary 04-2), `batches/`: one entry that runs a function over the
+  host's memory, by `pyco_script.h`'s typed lines, beside C++'s loop over a memory of its own: an empty function, the
+  particles' step, 64 chunks of 256 entities with a batch each, 1,024 states that hold a string, the same beside a
+  result that stands on the context, and a batch of one element. `the_batches_are_timed` holds the two memories to one
+  another, and the particles to `particles`'s own hash at 4 steps.
 - **Sizes set at 12-1** (plans/005-data 12 R1): by the rule above from one results-only first run of
   `--benchmark` on release (2026-11-21, load 2.6): the six new kernels, and `calls_16` (C++ 6.70 ms at 9,000,000),
   `transforms` (3.22 ms at 3,000) and `compositions` (6.72 ms at 21,000), which the baseline warned of. `calls_0`,

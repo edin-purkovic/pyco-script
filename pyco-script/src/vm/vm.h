@@ -204,6 +204,8 @@ namespace pyco_script
             loaded,       // the scalar that stands there; with a stride of 0 a sum's, as the last element left it
             copied,       // the element's bytes, in the entry's own at `bits`
             copied_short, // the same of 8 to 16 bytes
+            counted,      // the same with a count more for all that stands in them, the element's before given back
+            text,         // a string made of the text there, likewise
         };
         struct batch_row_t
         {
@@ -213,9 +215,13 @@ namespace pyco_script
             uint32_t size;
             uint32_t value; // among those the batch was given
             uint32_t form;  // of an element whose bytes are looked at first, or NO_TYPE_FORM
+            uint32_t record; // of an element that holds a count, whose program is looked at first, or NO_RECORD
+            uint32_t line;   // of one that is `counted` or `text`, on the context's list
+            const uint8_t *kept; // where the context has the results that hold a count, or null for a register's
             bytecode::type_t type;
             batch_kind_t kind;
-            uint8_t at; // the register
+            uint8_t at;   // the register
+            uint8_t sign; // how far a signed scalar's bits are shifted to its sign's place and back; 0 for any other
         };
         struct batch_t
         {
@@ -225,12 +231,33 @@ namespace pyco_script
             const batch_value_t *spans; // as the host gave them, for the entries that come to stand inside this one
             uint32_t count;
             uint32_t element; // the one that runs: as many are done
-            const batch_row_t *given; // the scalars an element gives, written as it ends
+            const batch_row_t *given; // what an element gives from a register or the context's own, written as it ends
             uint32_t given_count;
             const batch_row_t *bound;
             uint32_t bound_count;
             bool looks; // an element's bytes are looked at first, those of one of `bound` at least
+            bool takes; // an element has something of its own that holds a count
+            const bytecode::callee_t *callee; // of the function that runs, and what a turn asks of it and of the entry
+            uint64_t memory;                  // its frame's, as it is held
+            uint64_t budget;                  // the entry's steps, UINT64_MAX for as many as there are
             uint32_t wrong; // the value whose bytes ended it
+        };
+
+        // What an entry is given: `call`'s values, or a batch's first element's, whose `spans` say how far each stands
+        // from the next, null for a plain entry. And where the elements that one of them stands for are: a span's, a
+        // batch's where each has one, or the one value.
+        struct given_t
+        {
+            const argument_t *values;
+            const batch_value_t *spans;
+            uint32_t count; // of the batch's elements; 1 for a plain entry
+        };
+        struct elements_t
+        {
+            const uint8_t *first;
+            uint64_t count;
+            uint64_t stride;
+            uint32_t type; // an element's type word
         };
 
         struct entry_t
@@ -390,9 +417,11 @@ namespace pyco_script
         // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
         // in progress, `program`'s: a variable of the script's, which holds its counts.
         bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);
-        // Whether a byte from `from` to `to` stands in an array, a map or an interface value that `count` values of
-        // `type` at `at` hold, to any depth; false too when the context's allocator gives no memory to look.
-        bool is_reached(const context_t *context, const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at, uint64_t count, const uint8_t *from, const uint8_t *to);
+        // The elements that value `index` of what an entry is given stands for; none for a text.
+        elements_t elements_given(const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const given_t &given, uint32_t index);
+        // Whether a byte from `from` to `to` stands in an array, a map or an interface value that the elements hold, to
+        // any depth; false too when the context's allocator gives no memory to look.
+        bool is_reached(const context_t *context, const bytecode::verified_program_t *program, const elements_t &elements, const uint8_t *from, const uint8_t *to);
         // The function in progress has its own copy, `size` bytes at `at` until it returns, of a value it was lent,
         // whose counts are the script's; and one count more of all that stands in a value of `record`, given back once
         // that function has returned. False when the context's allocator refuses.
@@ -400,7 +429,7 @@ namespace pyco_script
         [[nodiscard]] bool hold_counted(context_t *context, const bytecode::verified_program_t *program, uint32_t record, const uint8_t *at);
         // How each string, array, map and interface value in what an entry is lent for writing is held, by what its
         // host says of it: `right`, or how the first that isn't is, its argument in `*index` and what it is in `*kind`.
-        held_t held_by(const context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t *index, bytecode::record_kind_t *kind);
+        held_t held_by(const context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const given_t &given, uint32_t *index, bytecode::record_kind_t *kind);
         // The same of a string of the host's own, by its word.
         held_t string_held(const context_t *context, uint64_t word);
         // A value of `record` of the host's own: each block that stands in it counted once more, or let go to the
@@ -417,8 +446,9 @@ namespace pyco_script
         // is one itself; and with asserts for each that stands in it, `*kind` then saying what. Two programs of one
         // text number their types alike, so of theirs the constants alone are told.
         bool is_anothers(const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at, bytecode::record_kind_t *kind);
-        // The same of what an entry is given, its argument in `*index`: those that are one themselves in every build.
-        bool is_given_anothers(const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t *index, bytecode::record_kind_t *kind);
+        // The same of what an entry is given, its argument in `*index`: those that are one themselves in every build,
+        // and a batch's first element's, since each other's is looked at as it is bound.
+        bool is_given_anothers(const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const given_t &given, uint32_t *index, bytecode::record_kind_t *kind);
         // Gives back what stands on the context between entries: what its host made and what its last entry gave.
         void release_results(context_t *context);
         // The last entry's report gone, its message with it, and the program it was read by let go.

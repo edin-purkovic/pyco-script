@@ -733,8 +733,6 @@ hush :: function(&mutable at pair) {
 over :: function(&numbers span[int], &mutable total int) { total += numbers[0] }
 idle :: function() {
 }
-named :: function(name string, &mutable total int) { total += name.length() }
-
 # Frames of 80,000 and of 40,000 bytes: past a chunk of the frames' memory, and two of them past one.
 vast :: function(&mutable value int) {
     held := [20000]int{}
@@ -1008,7 +1006,6 @@ void a_batch_is_refused_before_its_first_element(test::context_t *context)
         {"sum", SUM, 3, {_from(&words[4], 0), _from(&words[2], 4)}, 2, "`sum`: argument 0 is written, and lies over argument 1"},
         {"no such", SUM, 3, {_from(&words[4], 0), _from(&words[2], 4)}, 2, "the handle names no function: `find` gave none"},
         {"over", "function(&numbers span[int], &mutable total int)", 2, {_from(&all, 16), _from(&words[8], 4)}, 2, "`over`: argument 0 is a span for each element, which a batch has none of: give one that is the same for all"},
-        {"named", "function(name string, &mutable total int)", 2, {_from(&empty, 8), _from(&words[8], 4)}, 2, "`named`: argument 0 holds a string, an array, a map or an interface's value for each element, which a batch has none of yet"},
         {"joined", "function(&mutable all string, value int)", 2, {_from(&empty, 0), _from(&words[8], 4)}, 2, "`joined`: argument 0 holds a string, an array, a map or an interface's value and is written: a batch writes the host's own alone, which `owned` lends"},
         {"far", FAR, 2, {_from(&vectors[0], 12), _from(&vectors[4], 12), _from(&numbers[40], 0)}, 3, "`far`: result 0 has one place for every element: give it one each, or have the function write a `&mutable`"},
         {"far", FAR, 2, {_from(&vectors[0], 12), _from(&vectors[0], 12), _from(&numbers[40], 4)}, 3, "`far`: argument 1 is written, and lies over argument 0"},
@@ -1059,6 +1056,221 @@ void a_batch_is_refused_before_its_first_element(test::context_t *context)
     }
     PYCO_SCRIPT_CHECK(context, total == expected);
     destroy(running);
+    destroy(program);
+    destroy(host);
+}
+
+namespace
+{
+    struct state_t
+    {
+        string_t name;
+        array_t<string_t> tags;
+        int32_t turns;
+    };
+    struct running_t
+    {
+        const program_t *program;
+        call_status_t status;
+        uint32_t done;
+        uint32_t past; // how many more than it was lent the host's function asks for
+        string_t *tag;        // in an array of a state's, which the host's function writes over, or tries to
+        uint32_t written;     // how often it could
+    };
+} // namespace
+
+static const char HOLDING[] = R"(import scene
+
+state :: struct { name string, tags []string, turns int }
+
+update :: function(id int, &mutable s state, suffix string) string {
+    s.name += suffix
+    s.tags.push("tag {id}")
+    s.turns += 1
+    return "{s.name}/{s.tags.length()}"
+}
+
+count :: function(&names []string, &mutable total int) { total += names.length() }
+
+rename :: function(&mutable name string, suffix string) { name += suffix }
+all :: function(&mutable names span[string]) { scene.run(&mutable names) }
+
+touched :: function(id int, &mutable s state) {
+    scene.touch(id)
+    s.turns += 10
+}
+)";
+
+static const char *const UPDATE = "function(id int, &mutable s main.state, suffix string) string";
+static const text_t SUFFIXES[4] = {{.data = "a!", .length = 2}, {.data = "", .length = 0}, {.data = "a suffix longer than the rest", .length = 29}, {.data = "d", .length = 1}};
+static const char *const UPDATED[4] = {"a!/1", "/1", "a suffix longer than the rest/1", "d/1"};
+static int32_t _ids[4] = {0, 1, 2, 3};
+
+static call_status_t _update(context_t *running, const program_t *program, state_t *states, uint32_t first, string_t *given, argument_kind_t kind, const text_t *suffixes)
+{
+    batch_value_t values[] = {_from(&_ids[first], 4), _from(&states[first], sizeof(state_t)), _from(&suffixes[first], sizeof(text_t)), _from(&given[first], sizeof(string_t))};
+    values[1].value.kind = kind;
+    values[2].value.kind = argument_kind_t::text;
+    return run_batch(running, find(program, "update", UPDATE), 4 - first, values, 4);
+}
+
+// Whether the first `done` states have been updated once, and those past the next are as they began.
+static bool _is_updated(const state_t *states, const string_t *given, uint32_t done)
+{
+    bool right = true;
+    for (uint32_t index = 0; index < 4; index++)
+    {
+        const span_t<const string_t> tags = elements_of(states[index].tags);
+        const text_t name = text_of(states[index].name);
+        bool updated = states[index].turns == 1 && tags.count == 1 && text_of(tags.first[0]).length == 5 && text_of(tags.first[0]).data[4] == '0' + static_cast<char>(index) && name.length == SUFFIXES[index].length &&
+                       same_text(text_of(given[index]), UPDATED[index]);
+        right = right && (index < done ? updated : index == done || (states[index].turns == 0 && tags.count == 0 && name.length == 0 && text_of(given[index]).length == 0));
+    }
+    return right;
+}
+
+static void _run_lent(host_call_t *call, void *)
+{
+    running_t *asked = static_cast<running_t *>(user_data(call));
+    const span_t<string_t> lent = *static_cast<const span_t<string_t> *>(argument_bytes(call, 0, sizeof(span_t<string_t>)));
+    batch_value_t values[] = {_from(lent.first, sizeof(string_t)), _from(&SUFFIXES[0], sizeof(text_t))};
+    values[1].value.kind = argument_kind_t::text;
+    asked->status = run_batch(context_of(call), find(asked->program, "rename", "function(&mutable name string, suffix string)"), lent.count + asked->past, values, 2);
+    asked->done = elements_done(context_of(call));
+}
+
+static void _touch(host_call_t *call, int32_t)
+{
+    running_t *asked = static_cast<running_t *>(user_data(call));
+    asked->written += assign(context_of(call), asked->tag, {.data = "written over", .length = 12}) ? 1 : 0;
+}
+
+static program_t *_holding(test::context_t *context, host_t *host, const char *text)
+{
+    program_t *program = nullptr;
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    compile_options_t options = {.host = host};
+    if (compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, options, &program) != compiled_t::compiled)
+    {
+        printf("%.*s", static_cast<int>(diagnostics_text(compiler).length), diagnostics_text(compiler).data);
+    }
+    destroy(compiler);
+    return program;
+}
+
+void a_batch_holds_what_a_call_does(test::context_t *context)
+{
+    host_t *host = create_host(context->allocator);
+    module_t scene = add_module(host, "scene");
+    const function_row_t runs = {.name = "run", .signature = "function(&mutable names span[string])", .called = _run_lent, .effect = effect_t::may_call_script};
+    PYCO_SCRIPT_CHECK(context, add_function(scene, &runs) && add_function(scene, "touch", _touch, {.effect = effect_t::writes, .traps = {}}) && is_valid(host));
+    program_t *program = _holding(context, host, HOLDING);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    const host_type_t type = type_spelled("main.state");
+    // Each allocation refused in turn: the batch ends at an element, those before it done and given.
+    uint32_t refused = 0;
+    uint32_t ended[5] = {};
+    for (uint64_t at = 1; at < 400; at++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = at};
+        context_t *running = create_context({.allocator = core::allocator_of(&tracking)});
+        state_t states[4] = {};
+        string_t given[4] = {};
+        bool right = true;
+        bool whole = false;
+        if (running != nullptr)
+        {
+            const call_status_t status = _update(running, program, states, 0, given, argument_kind_t::owned, SUFFIXES);
+            const uint32_t done = elements_done(running);
+            whole = status == call_status_t::returned;
+            right = whole != (core::refused_count(&tracking) > 0); // one that `destroy` below asks for may be refused after
+            right = right && _is_updated(states, given, done) && (whole ? done == 4 : done < 4 && (status == call_status_t::mismatched || trap(running).kind == trap_kind_t::out_of_memory));
+            ended[done]++;
+            for (state_t &state : states)
+            {
+                right = destroy(running, program, type, &state, sizeof(state)) && right;
+            }
+        }
+        bool reached = core::refused_count(&tracking) > 0;
+        destroy(running);
+        right = right && (reached || whole) && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        if (!right)
+        {
+            printf("allocation %llu refused: %s, %llu left, %llu errors\n", static_cast<unsigned long long>(at), whole ? "whole" : "not whole", static_cast<unsigned long long>(core::live_count(&tracking)), static_cast<unsigned long long>(core::error_count(&tracking)));
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        core::destroy(&tracking);
+        refused += reached ? 1 : 0;
+        if (!reached || !right)
+        {
+            break;
+        }
+    }
+    printf("pyco-script-api-tests: a batch over states: %u allocations refused in turn, %u, %u, %u and %u with 0 to 3 elements done\n", refused, ended[0], ended[1], ended[2], ended[3]);
+    PYCO_SCRIPT_CHECK(context, refused > 10 && ended[1] > 0 && ended[2] > 0 && ended[3] > 0);
+
+    core::tracking_allocator_t tracking = {.parent = context->allocator};
+    running_t asked = {.program = program, .status = call_status_t::none, .done = 0, .past = 0, .tag = nullptr, .written = 0};
+    context_t *running = create_context({.allocator = core::allocator_of(&tracking), .user_data = &asked});
+    state_t states[4] = {};
+    string_t given[4] = {};
+    // What the context alone holds, lent as the host's own by one element: nothing runs. Given back by it, it is taken.
+    string_t made = {};
+    PYCO_SCRIPT_CHECK(context, make_text(running, {.data = "the context's", .length = 13}, &made));
+    states[2].name = made;
+    PYCO_SCRIPT_CHECK(context, _update(running, program, states, 0, given, argument_kind_t::owned, SUFFIXES) == call_status_t::mismatched && elements_done(running) == 0 && states[0].turns == 0 &&
+                                   _says(trap_message(running), "`update`: argument 1 holds a string that the context alone holds, and gives back: copy it into memory of your own first"));
+    states[2].name = {};
+    PYCO_SCRIPT_CHECK(context, _update(running, program, states, 0, given, argument_kind_t::value, SUFFIXES) == call_status_t::mismatched &&
+                                   _says(trap_message(running), "`update`: argument 1 holds a string, an array, a map or an interface's value and is written: a batch writes the host's own alone, which `owned` lends"));
+    // A text that is none, by its bytes and by its address, ends the batch at its element; the rest is a batch.
+    text_t suffixes[4] = {SUFFIXES[0], SUFFIXES[1], SUFFIXES[2], SUFFIXES[3]};
+    suffixes[2] = {.data = "\xFF", .length = 1};
+    PYCO_SCRIPT_CHECK(context, _update(running, program, states, 0, given, argument_kind_t::owned, suffixes) == call_status_t::mismatched && elements_done(running) == 2 && states[2].turns == 0 &&
+                                   _says(trap_message(running), "`update`: argument 2 is a text that is no UTF-8, at element 2") && same_text(text_of(given[1]), UPDATED[1]));
+    suffixes[2] = {.data = nullptr, .length = 1};
+    PYCO_SCRIPT_CHECK(context, _update(running, program, states, 2, given, argument_kind_t::owned, suffixes) == call_status_t::mismatched && elements_done(running) == 0 && _says(trap_message(running), "`update`: argument 2 is a text of no address"));
+    PYCO_SCRIPT_CHECK(context, _update(running, program, states, 2, given, argument_kind_t::owned, SUFFIXES) == call_status_t::returned && elements_done(running) == 2 && _says(text_of(given[3]), UPDATED[3]) && _says(text_of(states[1].name), "") && states[3].turns == 1);
+    // A string in the array of the last state's: no element's own bytes, and held while any of them runs, where a build
+    // looks. Once none does, it is the host's to write over.
+    asked.tag = const_cast<string_t *>(elements_of(states[3].tags).first);
+    const batch_value_t touching[] = {_from(&_ids[0], 4), {.value = {.address = states, .size = sizeof(state_t), .kind = argument_kind_t::owned}, .stride = sizeof(state_t)}};
+    PYCO_SCRIPT_CHECK(context, run_batch(running, find(program, "touched", "function(id int, &mutable s main.state)"), 4, touching, 2) == call_status_t::returned && states[3].turns == 11 && asked.written == (PYCO_SCRIPT_ASSERTS != 0 ? 0 : 4));
+    PYCO_SCRIPT_CHECK(context, assign(running, asked.tag, {.data = "written over", .length = 12}) && _says(text_of(*asked.tag), "written over"));
+    // Another program's array, whose types are numbered otherwise, by one element.
+    program_t *other = _holding(context, nullptr, "first :: struct { a ?int, b [2]float, c [int: bool] }\nsecond :: struct { d []first }\nmain :: function(names []string, &s second) int { return names.length() + s.d.length() }\n");
+    PYCO_SCRIPT_REQUIRE(context, other != nullptr);
+    array_t<string_t> names[3] = {};
+    const string_t none[2] = {};
+    PYCO_SCRIPT_CHECK(context, make_array(running, program, type_spelled("[]string"), none, 2, sizeof(string_t), &names[0]) && make_array(running, other, type_spelled("[]string"), none, 2, sizeof(string_t), &names[1]) &&
+                                   make_array(running, program, type_spelled("[]string"), none, 1, sizeof(string_t), &names[2]));
+    int32_t total = 0;
+    const batch_value_t counting[] = {_from(&names[0], sizeof(names[0])), _from(&total, 0)};
+    PYCO_SCRIPT_CHECK(context, run_batch(running, find(program, "count", "function(&names []string, &mutable total int)"), 3, counting, 2) == call_status_t::mismatched && elements_done(running) == 1 && total == 2 &&
+                                   _says(trap_message(running), "`count`: argument 0 is an array of another program's: make it one of this program's by `make_array`, at element 1"));
+    for (state_t &state : states)
+    {
+        PYCO_SCRIPT_CHECK(context, destroy(running, program, type, &state, sizeof(state)));
+    }
+    // A batch that a host's function starts over what the script lent it, which the script holds whoever owns it.
+    string_t own[4] = {};
+    for (uint32_t turn = 0; turn < 3; turn++)
+    {
+        asked.past = turn == 1 ? 1 : 0;
+        const span_t<string_t> all = {.first = own, .count = 3, .stride = sizeof(string_t)};
+        const argument_t lending[] = {{.address = &all, .size = sizeof(all), .kind = argument_kind_t::owned}};
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "all", "function(&mutable names span[string])"), lending, 1) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK(context, asked.status == (turn == 1 ? call_status_t::mismatched : call_status_t::returned) && asked.done == (turn == 1 ? 0 : 3));
+    }
+    PYCO_SCRIPT_CHECK(context, _says(text_of(own[0]), "a!a!") && _says(text_of(own[1]), "") && _says(text_of(own[2]), "a suffix longer than the resta suffix longer than the rest") && _says(text_of(own[3]), ""));
+    for (string_t &text : own)
+    {
+        PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("string"), &text, sizeof(text)));
+    }
+    destroy(running);
+    PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+    core::destroy(&tracking);
+    destroy(other);
     destroy(program);
     destroy(host);
 }

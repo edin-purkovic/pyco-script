@@ -669,6 +669,13 @@ memory, and needs no syntax of its own.
   - **An element is counted from 0,** in a trap's report and its text. However a batch ended, the host can read how many
     elements are done, and run the rest as a batch of its own.
   - **A batch of no elements** runs nothing and counts no step.
+  - **Strings, arrays, maps and interface values cross for each element** as they do in an entry of its own, with two
+    differences. What an element writes by `&mutable` and holds one of them is the host's own, never a value the last
+    entry gave: those before a trap are done, which a copy given back at the end could not be. And each element's result
+    stands until the next entry has ended, with those of every other, and after a trap too for the elements that are
+    done.
+  - **A string may be given as a text of the host's,** one for each element or one for all.
+  - **A batch has no span for each element:** a parameter that is a `span` is the same for every one.
 - **A batch's function is never async** ([23](23-coroutines.md#steps-depth-and-events)): a batch is a loop of calls,
   and suspending one element would need a state per element.
 - **A function over spans is an ordinary entry too:** `integrate :: function(&mutable positions span[vec3], ...)` loops

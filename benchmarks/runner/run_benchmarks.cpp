@@ -13,6 +13,7 @@
 // per-case limit.
 
 #include "benchmarks.h"
+#include "batches/batches.h"
 #include "entries/entries.h"
 #include "hosted/hosted.h"
 
@@ -921,6 +922,210 @@ void the_entries_are_timed(test::context_t *context)
 
 namespace
 {
+    constexpr uint32_t _EMPTY_ELEMENTS = 100000;
+    constexpr float32_t _STEP = 0.015625f;
+
+    // The memory of each kind twice, the script's first and C++'s second.
+    benchmarks::particle_t _particles[2][benchmarks::PARTICLE_COUNT];
+    benchmarks::chunk_t _chunks[2][benchmarks::CHUNK_COUNT];
+    benchmarks::mover_t _movers[2][benchmarks::MOVER_COUNT];
+
+    struct _batches_t
+    {
+        context_t *machine;
+        function_t nothing;
+        entry_t<void(vector3_t &, const vector3_t &, float32_t)> moved;
+        entry_t<void(vector3_t &, const vector3_t &, const float32_t &, float32_t)> pushed;
+        entry_t<void(benchmarks::mover_t &, float32_t)> updated;
+        entry_t<int32_t(int32_t, int32_t)> added;
+        entry_t<string_t(int32_t)> named;
+        int64_t sum;
+        bool returned;
+    };
+
+    void _keep(_batches_t *batches, call_status_t status)
+    {
+        batches->returned = batches->returned && status == call_status_t::returned;
+    }
+
+    void _run_nothing(void *user_data)
+    {
+        _batches_t *batches = static_cast<_batches_t *>(user_data);
+        _keep(batches, run_batch(batches->machine, batches->nothing, _EMPTY_ELEMENTS, nullptr, 0));
+    }
+    void _run_moved(void *user_data)
+    {
+        _batches_t *batches = static_cast<_batches_t *>(user_data);
+        benchmarks::particle_t *particles = _particles[0];
+        _keep(batches, run_batch(batches->machine, batches->moved, each(&particles->position, benchmarks::PARTICLE_COUNT, sizeof(*particles)), each(&particles->velocity, benchmarks::PARTICLE_COUNT, sizeof(*particles)), _STEP));
+    }
+    void _run_pushed(void *user_data)
+    {
+        _batches_t *batches = static_cast<_batches_t *>(user_data);
+        for (benchmarks::chunk_t &chunk : _chunks[0])
+        {
+            _keep(batches, run_batch(batches->machine, batches->pushed, each(chunk.velocities), each(chunk.forces), each(chunk.masses), _STEP));
+        }
+    }
+    void _run_updated(void *user_data)
+    {
+        _batches_t *batches = static_cast<_batches_t *>(user_data);
+        _keep(batches, run_batch(batches->machine, batches->updated, each(_movers[0]), _STEP));
+    }
+    // The same while the context holds a result, so each state's string is held to its list.
+    void _run_updated_held(void *user_data)
+    {
+        _batches_t *batches = static_cast<_batches_t *>(user_data);
+        string_t standing = {};
+        _keep(batches, call(batches->machine, batches->named, &standing, 7));
+        _run_updated(user_data);
+    }
+    void _run_one(void *user_data)
+    {
+        _batches_t *batches = static_cast<_batches_t *>(user_data);
+        for (int32_t index = 0; index < 1000; index++)
+        {
+            int32_t given[1] = {};
+            const int32_t taken[1] = {index};
+            _keep(batches, run_batch(batches->machine, batches->added, each(given), each(taken), 1));
+            batches->sum += given[0];
+        }
+    }
+
+    void (*volatile _cpp_batch_nothing)(uint32_t) = benchmarks::batch_nothing;
+    void (*volatile _cpp_moved)(benchmarks::particle_t *, uint32_t, float32_t) = benchmarks::batch_moved;
+    void (*volatile _cpp_batch_pushed)(benchmarks::chunk_t *, uint32_t, float32_t) = benchmarks::batch_pushed;
+    void (*volatile _cpp_batch_updated)(benchmarks::mover_t *, uint32_t, float32_t) = benchmarks::batch_updated;
+
+    void _loop_nothing(void *)
+    {
+        _cpp_batch_nothing(_EMPTY_ELEMENTS);
+    }
+    void _loop_moved(void *)
+    {
+        _cpp_moved(_particles[1], benchmarks::PARTICLE_COUNT, _STEP);
+    }
+    void _loop_pushed(void *)
+    {
+        for (benchmarks::chunk_t &chunk : _chunks[1])
+        {
+            _cpp_batch_pushed(&chunk, benchmarks::CHUNK_ENTITIES, _STEP);
+        }
+    }
+    void _loop_updated(void *)
+    {
+        _cpp_batch_updated(_movers[1], benchmarks::MOVER_COUNT, _STEP);
+    }
+    void _loop_one(void *user_data)
+    {
+        _batches_t *batches = static_cast<_batches_t *>(user_data);
+        for (int32_t index = 0; index < 1000; index++)
+        {
+            batches->sum += _cpp_added(index, 1);
+        }
+    }
+
+    struct _batch_kind_t
+    {
+        const char *name;
+        _timed_t batch;
+        _timed_t loop;
+        uint32_t elements;
+    };
+    const _batch_kind_t _BATCH_KINDS[] = {
+        {"nothing", _run_nothing, _loop_nothing, _EMPTY_ELEMENTS},
+        {"10,000 particles", _run_moved, _loop_moved, benchmarks::PARTICLE_COUNT},
+        {"64 chunks of 256 entities", _run_pushed, _loop_pushed, benchmarks::CHUNK_COUNT * benchmarks::CHUNK_ENTITIES},
+        {"1,024 states of the host's own", _run_updated, _loop_updated, benchmarks::MOVER_COUNT},
+        {"the same beside a result that stands", _run_updated_held, _loop_updated, benchmarks::MOVER_COUNT},
+        {"a batch of one", _run_one, _loop_one, 1000},
+    };
+} // namespace
+
+// What a batch costs its host an element (plans/007-boundary 04-2), through the typed lines, against C++'s loop over
+// the same memory. Checked always, to the bits; timed with `--benchmark`, in nanoseconds an element.
+void the_batches_are_timed(test::context_t *context)
+{
+    _compiled_t compiled = {};
+    bool made = _compile(context, "batches/batches.pyco", "nothing", "function()", false, &compiled);
+    PYCO_SCRIPT_CHECK(context, made);
+    if (!made)
+    {
+        _release(&compiled);
+        return;
+    }
+    reason_t why = {};
+    _batches_t batches = {.machine = compiled.machine,
+                          .nothing = find(compiled.program, "nothing", "function()", &why),
+                          .moved = find_entry<void(vector3_t &, const vector3_t &, float32_t)>(compiled.program, "moved", &why),
+                          .pushed = find_entry<void(vector3_t &, const vector3_t &, const float32_t &, float32_t)>(compiled.program, "pushed", &why),
+                          .updated = find_entry<void(benchmarks::mover_t &, float32_t)>(compiled.program, "mover.update", &why),
+                          .added = find_entry<int32_t(int32_t, int32_t)>(compiled.program, "added", &why),
+                          .named = find_entry<string_t(int32_t)>(compiled.program, "named", &why),
+                          .sum = 0,
+                          .returned = true};
+    bool ready = batches.moved && batches.pushed && batches.updated && batches.added && batches.named;
+    for (uint32_t which = 0; which < 2 && ready; which++)
+    {
+        benchmarks::make_particles(_particles[which]);
+        benchmarks::make_chunks(_chunks[which]);
+        for (uint32_t index = 0; index < benchmarks::MOVER_COUNT && ready; index++)
+        {
+            benchmarks::mover_t *mover = &_movers[which][index];
+            ready = initialize(compiled.program, mover, &why) && (which == 1 || assign(batches.machine, &mover->name, {.data = _NAME, .length = sizeof(_NAME) - 1}, &why));
+            mover->speed = static_cast<float32_t>(index % 11);
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, ready);
+    if (!ready)
+    {
+        printf("pyco-script-benchmark-tests: batches.pyco: %.*s\n", static_cast<int>(why.length), why.text);
+        _release(&compiled);
+        return;
+    }
+    // Four steps of each kind, which leave the two memories alike; the particles' as `particles` leaves its own (4,
+    // README).
+    for (uint32_t step = 0; step < 4; step++)
+    {
+        for (const _batch_kind_t &kind : _BATCH_KINDS)
+        {
+            kind.batch(&batches);
+            kind.loop(&batches);
+        }
+    }
+    bool alike = memcmp(_chunks[0], _chunks[1], sizeof(_chunks[0])) == 0;
+    for (uint32_t index = 0; index < benchmarks::MOVER_COUNT; index++)
+    {
+        alike = alike && _movers[0][index].travelled == _movers[1][index].travelled;
+    }
+    PYCO_SCRIPT_CHECK(context, batches.returned && alike && benchmarks::hash_particles(_particles[0]) == 941628277u && benchmarks::hash_particles(_particles[1]) == 941628277u);
+    PYCO_SCRIPT_CHECK(context, batches.sum == 8 * 500500); // 1 to 1,000, of each side
+    for (const _batch_kind_t &kind : _BATCH_KINDS)
+    {
+        if (!_benchmarking)
+        {
+            break;
+        }
+        const _times_t batch = _time(kind.batch, &batches);
+        const _times_t loop = _time(kind.loop, &batches);
+        printf("pyco-script-benchmark-tests: a batch, %s, ns an element (least/median of 5): through pyco_script.h %.2f/%.2f, C++'s loop %.2f/%.2f, %.1f times\n", kind.name, batch.least / kind.elements, batch.median / kind.elements, loop.least / kind.elements,
+               loop.median / kind.elements, batch.least / loop.least);
+    }
+    PYCO_SCRIPT_CHECK(context, batches.returned);
+    bool given_back = true;
+    for (benchmarks::mover_t (&movers)[benchmarks::MOVER_COUNT] : _movers)
+    {
+        for (benchmarks::mover_t &mover : movers)
+        {
+            given_back = destroy(batches.machine, compiled.program, &mover) && given_back;
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, given_back);
+    _release(&compiled);
+}
+
+namespace
+{
     // One program's text and a compiler, which a timed run compiles at one level and releases.
     struct _compiling_t
     {
@@ -1458,13 +1663,14 @@ static const test::case_t CASES[] = {
     {"host_text_is_benchmarked", host_text_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_entries_are_timed", the_entries_are_timed, false},
+    {"the_batches_are_timed", the_batches_are_timed, false},
     {"the_compile_is_timed", the_compile_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
     {"against_compares_every_benchmark_it_measured", against_compares_every_benchmark_it_measured, false},
 };
 // Counted by sizeof: PYCO_SCRIPT_COUNT_OF is the library's, from an internal header, which this host does not include.
 constexpr uint32_t CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]);
-static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 5, "a case for each benchmark, the boundary's, the entries', the compile's and the two self-tests");
+static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 6, "a case for each benchmark, the boundary's, the entries', the batches', the compile's and the two self-tests");
 
 // R4: the machine's load waited on before timing, 5 minutes at most:
 // under 3 for a minute, on a machine of 14 cores where this run holds one. Printed either way.

@@ -101,6 +101,8 @@ static const test::case_t CASES[] = {
     {"a_batchs_elements_are_apart_as_their_bytes_are", a_batchs_elements_are_apart_as_their_bytes_are},
     {"a_batch_ends_at_its_element", a_batch_ends_at_its_element},
     {"a_batch_is_refused_before_its_first_element", a_batch_is_refused_before_its_first_element},
+    {"a_batch_holds_what_a_call_does", a_batch_holds_what_a_call_does},
+    {"typed_batches_run_over_each", typed_batches_run_over_each},
     {"a_hosts_struct_is_held_where_an_entry_is_found", a_hosts_struct_is_held_where_an_entry_is_found},
     {"a_hosts_own_values_are_lent_as_its_types_say", a_hosts_own_values_are_lent_as_its_types_say},
     {"a_value_is_its_programs", a_value_is_its_programs},

@@ -33,10 +33,12 @@ annotation_argument  = [ name "=" ] expression .
   belongs to it. The line end after an annotation is whitespace and ends nothing
   ([01](01-lexical.md#how-statements-end)).
 - **Before a field, an enum case, a parameter or an interface member**, inside the braces or parentheses, on the same
-  line or the line above.
+  line or the line above. A field of a case's payload ([07](07-enums-and-match.md#enum-definitions)) takes them as a
+  struct's does, and so does a parameter of an interface's member (*pending user review, plans/007-boundary 05*).
 - **Nowhere else:** an annotation on a local declaration, a statement or an import, or one with no declaration after
-  it, is an error (E1910). Locals and statements hold nothing a host could act on. Annotations on a whole module are
-  not in this version.
+  it, is an error (E1910). Locals and statements hold nothing a host could act on, and neither does a type, a result, a
+  type parameter or an inline function's parameter, which no host can read. Annotations on a whole module are not in
+  this version.
 - **Documentation comes first.** A declaration's documentation ([01](01-lexical.md#comments)) is the comment run
   directly above its first annotation.
 - **Several annotations** stack, each on its own line or side by side, and their order is kept. The same annotation
@@ -102,6 +104,9 @@ The host registers each annotation before it compiles a program ([20](20-the-hos
   member, type definition, field, parameter;
 - whether it is repeatable.
 
+A parameter's type is one of the universe's or of the host's, and its default is a value of that type, in which an
+array or a map is empty (*pending user review, plans/007-boundary 05*).
+
 Annotation names are one namespace for the whole program. They need no import, and they don't occupy names of the
 module scope: `@` marks them. A host with several subsystems prefixes their annotations (`@physics_layer`,
 `@editor_range`); qualified names (`@physics.layer`) could be added later without breaking any program.
@@ -110,7 +115,9 @@ module scope: `@` marks them. A host with several subsystems prefixes their anno
 
 Each use is checked against its registration, and each of these is an error, at the annotation or at the argument:
 
-- a name the host has not registered (E1901), with a manual fix to the nearest registered name when one is close;
+- a name the host has not registered (E1901), with a manual fix to the nearest registered name when one is close: at
+  most a third of its letters differ, two exchanged counting as one, and no other name is as near
+  (*pending user review, plans/007-boundary 05*);
 - a declaration the annotation is not registered for (E1902), whose note lists the ones it is;
 - a parameter that has no default and no argument (E1905);
 - a named argument the annotation does not have (E1906);
@@ -218,6 +225,14 @@ main :: function() float {
 - **An argument is a constant expression** ([18](18-compile-time-evaluation.md#constant-expressions)) of its parameter's
   type, written as it would be anywhere else, so it may call script functions. Untyped constants adapt to the
   parameter's type, as in a call ([05](05-functions.md#calls)).
+- **An annotation is its definition's,** whatever a call or an instance gives it, so an argument that names a
+  parameter or a type parameter of the definition is no constant (E0209). And no declaration depends on its own
+  annotations: `@test_range(0.0, LIMIT)` may stand on `LIMIT`, and a field's on the default of the struct it is in
+  (*pending user review, plans/007-boundary 05*).
+- **An argument is a use** of what it names, as an expression in the definition's body is
+  ([02](02-declarations-and-scopes.md#unused-declarations)): an import that an annotation alone needs is used. An
+  annotation makes its own definition no more used than it was, but for one that marks an entry point
+  ([20](20-the-host.md#entry-points)).
 - **Parameter types** are what a constant can hold ([18](18-compile-time-evaluation.md#what-a-constant-can-hold)), maps
   excepted, drawn from the universe and from host modules: the host registers its annotations before it has compiled
   anything, so no parameter has a type of the script's.

@@ -10018,12 +10018,11 @@ namespace pyco_script
             for (uint32_t index = from.records; index < records; index++)
             {
                 // Plain when its fields' bytes are its own, with no gap, and each field is plain: no float, whose
-                // bytes don't tell its equality (-0.0, NaN), and a struct field plain itself (R8). An enum's tag and
-                // its union fill it, and each payload is plain: the union past its case's payload is zero, as `zero`,
-                // `make_case` and a constant's rule (U4) leave it, so its bytes tell its equality (plans/005-data 03
-                // R9).
-                // An optional's value and its presence byte fill it likewise, its value zero when it is empty (plans/
-                // 005-data 04 R5). A fixed array's elements fill it, of length 1 and more (06 R2).
+                // bytes don't tell its equality (-0.0, NaN), and a struct field plain itself (R8). An enum is when its
+                // tag and its union fill it and each payload is plain and as large as the union: past a smaller one's
+                // end, and in an empty optional's value, a program leaves zeros and a host whatever stood there, which
+                // is no part of the value (AQ750), so neither type is plain. A fixed array's elements fill it, of
+                // length 1 and more (06 R2).
                 record_t row = record(program, index);
                 record_shape_t shape = record_shape(row.kind);
                 bool enumeration = shape == record_shape_t::enumeration;
@@ -10039,8 +10038,9 @@ namespace pyco_script
                 }
                 // Nor is a fixed array of no element, as `_check_memory_records` reads it (AQ651).
                 counting[index] = shape == record_shape_t::fixed && row.length == 0 ? counting_t::none : counting[index];
-                uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : (optional ? scalar_layout(type_t::uint8).size : 0);
+                uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : 0;
                 uint64_t largest = 0;
+                uint64_t smallest = UINT64_MAX;
                 bool all_plain = true;
                 for (uint32_t field = 0; field < row.fields.count; field++, at++)
                 {
@@ -10060,13 +10060,14 @@ namespace pyco_script
                     // A fixed array's one field stands for its length's elements, packed by its element's size (06 R2).
                     total += enumeration ? 0 : (shape == record_shape_t::fixed ? size * row.length : size);
                     largest = size > largest ? size : largest;
+                    smallest = size < smallest ? size : smallest;
                     if (enumeration || optional)
                     {
                         enumerations[type - RECORD_BASE] = index;
                         cases[type - RECORD_BASE] = optional ? OPTIONAL_SOME : field;
                     }
                 }
-                bool filled = enumeration ? row.fields.count > 0 && wide[at - 1 - from.fields] == total && total + largest == layouts[index].size : total == layouts[index].size;
+                bool filled = enumeration ? smallest == largest && wide[at - 1 - from.fields] == total && total + largest == layouts[index].size : !optional && total == layouts[index].size;
                 // A span is never plain (07 R23): its bytes are its view's address, length and size, not its elements.
                 plain[index] = all_plain && row.fields.count > 0 && filled && counting[index] == counting_t::none && record_holds_fields(shape);
             }

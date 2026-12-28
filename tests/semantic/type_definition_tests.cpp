@@ -107,7 +107,7 @@ void distinct_types_are_their_own(test::context_t *context)
         // AQ99: an alias of a struct is its target, its conversion from a distinct struct over it too.
         _one("an alias of a struct converting a distinct struct", "point :: struct { x int, y int }\nspot :: point\npose :: distinct point\n\nmain :: function() int {\n    q := pose { .x = 3 }\n    r := pose(spot { .y = 4 })\n    return spot(q).x + point(r).y\n}\n", ""),
         _one("a distinct struct's base's method", "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\npose :: distinct point\n\nmain :: function() int {\n    return pose{}.get()\n}\n",
-             "E0604 main.pyco:10 `get`\n  note the nearest field is `x`\n"),
+             "E0604 main.pyco:10 `get`\n"),
         _one("its own built-in functions", "tile :: distinct int\n\nmain :: function() int {\n    t := tile(3)\n    u := min(t, tile(5)) + max(t, 1) + abs(t) + clamp(t, 0, 9) + wrapping_add(t, t) + saturating_sub(t, 1) + rotate_left(t, 2) + rotate_right(t, t)\n    return int(u)\n}\n",
              ""),
         _one("logic beside a bool", "flag :: distinct bool\n\nmain :: function() int {\n    f := flag(true)\n    b := true\n    return int(bool(f || b))\n}\n",

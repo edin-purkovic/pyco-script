@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 using namespace pyco_script;
 
@@ -1408,5 +1409,125 @@ void a_batch_says_why_while_all_of_it_stands(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _says(trap_message(running), "`mark`: argument 0 holds 3, which is no case of `tag`, at element 2"));
     PYCO_SCRIPT_CHECK(context, given.first[0] == static_cast<int32_t>(0xDDDDDDDD)); // and it is gone with the entry
     destroy(running);
+    destroy(program);
+}
+
+namespace
+{
+    // `main.note` and `main.held` as a host has them.
+    struct note_t
+    {
+        uint32_t tag;
+        string_t text;
+    };
+
+    struct held_t
+    {
+        note_t what;
+        optional_t<note_t> maybe;
+        int32_t n;
+    };
+} // namespace
+
+static const char HELD[] = "note :: enum { empty, said(text string), placed(at int) }\n"
+                           "held :: struct { what note, maybe ?note, n int }\n"
+                           "step :: function(&mutable s held) int {\n    s.n += 1\n    return s.n\n}\n"
+                           "named :: function(n int) string {\n    return \"a name of its own, {n}\"\n}\n";
+
+// AQ754: what a batch is lent as its host's own is asked who holds it before the first element runs, where the context
+// has something of its own to tell it from. An element that is no value of its type ends the batch at its turn, so
+// neither its tag nor a word in it is read before, nor anything after it.
+void a_batch_reads_no_element_before_its_turn(test::context_t *context)
+{
+    static const char *const SAID[] = {"`step`: argument 0, its field `what` has a tag of 77, which is no case of `note`, at element 2",
+                                       "`step`: argument 0, its field `maybe` is `none`, and holds something still: `destroy` what it holds, or begin it from `{}`, at element 2",
+                                       "`step`: argument 0, its field `maybe` is `none`, and holds something still: `destroy` what it holds, or begin it from `{}`, at element 2"};
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    program_t *program = nullptr;
+    PYCO_SCRIPT_REQUIRE(context, compile_text(compiler, {.data = HELD, .length = sizeof(HELD) - 1}, {}, &program) == compiled_t::compiled);
+    destroy(compiler);
+    PYCO_SCRIPT_REQUIRE(context, layout_of(program, type_spelled("main.held")).size == sizeof(held_t));
+    core::tracking_allocator_t tracking = {.parent = context->allocator};
+    context_t *running = create_context({.allocator = core::allocator_of(&tracking)});
+    const function_t step = find(program, "step", "function(&mutable s main.held) int");
+    for (uint32_t which = 0; which < 6; which++)
+    {
+        // With nothing the context alone holds, and with a string an entry gave.
+        string_t given = {};
+        int32_t one = 1;
+        const argument_t naming[] = {{.address = &one, .size = sizeof(one), .kind = argument_kind_t::value}, {.address = &given, .size = sizeof(given), .kind = argument_kind_t::value}};
+        release_results(running);
+        PYCO_SCRIPT_CHECK(context, which % 2 == 0 || call(running, find(program, "named", "function(n int) string"), naming, 2) == call_status_t::returned);
+        held_t states[4];
+        memset(&states[0], 0, sizeof(states));
+        memset(&states[3], 0xA5, sizeof(states[3]));
+        const bool named = assign(running, &states[0].what.text, {.data = "the first one's own", .length = 19});
+        states[0].what.tag = 1;
+        states[2].what.tag = which / 2 == 0 ? 77 : 0;
+        states[2].maybe.held.tag = which / 2 == 1 ? 77 : which / 2 == 2 ? 1 : 0;
+        memset(&states[2].maybe.held.text, which / 2 == 2 ? 0xA5 : 0, sizeof(string_t));
+        int32_t counts[4] = {};
+        const batch_value_t stepping[] = {{.value = {.address = &states[0], .size = sizeof(held_t), .kind = argument_kind_t::owned}, .stride = sizeof(held_t)}, _from(&counts[0], 4)};
+        const call_status_t status = run_batch(running, step, 4, stepping, 2);
+        const bool right = named && status == call_status_t::mismatched && elements_done(running) == 2 && counts[0] == 1 && counts[1] == 1 && states[1].n == 1 && _says(trap_message(running), SAID[which / 2]);
+        if (!right)
+        {
+            printf("%u: status %u, %u done, `%.*s`\n", which, static_cast<uint32_t>(status), elements_done(running), static_cast<int>(trap_message(running).length), trap_message(running).data);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        PYCO_SCRIPT_CHECK(context, run_batch(running, step, 2, stepping, 2) == call_status_t::returned && counts[1] == 2 && _says(text_of(states[0].what.text), "the first one's own"));
+        PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("main.held"), &states[0], sizeof(held_t)));
+    }
+    destroy(running);
+    PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+    core::destroy(&tracking);
+    destroy(program);
+}
+
+namespace
+{
+    struct stepping_t
+    {
+        const program_t *program;
+        context_t *running;
+        core::array_t<held_t> states;
+        core::array_t<int32_t> counts;
+    };
+} // namespace
+
+// `count` states of the host's own in one batch, beside a string that the context alone holds.
+static bool _steps(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    stepping_t *stepping = static_cast<stepping_t *>(user_data);
+    PYCO_SCRIPT_UNUSED(context);
+    string_t given = {};
+    const int32_t one = 1;
+    const argument_t naming[] = {{.address = &one, .size = sizeof(one), .kind = argument_kind_t::value}, {.address = &given, .size = sizeof(given), .kind = argument_kind_t::value}};
+    bool made = core::resize(&stepping->states, count) && core::resize(&stepping->counts, count);
+    if (!made)
+    {
+        return false;
+    }
+    memset(stepping->states.data, 0, sizeof(held_t) * size_t{count});
+    made = call(stepping->running, find(stepping->program, "named", "function(n int) string"), naming, 2) == call_status_t::returned;
+    const batch_value_t values[] = {{.value = {.address = stepping->states.data, .size = sizeof(held_t), .kind = argument_kind_t::owned}, .stride = sizeof(held_t)}, _from(stepping->counts.data, 4)};
+    clock_t started = clock();
+    made = made && run_batch(stepping->running, find(stepping->program, "step", "function(&mutable s main.held) int"), count, values, 2) == call_status_t::returned;
+    seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+    return made && stepping->counts.data[count - 1] == 1;
+}
+
+void a_batch_grows_with_what_it_is_lent(test::context_t *context)
+{
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    program_t *program = nullptr;
+    PYCO_SCRIPT_REQUIRE(context, compile_text(compiler, {.data = HELD, .length = sizeof(HELD) - 1}, {}, &program) == compiled_t::compiled);
+    destroy(compiler);
+    stepping_t stepping = {.program = program, .running = create_context({.allocator = context->allocator}), .states = {.allocator = context->allocator}, .counts = {.allocator = context->allocator}};
+    const char *const PHASES[1] = {"states of the host's own, each with an enum and an optional, in one batch"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, PHASES, 1, _steps, &stepping, 20000));
+    core::destroy(&stepping.states);
+    core::destroy(&stepping.counts);
+    destroy(stepping.running);
     destroy(program);
 }

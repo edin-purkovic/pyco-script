@@ -489,7 +489,7 @@ namespace pyco_script
         // misplaced type ends the compilation `unsupported`, since its parts are M4's.
         PYCO_SCRIPT_NOINLINE static void _misplaced(_checker_t *checker, const _context_t &context, uint32_t node)
         {
-            uint32_t name_node = syntax::child(context.tree, node, _past_annotations(checker, context, node));
+            uint32_t name_node = syntax::child(context.tree, node, _past_annotations(context, node));
             source::range_t range = _range(context, name_node);
             diagnostics::report(checker->diagnostics, code_t::e0212, range);
             feature_t feature = feature_t::none;
@@ -727,7 +727,7 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0608, _range(context, target));
                 const symbol_row_t &row = _row(checker, method);
                 _context_t defined = _context(checker, place_of(row).file);
-                uint32_t first = _past_annotations(checker, defined, place_of(row).node) + _head_parts(checker, defined, place_of(row).node, true);
+                uint32_t first = _past_annotations(defined, place_of(row).node) + _head_parts(defined, place_of(row).node, true);
                 uint32_t parameters = syntax::child(defined.tree, place_of(row).node, first);
                 // `function` is the token before the parameters' `(`.
                 source::location_t at = _token_range(defined, _node(defined, parameters).first_token - 1).start;
@@ -2767,7 +2767,7 @@ namespace pyco_script
             uint32_t count = syntax::child_count(context.tree, place_of(row).node);
             uint32_t block = syntax::child(context.tree, place_of(row).node, count - 1);
             context.generic = (row.flags & SYMBOL_GENERIC) ? function : (row.flags & SYMBOL_INSTANCE) ? row.target : symbol_t{0};
-            uint32_t parameters = _parameters_node(checker, context, place_of(row).node, row.kind == symbol_kind_t::method);
+            uint32_t parameters = _parameters_node(context, place_of(row).node, row.kind == symbol_kind_t::method);
             if (_kind(context, block) != syntax::node_kind_t::block || _kind(context, parameters) != syntax::node_kind_t::parameters)
             {
                 return;
@@ -3206,7 +3206,7 @@ namespace pyco_script
                         continue;
                     }
                     // A method's symbol is recorded at its own name, after its type's (02 R1).
-                    uint32_t name = _past_annotations(checker, context, item) + (kind == syntax::node_kind_t::method_definition ? _head_parts(checker, context, item, true) - 1 : 0);
+                    uint32_t name = _past_annotations(context, item) + (kind == syntax::node_kind_t::method_definition ? _head_parts(context, item, true) - 1 : 0);
                     symbol_t function = core::at(&context.side->symbols, _place(context, syntax::child(context.tree, item, name)));
                     if (function._value != 0 && (_row(checker, function).flags & SYMBOL_GENERIC))
                     {

@@ -115,6 +115,64 @@ namespace pyco_script
             return found;
         }
 
+        // Whether a count taken of the value of `type` at `at` would find nothing to count: the VM's own way through a
+        // record (vm.cpp's `_walk_counts`), which goes into an optional whatever its presence is, and by the tag that
+        // stands there into an enum's payload. So what a host never wrote, or let stand, under a presence of false is
+        // no value where a string, an array, a map or an interface's value is in it (AQ752, AQ753); every other byte
+        // there says nothing.
+        static bool _counts_nothing(const verified_program_t *verified, uint32_t type, const uint8_t *at)
+        {
+            if (type < TYPE_COUNT || !record_counted(verified, type - RECORD_BASE))
+            {
+                return true;
+            }
+            const uint32_t index = type - RECORD_BASE;
+            const record_t row = record(&verified->_program, index);
+            bool nothing = true;
+            switch (row.kind)
+            {
+            case record_kind_t::string:
+            case record_kind_t::array:
+            case record_kind_t::map:
+            case record_kind_t::interface: // its block's word is its first
+            {
+                uint64_t word = 0;
+                memcpy(&word, at, sizeof(word));
+                return word == 0;
+            }
+            case record_kind_t::optional:
+                return _counts_nothing(verified, row.fields.data[0], at);
+            case record_kind_t::enumeration:
+            {
+                uint32_t tag = 0;
+                memcpy(&tag, at, sizeof(tag));
+                return tag < row.fields.count && _counts_nothing(verified, row.fields.data[tag], at + field_offset(verified, index, tag));
+            }
+            case record_kind_t::fixed:
+            {
+                const fixed_shape_t shape = fixed_shape(verified, index);
+                for (uint32_t element = 0; element < shape.length && nothing; element++)
+                {
+                    nothing = _counts_nothing(verified, row.fields.data[0], at + uint64_t{element} * shape.stride);
+                }
+                return nothing;
+            }
+            case record_kind_t::structure:
+            case record_kind_t::vector:
+            case record_kind_t::quaternion:
+            case record_kind_t::matrix:
+                for (uint32_t field = 0; field < row.fields.count && nothing; field++)
+                {
+                    nothing = _counts_nothing(verified, row.fields.data[field], at + field_offset(verified, index, field));
+                }
+                return nothing;
+            case record_kind_t::span:
+            case record_kind_t::function:
+                return true; // counted nowhere
+            }
+            return true;
+        }
+
         // What a byte at `at` that no value of `form` holds is, after where it stands: `, element 7, its field `kind`
         // holds 9, which is no case of `tag``.
         static void _say_wrong(const program_t *program, const _walked_t *walk, uint32_t depth, const text_form_t &form, uint64_t held, core::clipped_t *said)
@@ -140,6 +198,11 @@ namespace pyco_script
                 return;
             }
             bool optional = form.kind == text_kind_t::optional;
+            if (optional && held == 0)
+            {
+                core::append(said, " is `none`, and holds something still: `destroy` what it holds, or begin it from `{}`");
+                return;
+            }
             bool tagged = form.kind == text_kind_t::cases || form.kind == text_kind_t::result;
             bool negative = form.kind == text_kind_t::enumeration && is_signed(static_cast<type_t>(form.operand)) && static_cast<int64_t>(held) < 0;
             core::append(said, optional ? " has a presence of " : tagged ? " has a tag of " : negative ? " holds -" : " holds ");
@@ -193,9 +256,11 @@ namespace pyco_script
                             form = text_child(program, shown.first_child).form;
                             continue;
                         }
+                        // An empty one's value is no part of it, but its words are counted whatever its presence is.
+                        right = right && _counts_nothing(verified, RECORD_BASE + shown.operand, at);
                         if (settling && right)
                         {
-                            memset(at, 0, presence); // an empty one's value is zero, which its equality reads (R5)
+                            memset(at, 0, presence); // an empty one's value is zero, as a program leaves it (R5)
                         }
                         break;
                     }

@@ -1631,7 +1631,7 @@ namespace pyco_script
             }
             else
             {
-                uint32_t parameters = _parameters_node(checker, defined, place_of(row).node, method);
+                uint32_t parameters = _parameters_node(defined, place_of(row).node, method);
                 parameter = syntax::child(defined.tree, parameters, method ? index - 1 : index);
             }
             uint32_t parts = syntax::child_count(defined.tree, parameter);
@@ -1651,7 +1651,7 @@ namespace pyco_script
             {
                 _refused(checker);
             }
-            diagnostics::label(checker->diagnostics, _range(defined, syntax::child(defined.tree, parameter, _past_annotations(checker, defined, parameter))), core::view(label));
+            diagnostics::label(checker->diagnostics, _range(defined, syntax::child(defined.tree, parameter, _past_annotations(defined, parameter))), core::view(label));
         }
 
         // A by-value or `&` argument: any expression of the parameter's type, an untyped constant taking it (03), and
@@ -4098,7 +4098,7 @@ namespace pyco_script
             {
                 return false;
             }
-            uint32_t at = _past_annotations(checker, context, place_of(row).node) + _head_parts(checker, context, place_of(row).node, false);
+            uint32_t at = _past_annotations(context, place_of(row).node) + _head_parts(context, place_of(row).node, false);
             return at < syntax::child_count(context.tree, place_of(row).node) && _kind(context, syntax::child(context.tree, place_of(row).node, at)) == syntax::node_kind_t::type_parameters;
         }
 

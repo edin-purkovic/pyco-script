@@ -32,11 +32,27 @@ namespace pyco_script
             vector3_t velocity;
         };
 
+        // What a use of `@test_range`, `@test_note` and `@test_level` holds.
+        struct range_t
+        {
+            float32_t low;
+            float32_t high;
+        };
+        struct note_t
+        {
+            string_t text;
+        };
+        struct level_note_t
+        {
+            level_t value;
+        };
+
         constexpr int32_t LIMIT = 100; // `test.LIMIT`
 
         // What the runner expects of an example, as its host does (docs/language/20 "Entry points"): for the suites
-        // that hand it to the check themselves.
-        constexpr host::expected_t MAIN[] = {{.name = {.data = "main", .length = 4}, .signature = {.data = "function()", .length = 10}, .shown = {.data = "function()", .length = 10}, .any_results = true, .required = true}};
+        // that hand it to the check themselves. `main` by its name, and each function that carries `@test_entry`.
+        constexpr host::expected_t MAIN[] = {{.name = {.data = "main", .length = 4}, .signature = {.data = "function()", .length = 10}, .shown = {.data = "function()", .length = 10}, .any_results = true, .required = true, .annotated = false},
+                                             {.name = {.data = "test_entry", .length = 10}, .signature = {.data = "function()", .length = 10}, .shown = {.data = "function()", .length = 10}, .any_results = false, .required = false, .annotated = true}};
 
         // What `test` holds in one run of a program: its objects' numbers, the first's serial 1, its log and the events
         // it was told. A run's context has it as its `user_data`, so each engine's run of a program has its own, and

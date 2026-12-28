@@ -400,7 +400,7 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         // What `await` takes is a call, checked with no expected type, so its arguments' own errors are found (B82).
         {"fetch :: function(at int) int {\n    return at\n}\n\nf :: function() {\n    value := await fetch(missing)\n}\n", "coroutines", "E0202 main.pyco:6 `missing`\n"},
         // The earliest construct, a body's before a later definition's, which the declarations' pass meets first (B87).
-        {"f :: function() {\n    step := async[int]{}\n}\n\n@inline\narea :: function() {\n}\n", "coroutines", ""},
+        {"f :: function() {\n    step := async[int]{}\n}\n\nwait :: async function() {\n}\n", "coroutines", ""},
         // A task's type where a value goes (AK2).
         {"f :: function() {\n    step := async[int]\n}\n", "coroutines", ""},
         // A slice is 09's, after any value and as any target or argument, its bounds checked (AQ89: it ended in an

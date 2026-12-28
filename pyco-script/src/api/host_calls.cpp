@@ -80,6 +80,16 @@ namespace pyco_script
         return module._host && host::add_function(&module._host->registry, _module(module), function);
     }
 
+    bool add_annotation(host_t *host, const annotation_row_t *annotation)
+    {
+        return host != nullptr && host::add_annotation(&host->registry, annotation);
+    }
+
+    bool expect_annotated(host_t *host, const char *annotation, const entry_row_t *entry)
+    {
+        return host != nullptr && host::expect_entry(&host->registry, entry, annotation != nullptr ? annotation : "");
+    }
+
     bool add_event(module_t module, const event_row_t *event)
     {
         return module._host && host::add_event(&module._host->registry, _module(module), event);

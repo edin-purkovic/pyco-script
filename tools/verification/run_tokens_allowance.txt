@@ -1,12 +1,29 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-05-1b (plans/007-boundary 05): a host's events, and the bounds of what an entry is given
-cut 007-05-1b
-HOST_EFFECT_COUNT
-add_event
-add_property
-enter_batch
-event_row_t
-host_effect_t
-refusing_t
-takes_values
+# 007-05-2 (plans/007-boundary 05): what a script says of its own declarations
+cut 007-05-2
+<namespace>
+ON_CASE
+ON_CONSTANT
+ON_ENUM
+ON_FIELD
+ON_FUNCTION
+ON_INTERFACE
+ON_MEMBER
+ON_METHOD
+ON_PARAMETER
+ON_STRUCT
+ON_TYPE
+_may_be_read
+_next_lent
+add_annotation
+add_type
+annotation_options_t
+annotation_parameter_row_t
+annotation_parameter_t
+annotation_row_t
+elements_given
+elements_t
+expect_annotated
+is_reached
+optional_field

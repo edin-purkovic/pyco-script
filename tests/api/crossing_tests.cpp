@@ -715,3 +715,336 @@ void drawn_types_cross_by_every_mode(test::context_t *context)
     }
     core::destroy(&drawing.declared);
 }
+
+// ---- the bytes no value names
+// -----------------------------------------------------------------------------------------
+
+namespace
+{
+    // `main.shape` and `main.state` as a host has them: a union's bytes past the case's payload, and an empty
+    // optional's value, say nothing.
+    struct shape_t
+    {
+        uint32_t tag;
+        int32_t parts[3];
+    };
+
+    struct state_t
+    {
+        optional_t<uint8_t> x;
+        optional_t<uint8_t> y;
+        shape_t s;
+        shape_t t;
+        int32_t n;
+    };
+} // namespace
+
+static const char UNSET[] = "shape :: enum { dot(a int), box(a int, b int, c int) }\n"
+                            "state :: struct { x ?uint8, y ?uint8, s shape, t shape, n int }\n"
+                            "optionals :: function(&v state) bool {\n    return v.x == v.y\n}\n"
+                            "nothing :: function() ?uint8 {\n    return none\n}\n"
+                            "against_none :: function(&v state) bool {\n    return v.x == nothing()\n}\n"
+                            "cases :: function(&v state) bool {\n    return v.s == v.t\n}\n"
+                            "against_made :: function(&v state) bool {\n    return v.s == shape.dot(v.n)\n}\n"
+                            "whole :: function(&v state) bool {\n    w := v\n    w.x = none\n    w.s = shape.dot(v.n)\n    return v == w\n}\n"
+                            "by_value :: function(v state) bool {\n    return v == state { .x = none, .y = none, .s = shape.dot(v.n), .t = shape.dot(v.n), .n = v.n }\n}\n"
+                            "listed :: function(&v state) bool {\n    return [v.x] == [v.y] && [v.s, v.t] == [v.t, v.s]\n}\n"
+                            "found :: function(&v state) bool {\n    return [v.x].contains(v.y) && ([v.s].index_of(v.t) ?? 9) == 0\n}\n"
+                            "keyed :: function(&v state) bool {\n    held := [v.s: 1]\n    return held.contains(v.t) && held.contains(shape.dot(v.n))\n}\n"
+                            "mapped :: function(&v state) bool {\n    return [v.s: v.x] == [v.t: v.y]\n}\n"
+                            "narrowed :: function(large bool) shape {\n    made := shape.box(4, 5, 6)\n    made = if large then made else shape.dot(3)\n    return made\n}\n";
+
+void bytes_of_no_value_change_no_answer(test::context_t *context)
+{
+    static const char *const ASKED[] = {"optionals", "against_none", "cases", "against_made", "whole", "by_value", "listed", "found", "keyed", "mapped"};
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        program_t *program = nullptr;
+        compile_options_t options = {};
+        options.unoptimized = level == 0;
+        PYCO_SCRIPT_REQUIRE(context, compile_text(compiler, {.data = UNSET, .length = sizeof(UNSET) - 1}, options, &program) == compiled_t::compiled);
+        destroy(compiler);
+        PYCO_SCRIPT_REQUIRE(context, layout_of(program, type_spelled("main.state")).size == sizeof(state_t));
+        context_t *running = create_context({.allocator = context->allocator});
+        // As a program leaves those bytes, then with something in each; and then with values that do differ.
+        for (uint32_t left = 0; left < 3; left++)
+        {
+            state_t state;
+            memset(&state, 0, sizeof(state));
+            state.n = 1;
+            state.s.parts[0] = 1;
+            state.t.parts[0] = left == 2 ? 2 : 1;
+            state.y.present = left == 2;
+            if (left != 0)
+            {
+                state.x.held = 7;
+                state.y.held = 9;
+                state.s.parts[1] = 5;
+                state.t.parts[2] = 6;
+            }
+            for (const char *const name : ASKED)
+            {
+                const bool by_value = strcmp(name, "by_value") == 0;
+                bool answer = false;
+                const argument_t values[] = {{.address = &state, .size = sizeof(state), .kind = argument_kind_t::value}, {.address = &answer, .size = sizeof(answer), .kind = argument_kind_t::value}};
+                const bool returned = call(running, find(program, name, by_value ? "function(v main.state) bool" : "function(&v main.state) bool"), values, 2) == call_status_t::returned;
+                // The third state's x is still none and its s still what is made of n.
+                const bool alike = left != 2 || strcmp(name, "against_none") == 0 || strcmp(name, "against_made") == 0 || strcmp(name, "whole") == 0;
+                if (!returned || answer != alike)
+                {
+                    printf("`%s`, %s, state %u: returned %u, equal %u\n", name, level == 0 ? "at O0" : "optimized", left, returned ? 1u : 0u, answer ? 1u : 0u);
+                }
+                PYCO_SCRIPT_CHECK(context, returned && answer == alike);
+            }
+        }
+        // What a program gives has zeros there, a larger case written over by a smaller one among them.
+        shape_t given;
+        memset(&given, 0xA5, sizeof(given));
+        const bool large = false;
+        const argument_t values[] = {{.address = &large, .size = sizeof(large), .kind = argument_kind_t::value}, {.address = &given, .size = sizeof(given), .kind = argument_kind_t::value}};
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "narrowed", "function(large bool) main.shape"), values, 2) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK(context, given.tag == 0 && given.parts[0] == 3 && given.parts[1] == 0 && given.parts[2] == 0);
+        destroy(running);
+        destroy(program);
+    }
+}
+
+namespace
+{
+    // `main.note`, `main.boxed`, `main.named` and `main.deep` as a host has them.
+    struct note_t
+    {
+        uint32_t tag;
+        string_t text;
+    };
+
+    struct boxed_t
+    {
+        uint32_t tag;
+        optional_t<string_t> name;
+    };
+
+    struct named_t
+    {
+        optional_t<string_t> name;
+        int32_t n;
+    };
+
+    struct tagged_t
+    {
+        string_t label;
+        int32_t n;
+    };
+
+    struct deep_t
+    {
+        optional_t<note_t> notes[2];
+        optional_t<tagged_t> tagged;
+        int32_t n;
+    };
+
+    // What a host's function does with the `?string` it is given, its presence taken away.
+    enum class leaving_t : uint32_t
+    {
+        given = 0,
+        written,
+        put,
+        listed,
+        entered,
+    };
+
+    // A value refused as an entry's argument, and where in it.
+    struct unheld_t
+    {
+        const char *name;
+        const char *signature;
+        argument_t value;
+        const char *where;
+    };
+
+    struct left_t
+    {
+        leaving_t how;
+        bool made; // whether a maker took it
+    };
+} // namespace
+
+static const char EMPTIED[] = "import test\n\n"
+                              "note :: enum { empty, said(text string), placed(at int) }\n"
+                              "boxed :: enum { bare(n int), held(name ?string) }\n"
+                              "named :: struct { name ?string, n int }\n"
+                              "tagged :: struct { label string, n int }\n"
+                              "deep :: struct { notes [2]?note, tagged ?tagged, n int }\n"
+                              "seen :: function(&v named) int {\n    return if v.name == none then v.n else 0\n}\n"
+                              "copied :: function(v named) int {\n    w := v\n    return if w.name == v.name then v.n else 0\n}\n"
+                              "emptied :: function(&mutable v named) {\n    v.name = none\n}\n"
+                              "noted :: function(v deep) int {\n    w := v\n    return w.n\n}\n"
+                              "cased :: function(v boxed) int {\n    return match v {\n        .bare(n) => n\n        .held(name) => (if name == none then 1 else 2)\n    }\n}\n"
+                              "given :: function(text string) bool {\n    return test.give(text) == none\n}\n"
+                              "maybe :: function(text string) ?string {\n    return text\n}\n"
+                              "written :: function(text string) bool {\n    held := maybe(text)\n    test.write(&mutable held)\n    return held == none\n}\n"
+                              "put :: function(text string) bool {\n    all := []?string{}\n    all.push(text)\n    test.put(&mutable all)\n    return all[0] == none\n}\n"
+                              "listed :: function(text string) int {\n    return test.list(text).length()\n}\n"
+                              "entered :: function(text string) int {\n    return test.enter(text).length()\n}\n";
+
+static void _leave(host_call_t *call, void *data)
+{
+    left_t *left = static_cast<left_t *>(data);
+    optional_t<string_t> emptied = {};
+    array_t<optional_t<string_t>> all = {};
+    map_t<int32_t, optional_t<string_t>> entries = {};
+    const int32_t key = 1;
+    if (left->how == leaving_t::put)
+    {
+        PYCO_SCRIPT_UNUSED(copy_argument(call, 0, &all, sizeof(all)));
+        uint32_t count = 0;
+        emptied = *static_cast<const optional_t<string_t> *>(elements_of(&all, &count));
+    }
+    else
+    {
+        PYCO_SCRIPT_UNUSED(copy_argument(call, 0, &emptied, sizeof(emptied)));
+    }
+    emptied.present = false;
+    switch (left->how)
+    {
+    case leaving_t::given:
+        give_bytes(call, 0, &emptied, sizeof(emptied));
+        break;
+    case leaving_t::written:
+        write_bytes(call, 0, &emptied, sizeof(emptied));
+        break;
+    case leaving_t::put:
+        write_element(call, 0, 0, &emptied, sizeof(emptied));
+        break;
+    case leaving_t::listed:
+        left->made = make_array(call, type_spelled("[]?string"), &emptied, 1, sizeof(emptied), &all);
+        give_bytes(call, 0, &all, sizeof(all));
+        break;
+    case leaving_t::entered:
+        left->made = insert_entry(call, type_spelled("[int: ?string]"), &key, sizeof(key), &emptied, sizeof(emptied), &entries);
+        give_bytes(call, 0, &entries, sizeof(entries));
+        break;
+    }
+}
+
+// AQ752 and AQ753: a host empties a `?string` by its presence alone, or never writes what is under a presence of false.
+// What stands there would be counted, by whatever tag stands there too, so it is refused at every way in, with nothing
+// lost and nothing counted; and `destroy` gives back a string left so, given the string itself.
+void an_optional_without_a_value_holds_nothing(test::context_t *context)
+{
+    static const text_t NAME = {.data = "a name of more letters than a word", .length = 34};
+    static const char *const STILL = " is `none`, and holds something still: `destroy` what it holds, or begin it from `{}`";
+    left_t leaving[] = {{leaving_t::given, false}, {leaving_t::written, false}, {leaving_t::put, false}, {leaving_t::listed, false}, {leaving_t::entered, false}};
+    host_t *host = create_host(context->allocator);
+    module_t test_module = add_module(host, "test");
+    static const char *const ROWS[][2] = {{"give", "function(v ?string) ?string"}, {"write", "function(&mutable v ?string)"}, {"put", "function(&mutable all []?string)"}, {"list", "function(v ?string) []?string"}, {"enter", "function(v ?string) [int: ?string]"}};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ROWS); index++)
+    {
+        const function_row_t row = {.name = ROWS[index][0], .signature = ROWS[index][1], .called = _leave, .function_data = &leaving[index], .effect = effect_t::writes};
+        PYCO_SCRIPT_CHECK(context, add_function(test_module, &row));
+    }
+    PYCO_SCRIPT_REQUIRE(context, is_valid(host));
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        program_t *program = nullptr;
+        compile_options_t options = {.host = host};
+        options.unoptimized = level == 0;
+        const bool compiled = compile_text(compiler, {.data = EMPTIED, .length = sizeof(EMPTIED) - 1}, options, &program) == compiled_t::compiled;
+        if (!compiled)
+        {
+            const text_t said = diagnostics_text(compiler);
+            printf("%.*s", static_cast<int>(said.length), said.data);
+        }
+        PYCO_SCRIPT_REQUIRE(context, compiled);
+        destroy(compiler);
+        PYCO_SCRIPT_REQUIRE(context, layout_of(program, type_spelled("main.deep")).size == sizeof(deep_t) && layout_of(program, type_spelled("main.boxed")).size == sizeof(boxed_t));
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        context_t *running = create_context({.allocator = core::allocator_of(&tracking)});
+        // The string left there, and bytes nobody wrote.
+        for (uint32_t left = 0; left < 2; left++)
+        {
+            named_t named = {};
+            boxed_t boxed = {};
+            deep_t deep;
+            memset(&deep, 0, sizeof(deep));
+            named.n = 3;
+            boxed.tag = 1;
+            deep.n = 4;
+            if (left == 0)
+            {
+                PYCO_SCRIPT_CHECK(context, assign(running, &named.name.held, NAME) && assign(running, &boxed.name.held, NAME) && assign(running, &deep.notes[1].held.text, NAME));
+                deep.notes[1].held.tag = 1;
+            }
+            else
+            {
+                memset(&named.name.held, 0xA5, sizeof(named.name.held));
+                memset(&boxed.name.held, 0xA5, sizeof(boxed.name.held));
+                memset(&deep.notes[1].held, 0xA5, sizeof(deep.notes[1].held));
+            }
+            int32_t answer = 0;
+            const unheld_t refusals[] = {{"seen", "function(&v main.named) int", {.address = &named, .size = sizeof(named), .kind = argument_kind_t::value}, ", its field `name`"},
+                            {"copied", "function(v main.named) int", {.address = &named, .size = sizeof(named), .kind = argument_kind_t::value}, ", its field `name`"},
+                            {"emptied", "function(&mutable v main.named)", {.address = &named, .size = sizeof(named), .kind = argument_kind_t::owned}, ", its field `name`"},
+                            {"noted", "function(v main.deep) int", {.address = &deep, .size = sizeof(deep), .kind = argument_kind_t::value}, ", its field `notes`, element 1"},
+                            {"cased", "function(v main.boxed) int", {.address = &boxed, .size = sizeof(boxed), .kind = argument_kind_t::value}, ", its case's value 0"}};
+            for (const unheld_t &refusal : refusals)
+            {
+                const argument_t values[] = {refusal.value, {.address = &answer, .size = sizeof(answer), .kind = argument_kind_t::value}};
+                const function_t function = find(program, refusal.name, refusal.signature);
+                char expected[256];
+                snprintf(expected, sizeof(expected), "`%s`: argument 0%s%s", refusal.name, refusal.where, STILL);
+                const call_status_t status = call(running, function, values, refusal.value.kind == argument_kind_t::owned ? 1 : 2);
+                const bool right = status == call_status_t::mismatched && same_text(trap_message(running), expected);
+                if (!right)
+                {
+                    printf("`%s`, left %u: status %u, `%.*s`\n", refusal.name, left, static_cast<uint32_t>(status), static_cast<int>(trap_message(running).length), trap_message(running).data);
+                }
+                PYCO_SCRIPT_CHECK(context, right);
+            }
+            named_t other = {};
+            PYCO_SCRIPT_CHECK(context, !copy(program, type_spelled("main.named"), &other, &named, sizeof(named)) && !assign(running, program, type_spelled("main.named"), &other, &named, sizeof(named)) && other.name.held._block == nullptr);
+            if (left == 0)
+            {
+                // `destroy` can't tell a string from bytes never written, so it takes what is held by its own type.
+                PYCO_SCRIPT_CHECK(context, !destroy(running, program, type_spelled("main.named"), &named, sizeof(named)) && named.name.held._block != nullptr);
+                PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("string"), &named.name.held, sizeof(string_t)) && destroy(running, program, type_spelled("string"), &boxed.name.held, sizeof(string_t)) && destroy(running, program, type_spelled("main.note"), &deep.notes[1].held, sizeof(note_t)));
+                PYCO_SCRIPT_CHECK(context, named.name.held._block == nullptr && deep.notes[1].held.text._block == nullptr && destroy(running, program, type_spelled("main.named"), &named, sizeof(named)));
+            }
+        }
+        // What nothing is counted of says nothing: the bytes between two members, a field beside an empty string, and
+        // what stands past the payload of the case whose tag is there.
+        deep_t junk;
+        memset(&junk, 0, sizeof(junk));
+        junk.n = 4;
+        memset(reinterpret_cast<uint8_t *>(&junk.notes[0].held) + sizeof(uint32_t), 0xA5, sizeof(note_t) - sizeof(uint32_t));
+        junk.tagged.held.n = 5;
+        int32_t n = 0;
+        const argument_t junks[] = {{.address = &junk, .size = sizeof(junk), .kind = argument_kind_t::value}, {.address = &n, .size = sizeof(n), .kind = argument_kind_t::value}};
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "noted", "function(v main.deep) int"), junks, 2) == call_status_t::returned && n == 4);
+        // And what a host's function leaves so: twice each, and nothing is left over.
+        static const char *const GIVING[] = {"given", "written", "put", "listed", "entered"};
+        for (uint32_t index = 0; index < 2 * PYCO_SCRIPT_COUNT_OF(GIVING); index++)
+        {
+            const uint32_t which = index / 2;
+            bool boolean = false;
+            int32_t number = -1;
+            const bool maker = which > 2;
+            const argument_t values[] = {{.address = &NAME, .size = sizeof(NAME), .kind = argument_kind_t::text}, {.address = maker ? static_cast<const void *>(&number) : &boolean, .size = maker ? 4u : 1u, .kind = argument_kind_t::value}};
+            leaving[which].made = maker;
+            const call_status_t status = call(running, find(program, GIVING[which], maker ? "function(text string) int" : "function(text string) bool"), values, 2);
+            const bool right = maker ? status == call_status_t::returned && number == 0 && !leaving[which].made : status == call_status_t::broken_promise;
+            if (!right)
+            {
+                printf("`%s`: status %u, %d, `%.*s`\n", GIVING[which], static_cast<uint32_t>(status), number, static_cast<int>(trap_message(running).length), trap_message(running).data);
+            }
+            PYCO_SCRIPT_CHECK(context, right);
+        }
+        destroy(running);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        core::destroy(&tracking);
+        destroy(program);
+    }
+    destroy(host);
+}

@@ -2405,7 +2405,8 @@ namespace pyco_script
             uint32_t *_offsets; // each record field's, as record_fields numbers them
             // Each record's: no float and no byte of no field anywhere in it, so `==` compares its bytes (R8). A record
             // with a gap is compared field by field, so what a host's struct holds in its unnamed bytes, which a copy
-            // carries whole, changes no answer (plans/007-boundary 01).
+            // carries whole, changes no answer (plans/007-boundary 01); so are an optional, whose value says nothing
+            // where there is none, and an enum with a payload shorter than its union (AQ750).
             bool *_plain;
             // Each record's: a payload's, its enum's record and its case there (plans/005-data 03 C6), and NO_RECORD
             // for a record no enum lists.
@@ -2583,8 +2584,7 @@ namespace pyco_script
         // `, element 7, its field `kind` holds 9, which is no case of `tag``.
         void say_wrong_value(const verified_program_t *verified, uint32_t form, const uint8_t *at, core::clipped_t *said);
         // The same, and where it does, every byte of it that holds nothing made zero, an empty optional's value and
-        // what is past a case's payload, as every write of a program's leaves them, since equality reads some by their
-        // bytes.
+        // what is past a case's payload, as every write of a program's leaves them.
         bool settle_value(const verified_program_t *verified, uint32_t form, uint8_t *at);
 
         // Verifies `program` as `verify` does; when it is accepted, moves its block into `verified`, `program` then

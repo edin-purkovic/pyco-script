@@ -1090,7 +1090,7 @@ namespace pyco_script
         // The type a type node's definition writes: a field's, an alias's target or a distinct type's base.
         static uint32_t _written_by(_checker_t *checker, const _context_t &context, const symbol_row_t &row)
         {
-            return row.kind == symbol_kind_t::field ? _field_type_node(checker, context, place_of(row).node) : _right_of(checker, row);
+            return row.kind == symbol_kind_t::field ? _field_type_node(context, place_of(row).node) : _right_of(checker, row);
         }
 
         // The dependencies a node's syntax gives, appended to the checker's, in the order the walk visits them: by its
@@ -1174,7 +1174,7 @@ namespace pyco_script
                 {
                     // An instance's names its generic's parameters: by its type, gathered again once that is resolved.
                     checker->instance_met = checker->instance_met || own._value != 0;
-                    _depend_on_type_default(checker, context, _field_type_node(checker, context, place_of(row).node));
+                    _depend_on_type_default(checker, context, _field_type_node(context, place_of(row).node));
                 }
             }
             else if (row.kind == symbol_kind_t::enumeration)
@@ -1204,7 +1204,7 @@ namespace pyco_script
                 }
                 checker->gathered_enumeration = {0};
             }
-            else if (row.kind == symbol_kind_t::length)
+            else if (is_nameless(row.kind))
             {
                 _gather(checker, context, place_of(row).node); // its expression is its node (04-2)
             }
@@ -2437,6 +2437,44 @@ namespace pyco_script
             resolved.flags |= same(operand.type, TYPE_ERROR) ? SYMBOL_ERRONEOUS : 0u;
         }
 
+        // An argument of an annotation's use (19): a constant expression of its parameter's type, as an argument of a
+        // call is (E0506), whose call runs at its component's end. One that nothing is asked of, an unregistered
+        // annotation's or one past the last parameter, is checked for its own mistakes, and none of its calls is run.
+        static void _check_annotation_argument(_checker_t *checker, symbol_t argument)
+        {
+            const symbol_row_t row = _row(checker, argument);
+            const bool asked = !same(row.type, TYPE_NONE);
+            _context_t context = _context(checker, place_of(row).file);
+            context.requires_constant = true;
+            const uint32_t node = place_of(row).node;
+            const symbol_t owner = checker->owner;
+            _run_state_t run = _run_state_kept(checker);
+            checker->owner = argument;
+            _operand_t operand = _expression(checker, context, node, row.type);
+            checker->owner = owner;
+            _run_state_t inner = _run_state_given_back(checker, run);
+            const _adapted_t adapted = same(operand.type, TYPE_ERROR) || !asked ? _adapted_t::failed : _adapt(checker, context, node, _range(context, node), &operand, row.type);
+            if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, row.type)))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, node));
+            }
+            else if (adapted == _adapted_t::adapted && operand.value._value != 0)
+            {
+                _row(checker, argument).value = operand.value;
+                return;
+            }
+            else if (adapted == _adapted_t::adapted && !_no_constant_form(checker, operand.type, inner.owed, _range(context, node)))
+            {
+                if (inner.owed)
+                {
+                    _run_marked_owed(checker, argument, inner); // its value is its run's
+                    return;
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, node));
+            }
+            _row(checker, argument).flags |= SYMBOL_ERRONEOUS;
+        }
+
         // Checks one node at its visit (006/04 R16), every node its syntax names already resolved, or still being
         // visited in its own cycle, which it reads quietly as not known; every use in it the node's, even when a body's
         // use started its resolution.
@@ -2492,6 +2530,11 @@ namespace pyco_script
             if (_row(checker, constant).kind == symbol_kind_t::length)
             {
                 _check_length(checker, constant);
+                return;
+            }
+            if (_row(checker, constant).kind == symbol_kind_t::annotation_argument)
+            {
+                _check_annotation_argument(checker, constant);
                 return;
             }
             const symbol_row_t row = _row(checker, constant);
@@ -2550,6 +2593,7 @@ namespace pyco_script
             case symbol_kind_t::enum_case:
                 return _case_value_node(context, place_of(row).node);
             case symbol_kind_t::length:
+            case symbol_kind_t::annotation_argument:
                 return place_of(row).node;
             case symbol_kind_t::enumeration:
                 return 0;
@@ -2669,10 +2713,10 @@ namespace pyco_script
                     {
                         // A length has no name: its expression says which (04-2).
                         const symbol_row_t &constant = _row(checker, computing);
-                        bool length = constant.kind == symbol_kind_t::length;
+                        bool length = is_nameless(constant.kind);
                         core::string_view_t named = length ? _text(checker, _range(_context(checker, place_of(constant).file), place_of(constant).node)) : core::text_of(checker->interner, constant.name);
                         core::string_builder_t *note = _scratch(checker);
-                        if (!core::append(note, core::text(length ? "while computing the length `" : "while computing `")) || !core::append(note, named) || !core::append(note, core::text("`")))
+                        if (!core::append(note, core::text(constant.kind == symbol_kind_t::length ? "while computing the length `" : length ? "while computing the argument `" : "while computing `")) || !core::append(note, named) || !core::append(note, core::text("`")))
                         {
                             _refused(checker);
                         }

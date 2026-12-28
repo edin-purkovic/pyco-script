@@ -1961,11 +1961,12 @@ namespace pyco_script
         static_assert(sizeof(_count_entry_t) == 16, "a walk entry of 16 bytes");
 
         // The counts a record holds, walked from `first`: its counted fields as `==` walks a record, an optional's
-        // value only when present, since an empty one's is zero, an enum's case's payload by its tag, and a storage's
-        // elements when its last count is released. A storage whose last count a walk releases is not walked in place
-        // but queued through its header's `owner` word, free once none holds it, and taken up after the record's walk,
-        // its elements each walked as a record and the storage then freed (06 R25): so the stack holds one record's
-        // nesting, a dynamic array a leaf word, and a tree of any depth is released flat, in time its storages bound.
+        // value whatever its presence, an empty one's holding none, an enum's case's payload by its tag, and a
+        // storage's elements when its last count is released. A storage whose last count a walk releases is not walked
+        // in place but queued through its header's `owner` word, free once none holds it, and taken up after the
+        // record's walk, its elements each walked as a record and the storage then freed (06 R25): so the stack holds
+        // one record's nesting, a dynamic array a leaf word, and a tree of any depth is released flat, in time its
+        // storages bound.
         //
         // The compile-time VM owes each turn at a record that is not one counted word itself (AQ517): an optional's, an
         // enum's, and each field's of a struct or a fixed array, the uncounted ones passed too, and the turn that ends
@@ -8512,11 +8513,19 @@ namespace pyco_script
             if (place.record != bytecode::NO_RECORD && _is_span(program, place)) // the same for every element of a batch
             {
                 const bytecode::span_slot_t span = _span_at(value.address);
-                return {.first = span.address, .count = span.length, .stride = span.size, .type = bytecode::record(bytecode::program(program), place.record).fields.data[0]};
+                return {.first = span.address, .count = span.length, .stride = span.size, .type = bytecode::record(bytecode::program(program), place.record).fields.data[0], .form = bytecode::NO_TYPE_FORM};
             }
             const uint32_t stride = given.spans != nullptr ? given.spans[index].stride : 0;
             const uint32_t type = place.record == bytecode::NO_RECORD ? static_cast<uint32_t>(place.type) : bytecode::RECORD_BASE + place.record;
-            return {.first = static_cast<const uint8_t *>(value.address), .count = stride != 0 ? given.count : 1u, .stride = stride, .type = type};
+            return {.first = static_cast<const uint8_t *>(value.address), .count = stride != 0 ? given.count : 1u, .stride = stride, .type = type, .form = stride != 0 && place.checked ? place.form : bytecode::NO_TYPE_FORM};
+        }
+
+        // Whether element `index` may be read. A batch looks at each in its turn, so of those after the first nothing
+        // is known yet when it starts, nor while it runs: at one that is no value of its type the batch will end, and
+        // what stands in it and after it is read by nobody (AQ754).
+        static bool _may_be_read(const bytecode::verified_program_t *program, const elements_t &elements, uint64_t index)
+        {
+            return index == 0 || elements.form == bytecode::NO_TYPE_FORM || bytecode::value_holds(program, elements.form, elements.first + index * elements.stride);
         }
 
         bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size)
@@ -9555,7 +9564,7 @@ namespace pyco_script
                 const bytecode::host_place_t &place = callee.places[lent->index];
                 lent->owned = given.values[lent->index].kind == argument_kind_t::owned;
                 const elements_t elements = place.writes && place.counted ? elements_given(program, place, given, lent->index) : elements_t{};
-                bool asked = lent->element < elements.count;
+                bool asked = lent->element < elements.count && _may_be_read(program, elements, lent->element);
                 const uint64_t size = asked ? (elements.count - 1) * elements.stride + _stride(program, elements.type) : 0;
                 asked = asked && (context->entry == nullptr || (lent->owned && (lent->element > 0 || !is_lent_on(context, context->program, elements.first, size))));
                 if (!asked)
@@ -9705,7 +9714,7 @@ namespace pyco_script
             core::hash_map_t<uint64_t, uint32_t> none = {.allocator = context->allocator};
             _reach_t reach = {.wanted = &none, .entered = {.allocator = context->allocator}, .waiting = {.allocator = context->allocator}, .from = from, .to = to, .found = false};
             bool kept = true;
-            for (uint64_t index = 0; index < elements.count && kept && !reach.found; index++)
+            for (uint64_t index = 0; index < elements.count && kept && !reach.found && _may_be_read(program, elements, index); index++)
             {
                 kept = _meet(&reach, program, elements.type, elements.first + index * elements.stride) && _read_waiting(&reach);
             }

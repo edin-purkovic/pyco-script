@@ -138,8 +138,9 @@ namespace pyco_script
         }
 
         // Why `name` can't be declared, or null: as 01 and 02 hold a script's own names (E0119, E0201, E0206 to E0208).
-        // A member's, a field's or a case's, may be one of the universe's, which is another namespace.
-        static const char *_misnamed(core::string_view_t name, bool constant, bool member)
+        // A member's, a field's or a case's, may be one of the universe's, which is another namespace; and an
+        // annotation's, which its `@` marks, a word of the language too (19).
+        static const char *_misnamed(core::string_view_t name, bool constant, bool member, bool annotation = false)
         {
             bool identifier = name.length > 0 && !(name.data[0] >= '0' && name.data[0] <= '9') && !(name.length == 1 && name.data[0] == '_');
             bool spelled = true;
@@ -158,7 +159,7 @@ namespace pyco_script
             {
                 return "a name is ASCII letters, digits and `_`, and begins with no digit";
             }
-            for (uint32_t kind = 0; kind < syntax::token_kind_count(); kind++)
+            for (uint32_t kind = 0; kind < syntax::token_kind_count() && !annotation; kind++)
             {
                 core::string_view_t quoted = syntax::token_spelling(static_cast<syntax::token_kind_t>(kind)); // 'if'
                 if ((syntax::token_flags(static_cast<syntax::token_kind_t>(kind)) & syntax::TOKEN_KEYWORD) && core::equal(core::slice(quoted, 1, quoted.length - 1), name))
@@ -752,8 +753,9 @@ namespace pyco_script
             return first.offset < second.offset;
         }
 
-        // The struct's fields read into `fields`, each one's own rules held (the names, the types, the places).
-        static bool _read_fields(registry_t *registry, uint32_t module, const type_row_t &type, core::array_t<field_t> *fields)
+        // The struct's fields read into `fields`, each one's own rules held (the names, the types, the places). An
+        // annotation's are its parameters.
+        static bool _read_fields(registry_t *registry, uint32_t module, const type_row_t &type, core::array_t<field_t> *fields, bool parameters = false)
         {
             names_t names = {.allocator = registry->allocator};
             core::string_builder_t reason = {.bytes = {.allocator = registry->allocator}};
@@ -763,7 +765,7 @@ namespace pyco_script
                 const field_row_t &row = type.fields[index];
                 core::string_view_t name = row.name == nullptr ? core::string_view_t{} : core::text(row.name);
                 const char *why = row.name == nullptr ? "it has no name" : _misnamed(name, false, true);
-                why = why == nullptr && core::find(&names, name) != nullptr ? "two fields have its name" : why;
+                why = why == nullptr && core::find(&names, name) != nullptr ? (parameters ? "two parameters have its name" : "two fields have its name") : why;
                 bool refused = false;
                 core::clear(&reason);
                 uint32_t held = why == nullptr ? _shared_type(registry, row.type, &reason, &refused) : UINT32_MAX;
@@ -779,7 +781,7 @@ namespace pyco_script
                 if (held == UINT32_MAX || !sized || !placed)
                 {
                     _refusal_t refusal = _begin(registry, module, type.name, "a type");
-                    _say(&refusal, "the field `");
+                    _say(&refusal, parameters ? "the parameter `" : "the field `");
                     if (row.name == nullptr)
                     {
                         _say_number(&refusal, index);
@@ -812,7 +814,7 @@ namespace pyco_script
                     {
                         _say(&refusal, "it ends at ");
                         _say_number(&refusal, end);
-                        _say(&refusal, ", past the type's ");
+                        _say(&refusal, parameters ? ", past the struct's " : ", past the type's ");
                         _say_number(&refusal, type.size);
                         _say(&refusal, " bytes");
                     }
@@ -822,7 +824,7 @@ namespace pyco_script
                         _say(&refusal, laid.name);
                         _say(&refusal, "` is aligned to ");
                         _say_number(&refusal, laid.alignment);
-                        _say(&refusal, ", and the type to ");
+                        _say(&refusal, parameters ? ", and the struct to " : ", and the type to ");
                         _say_number(&refusal, type.alignment);
                     }
                     taken = _end(&refusal);
@@ -836,30 +838,42 @@ namespace pyco_script
             return taken;
         }
 
+        static bool _add_structure(registry_t *registry, uint32_t module, const type_row_t &type, core::string_view_t name, const annotation_row_t *annotation, uint32_t *made);
+        static bool _read_parameters(registry_t *registry, const annotation_row_t &row, const type_row_t &structure, core::view_t<const field_t> fields);
+
         bool add_type(registry_t *registry, uint32_t module, const type_row_t *type)
         {
             core::string_view_t name = {};
+            uint32_t made = UINT32_MAX;
             if (module == UINT32_MAX || !_present(registry, module, type, "a type") || !_declared(registry, module, type->name, "a type", false, &name) || !_identity_free(registry, module, type->name, "a type", type->identity))
             {
                 return false;
             }
-            bool power = type->alignment != 0 && (type->alignment & (type->alignment - 1)) == 0;
+            return _add_structure(registry, module, *type, name, nullptr, &made);
+        }
+
+        // A struct of the host's kept under `name`, its fields by their offsets: a value type, or what an annotation's
+        // arguments lie in.
+        static bool _add_structure(registry_t *registry, uint32_t module, const type_row_t &type, core::string_view_t name, const annotation_row_t *annotation, uint32_t *made_type)
+        {
+            const char *const what = annotation != nullptr ? "an annotation" : "a type";
+            bool power = type.alignment != 0 && (type.alignment & (type.alignment - 1)) == 0;
             const char *why = !power                                                  ? "its alignment is no power of two"
-                              : type->alignment > bytecode::PLACE_ALIGNMENT           ? "it is aligned past 16"
-                              : type->size == 0                                       ? "its size is 0"
-                              : type->size > _BYTES_MAXIMUM                           ? "it takes 2^31 bytes or more"
-                              : type->size % type->alignment != 0                     ? "its size is no multiple of its alignment"
-                              : type->fields == nullptr && type->field_count > 0      ? "its fields are null"
-                              : type->field_count > _MEMBERS_MAXIMUM                  ? "it has more than 65535 fields"
+                              : type.alignment > bytecode::PLACE_ALIGNMENT           ? "it is aligned past 16"
+                              : type.size == 0                                       ? "its size is 0"
+                              : type.size > _BYTES_MAXIMUM                           ? "it takes 2^31 bytes or more"
+                              : type.size % type.alignment != 0                     ? "its size is no multiple of its alignment"
+                              : type.fields == nullptr && type.field_count > 0      ? (annotation != nullptr ? "its parameters are null" : "its fields are null")
+                              : type.field_count > _MEMBERS_MAXIMUM                  ? (annotation != nullptr ? "it has more than 65535 parameters" : "it has more than 65535 fields")
                                                                                       : nullptr;
             if (why != nullptr)
             {
-                _refusal_t refusal = _begin(registry, module, type->name, "a type");
+                _refusal_t refusal = _begin(registry, module, type.name, what);
                 _say(&refusal, why);
                 return _end(&refusal);
             }
             core::array_t<field_t> fields = {.allocator = registry->allocator};
-            bool taken = _read_fields(registry, module, *type, &fields);
+            bool taken = _read_fields(registry, module, type, &fields, annotation != nullptr);
             // By their offsets, whatever order the host lists them in (H11).
             taken = taken && (core::stable_sort<field_t>({.data = fields.data, .count = fields.count}, _offset_before, nullptr, registry->allocator) || _no_memory(registry));
             type_t row = {.kind = type_kind_t::structure,
@@ -870,8 +884,8 @@ namespace pyco_script
                           .length = 0,
                           .first = registry->fields.count,
                           .count = fields.count,
-                          .size = type->size,
-                          .alignment = type->alignment,
+                          .size = type.size,
+                          .alignment = type.alignment,
                           .module = module,
                           .depth = 0,
                           .hashable = true,
@@ -881,8 +895,8 @@ namespace pyco_script
                 const type_t &held = registry->types.data[fields.data[index].type];
                 if (index > 0 && fields.data[index - 1].offset + registry->types.data[fields.data[index - 1].type].size > fields.data[index].offset)
                 {
-                    _refusal_t refusal = _begin(registry, module, type->name, "a type");
-                    _say(&refusal, "the fields `");
+                    _refusal_t refusal = _begin(registry, module, type.name, what);
+                    _say(&refusal, annotation != nullptr ? "the parameters `" : "the fields `");
                     _say(&refusal, fields.data[index - 1].name);
                     _say(&refusal, "` and `");
                     _say(&refusal, fields.data[index].name);
@@ -898,12 +912,13 @@ namespace pyco_script
             row.depth++;
             if (taken && row.depth > bytecode::RECORD_DEPTH_MAXIMUM)
             {
-                _refusal_t refusal = _begin(registry, module, type->name, "a type");
+                _refusal_t refusal = _begin(registry, module, type.name, what);
                 _say(&refusal, "it nests past ");
                 _say_number(&refusal, bytecode::RECORD_DEPTH_MAXIMUM);
                 _say(&refusal, " deep");
                 taken = _end(&refusal);
             }
+            taken = taken && (annotation == nullptr || _read_parameters(registry, *annotation, type, {.data = fields.data, .count = fields.count}));
             taken = taken && (core::reserve_grown(&registry->fields, uint64_t{registry->fields.count} + fields.count) || _no_memory(registry));
             uint32_t made = taken ? _add_type(registry, row) : UINT32_MAX;
             for (uint32_t index = 0; index < fields.count && made != UINT32_MAX; index++)
@@ -911,7 +926,8 @@ namespace pyco_script
                 taken = core::push(&registry->fields, fields.data[index]) && taken; // the room is there
             }
             core::destroy(&fields);
-            return made != UINT32_MAX && _identified(registry, made, type->identity, type->spelling) && taken;
+            *made_type = made;
+            return made != UINT32_MAX && _identified(registry, made, type.identity, type.spelling) && taken;
         }
 
         // ---- enums and handles --------------------------------------------------------------------------------------
@@ -1130,6 +1146,69 @@ namespace pyco_script
             return false;
         }
 
+        // The value a row gives of a type written so, kept in `made` with its type; false with what is wrong of it in
+        // `reason`, or with `*refused` when the allocator refuses.
+        static bool _read_value(registry_t *registry, const shared_type_t &written, const void *given, uint64_t size, constant_t *made, core::string_builder_t *reason, bool *refused)
+        {
+            uint32_t type = _shared_type(registry, written, reason, refused);
+            if (type == UINT32_MAX)
+            {
+                return false;
+            }
+            const type_t row = registry->types.data[type];
+            const uint8_t *value = static_cast<const uint8_t *>(given);
+            bool text = row.kind == type_kind_t::string;
+            made->type = type;
+            if (!text && size != row.size)
+            {
+                *refused = !(core::append(reason, core::text("its value takes ")) && core::append_unsigned(reason, size) && core::append(reason, core::text(" bytes, and `")) && core::append(reason, row.name) &&
+                             core::append(reason, core::text("` takes ")) && core::append_unsigned(reason, row.size));
+                return false;
+            }
+            bool utf8 = !text || value == nullptr || size > bytecode::STRING_BYTES_MAXIMUM || core::valid_utf8_length(static_cast<const char *>(given), static_cast<uint32_t>(size)) == size;
+            const char *why = row.of_handles                                          ? "no constant holds a handle, which names something only while the host has it"
+                              : value == nullptr && size > 0                          ? "it has no value"
+                              : text && size > bytecode::STRING_BYTES_MAXIMUM         ? "it takes 2^31 bytes or more"
+                              : !utf8                                                 ? "its text is not UTF-8: "
+                                                                                      : nullptr;
+            uint32_t in = type;
+            uint8_t *bytes = nullptr;
+            if (why == nullptr && !text)
+            {
+                bytes = static_cast<uint8_t *>(core::allocate(&registry->texts, row.size, bytecode::PLACE_ALIGNMENT));
+                *refused = bytes == nullptr;
+                if (*refused)
+                {
+                    return false;
+                }
+                memset(bytes, 0, row.size);
+                const char *wrong = nullptr;
+                why = _copy_value(registry, type, value, bytes, &wrong, &in) ? nullptr : wrong;
+            }
+            if (why != nullptr)
+            {
+                bool kept = core::append(reason, core::text(bytes != nullptr ? "it " : "")) && core::append(reason, core::text(why));
+                if (bytes != nullptr && registry->types.data[in].kind == type_kind_t::enumeration)
+                {
+                    kept = kept && core::append(reason, core::text(" in `")) && core::append(reason, registry->types.data[in].name) && core::append_byte(reason, '`');
+                }
+                if (!utf8)
+                {
+                    kept = kept && core::append_byte(reason, '`') && append_given(reason, {.data = static_cast<const char *>(given), .length = static_cast<uint32_t>(size)}) && core::append_byte(reason, '`');
+                }
+                *refused = !kept;
+                return false;
+            }
+            if (text)
+            {
+                return _keep(registry, {.data = static_cast<const char *>(given), .length = static_cast<uint32_t>(size)}, &made->text);
+            }
+            bool scalar = row.kind == type_kind_t::scalar || row.kind == type_kind_t::enumeration;
+            made->bits = scalar ? scalar_in(bytes, row.scalar) : 0;
+            made->bytes = scalar ? core::view_t<const uint8_t>{} : core::view_t<const uint8_t>{.data = bytes, .count = row.size};
+            return true;
+        }
+
         bool add_constant(registry_t *registry, uint32_t module, const constant_row_t *constant)
         {
             core::string_view_t name = {};
@@ -1139,88 +1218,22 @@ namespace pyco_script
             }
             core::string_builder_t reason = {.bytes = {.allocator = registry->allocator}};
             bool refused = false;
-            uint32_t type = _shared_type(registry, constant->type, &reason, &refused);
+            constant_t made = {.name = name, .type = 0, .bits = 0, .text = {}, .bytes = {}, .module = module};
+            bool taken = _read_value(registry, constant->type, constant->value, constant->size, &made, &reason, &refused);
             if (refused)
             {
-                core::destroy(&reason);
-                return _no_memory(registry);
+                _no_memory(registry);
             }
-            const type_t row = type == UINT32_MAX ? type_t{} : registry->types.data[type];
-            const uint8_t *value = static_cast<const uint8_t *>(constant->value);
-            bool text = type != UINT32_MAX && row.kind == type_kind_t::string;
-            bool sized = type == UINT32_MAX || text || constant->size == row.size;
-            const char *why = type == UINT32_MAX || !sized                                                              ? nullptr
-                              : row.of_handles                                                                          ? "no constant holds a handle, which names something only while the host has it"
-                              : value == nullptr && constant->size > 0                                                  ? "it has no value"
-                              : text && constant->size > bytecode::STRING_BYTES_MAXIMUM                                 ? "it takes 2^31 bytes or more"
-                              : text && core::valid_utf8_length(static_cast<const char *>(constant->value), static_cast<uint32_t>(constant->size)) != constant->size ? "its text is not UTF-8: "
-                                                                                                                        : nullptr;
-            constant_t made = {.name = name, .type = type, .bits = 0, .text = {}, .bytes = {}, .module = module};
-            uint32_t in = type;
-            uint8_t *bytes = nullptr;
-            if (type != UINT32_MAX && sized && why == nullptr && !text)
-            {
-                bytes = static_cast<uint8_t *>(core::allocate(&registry->texts, row.size, bytecode::PLACE_ALIGNMENT));
-                if (bytes == nullptr)
-                {
-                    core::destroy(&reason);
-                    return _no_memory(registry);
-                }
-                memset(bytes, 0, row.size);
-                const char *wrong = nullptr;
-                why = _copy_value(registry, type, value, bytes, &wrong, &in) ? nullptr : wrong;
-            }
-            bool taken = type != UINT32_MAX && sized && why == nullptr;
-            if (!taken)
+            else if (!taken && reason.bytes.count > 0) // none where a text could not be kept, which `_no_memory` said
             {
                 _refusal_t refusal = _begin(registry, module, constant->name, "a constant");
-                if (type == UINT32_MAX)
-                {
-                    _say(&refusal, core::view(&reason));
-                }
-                else if (!sized)
-                {
-                    _say(&refusal, "its value takes ");
-                    _say_number(&refusal, constant->size);
-                    _say(&refusal, " bytes, and `");
-                    _say(&refusal, row.name);
-                    _say(&refusal, "` takes ");
-                    _say_number(&refusal, row.size);
-                }
-                else
-                {
-                    _say(&refusal, bytes != nullptr ? "it " : "");
-                    _say(&refusal, why);
-                    if (bytes != nullptr && registry->types.data[in].kind == type_kind_t::enumeration)
-                    {
-                        _say(&refusal, " in `");
-                        _say(&refusal, registry->types.data[in].name);
-                        _say(&refusal, "`");
-                    }
-                    if (text && value != nullptr && constant->size <= bytecode::STRING_BYTES_MAXIMUM)
-                    {
-                        _say(&refusal, "`");
-                        _say_given(&refusal, {.data = static_cast<const char *>(constant->value), .length = static_cast<uint32_t>(constant->size)});
-                        _say(&refusal, "`");
-                    }
-                }
+                _say(&refusal, core::view(&reason));
                 _end(&refusal);
             }
             core::destroy(&reason);
-            if (taken && text)
-            {
-                taken = _keep(registry, {.data = static_cast<const char *>(constant->value), .length = static_cast<uint32_t>(constant->size)}, &made.text);
-            }
-            else if (taken && (row.kind == type_kind_t::scalar || row.kind == type_kind_t::enumeration))
-            {
-                made.bits = scalar_in(bytes, row.scalar);
-            }
-            else if (taken)
-            {
-                made.bytes = {.data = bytes, .count = row.size};
-            }
             uint32_t index = registry->constants.count;
-            return taken && _needed(registry, module, type) && ((core::reserve_grown(&registry->constants, uint64_t{index} + 1) && core::insert(&registry->constant_names, name, index) && core::push(&registry->constants, made)) || _no_memory(registry));
+            return taken && _needed(registry, module, made.type) &&
+                   ((core::reserve_grown(&registry->constants, uint64_t{index} + 1) && core::insert(&registry->constant_names, name, index) && core::push(&registry->constants, made)) || _no_memory(registry));
         }
 
         // ---- functions, methods, properties and traps ---------------------------------------------------------------
@@ -1488,6 +1501,123 @@ namespace pyco_script
             return _add_function(registry, &registry->function_names, name, made);
         }
 
+        // ---- annotations (19) ---------------------------------------------------------------------------------------
+
+        static_assert(ON_FUNCTION == TARGET_FUNCTION && ON_METHOD == TARGET_METHOD && ON_CONSTANT == TARGET_CONSTANT && ON_STRUCT == TARGET_STRUCT && ON_ENUM == TARGET_ENUM && ON_CASE == TARGET_CASE &&
+                          ON_INTERFACE == TARGET_INTERFACE && ON_MEMBER == TARGET_MEMBER && ON_TYPE == TARGET_TYPE && ON_FIELD == TARGET_FIELD && ON_PARAMETER == TARGET_PARAMETER,
+                      "the header's targets are these by their numbers");
+
+        // Whether a constant of a type is a parameter's: any but one that holds a map (19) or a handle (01).
+        static bool _holds_map(const registry_t *registry, uint32_t type)
+        {
+            const type_t &row = registry->types.data[type];
+            bool made = row.kind == type_kind_t::optional || row.kind == type_kind_t::fixed || row.kind == type_kind_t::array;
+            bool held = row.kind == type_kind_t::map || (made && _holds_map(registry, row.element));
+            for (uint32_t index = 0; index < row.count && row.kind == type_kind_t::structure && !held; index++)
+            {
+                held = _holds_map(registry, registry->fields.data[row.first + index].type);
+            }
+            return held;
+        }
+
+        // An annotation's parameters in the row's order, each its place among its struct's `fields` and its default,
+        // read before the struct is a type, so one that is refused leaves none. False when one is.
+        static bool _read_parameters(registry_t *registry, const annotation_row_t &row, const type_row_t &structure, core::view_t<const field_t> fields)
+        {
+            bool taken = true;
+            for (uint32_t index = 0; index < row.parameter_count && taken; index++)
+            {
+                const annotation_parameter_row_t &given = row.parameters[index];
+                annotation_parameter_t parameter = {.field = 0, .left_out = NO_DEFAULT};
+                while (fields.data[parameter.field].offset != given.offset)
+                {
+                    parameter.field++; // no two stand at one byte
+                }
+                const uint32_t held = fields.data[parameter.field].type;
+                const type_t &of = registry->types.data[held];
+                core::string_builder_t reason = {.bytes = {.allocator = registry->allocator}};
+                bool refused = false;
+                constant_t left_out = {.name = {}, .type = held, .bits = 0, .text = {}, .bytes = {}, .module = NO_MODULE};
+                const char *why = of.of_handles              ? "no constant holds a handle, which names something only while the host has it"
+                                  : _holds_map(registry, held) ? "no annotation takes a map"
+                                                               : nullptr;
+                bool right = why == nullptr && (given.left_out == nullptr || _read_value(registry, structure.fields[index].type, given.left_out, given.left_out_size, &left_out, &reason, &refused));
+                refused = refused || (!right && why == nullptr && reason.bytes.count == 0);
+                if (right && given.left_out != nullptr)
+                {
+                    parameter.left_out = registry->left_out.count;
+                    refused = !core::push(&registry->left_out, left_out);
+                }
+                if (!right && !refused)
+                {
+                    _refusal_t refusal = _begin(registry, NO_MODULE, structure.name, "an annotation");
+                    _say(&refusal, "the parameter `");
+                    _say(&refusal, core::text(given.name));
+                    _say(&refusal, why != nullptr ? "`: " : "`: where it is left out, ");
+                    _say(&refusal, why != nullptr ? core::text(why) : core::view(&reason));
+                    _end(&refusal);
+                }
+                refused = refused || (right && !core::push(&registry->annotation_parameters, parameter));
+                core::destroy(&reason);
+                taken = refused ? _no_memory(registry) : right;
+            }
+            return taken;
+        }
+
+        bool add_annotation(registry_t *registry, const annotation_row_t *annotation)
+        {
+            if (!_present(registry, NO_MODULE, annotation, "an annotation"))
+            {
+                return false;
+            }
+            const core::string_view_t given = core::text(annotation->name == nullptr ? "" : annotation->name);
+            // Named as a script writes it, `@range`, in the refusals and as its struct, so no type of a script's is it.
+            char shown[SHOWN_MOST + 2] = "@";
+            const uint32_t length = given.length < SHOWN_MOST ? given.length : SHOWN_MOST;
+            memcpy(shown + 1, given.data, length);
+            shown[length + 1] = 0;
+            const uint32_t every = ON_FUNCTION | ON_METHOD | ON_CONSTANT | ON_STRUCT | ON_ENUM | ON_CASE | ON_INTERFACE | ON_MEMBER | ON_TYPE | ON_FIELD | ON_PARAMETER;
+            const char *why = core::load_relaxed(&registry->closed) != 0                                    ? "it was added after a program was compiled with this host"
+                              : annotation->name == nullptr                                                 ? "a declaration needs one"
+                                                                                                            : _misnamed(given, false, true, true);
+            why = why != nullptr                                                                            ? why
+                  : given.length > SHOWN_MOST                                                               ? "its name is longer than 96 letters"
+                  : core::find(&registry->annotation_names, given) != nullptr                               ? "it is registered already"
+                  : (annotation->targets & ~every) != 0                                                     ? "it stands on something past the last, `ON_PARAMETER`"
+                  : annotation->parameters == nullptr && annotation->parameter_count > 0                    ? "its parameters are null"
+                                                                                                            : nullptr;
+            if (why != nullptr)
+            {
+                _refusal_t refusal = _begin(registry, NO_MODULE, annotation->name == nullptr ? nullptr : shown, "an annotation");
+                _say(&refusal, why);
+                return _end(&refusal);
+            }
+            core::array_t<field_row_t> fields = {.allocator = registry->allocator};
+            bool taken = core::resize(&fields, annotation->parameter_count) || _no_memory(registry);
+            for (uint32_t index = 0; index < annotation->parameter_count && taken; index++)
+            {
+                const annotation_parameter_row_t &row = annotation->parameters[index];
+                fields.data[index] = {.name = row.name, .type = row.type, .offset = row.offset, .size = row.size};
+            }
+            core::string_view_t name = {};
+            uint32_t type = UINT32_MAX;
+            const uint32_t first_parameter = registry->annotation_parameters.count;
+            const uint32_t first_left_out = registry->left_out.count;
+            // One with no parameter is a mark: its struct is a byte nobody reads.
+            const type_row_t structure = {.name = shown, .size = annotation->parameter_count == 0 ? 1 : annotation->size, .alignment = annotation->parameter_count == 0 ? 1 : annotation->alignment, .fields = fields.data, .field_count = annotation->parameter_count, .identity = nullptr, .spelling = nullptr};
+            taken = taken && _keep(registry, core::text(shown), &name) && _add_structure(registry, NO_MODULE, structure, name, annotation, &type);
+            const annotation_t made = {.name = core::slice(name, 1, name.length), .type = type, .first_parameter = first_parameter, .parameter_count = annotation->parameter_count, .targets = annotation->targets == 0 ? every : annotation->targets, .repeatable = annotation->repeatable};
+            core::destroy(&fields);
+            if (!taken)
+            {
+                registry->annotation_parameters.count = first_parameter;
+                registry->left_out.count = first_left_out;
+                return false;
+            }
+            const uint32_t index = registry->annotations.count;
+            return (core::reserve_grown(&registry->annotations, uint64_t{index} + 1) && core::insert(&registry->annotation_names, made.name, index) && core::push(&registry->annotations, made)) || _no_memory(registry);
+        }
+
         // ---- the entry points a host expects (03 T14) ---------------------------------------------------------------
 
         // A type the host declared, by where its row said it is.
@@ -1506,14 +1636,15 @@ namespace pyco_script
             return true;
         }
 
-        bool expect_entry(registry_t *registry, const entry_row_t *entry)
+        bool expect_entry(registry_t *registry, const entry_row_t *entry, const char *annotation)
         {
             if (!_present(registry, NO_MODULE, entry, "an entry point"))
             {
                 return false;
             }
-            const _declaring_t declaring = {.module = NO_MODULE, .type = NO_TYPE, .name = entry->name, .what = "an entry point"};
-            const core::string_view_t name = core::text(entry->name == nullptr ? "" : entry->name);
+            const char *const called = annotation != nullptr ? annotation : entry->name;
+            const _declaring_t declaring = {.module = NO_MODULE, .type = NO_TYPE, .name = called, .what = "an entry point"};
+            const core::string_view_t name = core::text(called == nullptr ? "" : called);
             uint32_t dot = 0;
             while (dot < name.length && name.data[dot] != '.')
             {
@@ -1521,16 +1652,17 @@ namespace pyco_script
             }
             bool parted = entry->parameter_count > 0 || entry->result_count > 0;
             const char *why = core::load_relaxed(&registry->closed) != 0                                                                               ? "it was added after a program was compiled with this host"
-                              : entry->name == nullptr                                                                                                 ? "a declaration needs one"
+                              : annotation != nullptr                                                                                                  ? (core::find(&registry->annotation_names, name) == nullptr ? "no annotation of its name is registered: register it first" : entry->name != nullptr ? "an entry point is known by its name or by its annotation, not by both" : nullptr)
+                              : called == nullptr                                                                                                      ? "a declaration needs one"
                                                                                                                                                        : _misnamed(core::slice(name, 0, dot), false, false);
-            why = why == nullptr && dot < name.length ? _misnamed(core::slice(name, dot + 1, name.length), false, true) : why;
+            why = why == nullptr && annotation == nullptr && dot < name.length ? _misnamed(core::slice(name, dot + 1, name.length), false, true) : why;
             why = why != nullptr                                                                                                               ? why
                   : entry->signature != nullptr && parted                                                                                      ? "its signature is given both as text and by its parts"
                   : (entry->parameters == nullptr && entry->parameter_count > 0) || (entry->results == nullptr && entry->result_count > 0) ? "its signature's rows are null"
                                                                                                                                                : nullptr;
             for (uint32_t index = 0; index < registry->expected.count && why == nullptr; index++)
             {
-                why = core::equal(registry->expected.data[index].name, name) ? "it is expected already" : nullptr;
+                why = registry->expected.data[index].annotated == (annotation != nullptr) && core::equal(registry->expected.data[index].name, name) ? "it is expected already" : nullptr;
             }
             if (why != nullptr)
             {
@@ -1567,7 +1699,7 @@ namespace pyco_script
                 refusal.kept = refusal.kept && append_given(&registry->errors, core::string_view_t{.data = said.bytes, .length = said.length}, said.length); // whole, a name's bytes spelled
                 return _end(&refusal);
             }
-            expected_t kept = {.name = {}, .signature = {}, .shown = {}, .any_results = entry->any_results, .required = !entry->optional};
+            expected_t kept = {.name = {}, .signature = {}, .shown = {}, .any_results = entry->any_results, .required = !entry->optional && annotation == nullptr, .annotated = annotation != nullptr};
             if (!_keep(registry, name, &kept.name) || !_keep(registry, text, &kept.signature))
             {
                 return false;
@@ -1809,6 +1941,9 @@ namespace pyco_script
                          .properties = {.allocator = allocator},
                          .later = {.allocator = allocator},
                          .expected = {.allocator = allocator},
+                         .annotations = {.allocator = allocator},
+                         .annotation_parameters = {.allocator = allocator},
+                         .left_out = {.allocator = allocator},
                          .asked = {.allocator = allocator},
                          .asked_places = {.allocator = allocator},
                          .module_paths = {.allocator = allocator},
@@ -1817,6 +1952,7 @@ namespace pyco_script
                          .function_names = {.allocator = allocator},
                          .member_names = {.allocator = allocator},
                          .trap_names = {.allocator = allocator},
+                         .annotation_names = {.allocator = allocator},
                          .type_hashes = {.allocator = allocator},
                          .trap_hashes = {.allocator = allocator},
                          .identities = {.allocator = allocator},
@@ -1909,6 +2045,9 @@ namespace pyco_script
             core::destroy(&registry->properties);
             core::destroy(&registry->later);
             core::destroy(&registry->expected);
+            core::destroy(&registry->annotations);
+            core::destroy(&registry->annotation_parameters);
+            core::destroy(&registry->left_out);
             core::destroy(&registry->asked);
             core::destroy(&registry->asked_places);
             core::destroy(&registry->module_paths);
@@ -1917,6 +2056,7 @@ namespace pyco_script
             core::destroy(&registry->function_names);
             core::destroy(&registry->member_names);
             core::destroy(&registry->trap_names);
+            core::destroy(&registry->annotation_names);
             core::destroy(&registry->type_hashes);
             core::destroy(&registry->trap_hashes);
             core::destroy(&registry->identities);
@@ -1968,7 +2108,11 @@ namespace pyco_script
                     .member_names = &registry->member_names,
                     .trap_names = &registry->trap_names,
                     .asked = {.data = registry->asked.data, .count = registry->asked.count},
-                    .expected = {.data = registry->expected.data, .count = registry->expected.count}};
+                    .expected = {.data = registry->expected.data, .count = registry->expected.count},
+                    .annotations = {.data = registry->annotations.data, .count = registry->annotations.count},
+                    .annotation_parameters = {.data = registry->annotation_parameters.data, .count = registry->annotation_parameters.count},
+                    .left_out = {.data = registry->left_out.data, .count = registry->left_out.count},
+                    .annotation_names = &registry->annotation_names};
         }
     } // namespace host
 } // namespace pyco_script

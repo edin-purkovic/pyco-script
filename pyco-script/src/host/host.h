@@ -149,7 +149,8 @@ namespace pyco_script
             core::string_view_t path; // dotted: `scene`, `physics.queries`
         };
 
-        // A module whose declarations are made of another's types, so a script that imports the first alone meets them.
+        // A module whose declarations are made of another's types, so a script that imports the first alone meets them;
+        // or NO_MODULE, for what the annotations are made of, which a program with one meets.
         struct need_t
         {
             uint32_t module;
@@ -175,11 +176,43 @@ namespace pyco_script
         // An entry point the host expects of a root module (20 "Entry points", plans/007-boundary 03 T14).
         struct expected_t
         {
-            core::string_view_t name;      // `update`, `mover.update`
+            // `update`, `mover.update`; or an annotation's, for each function that carries it.
+            core::string_view_t name;
             core::string_view_t signature; // as a script writes it, its parameters named
             core::string_view_t shown;     // the same for a reader: without the names its host gave none of
             bool any_results;              // whatever it gives is right, and `signature` names no result
             bool required;
+            bool annotated; // by an annotation's name
+        };
+
+        // An annotation the host registers (19, plans/007-boundary 05-2): a struct of the host's own that no script can
+        // name, `@range`, whose fields hold a use's arguments, and its parameters in the order a script gives them.
+        constexpr uint32_t NO_DEFAULT = UINT32_MAX;
+        // What one may stand on, the header's ON_* by their numbers.
+        constexpr uint32_t TARGET_FUNCTION = 1;
+        constexpr uint32_t TARGET_METHOD = 2;
+        constexpr uint32_t TARGET_CONSTANT = 4;
+        constexpr uint32_t TARGET_STRUCT = 8;
+        constexpr uint32_t TARGET_ENUM = 16;
+        constexpr uint32_t TARGET_CASE = 32;
+        constexpr uint32_t TARGET_INTERFACE = 64;
+        constexpr uint32_t TARGET_MEMBER = 128;
+        constexpr uint32_t TARGET_TYPE = 256;
+        constexpr uint32_t TARGET_FIELD = 512;
+        constexpr uint32_t TARGET_PARAMETER = 1024;
+        struct annotation_parameter_t
+        {
+            uint32_t field;     // of the struct's, its name and its type
+            uint32_t left_out;  // what it holds where a use leaves it out, in `left_out`, or NO_DEFAULT
+        };
+        struct annotation_t
+        {
+            core::string_view_t name; // without its `@`
+            uint32_t type;
+            uint32_t first_parameter;
+            uint32_t parameter_count;
+            uint32_t targets; // TARGET_*, one at least
+            bool repeatable;
         };
 
         struct declarations_t
@@ -206,13 +239,18 @@ namespace pyco_script
             const names_t *member_names;   // each type's method, getter and setter, by the type's name and its own
             const names_t *trap_names;     // each trap by its name with its module's path
             core::view_t<const asked_t> asked; // no hash twice
-            core::view_t<const expected_t> expected; // no name twice
+            core::view_t<const expected_t> expected; // no name twice, among those by a name and those by an annotation
+            core::view_t<const annotation_t> annotations;
+            core::view_t<const annotation_parameter_t> annotation_parameters;
+            core::view_t<const constant_t> left_out;
+            const names_t *annotation_names;
         };
 
         // The module of a dotted path, the host's own type or the constant that `name` names; UINT32_MAX for none.
         uint32_t find_module(const declarations_t *declarations, core::string_view_t path);
         uint32_t find_type(const declarations_t *declarations, core::string_view_t name);
         uint32_t find_constant(const declarations_t *declarations, core::string_view_t name);
+        uint32_t find_annotation(const declarations_t *declarations, core::string_view_t name); // without its `@`
 
         // The function `name` of `scope`, a module's path, or a type's name for a member of it; UINT32_MAX for none,
         // and when `scratch` refuses, `*refused` then set.

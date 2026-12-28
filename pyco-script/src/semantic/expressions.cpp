@@ -1112,6 +1112,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             case symbol_kind_t::label:  // in a namespace of its own, which no name reaches
             case symbol_kind_t::length: // no name, so none reaches it
+            case symbol_kind_t::annotation_argument:
             case symbol_kind_t::module_declaration:
             case symbol_kind_t::unreadable_definition:
             case symbol_kind_t::imported_name: // one whose import is in error, which was reported
@@ -3128,7 +3129,7 @@ namespace pyco_script
             // In a body it stands in that body's function; in a constant's expression, a module's where no body is open
             // or a body's own, in the constant, whose made function holds it (04 R4, AQ480, Q10).
             symbol_kind_t owner_kind = _row(checker, checker->owner).kind;
-            bool held = context.body == nullptr || owner_kind == symbol_kind_t::local_constant || owner_kind == symbol_kind_t::length;
+            bool held = context.body == nullptr || owner_kind == symbol_kind_t::local_constant || is_nameless(owner_kind);
             symbol_t holder = held ? checker->owner : checker->current->function;
             const symbol_row_t &enclosing = _row(checker, holder);
             symbol_t function = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = enclosing.name, .module = context.module, ._place = {.file = context.file, .node = node, .name_node = node}, .type = TYPE_ERROR,

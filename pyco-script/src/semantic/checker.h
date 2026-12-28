@@ -410,6 +410,9 @@ namespace pyco_script
             // `sort_by`'s key is being checked (plans/006-abstraction 01 R18): a built-in named there takes its form by
             // the expected type's parameters alone, its result the key's, open.
             bool key_result_open;
+            // What each parameter of the host's annotations that may be left out holds then, by its place among them
+            // all.
+            core::array_t<value_t> annotation_defaults;
             // A construct the checker checks whole while the layers below it do not build it yet (plans/006-abstraction
             // 02: interfaces, until 02-2's IR builder), the earliest in program order: it ends the compilation
             // `unsupported` only where no error was reported, so an error example of it is judged by its codes.
@@ -699,6 +702,23 @@ namespace pyco_script
             greater_equal,
         };
 
+        // ---- annotations.cpp ----------------------------------------------------------------------------------------
+
+        // The nearest of the names a misspelled one may have meant: the one with the least edits, at most a third of
+        // its letters, two of them exchanged counting as one, and none where two are as near (05-2, T12).
+        struct _nearest_t
+        {
+            core::array_t<uint32_t> rows; // the walk's scratch
+            uint32_t least = UINT32_MAX;
+            uint32_t place = UINT32_MAX; // the last met at `least`
+            bool tied = false;
+        };
+        // One known name met, by its place among them. False when the allocator refuses.
+        bool _nearer(_checker_t *checker, core::string_view_t name, core::string_view_t known, uint32_t place, _nearest_t *nearest);
+        void _check_annotations(_checker_t *checker);
+        // Whether a function's definition carries the annotation of this name.
+        bool _carries(_checker_t *checker, const _context_t &context, uint32_t definition, core::string_view_t name);
+
         // ---- declarations.cpp ---------------------------------------------------------------------------------------
 
         _context_t _context(_checker_t *checker, uint32_t file);
@@ -817,7 +837,7 @@ namespace pyco_script
         void _found(_checker_t *checker, symbol_t node);
         // The type node's resolution, run by the walk once its dependencies are resolved.
         void _resolve_node_type(_checker_t *checker, symbol_t symbol);
-        uint32_t _field_type_node(_checker_t *checker, const _context_t &context, uint32_t field);
+        uint32_t _field_type_node(const _context_t &context, uint32_t field);
         uint32_t _right_of(_checker_t *checker, const symbol_row_t &row);
         // An enum's type, its underlying type resolved the first time it is asked (005/03 R1): E0710 for one that is no
         // integer type, which leaves the enum `int`'s; E1601 for an underlying type that names the enum.
@@ -1001,7 +1021,7 @@ namespace pyco_script
         // False when the builder refuses.
         [[nodiscard]] bool _append_written(_checker_t *checker, const _context_t &context, symbol_t definition, core::string_builder_t *out, bool *written);
         // The first child of a definition that is not an annotation: its name.
-        uint32_t _past_annotations(_checker_t *checker, const _context_t &context, uint32_t node);
+        uint32_t _past_annotations(const _context_t &context, uint32_t node);
         // A function's signature, its parameters' symbols recorded at their nodes; `parameters`, `types` and `modes`
         // are scratch.
         void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes);
@@ -1297,10 +1317,10 @@ namespace pyco_script
         type_t _bound_type(const _checker_t *checker, symbol_t parameter);
         // The parts of a function's or a method's definition before its signature, past its annotations: a function's
         // name; a method's type name, its type's parameters where it restates them (14, 03 R8), and its own name.
-        uint32_t _head_parts(_checker_t *checker, const _context_t &context, uint32_t definition, bool method);
+        uint32_t _head_parts(const _context_t &context, uint32_t definition, bool method);
         // A function's or a method's `parameters` node, after its name (a method's after its type's too) and, for a
         // generic, after its type parameters (14).
-        uint32_t _parameters_node(_checker_t *checker, const _context_t &context, uint32_t definition, bool method);
+        uint32_t _parameters_node(const _context_t &context, uint32_t definition, bool method);
 
         // ---- generics.cpp (14, plans/006-abstraction 03)
         // ----------------------------------------------------------------

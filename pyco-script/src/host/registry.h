@@ -34,6 +34,9 @@ namespace pyco_script
             core::array_t<property_t> properties;
             core::array_t<later_t> later;
             core::array_t<expected_t> expected; // the entry points
+            core::array_t<annotation_t> annotations;
+            core::array_t<annotation_parameter_t> annotation_parameters;
+            core::array_t<constant_t> left_out; // the annotations' defaults, with no name and no module
             core::array_t<asked_t> asked;                      // what a function may make values of
             core::hash_map_t<uint64_t, uint32_t> asked_places; // where in it each hash is
             names_t module_paths;
@@ -42,6 +45,7 @@ namespace pyco_script
             names_t function_names; // a module's own, by its name with the module's path
             names_t member_names;   // a type's methods and properties, by the type's name and theirs
             names_t trap_names;     // by its name with its module's path
+            names_t annotation_names;
             core::hash_map_t<uint64_t, uint32_t> type_hashes; // each type and each trap by its name's hash, no two alike
             core::hash_map_t<uint64_t, uint32_t> trap_hashes;
             core::hash_map_t<uint64_t, uint32_t> identities; // a declared type by the address its row gave
@@ -60,7 +64,8 @@ namespace pyco_script
         // UINT32_MAX for one that was refused itself, whose declarations then are, without another word.
         uint32_t add_module(registry_t *registry, const char *path);
         bool add_type(registry_t *registry, uint32_t module, const type_row_t *type);
-        bool expect_entry(registry_t *registry, const entry_row_t *entry);
+        bool expect_entry(registry_t *registry, const entry_row_t *entry, const char *annotation = nullptr); // each function that carries it
+        bool add_annotation(registry_t *registry, const annotation_row_t *annotation);
         bool add_enum(registry_t *registry, uint32_t module, const enum_row_t *enumeration);
         bool add_handle(registry_t *registry, uint32_t module, const handle_row_t *handle);
         bool add_constant(registry_t *registry, uint32_t module, const constant_row_t *constant);

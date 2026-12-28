@@ -266,6 +266,7 @@ namespace pyco_script
             uint64_t count;
             uint64_t stride;
             uint32_t type; // an element's type word
+            uint32_t form; // of a batch's, what each after the first is held to before it is read; or NO_TYPE_FORM
         };
 
         struct entry_t

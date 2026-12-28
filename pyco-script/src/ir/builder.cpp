@@ -808,7 +808,7 @@ namespace pyco_script
         static bool _append_name(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, semantic::symbol_t symbol, core::string_builder_t *names)
         {
             const semantic::symbol_row_t &row = semantic::symbol(model, symbol);
-            if (row.kind == semantic::symbol_kind_t::length)
+            if (semantic::is_nameless(row.kind))
             {
                 return _append_name(model, program, registry, row.target, names);
             }
@@ -927,7 +927,7 @@ namespace pyco_script
             source::range_t name = syntax::range(tree, place_of(row).name_node);
             if (method)
             {
-                name.start = syntax::range(tree, syntax::child(tree, place_of(row).node, 0)).start;
+                name.start = syntax::range(tree, syntax::child(tree, place_of(row).node, syntax::past_annotations(tree, place_of(row).node))).start;
             }
             function_t function = {
                 .symbol = {symbol},
@@ -14168,16 +14168,12 @@ namespace pyco_script
             {
                 uint32_t count = syntax::child_count(tree, place_of(row).node);
                 uint32_t block = syntax::child(tree, place_of(row).node, count - 1);
-                // A function's parameters follow its name, a method's its receiver's type and its name, an inline
-                // function's are its first child (006/01).
-                bool inline_function = (row.flags & semantic::SYMBOL_INLINE) != 0;
-                // A generic type's method restates its type's parameters after its type's name (14,
-                // plans/006-abstraction 03 R8).
-                bool restated = row.kind == semantic::symbol_kind_t::method && syntax::kind(core::at(&tree->nodes, syntax::child(tree, place_of(row).node, 1))) == syntax::node_kind_t::type_parameters;
-                uint32_t parameters = syntax::child(tree, place_of(row).node, inline_function ? 0 : row.kind == semantic::symbol_kind_t::method ? (restated ? 3 : 2) : 1);
-                if (syntax::kind(core::at(&tree->nodes, parameters)) == syntax::node_kind_t::type_parameters)
+                // Its parameters follow what it has of annotations (19), a method's type and that type's own parameters
+                // (14), its name, and its type parameters; an inline function's are its first child (006/01).
+                uint32_t parameters = syntax::child(tree, place_of(row).node, 0);
+                for (uint32_t part = 1; part < count && syntax::kind(core::at(&tree->nodes, parameters)) != syntax::node_kind_t::parameters; part++)
                 {
-                    parameters = syntax::child(tree, place_of(row).node, row.kind == semantic::symbol_kind_t::method ? 3 : 2); // an instance's generic's (14)
+                    parameters = syntax::child(tree, place_of(row).node, part);
                 }
                 source::range_t extent = {.start = function->name.start, .end = syntax::range(tree, block).end};
                 builder.limit = FUNCTION_OPERANDS_BASE + static_cast<uint64_t>(FUNCTION_OPERANDS_PER_BYTE) * (extent.end._value - extent.start._value);

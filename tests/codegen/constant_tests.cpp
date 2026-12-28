@@ -122,9 +122,8 @@ void nested_constants_run_alike(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
-    // A whole write over a larger case, seen: an enum of int32s with no padding, each case holding a payload, is a
-    // plain record, compared by its bytes (a case of no payload is never plain), so a zero run left unwritten past its
-    // small case makes `h == make(false)` false where every oracle says true.
+    // A whole write over a larger case. An enum with a shorter case is compared by its parts since AQ750, so what is
+    // left past the small case shows in no `==`: the api suite's `bytes_of_no_value_change_no_answer` reads the bytes.
     // The copy lands on bytes the larger case wrote where its temporary slot is reused, and the value it is compared
     // with must not come through the same slot, or both carry the same bytes: `make(false)`'s comes from a frame of its
     // own, zeroed at its entry.
@@ -144,7 +143,7 @@ void nested_constants_run_alike(test::context_t *context)
                                                    "        same = same && (i % 2 == 0 || chosen == make(false))\n    }\n    return same\n}\n")) &&
            core::append_byte(&plain, '\0');
     PYCO_SCRIPT_REQUIRE(context, made);
-    PYCO_SCRIPT_CHECK(context, runs_alike(context, plain.bytes.data, "a whole write over a plain enum's larger case"));
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, plain.bytes.data, "a whole write over an enum's larger case"));
     core::destroy(&plain.bytes);
 }
 

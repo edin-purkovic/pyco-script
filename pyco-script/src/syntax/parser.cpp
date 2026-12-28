@@ -2041,6 +2041,8 @@ namespace pyco_script
         static uint32_t _results(_parser_t *parser);
         static bool _results_follow(const _parser_t *parser);
         static void _annotations(_parser_t *parser);
+        static void _misplaced_annotations(_parser_t *parser, uint32_t mark);
+        static void _stray_annotations(_parser_t *parser);
         static uint32_t _part_block(_parser_t *parser);
         static uint32_t _statement(_parser_t *parser);
         static bool _starts_line_of_its_own(const _parser_t *parser);
@@ -2123,6 +2125,10 @@ namespace pyco_script
                 _advance(parser);
             }
             _pend(parser, first);
+            if (!parser->skipping && _kind(parser) == token_kind_t::at)
+            {
+                _stray_annotations(parser);
+            }
             if (!parser->skipping && _begins_type(_kind(parser)))
             {
                 _pend(parser, _type(parser));
@@ -2185,6 +2191,10 @@ namespace pyco_script
         // A signature's results when written, after E0518's `->` too, or 0.
         static uint32_t _signature_results(_parser_t *parser)
         {
+            if (_kind(parser) == token_kind_t::at)
+            {
+                _stray_annotations(parser);
+            }
             if (_kind(parser) == token_kind_t::arrow && _same_line(parser))
             {
                 _arrow_before_results(parser);
@@ -2211,17 +2221,6 @@ namespace pyco_script
             }
         }
 
-        // The first child of a parameter after its annotations.
-        static uint32_t _past_annotations(const _parser_t *parser, uint32_t node)
-        {
-            uint32_t index = 0;
-            while (index < child_count(parser->tree, node) && _kind_of(parser, child(parser->tree, node, index)) == node_kind_t::annotation)
-            {
-                index++;
-            }
-            return index;
-        }
-
         // A parameter without a type (E0513), at its name: read as one whose type is unknown.
         PYCO_SCRIPT_NOINLINE static void _untyped_parameter(_parser_t *parser, uint32_t name)
         {
@@ -2235,7 +2234,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < child_count(parser->tree, parameters) && !parser->skipping; index++)
             {
                 uint32_t parameter = child(parser->tree, parameters, index);
-                uint32_t part = _past_annotations(parser, parameter);
+                uint32_t part = past_annotations(parser->tree, parameter);
                 uint32_t name = child(parser->tree, parameter, part);
                 if (_kind_of(parser, name) != node_kind_t::name)
                 {
@@ -2248,22 +2247,49 @@ namespace pyco_script
             }
         }
 
+        // An annotation of each parameter of a list that no host can read, an inline function's (19, E1910).
+        static void _unread_annotations(_parser_t *parser, uint32_t parameters)
+        {
+            for (uint32_t index = 0; index < child_count(parser->tree, parameters) && !parser->skipping; index++)
+            {
+                const uint32_t parameter = child(parser->tree, parameters, index);
+                const uint32_t past = past_annotations(parser->tree, parameter);
+                for (uint32_t at = 0; at < past; at++)
+                {
+                    diagnostics::report(parser->diagnostics, code_t::e1910, range(parser->tree, child(parser->tree, parameter, at)));
+                }
+            }
+        }
+
+        // Annotations before what is no declaration, a type, a value, a result or a type parameter (19, E1910): each
+        // reported, and the parser goes on past them. One on the next line belongs to what stands there.
+        PYCO_SCRIPT_NOINLINE static void _stray_annotations(_parser_t *parser)
+        {
+            if (_line_ends(parser))
+            {
+                return;
+            }
+            const uint32_t mark = _mark(parser);
+            _annotations(parser);
+            if (!parser->skipping)
+            {
+                _misplaced_annotations(parser, mark);
+            }
+        }
+
         // A function type's parameters are types alone (12). Each entry's type waits in `pending`, in a parameter_type
-        // when it has a mode, as _function_type builds them; an entry with a name or an annotation is E0121.
+        // when it has a mode, as _function_type builds them; an entry with a name is E0121, and one with an annotation
+        // E1910 at it.
         static void _parameter_types(_parser_t *parser, uint32_t parameters)
         {
             for (uint32_t index = 0; index < child_count(parser->tree, parameters) && !parser->skipping; index++)
             {
                 uint32_t parameter = child(parser->tree, parameters, index);
-                uint32_t first = child(parser->tree, parameter, 0);
-                if (_kind_of(parser, first) == node_kind_t::annotation)
+                uint32_t past = past_annotations(parser->tree, parameter);
+                uint32_t first = child(parser->tree, parameter, past);
+                if (child_count(parser->tree, parameter) > past + 1)
                 {
-                    _expected_at(parser, _first_token(parser, first), core::text("a type"));
-                    return;
-                }
-                if (child_count(parser->tree, parameter) > 1)
-                {
-                    _expected_at(parser, _first_token(parser, child(parser->tree, parameter, 1)), core::text("`,` or `)`"));
+                    _expected_at(parser, _first_token(parser, child(parser->tree, parameter, past + 1)), core::text("`,` or `)`"));
                     return;
                 }
                 uint8_t flags = parser->tree->nodes.data[parameter].flags;
@@ -2347,6 +2373,7 @@ namespace pyco_script
         static uint32_t _signature_type(_parser_t *parser, uint32_t first_token, uint32_t parameters, uint32_t results, uint8_t flags)
         {
             uint32_t mark = _mark(parser);
+            _unread_annotations(parser, parameters);
             _parameter_types(parser, parameters);
             if (results)
             {
@@ -2382,6 +2409,7 @@ namespace pyco_script
                 return _expected(parser, core::text("the end of the function type"));
             }
             _named_parameters(parser, parameters);
+            _unread_annotations(parser, parameters);
             uint32_t block = _part_block(parser);
             if (parser->skipping)
             {
@@ -2688,6 +2716,10 @@ namespace pyco_script
         // its own (R3).
         static uint32_t _primary(_parser_t *parser)
         {
+            if (_kind(parser) == token_kind_t::at)
+            {
+                _stray_annotations(parser);
+            }
             uint32_t first_token = parser->at;
             if (_starts_line_of_its_own(parser))
             {
@@ -2994,6 +3026,10 @@ namespace pyco_script
         // `?` (R8). What `?`, `[]` and `[N]` take is one, so they bind tighter than `or`: `?level or load_error`.
         static uint32_t _type_operand(_parser_t *parser)
         {
+            if (_kind(parser) == token_kind_t::at)
+            {
+                _stray_annotations(parser);
+            }
             uint32_t first_token = parser->at;
             switch (_kind(parser))
             {
@@ -3156,6 +3192,7 @@ namespace pyco_script
         {
             uint32_t first_token = parser->at;
             _advance(parser); // `@`
+            parser->tree->annotated = true;
             if (_kind(parser) != token_kind_t::identifier && !(token_flags(_kind(parser)) & TOKEN_KEYWORD))
             {
                 return _expected(parser, core::text("an annotation's name"));
@@ -3284,6 +3321,10 @@ namespace pyco_script
             uint32_t first = parser->at;
             while (_listed(parser, first, token_kind_t::right_bracket))
             {
+                if (_kind(parser) == token_kind_t::at)
+                {
+                    _stray_annotations(parser);
+                }
                 uint32_t parameter_token = parser->at;
                 uint32_t parameter_mark = _mark(parser);
                 _pend(parser, _definition_name(parser, core::text("a type parameter's name")));
@@ -3482,6 +3523,20 @@ namespace pyco_script
             return parser->skipping ? _drop(parser, mark) : _marked(parser, _list(parser, node_kind_t::struct_field, mark, first_token, _previous(parser)), first_token, errors);
         }
 
+        // A field of a case's payload (07): its annotations, its name and its type.
+        static uint32_t _payload_field(_parser_t *parser)
+        {
+            const uint32_t first_token = parser->at;
+            const uint32_t mark = _mark(parser);
+            _annotations(parser);
+            _pend(parser, _definition_name(parser, core::text("a payload field's name")));
+            if (!parser->skipping)
+            {
+                _pend(parser, _type(parser));
+            }
+            return parser->skipping ? _drop(parser, mark) : _list(parser, node_kind_t::payload_field, mark, first_token, _previous(parser));
+        }
+
         // An enum's case (07): its annotations, its name, its payload's fields in parentheses, and a value after `=`.
         static uint32_t _enum_case(_parser_t *parser)
         {
@@ -3497,13 +3552,7 @@ namespace pyco_script
                 uint32_t first = parser->at;
                 while (_listed(parser, first, token_kind_t::right_parenthesis))
                 {
-                    uint32_t field_token = parser->at;
-                    uint32_t name = _definition_name(parser, core::text("a payload field's name"));
-                    uint32_t type = parser->skipping ? 0 : _type(parser);
-                    if (!parser->skipping)
-                    {
-                        _pend(parser, _node(parser, node_kind_t::payload_field, field_token, _previous(parser), name, type));
-                    }
+                    _pend(parser, _payload_field(parser));
                     if (_kind(parser) != token_kind_t::comma)
                     {
                         break;
@@ -5146,7 +5195,13 @@ namespace pyco_script
             if (flags)
             {
                 _drop(parser, mark);
-                return _expected(parser, core::text("a definition"));
+                const bool annotated = _kind(parser) == token_kind_t::at;
+                _expected(parser, core::text("a definition"));
+                if (annotated)
+                {
+                    diagnostics::note(parser->diagnostics, core::text("annotations come first: `@name export update :: ...`"));
+                }
+                return 0;
             }
             if (parser->pending.count > mark)
             {

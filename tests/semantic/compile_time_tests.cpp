@@ -1048,7 +1048,7 @@ void a_run_reaches_types_declared_later(test::context_t *context)
         _one("the record of a cycle is no error itself, so a use of it is still judged (AQ548)", "grid :: struct { cells [size()]int, n int }\n\nsize :: function() int {\n    return []grid{}.length() + 3\n}\n\nmain :: function() int {\n    held := []grid{}\n    held.push(3)\n    return held.length()\n}\n",
              "E0210 main.pyco:1 `cells`\n  label main.pyco:1 `size()` in the cycle\n  label main.pyco:3 `size` in the cycle\nE0316 main.pyco:9 `3`\n"),
         _one("the same in its method", "grid :: struct { cells [size()]int, n int }\n\nsize :: function() int {\n    return []grid{}.length() + 3\n}\n\ngrid.twice :: function() int {\n    return this.n * this.missing\n}\n\nmain :: function() int {\n    return 1\n}\n",
-             "E0210 main.pyco:1 `cells`\n  label main.pyco:1 `size()` in the cycle\n  label main.pyco:3 `size` in the cycle\nE0604 main.pyco:8 `missing`\n  note the nearest field is `n`\n"),
+             "E0210 main.pyco:1 `cells`\n  label main.pyco:1 `size()` in the cycle\n  label main.pyco:3 `size` in the cycle\nE0604 main.pyco:8 `missing`\n"),
         _one("a type in error, once", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { n missing }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",
              "E0315 main.pyco:7 `missing`\n"),
         _one("a type past the size limit, once", "grid :: struct { cells [size()]int }\n\nsize :: function() int {\n    return []item{}.length() + 3\n}\n\nitem :: struct { a [1200000000]int }\n\nX :: grid{}.cells.length()\n\nmain :: function() int {\n    return X\n}\n",

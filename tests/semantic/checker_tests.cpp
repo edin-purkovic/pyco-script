@@ -734,12 +734,9 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"pending :: async[int]", "coroutines", "async[int]"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
-    {"@inline\narea :: function() {\n}", "annotations", "@inline"},
     // Two of them, in either order: the earlier in the program, whichever pass meets it (05 R9).
     {"pending :: async[int]\n\nwait :: async function() {\n}", "coroutines", "async[int]"},
     {"wait :: async function() {\n}\n\npending :: async[int]", "coroutines", "wait :: async function() {\n}"},
-    {"@inline\narea :: function() {\n}\n\npending :: async[int]", "annotations", "@inline"},
-    {"pending :: async[int]\n\n@inline\narea :: function() {\n}", "coroutines", "async[int]"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)

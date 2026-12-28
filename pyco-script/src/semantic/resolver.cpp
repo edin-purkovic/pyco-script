@@ -414,7 +414,8 @@ namespace pyco_script
                 for (uint32_t index = 0; host != nullptr && index < host->needs.count; index++)
                 {
                     const host::need_t &need = host->needs.data[index];
-                    if (core::at(rows, 2 + need.module) == 0 && core::at(rows, 2 + need.needed) != 0)
+                    bool needs = need.module == host::NO_MODULE ? resolver->program->annotated : core::at(rows, 2 + need.module) == 0;
+                    if (needs && core::at(rows, 2 + need.needed) != 0)
                     {
                         core::at(rows, 2 + need.needed) = 0;
                         met = true;
@@ -485,6 +486,7 @@ namespace pyco_script
                 core::at(&file_of, read) = program->files.count;
                 source::set_module(resolver->registry, placed.registered, core::at(&module_of, placed.found));
                 kept = core::push(&program->files, static_cast<const syntax::tree_t *>(&core::at(&program->trees, placed.tree)));
+                program->annotated = program->annotated || core::at(&program->trees, placed.tree).annotated;
             }
             core::array_t<uint32_t> made_rows = {.allocator = allocator};
             kept = kept && _add_made_modules(resolver, &made_rows) && core::stable_sort(core::view(&resolver->imports), _seen_before, &ordering, allocator);

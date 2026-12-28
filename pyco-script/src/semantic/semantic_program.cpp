@@ -85,6 +85,7 @@ namespace pyco_script
                 return false;
             }
             core::at(&program->modules, program->modules.count - 1).file_count++;
+            program->annotated = program->annotated || tree->annotated;
             return true;
         }
 
@@ -186,7 +187,7 @@ namespace pyco_script
 
         uint32_t run_expression(const syntax::tree_t *tree, const symbol_row_t &constant)
         {
-            return constant.kind == symbol_kind_t::length ? place_of(constant).node : syntax::child(tree, place_of(constant).node, syntax::child_count(tree, place_of(constant).node) - 1);
+            return is_nameless(constant.kind) ? place_of(constant).node : syntax::child(tree, place_of(constant).node, syntax::child_count(tree, place_of(constant).node) - 1);
         }
 
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol)
@@ -264,6 +265,8 @@ namespace pyco_script
             core::destroy(&model->constraint_interfaces);
             core::destroy(&model->string_bytes);
             core::destroy(&model->layout_words);
+            core::destroy(&model->annotations);
+            core::destroy(&model->annotation_types);
             for (uint32_t table = 0; table < model->files.count + model->instance_tables.count; table++)
             {
                 file_model_t &side = table < model->files.count ? core::at(&model->files, table) : core::at(&model->instance_tables, table - model->files.count);

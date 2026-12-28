@@ -30,6 +30,11 @@ namespace pyco_script
             return _find(declarations->constant_names, name);
         }
 
+        uint32_t find_annotation(const declarations_t *declarations, core::string_view_t name)
+        {
+            return _find(declarations->annotation_names, name);
+        }
+
         uint32_t find_function(const declarations_t *declarations, core::string_view_t scope, bool member, core::string_view_t name, const allocator_t *scratch, bool *refused)
         {
             core::string_builder_t whole = {.bytes = {.allocator = scratch}};

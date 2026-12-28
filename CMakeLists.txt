@@ -209,6 +209,7 @@ pyco_script_add_module(semantic
     pyco-script/src/semantic/resolver.cpp
     pyco-script/src/semantic/universe.cpp
     pyco-script/src/semantic/host_modules.cpp
+    pyco-script/src/semantic/annotations.cpp
     pyco-script/src/semantic/declarations.cpp
     pyco-script/src/semantic/bodies.cpp
     pyco-script/src/semantic/uses.cpp

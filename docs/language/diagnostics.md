@@ -174,7 +174,7 @@ below, "fix" names what the fix does, and which kind it is.
 | E0601 | Two fields of one struct with the same name | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0602 | Retired in 001/03: a field default that is not a constant expression. Since compile-time calls, every expression a default can hold is constant or is one of E1801, E1803 and E0613 | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0603 | A struct or enum that contains itself by value, directly or through an optional, a fixed array, a result or a generic type's instance; a generic type that holds an instance of itself by value: once per cycle, at its first field in program order, labels at the other structs' fields in it | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
-| E0604 | A field or method the type does not have; the note names the nearest one, or for a distinct type over an array or a fixed array the conversion to its base | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
+| E0604 | A field or method the type does not have; the note names the nearest one when one is close ([19](19-annotations.md#checking)), or for a distinct type over an array or a fixed array the conversion to its base | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
 | E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0606 | A literal value without its field's `.name =` | machine where the field is clear: add the names | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0607 | A type used where a value is expected; for `T.name()`, a function of a type, which this version has not, the note says a plain function does that | machine: append `{}`, in parentheses with the type where a header's `{` follows, and none for a result's type, which no expression writes; except for `T.name()`, where `T{}.name()` would call a method on a default value | [Default values](06-structs-and-methods.md#default-values) |
@@ -342,7 +342,7 @@ below, "fix" names what the fix does, and which kind it is.
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E1901 | An annotation the host has not registered | manual: the nearest registered name | [Checking](19-annotations.md#checking) |
+| E1901 | An annotation the host has not registered | manual: the nearest registered name, when one is close | [Checking](19-annotations.md#checking) |
 | E1902 | An annotation on a declaration its registration does not allow; the note lists the ones it does | | [Checking](19-annotations.md#checking) |
 | E1903 | `@name()` with nothing in the parentheses | machine: remove them | [Writing an annotation](19-annotations.md#writing-an-annotation) |
 | E1904 | A positional annotation argument after a named one | | [Writing an annotation](19-annotations.md#writing-an-annotation) |
@@ -351,7 +351,7 @@ below, "fix" names what the fix does, and which kind it is.
 | E1907 | An annotation parameter given twice | | [Checking](19-annotations.md#checking) |
 | E1908 | More positional arguments than the annotation has parameters | | [Checking](19-annotations.md#checking) |
 | E1909 | An annotation twice on one declaration, not registered as repeatable | | [Where annotations go](19-annotations.md#where-annotations-go) |
-| E1910 | An annotation on a local, a statement or an import, or with no declaration after it | | [Where annotations go](19-annotations.md#where-annotations-go) |
+| E1910 | An annotation on what is no declaration of the module's (a local, a statement, an import, a type, a result), or with no declaration after it | | [Where annotations go](19-annotations.md#where-annotations-go) |
 
 ## 20 The host
 

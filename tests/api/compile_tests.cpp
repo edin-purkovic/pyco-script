@@ -136,28 +136,9 @@ struct _reached_t
     const char *text;
 };
 static const _reached_t _REACHED[] = {
-    {"a function", "annotations", "@test_note(text = \"x\")\nstep :: function(n int) int {\n    return n + 1\n}\n\nmade :: function() int {\n    return step(1)\n}\n"},
-    {"the function called", "annotations", "step :: function[T: numeric](n T) T {\n    return n\n}\n\n@test_note(text = \"x\")\nmade :: function() int {\n    return step(2)\n}\n"},
-    {"a function above two", "annotations", "@test_level(3)\n@test_note @test_note(text = \"y\")\nstep :: function(n int) int {\n    return n + 1\n}\n\nmade :: function() int {\n    return step(1)\n}\n"},
-    {"a generic function", "annotations", "@test_note\nstep :: function[T: numeric](n T) T {\n    return n\n}\n\nmade :: function() int {\n    return step(2)\n}\n"},
-    {"a parameter", "annotations", "step :: function(@test_range(0, 9) n int) int {\n    return n + 1\n}\n\nmade :: function() int {\n    return step(1)\n}\n"},
-    {"a method", "annotations", "kept :: struct { n int }\n\n@test_note(text = \"x\")\nkept.more :: function(step int) int {\n    return this.n + step\n}\n\nmade :: function() int {\n    return kept { .n = 1 }.more(1)\n}\n"},
-    {"a method's parameter", "annotations", "kept :: struct { n int }\n\nkept.more :: function(@test_note step int) int {\n    return this.n + step\n}\n\nmade :: function() int {\n    return kept { .n = 1 }.more(1)\n}\n"},
-    {"a struct", "annotations", "@test_note(text = \"x\")\nkept :: struct { n int = 2 }\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
-    {"a field", "annotations", "kept :: struct {\n    @test_range(0, 9) n int = 2,\n    m int,\n}\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
-    {"a field beside it", "annotations", "kept :: struct {\n    n int = 2,\n    @test_note m int,\n}\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
-    {"an enum", "annotations", "@test_note\nlevel :: enum { low, high = 2 }\n\nmade :: function() int {\n    return int(level.high)\n}\n"},
-    {"a case", "annotations", "level :: enum {\n    low,\n    @test_note high = 2,\n}\n\nmade :: function() int {\n    return int(level.high)\n}\n"},
-    {"a constant", "annotations", "@test_note\nBASE :: 2\n\nmade :: function() int {\n    return BASE\n}\n"},
-    {"an interface", "annotations", "@test_note\nsized :: interface { size :: function() int }\n\nbox :: struct { n int }\n\nbox.size :: function() int {\n    return this.n\n}\n\nsize_of :: function(held sized) int {\n    return held.size()\n}\n\n"
-                                     "made :: function() int {\n    return size_of(box { .n = 2 })\n}\n"},
-    {"a member", "annotations", "sized :: interface { @test_note size :: function() int }\n\nbox :: struct { n int }\n\nbox.size :: function() int {\n    return this.n\n}\n\nsize_of :: function(held sized) int {\n    return held.size()\n}\n\n"
-                                "made :: function() int {\n    return size_of(box { .n = 2 })\n}\n"},
-    {"a type definition", "annotations", "@test_note\nmetres :: distinct int\n\nmade :: function() int {\n    return int(metres(2))\n}\n"},
     {"a task started", "coroutines", "later :: async function(n int) int {\n    return n\n}\n\nmade :: function() int {\n    task := async later(1)\n    return 2\n}\n"},
     {"a task awaited", "coroutines", "later :: async function(n int) int {\n    return n\n}\n\nmade :: function() int {\n    return await later(2)\n}\n"},
     {"a task held", "coroutines", "kept :: struct { n int = 2, task ?async[int] }\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
-    {"nothing of it", "annotations", "made :: function() int {\n    return 2\n}\n\n@test_note\nunused :: function() int {\n    return 1\n}\n"},
 };
 
 void no_constant_is_run_beside_an_unsupported_construct(test::context_t *context)

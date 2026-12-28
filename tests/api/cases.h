@@ -124,6 +124,8 @@ void a_function_is_found_by_each_parameters_mode(pyco_script::test::context_t *c
 void a_call_grows_with_what_it_is_lent(pyco_script::test::context_t *context);
 
 // crossing_tests.cpp: a value of every type through every mode of an entry.
+void an_optional_without_a_value_holds_nothing(pyco_script::test::context_t *context);
+void bytes_of_no_value_change_no_answer(pyco_script::test::context_t *context);
 void every_type_crosses_by_every_mode(pyco_script::test::context_t *context);
 void drawn_types_cross_by_every_mode(pyco_script::test::context_t *context);
 
@@ -147,11 +149,15 @@ void a_batch_is_a_loop_of_calls(pyco_script::test::context_t *context);
 void a_batchs_elements_are_apart_as_their_bytes_are(pyco_script::test::context_t *context);
 void a_batch_ends_at_its_element(pyco_script::test::context_t *context);
 void a_batch_is_refused_before_its_first_element(pyco_script::test::context_t *context);
+void a_batch_reads_no_element_before_its_turn(pyco_script::test::context_t *context);
+void a_batch_grows_with_what_it_is_lent(pyco_script::test::context_t *context);
 void a_batch_says_why_while_all_of_it_stands(pyco_script::test::context_t *context);
 void a_host_declares_its_events(pyco_script::test::context_t *context);
 void an_event_is_told_in_its_order(pyco_script::test::context_t *context);
 void an_event_starts_nothing_and_raises_nothing(pyco_script::test::context_t *context);
 void a_program_is_held_to_its_hosts_events(pyco_script::test::context_t *context);
+void a_host_registers_its_annotations(pyco_script::test::context_t *context);
+void an_annotation_marks_the_entry_points(pyco_script::test::context_t *context);
 void a_script_gives_its_host_every_function(pyco_script::test::context_t *context);
 void a_batch_of_a_function_with_no_source_tells_its_element(pyco_script::test::context_t *context);
 void a_batch_holds_what_a_call_does(pyco_script::test::context_t *context);

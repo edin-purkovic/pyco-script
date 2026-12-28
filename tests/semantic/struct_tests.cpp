@@ -62,7 +62,7 @@ void struct_literals_and_fields_are_checked(test::context_t *context)
              "E0604 main.pyco:4 `wdth`\n  note the nearest field is `width`\n"),
         _one("a field read it does not have", "point :: struct { width int, height int }\n\nmain :: function() int {\n    return point{}.heigth\n}\n",
              "E0604 main.pyco:4 `heigth`\n  note the nearest field is `height`\n"),
-        _one("the first of the nearest", "point :: struct { ab int, ac int }\n\nmain :: function() int {\n    return point { .ad = 1 }.ab\n}\n", "E0604 main.pyco:4 `ad`\n  note the nearest field is `ab`\n"),
+        _one("neither of two as near", "point :: struct { ab int, ac int }\n\nmain :: function() int {\n    return point { .ad = 1 }.ab\n}\n", "E0604 main.pyco:4 `ad`\n"),
         _one("a scalar's field", "main :: function() int {\n    count := 1\n    return count.size\n}\n", "E0604 main.pyco:3 `size`\n"),
         _one("a field twice", "point :: struct { x int, y int }\n\nmain :: function() int {\n    return point { .x = 1, .y = 2, .x = 3 }.y\n}\n", "E0605 main.pyco:4 `.x`\n"),
         _one("values with no names", "point :: struct { x int, y int }\n\nmain :: function() int {\n    return point { 1, 2, 3 }.y\n}\n",

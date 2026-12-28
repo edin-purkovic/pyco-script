@@ -72,6 +72,17 @@ namespace pyco_script
             return 0;
         }
 
+        uint32_t past_annotations(const tree_t *tree, uint32_t node)
+        {
+            const uint32_t count = child_count(tree, node);
+            uint32_t index = 0;
+            while (index < count && kind(core::at(&tree->nodes, child(tree, node, index))) == node_kind_t::annotation)
+            {
+                index++;
+            }
+            return index;
+        }
+
         uint32_t operator_token(const tree_t *tree, uint32_t node, uint32_t index)
         {
             const node_t &shown = core::at(&tree->nodes, node);

@@ -549,7 +549,9 @@ main :: function() int {
 - **The host may register the entry points it expects** before it compiles: by name (`update`, `player_state.update`),
   required or optional, or by an annotation it registered ([19](19-annotations.md#registration)), so that every
   function carrying `@on_hit` is an entry. Each registration has a signature, in which a parameter or the receiver may
-  be "the program's state struct" ([below](#state)). The compiler checks them all:
+  be "the program's state struct" ([below](#state)). A function outside the root module that carries one is an error
+  (E2007), since no host would ever call it (*pending user review, plans/007-boundary 05*). The compiler checks them
+  all:
   - a required entry point that is missing is an error at the end of the root module (E2006);
   - an entry point whose signature is not the registered one is an error (E2007), whose note shows the registered one;
   - every registered entry point counts as used (W0203).
@@ -772,8 +774,8 @@ A type is **shareable** when it is made only of the kinds below other than spans
 | `bool` | One byte, 0 or 1. Memory that holds another there is refused where the host lends it ([above](#what-an-entry-is-given)) |
 | Vectors, quaternions, matrices | [15](15-vectors-and-matrices.md#types)'s layouts, which are C's `float[n]` and `int32_t[n]` |
 | An enum without payloads | Its underlying integer type, `int` unless the enum names another ([07](07-enums-and-match.md#enums-without-payloads)). A value that no case has is refused where the host lends it, so a `match` never meets one |
-| An enum with payloads | A C struct of a `uint32` tag, the case's position from 0, and a union of each case's payload laid out as a struct |
-| `?T` | `struct { T value; uint8 present; }`, laid out by C's rules |
+| An enum with payloads | A C struct of a `uint32` tag, the case's position from 0, and a union of each case's payload laid out as a struct. The bytes past the payload of its case are no part of the value |
+| `?T` | `struct { T value; uint8 present; }`, laid out by C's rules. Where there is none, `value` says nothing, and no string, array, map or interface value stands in it: a value where one does is refused |
 | `T or E` | As an enum with payloads of two cases ([08](08-optionals-and-results.md#results)): `ok`, its success values laid out as a struct, then `failed`, its error |
 | A struct | C's layout of its fields ([06](06-structs-and-methods.md#struct-definitions)) |
 | `[N]T` | `N` elements inline, as a C array; `[0]T` one byte of alignment 1, as an empty struct is |
@@ -785,7 +787,8 @@ A type is **shareable** when it is made only of the kinds below other than spans
 
 - **Copying and destroying.** A value of a type that holds a string, an array, a map or an interface value is copied and
   destroyed only with its type's own functions, since a byte copy would break their counts. Every other shareable type
-  is copied by its bytes.
+  is copied by its bytes. A host destroys such a value before it writes another case of an enum, or a presence of 0,
+  over it: what stood there is counted by nobody else.
 - **Zero.** For a type made only of shareable kinds, all zero bytes are its default value unless something in it says
   otherwise: a field's default, or, *pending user review (plans/007-boundary 01, AQ703),* a `quat`, a `mat3` or a
   `mat4`, whose default is the identity ([15](15-vectors-and-matrices.md)), or an enum whose first case is not 0

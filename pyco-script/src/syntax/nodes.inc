@@ -31,7 +31,7 @@ PYCO_SCRIPT_NODE(struct_definition, "struct", list)          // name, [type_para
 PYCO_SCRIPT_NODE(struct_field, "struct_field", list)         // name, type, [default]
 PYCO_SCRIPT_NODE(enum_definition, "enum", list)              // name, [type_parameters], [the underlying type's name], its enum_cases
 PYCO_SCRIPT_NODE(enum_case, "case", list)                    // name, its payload_fields, [value]
-PYCO_SCRIPT_NODE(payload_field, "payload_field", two)        // name, type
+PYCO_SCRIPT_NODE(payload_field, "payload_field", list)       // name, type
 PYCO_SCRIPT_NODE(interface_definition, "interface", list)    // name, its interface_members and interface_fields
 PYCO_SCRIPT_NODE(interface_member, "member", list)           // name, parameters, [results]; NODE_MUTABLE; NODE_ASYNC is E2312, the checker's
 PYCO_SCRIPT_NODE(interface_field, "interface_field", list)   // name, type: no method, which E1303 refuses (the checker's)

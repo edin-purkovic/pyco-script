@@ -145,7 +145,17 @@ namespace pyco_script
 
         // A value type's symbol with the layout the host gave it, then its fields' in the order of their offsets, each
         // field's default its type's.
-        static bool _made_structure(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module, core::string_view_t name)
+        // An annotation's struct has no name a script can write, so nothing is bound to its own, `@range`.
+        static bool _name_annotation(_checker_t *checker, symbol_t structure, core::string_view_t name)
+        {
+            core::string_builder_t *written = _scratch(checker);
+            core::name_t own = {};
+            const bool kept = core::append_byte(written, '@') && core::append(written, name) && core::intern(checker->interner, core::view(written), &own);
+            _row(checker, structure).name = kept ? own : _row(checker, structure).name;
+            return kept;
+        }
+
+        static bool _made_structure(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module, core::string_view_t name, bool bound = true)
         {
             const host::type_t &row = build->host->types.data[index];
             core::array_t<uint32_t> *words = &checker->model->layout_words;
@@ -155,9 +165,9 @@ namespace pyco_script
             {
                 kept = core::push(words, build->host->fields.data[row.first + at].offset);
             }
-            symbol_t made = !kept ? symbol_t{0} : _made_symbol(checker, module, name, {.kind = symbol_kind_t::structure, .type = TYPE_ERROR, .flags = SYMBOL_EXPORTED | SYMBOL_TYPE, .field_count = row.count, .declared = declared}, {0});
+            symbol_t made = !kept ? symbol_t{0} : _made_symbol(checker, module, bound ? name : core::string_view_t{}, {.kind = symbol_kind_t::structure, .type = TYPE_ERROR, .flags = SYMBOL_EXPORTED | SYMBOL_TYPE, .field_count = row.count, .declared = declared}, {0});
             type_t type = TYPE_NONE;
-            kept = made._value != 0 && intern_structure(&checker->model->types, made._value, name, &type);
+            kept = made._value != 0 && (bound || _name_annotation(checker, made, name)) && intern_structure(&checker->model->types, made._value, name, &type);
             for (uint32_t at = 0; at < row.count && kept; at++)
             {
                 const host::field_t &named = build->host->fields.data[row.first + at];
@@ -269,14 +279,17 @@ namespace pyco_script
             return kept;
         }
 
-        static bool _made_constant(_checker_t *checker, _host_build_t *build, const host::constant_t &constant, uint32_t module, core::string_view_t name)
+        // The value of a constant of the host's, or of what an annotation's use leaves out, of `*made`; 0 when the
+        // allocator refuses.
+        static value_t _host_constant_value(_checker_t *checker, _host_build_t *build, const host::constant_t &constant, type_t *made)
         {
             const host::type_t &row = build->host->types.data[constant.type];
             type_t type = _shared_type(checker, build, constant.type);
             value_t value = {0};
+            *made = type;
             if (same(type, TYPE_NONE))
             {
-                return false;
+                return {0};
             }
             if (row.kind == host::type_kind_t::string)
             {
@@ -291,6 +304,13 @@ namespace pyco_script
                 core::clear(&build->values.nodes);
                 value = core::resize(&build->values.nodes, 1) && _host_nodes(build, constant.type, constant.bytes.data, 0) ? _value_of_run(checker, type, build->values) : value_t{0};
             }
+            return value;
+        }
+
+        static bool _made_constant(_checker_t *checker, _host_build_t *build, const host::constant_t &constant, uint32_t module, core::string_view_t name)
+        {
+            type_t type = TYPE_NONE;
+            const value_t value = _host_constant_value(checker, build, constant, &type);
             return value._value != 0 && _made_symbol(checker, module, name, {.kind = symbol_kind_t::constant, .type = type, .value = value, .flags = SYMBOL_EXPORTED}, {0})._value != 0;
         }
 
@@ -411,6 +431,19 @@ namespace pyco_script
                 kept = row.kind == host::type_kind_t::enumeration ? _made_enumeration(checker, &build, index, module, name)
                        : row.kind == host::type_kind_t::structure ? _made_structure(checker, &build, index, module, name)
                                                                   : _made_handle(checker, &build, index, module, name);
+            }
+            // Then what the annotations' arguments lie in, whatever the program imports, and what they leave out.
+            const bool annotated = host != nullptr && program->annotated;
+            for (uint32_t index = 0; annotated && kept && index < host->annotations.count; index++)
+            {
+                const host::annotation_t &annotation = host->annotations.data[index];
+                kept = _made_structure(checker, &build, annotation.type, 0, annotation.name, false) && core::push(&checker->model->annotation_types, core::at(&build.types, annotation.type));
+            }
+            for (uint32_t index = 0; annotated && kept && index < host->left_out.count; index++)
+            {
+                type_t type = TYPE_NONE;
+                const value_t value = _host_constant_value(checker, &build, host->left_out.data[index], &type);
+                kept = value._value != 0 && core::push(&checker->annotation_defaults, value);
             }
             for (uint32_t index = 0; met && kept && index < host->constants.count; index++)
             {

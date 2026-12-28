@@ -176,6 +176,11 @@ namespace pyco_script
             const function_row_t batch = {.name = "run_batch", .signature = "function(kernel function(&mutable int, int), &mutable values span[int], step int)", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _run_batch, .function_data = refused, .effect = effect_t::may_call_script, .traps = refused, .trap_count = 1};
             add_function(test, &batch);
             add_event(test, "happened", _happened);
+            add_annotation<range_t>(host, "test_range", {field("low", &range_t::low), field("high", &range_t::high)}, {.targets = ON_FIELD | ON_PARAMETER, .repeatable = false});
+            add_annotation<note_t>(host, "test_note", {optional_field("text", &note_t::text, "")}, {.targets = 0, .repeatable = true});
+            add_annotation<level_note_t>(host, "test_level", {field("value", &level_note_t::value)}, {.targets = ON_FUNCTION, .repeatable = false});
+            add_annotation(host, "test_entry", {.targets = ON_FUNCTION, .repeatable = false});
+            expect_annotated<void()>(host, "test_entry");
             add_method(test, "doubled", _doubled, {.effect = effect_t::reads, .traps = {}});
             add_property(test, "value", _value, _set_value);
             add_property(test, "serial", _serial);

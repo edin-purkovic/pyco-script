@@ -396,7 +396,16 @@ namespace pyco_script
             // expression, `type` its integer type, `value` its run's or fold's, `target` the definition it is written
             // in; it has no name.
             length,
+            // An argument of an annotation's use (19, plans/007-boundary 05-2), a value node as a length is, made once
+            // everything it may name is checked: `type` its parameter's, or none where nothing is asked of it.
+            annotation_argument,
         };
+
+        // A constant with no name, whose node is its expression.
+        inline bool is_nameless(symbol_kind_t kind)
+        {
+            return kind == symbol_kind_t::length || kind == symbol_kind_t::annotation_argument;
+        }
 
         // The universe's functions (02 "The universe scope"), those M3 supports.
         enum class built_in_t : uint32_t
@@ -828,6 +837,7 @@ namespace pyco_script
             const allocator_t *allocator; // 0 = the heap
             core::array_t<module_t> modules;
             core::array_t<const syntax::tree_t *> files;
+            bool annotated;                                         // whether a file has an annotation, and so the program what its host's are made of
             core::array_t<import_t> imports;
             core::array_t<syntax::tree_t> trees; // the resolver's, which `files` points into
             // The resolver's source, through which the checker reads sibling files for E0202's note. Its `user_data`
@@ -895,6 +905,16 @@ namespace pyco_script
             uint32_t first_method;
         };
 
+        // A use of an annotation, held to its registration (19, plans/007-boundary 05-2).
+        struct annotation_use_t
+        {
+            uint32_t annotation;  // its place among the host's
+            uint32_t file;        // the program's
+            uint32_t node;        // its own
+            uint32_t declaration; // the node it stands on: a definition, a field, a case, a payload's field, a member or a parameter
+            value_t value;        // its arguments, a constant of its struct
+        };
+
         struct model_t
         {
             const allocator_t *allocator; // 0 = the heap
@@ -903,6 +923,10 @@ namespace pyco_script
             // after the checker takes a name's text from it, never from the source, which may not be UTF-8 (AQ696).
             const core::interner_t *interner;
             core::array_t<symbol_row_t> symbols; // [0] is none; the universe's come first
+            // Every right use of an annotation (19), by its file, its declaration and its place on it; and the struct
+            // each of the host's annotations holds its arguments in, as a type here.
+            core::array_t<annotation_use_t> annotations;
+            core::array_t<type_t> annotation_types;
             uint32_t first_declared;             // the first symbol a program declares
             uint32_t first_host;                 // the first the host's modules do, before those (20): between, all are
             core::array_t<constant_t> constants; // [0] is none

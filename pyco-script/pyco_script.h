@@ -183,7 +183,9 @@ namespace pyco_script
         vector4_t columns[4];
     };
 
-    // `?T`: its value, all zero bytes where there is none, and whether there is one.
+    // `?T`: its value, and whether there is one. Where there is none, a script leaves `held` all zero. What a host
+    // leaves there says nothing, but no string, array, map or interface's value may stand in it, or the value is
+    // refused: `destroy` given `held` lets go of it.
     template <typename value> struct optional_t
     {
         value held;
@@ -544,6 +546,55 @@ namespace pyco_script
     // one that is missing is an error of the script's, E2006, and one of another signature E2007, which says the one
     // expected. What it holds a script to is what `find` finds a function by. Refused as an `add_*` is.
     bool expect_entry(host_t *host, const entry_row_t *entry);
+
+    // ---- annotations ----
+
+    // What an annotation may stand on (19), as many as are named together.
+    constexpr uint32_t ON_FUNCTION = 1;
+    constexpr uint32_t ON_METHOD = 2;
+    constexpr uint32_t ON_CONSTANT = 4;
+    constexpr uint32_t ON_STRUCT = 8;
+    constexpr uint32_t ON_ENUM = 16;
+    constexpr uint32_t ON_CASE = 32;       // an enum's
+    constexpr uint32_t ON_INTERFACE = 64;
+    constexpr uint32_t ON_MEMBER = 128;    // an interface's
+    constexpr uint32_t ON_TYPE = 256;      // another name of a type, or a distinct one
+    constexpr uint32_t ON_FIELD = 512;     // a struct's, or a case's payload's
+    constexpr uint32_t ON_PARAMETER = 1024;
+
+    // A parameter of an annotation, as a field of the host's struct that holds one use's arguments. `left_out` is what
+    // it holds where a script leaves it out, a value as a constant's is, a string's its text; null for one that a
+    // script must give.
+    struct annotation_parameter_row_t
+    {
+        const char *name;
+        shared_type_t type;
+        uint32_t offset;
+        uint32_t size;
+        const void *left_out;
+        uint64_t left_out_size;
+    };
+
+    // An annotation, `@range(0.0, 20.0)`: its name without the `@`, which may be a word of the language, and its
+    // parameters in the order a script gives them. Its types are the host's and the language's, each one a constant can
+    // hold, with no map among them. `targets` are ON_*, 0 for all. The compiler holds every use to it.
+    struct annotation_row_t
+    {
+        const char *name;
+        uint32_t size; // the struct's, whose bytes no parameter names are the host's own
+        uint32_t alignment;
+        const annotation_parameter_row_t *parameters;
+        uint32_t parameter_count;
+        uint32_t targets;
+        bool repeatable;
+    };
+    bool add_annotation(host_t *host, const annotation_row_t *annotation);
+
+    // Every function of the root module that carries the annotation is an entry point of this signature (20): one that
+    // isn't is an error of the script's, E2007. `entry` has no name of its own, and is never missing.
+    bool expect_annotated(host_t *host, const char *annotation, const entry_row_t *entry);
+
+    // ---- a module's functions ----
 
     bool add_function(module_t module, const function_row_t *function);
     // A method of its first parameter's type: a handle, taken by value, or a struct the host declared.
@@ -940,6 +991,70 @@ namespace pyco_script
         }
         const type_row_t row = {.name = name, .size = static_cast<uint32_t>(sizeof(type)), .alignment = static_cast<uint32_t>(alignof(type)), .fields = rows, .field_count = count, .identity = &typed::SPELLING<type>, .spelling = typed::SPELLING<type>.text};
         return add_type(module, &row);
+    }
+
+    // ---- annotations, by a struct of the host's ----
+
+    // A parameter of an annotation: a field that a script must give, or one that it may leave out.
+    template <typename type> struct annotation_parameter_t
+    {
+        field_t<type> place;
+        bool optional;
+        const char *text; // what a string holds then
+
+        template <typename base> annotation_parameter_t(const field_t<base> &field) : place(field), optional(false), text(nullptr)
+        {
+        }
+        annotation_parameter_t(const field_t<type> &field, bool, const char *left_out) : place(field), optional(true), text(left_out)
+        {
+        }
+    };
+
+    // `optional_field("high", &range_t::high)`: one that a script may leave out. It then holds what a `range_t{}` does,
+    // and a string what is given here, `optional_field("text", &note_t::text, "none")`, or nothing.
+    template <typename type, typename member> annotation_parameter_t<type> optional_field(const char *name, member type::*place)
+    {
+        return {field(name, place), true, nullptr};
+    }
+    template <typename type> annotation_parameter_t<type> optional_field(const char *name, string_t type::*place, const char *text)
+    {
+        return {field(name, place), true, text};
+    }
+
+    struct annotation_options_t
+    {
+        uint32_t targets; // ON_*, 0 for all
+        bool repeatable;
+    };
+
+    // `add_annotation<range_t>(host, "range", {field("low", &range_t::low), optional_field("high", &range_t::high)},
+    // {.targets = ON_FIELD | ON_PARAMETER, .repeatable = false});`, its parameters in the order a script gives them.
+    template <typename type, uint32_t count> bool add_annotation(host_t *host, const char *name, const annotation_parameter_t<type> (&parameters)[count], const annotation_options_t &options = {})
+    {
+        static_assert(__is_trivially_copyable(type), "a script's values are copied by their bytes, so this type's copy constructor, its assignment and its destructor are the compiler's");
+        const type made{};
+        annotation_parameter_row_t rows[count];
+        for (uint32_t index = 0; index < count; index++)
+        {
+            const annotation_parameter_t<type> &given = parameters[index];
+            const bool string = given.place._type == &typed::shared_t<string_t>::TYPE;
+            const char *const text = given.text != nullptr ? given.text : "";
+            const void *const held = reinterpret_cast<const unsigned char *>(__builtin_addressof(made)) + given.place.offset;
+            rows[index] = {.name = given.place.name,
+                           .type = *given.place._type,
+                           .offset = given.place.offset,
+                           .size = given.place.size,
+                           .left_out = !given.optional ? nullptr : string ? text : held,
+                           .left_out_size = !given.optional ? 0 : string ? __builtin_strlen(text) : given.place.size};
+        }
+        const annotation_row_t row = {.name = name, .size = static_cast<uint32_t>(sizeof(type)), .alignment = static_cast<uint32_t>(alignof(type)), .parameters = rows, .parameter_count = count, .targets = options.targets, .repeatable = options.repeatable};
+        return add_annotation(host, &row);
+    }
+    // One with no parameter, a mark: `add_annotation(host, "on_hit", {.targets = ON_FUNCTION, .repeatable = false});`
+    inline bool add_annotation(host_t *host, const char *name, const annotation_options_t &options = {})
+    {
+        const annotation_row_t row = {.name = name, .size = 0, .alignment = 0, .parameters = nullptr, .parameter_count = 0, .targets = options.targets, .repeatable = options.repeatable};
+        return add_annotation(host, &row);
     }
 
     // An enum of the host's: `add_enum<level_t>(scene, "level", {{"low", level_t::low}, {"high", level_t::high}});`
@@ -2270,6 +2385,11 @@ namespace pyco_script
         };
     } // namespace typed
 
+    template <typename signature> bool expect_annotated(host_t *host, const char *annotation)
+    {
+        const entry_row_t row = typed::entry_line_t<signature>::row(nullptr, false);
+        return expect_annotated(host, annotation, &row);
+    }
     template <typename signature> bool expect_entry(host_t *host, const char *name, bool required = true)
     {
         const entry_row_t row = typed::entry_line_t<signature>::row(name, required);

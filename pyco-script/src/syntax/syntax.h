@@ -170,11 +170,14 @@ namespace pyco_script
             tokens_t tokens;
             core::array_t<node_t> nodes;
             core::array_t<uint32_t> extra;
+            bool annotated; // whether an annotation stands in it (19)
         };
 
         // A node's children, in source order, as its layout keeps them.
         uint32_t child_count(const tree_t *tree, uint32_t node);
         uint32_t child(const tree_t *tree, uint32_t node, uint32_t index);
+        // The index of a declaration's first child past its annotations (19): its name, a mode's type, a method's type.
+        uint32_t past_annotations(const tree_t *tree, uint32_t node);
         // The token of the operator written before child `index` of a node of the `operators` layout, 0 < index < its
         // child count: what the parser read there, never the token beside the child (AQ27).
         uint32_t operator_token(const tree_t *tree, uint32_t node, uint32_t index);

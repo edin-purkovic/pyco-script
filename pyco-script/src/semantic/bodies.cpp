@@ -1340,7 +1340,16 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static void _expression_statement(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t expression = syntax::child(context.tree, node, 0);
+            if (_kind(context, expression) == syntax::node_kind_t::emit)
+            {
+                _emit(checker, context, expression, true);
+                return;
+            }
+            _body_t *body = checker->current;
+            uint32_t outer = body->stated;
+            body->stated = _kind(context, expression) == syntax::node_kind_t::postfix ? syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1) : 0;
             _operand_t operand = _results_or_value(checker, context, expression, TYPE_NONE);
+            body->stated = outer;
             if (same(operand.type, TYPE_ERROR))
             {
                 return;
@@ -2626,9 +2635,6 @@ namespace pyco_script
                 break;
             case syntax::node_kind_t::block:
                 return _block(checker, context, node);
-            case syntax::node_kind_t::emit:
-                _unsupported(checker, feature_t::events, context.file, _range(context, node));
-                break;
             case syntax::node_kind_t::guard_declaration:
                 _guard(checker, context, node);
                 break;

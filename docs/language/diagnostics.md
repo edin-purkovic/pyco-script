@@ -359,7 +359,7 @@ below, "fix" names what the fix does, and which kind it is.
 |---|---|---|---|
 | E2001 | An assignment to a property that has no setter | | [Properties](20-the-host.md#properties) |
 | E2002 | A property's value changed in place: as a `&mutable` argument, a mutable method's receiver or a `&mutable` loop's or binding's collection, or by assigning an element of its dynamic array or a key of its map | manual: through a local | [Properties](20-the-host.md#properties) |
-| E2003 | An event called without `emit` | machine: insert `emit` | [Events and emit](20-the-host.md#events-and-emit) |
+| E2003 | An event called without `emit` | machine: insert `emit`, where the call is a whole statement | [Events and emit](20-the-host.md#events-and-emit) |
 | E2004 | `emit` of something that is not an event | manual: remove `emit` | [Events and emit](20-the-host.md#events-and-emit) |
 | E2005 | An event used as a value, or `emit` where a value is expected | | [Events and emit](20-the-host.md#events-and-emit) |
 | E2006 | A required entry point the host registered that the root module does not have | | [Entry points](20-the-host.md#entry-points) |

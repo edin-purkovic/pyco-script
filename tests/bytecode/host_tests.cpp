@@ -764,6 +764,12 @@ namespace
         a_trap_name_of_no_utf8,
         a_call_of_no_function,
         a_call_with_an_argument_too_few,
+        an_event,
+        an_event_that_gives_a_number,
+        an_event_that_gives_a_record,
+        an_event_that_takes_a_reference,
+        an_event_of_a_type,
+        an_event_that_raises,
     };
 
     struct spoiling_t
@@ -775,6 +781,12 @@ namespace
     const spoiling_t SPOILINGS[] = {
         {"nothing", spoiled_t::nothing, bytecode::rule_t::block_size},
         {"a record's result declared before a scalar's", spoiled_t::a_result_before_another, bytecode::rule_t::block_size},
+        {"an event", spoiled_t::an_event, bytecode::rule_t::block_size},
+        {"an event that gives a number back", spoiled_t::an_event_that_gives_a_number, bytecode::rule_t::host_function},
+        {"an event that gives a record back", spoiled_t::an_event_that_gives_a_record, bytecode::rule_t::host_function},
+        {"an event that takes a reference", spoiled_t::an_event_that_takes_a_reference, bytecode::rule_t::host_function},
+        {"an event of a type", spoiled_t::an_event_of_a_type, bytecode::rule_t::host_function},
+        {"an event that names a trap", spoiled_t::an_event_that_raises, bytecode::rule_t::host_function},
         {"a name of no UTF-8", spoiled_t::a_name_of_no_utf8, bytecode::rule_t::host_function},
         {"no name", spoiled_t::no_name, bytecode::rule_t::host_function},
         {"a module and a type", spoiled_t::a_module_and_a_type, bytecode::rule_t::host_function},
@@ -921,6 +933,34 @@ static void _spoil(called_t *called, spoiled_t what)
         break;
     case spoiled_t::a_call_with_an_argument_too_few:
         called->code[0] = {.opcode = opcode_t::host_call, .a = 0, .b = 0, .c = 1, .d = 0, .word = 1};
+        break;
+    case spoiled_t::an_event:
+    case spoiled_t::an_event_that_raises:
+        called->signatures[1].results.count = 0;
+        functions[1].forms.count = 1;
+        functions[1].effect = bytecode::host_effect_t::event;
+        functions[1].traps.data = called->traps;
+        functions[1].traps.count = what == spoiled_t::an_event ? 0 : 1;
+        break;
+    case spoiled_t::an_event_that_gives_a_number:
+        functions[1].effect = bytecode::host_effect_t::event;
+        break;
+    case spoiled_t::an_event_that_gives_a_record:
+        called->modes[2][1] = BY_VALUE;
+        called->signatures[2].results.count = 0;
+        called->forms[2][2] = MAYBE_FORM;
+        functions[2].forms.count = 3;
+        functions[2].effect = bytecode::host_effect_t::event;
+        functions[2].traps.count = 0;
+        break;
+    case spoiled_t::an_event_that_takes_a_reference:
+        functions[1].signature = 0;
+        functions[1].forms = {called->forms[0], 1};
+        functions[1].effect = bytecode::host_effect_t::event;
+        break;
+    case spoiled_t::an_event_of_a_type:
+        called->modes[0][0] = BY_VALUE;
+        functions[0].effect = bytecode::host_effect_t::event;
         break;
     }
 }

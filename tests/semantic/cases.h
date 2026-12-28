@@ -318,6 +318,7 @@ void instances_are_complete_where_they_are_read(pyco_script::test::context_t *co
 void exported_constants_are_places(pyco_script::test::context_t *context);
 void a_hosts_functions_are_called_as_a_scripts_are(pyco_script::test::context_t *context);
 void a_property_is_no_variable(pyco_script::test::context_t *context);
+void an_event_is_emitted_and_nothing_else(pyco_script::test::context_t *context);
 void a_constant_calls_no_host(pyco_script::test::context_t *context);
 void a_property_lends_nothing(pyco_script::test::context_t *context);
 void a_private_method_is_its_modules(pyco_script::test::context_t *context);

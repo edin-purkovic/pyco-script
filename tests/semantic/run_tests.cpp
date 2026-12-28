@@ -179,13 +179,14 @@ static void features_follow_the_roadmap(test::context_t *context)
     semantic::feature_t feature = semantic::feature_t::none;
     PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text("modules"), &feature)); // M3's since 003/04 R6
     // M4a's built so far, which the checker supports: 06's and 16's (005/01, 02), 07's (005/03 U9, C8), 08's (005/04
-    // R12); and of M5's, a host's modules (007/01) and its functions (007/02, a batch's kernel 007/04).
-    const char *const built[] = {"structs", "methods", "type_definitions", "enums", "match", "optionals", "results", "host_modules", "host_functions"};
+    // R12); and of M5's, a host's modules (007/01), its functions (007/02, a batch's kernel 007/04) and its events
+    // (007/05).
+    const char *const built[] = {"structs", "methods", "type_definitions", "enums", "match", "optionals", "results", "host_modules", "host_functions", "events"};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(built); index++)
     {
         PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text(built[index]), &feature));
     }
-    PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("events"), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M5")));
+    PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("annotations"), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M5")));
     const char *const data[] = {"arrays", "vectors", "math_module", "strings_module"};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(data); index++)
     {
@@ -479,6 +480,7 @@ static const test::case_t CASES[] = {
     {"an_interface_reference_parameter_takes_its_value_by_its_mode", an_interface_reference_parameter_takes_its_value_by_its_mode},
     {"a_hosts_functions_are_called_as_a_scripts_are", a_hosts_functions_are_called_as_a_scripts_are},
     {"a_property_is_no_variable", a_property_is_no_variable},
+    {"an_event_is_emitted_and_nothing_else", an_event_is_emitted_and_nothing_else},
     {"a_constant_calls_no_host", a_constant_calls_no_host},
     {"a_property_lends_nothing", a_property_lends_nothing},
     {"a_private_method_is_its_modules", a_private_method_is_its_modules},

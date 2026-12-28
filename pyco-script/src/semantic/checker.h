@@ -215,6 +215,10 @@ namespace pyco_script
             core::array_t<_loop_hold_t> loop_holds;  // the open reference loops' subjects, innermost last (E1101)
             core::array_t<uint32_t> loop_steps;
             uint32_t path_checked; // a postfix's base, its whole path checked at the postfix's end
+            // The arguments of the call after an `emit`, until that call is found an event's (20); and those of a call
+            // that is the whole statement being checked, before which E2003's fix writes `emit`. 0 for neither.
+            uint32_t emitted;
+            uint32_t stated;
             uint32_t defers;                                // the deferred blocks around the statement being checked
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
             bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
@@ -1418,6 +1422,8 @@ namespace pyco_script
         // ---- semantic_calls.cpp -------------------------------------------------------------------------------------
 
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        // `emit` and its call (20): a statement, or where a value is expected, which is E2005.
+        void _emit(_checker_t *checker, const _context_t &context, uint32_t node, bool statement);
         // A built-in function named at `node` as a value (12, plans/006-abstraction 01 R18): only where a function type
         // is `expected`, its form chosen by that type's parameters, each by value, `argument` its written type
         // argument or TYPE_NONE; E1103 anywhere else, E0506 where no form fits, its note the forms. The form's

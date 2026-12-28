@@ -849,6 +849,11 @@ namespace pyco_script
             if (called.effect != function.effect)
             {
                 _begin_function(held, called);
+                if (called.effect == bytecode::host_effect_t::event || function.effect == bytecode::host_effect_t::event)
+                {
+                    _say(held, called.effect == bytecode::host_effect_t::event ? "it is an event, and a function in this host" : "it is a function, and an event in this host");
+                    return false;
+                }
                 _say(held, "its effect is `");
                 _say(held, bytecode::host_effect_name(called.effect));
                 _say(held, "`, and `");

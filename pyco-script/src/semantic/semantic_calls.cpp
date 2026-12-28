@@ -2779,11 +2779,28 @@ namespace pyco_script
             return {.type = result, .value = {0}};
         }
 
-        // A call of a script function (05 "Calls", D15).
+        // A call of a script function (05 "Calls", D15), or of a host's. An event is called after `emit` alone (20,
+        // E2003): the fix writes one where the call is a whole statement, and nowhere else, since an event is no value.
         PYCO_SCRIPT_NOINLINE static _operand_t _script_call(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t arguments, source::range_t call)
         {
             _record_resolution(context, arguments, resolution_t::call);
-            return _arguments_of(checker, context, function, arguments, call, nullptr);
+            bool event = _row(checker, function).flags & SYMBOL_EVENT;
+            bool plain = event && checker->current->emitted != arguments;
+            if (plain)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e2003, call);
+                if (checker->current->stated == arguments)
+                {
+                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("emit it"));
+                    diagnostics::edit(checker->diagnostics, {.start = call.start, .end = call.start}, core::text("emit "));
+                }
+            }
+            if (event && !plain)
+            {
+                checker->current->emitted = 0; // the `emit` has its event; one among the arguments has none
+            }
+            _operand_t given = _arguments_of(checker, context, function, arguments, call, nullptr);
+            return plain ? ERROR_OPERAND : given;
         }
 
         // `assert(condition)` and `assert(condition, message)` (04): the condition a `bool` (E0401, with its fix, 05
@@ -6472,6 +6489,33 @@ namespace pyco_script
 
         static_assert(_every_callee_handled(), "every callee form has its handler");
 
+
+        // An `emit` of what is no event is E2004 at it, wherever it stands; one of an event where a value is expected
+        // is E2005 over it and its call. What it calls and its arguments are checked either way, and a call that names
+        // nothing has had its own error.
+        void _emit(_checker_t *checker, const _context_t &context, uint32_t node, bool statement)
+        {
+            uint32_t call = syntax::child(context.tree, node, 0);
+            uint32_t arguments = syntax::child(context.tree, call, syntax::child_count(context.tree, call) - 1);
+            uint32_t outer = checker->current->emitted;
+            checker->current->emitted = arguments;
+            PYCO_SCRIPT_UNUSED(_postfix(checker, context, call, TYPE_NONE));
+            bool event = checker->current->emitted != arguments;
+            checker->current->emitted = outer;
+            if (event && !statement)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e2005, _range(context, node));
+                diagnostics::note(checker->diagnostics, core::text("`emit` is a statement, and gives nothing back"));
+            }
+            if (event || core::at(&context.side->resolutions, _place(context, arguments)) == resolution_t::none)
+            {
+                return;
+            }
+            source::range_t written = _token_range(context, _node(context, node).first_token);
+            diagnostics::report(checker->diagnostics, code_t::e2004, written);
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("call it without `emit`"));
+            diagnostics::edit(checker->diagnostics, {.start = written.start, .end = _range(context, call).start}, {});
+        }
 
         // A postfix, then its path's use (E1101), its base's own check left to it, since only the whole path says what
         // it overlaps: `pair.right` inside a loop over `pair.left` overlaps nothing.

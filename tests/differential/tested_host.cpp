@@ -27,7 +27,7 @@ namespace pyco_script
             {
                 if ((tested->begun & 1u << run) != 0 && !test_host::same(&tested->runs[0], &tested->runs[run]))
                 {
-                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text(NAMES[run])) && core::append(difference, core::text(" left another log or other objects than the interpreter: ")) &&
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text(NAMES[run])) && core::append(difference, core::text(" left another log, other events or other objects than the interpreter: ")) &&
                                        core::append_unsigned(difference, tested->runs[run].lines.count) && core::append(difference, core::text(" lines and ")) && core::append_unsigned(difference, tested->runs[run].values.count) &&
                                        core::append(difference, core::text(" objects, against ")) && core::append_unsigned(difference, tested->runs[0].lines.count) && core::append(difference, core::text(" and ")) &&
                                        core::append_unsigned(difference, tested->runs[0].values.count));

@@ -119,7 +119,7 @@ namespace pyco_script
             return core::text(index < TRAP_COUNT ? TRAP_NAMES[index] : "?");
         }
 
-        static const char *const HOST_EFFECT_NAMES[] = {"writes", "reads", "pure", "may_call_script"};
+        static const char *const HOST_EFFECT_NAMES[] = {"writes", "reads", "pure", "may_call_script", "event"};
         static_assert(PYCO_SCRIPT_COUNT_OF(HOST_EFFECT_NAMES) == HOST_EFFECT_COUNT, "a name for each effect of a host's function (AQ470's class)");
 
         core::string_view_t host_effect_name(host_effect_t effect)

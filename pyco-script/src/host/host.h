@@ -110,8 +110,8 @@ namespace pyco_script
             uint32_t parameter_count;
             uint32_t first_result; // in `results`, a type each
             uint32_t result_count;
-            bytecode::host_effect_t effect;
-            uint32_t first_trap; // in `raised`, indexes of `traps`, rising
+            bytecode::host_effect_t effect; // `event` for one that a script reaches by `emit` alone
+            uint32_t first_trap;            // in `raised`, indexes of `traps`, rising
             uint32_t trap_count;
             bool of_property;    // a property's getter or setter, which a script names by the property alone
             void (*called)(host_call_t *call, void *function_data);
@@ -129,12 +129,11 @@ namespace pyco_script
         };
 
         // A name the host declares and this version can't yet use, each found as any other is, whose use ends the
-        // compile `unsupported`: an event until stage 05, and what coroutines wait for until M7. Only the tests' host
-        // has any, and no public call makes one.
+        // compile `unsupported`: what coroutines wait for until M7. Only the tests' host has any, and no public call
+        // makes one.
         enum class later_kind_t : uint32_t
         {
-            event = 0,
-            coroutine,
+            coroutine = 0,
         };
 
         struct later_t

@@ -243,6 +243,14 @@ namespace pyco_script
             uint32_t wrong; // the value whose bytes ended it
         };
 
+        // Who says why a batch ended at `element`, for its value `value`: asked before the entry ends, since what the
+        // context held for its host until then goes with it, and an element may stand there, or name it (AQ755).
+        struct refusing_t
+        {
+            void (*say)(void *asked, uint32_t value, uint32_t element);
+            void *asked;
+        };
+
         // What an entry is given: `call`'s values, or a batch's first element's, whose `spans` say how far each stands
         // from the next, null for a plain entry. And where the elements that one of them stands for are: a span's, a
         // batch's where each has one, or the one value.
@@ -425,9 +433,9 @@ namespace pyco_script
         // counts of its own, whatever becomes of the host's while it runs (AQ727).
         [[nodiscard]] ran_t enter(context_t *context, const bytecode::verified_program_t *program, const entered_t &entered, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget);
         // The same for each of `count` elements, 1 at least, in one entry: `values` are the first one's, and `spans`
-        // say how far each stands from the next (04). `refused` where an element holds a wrong byte, its value in
-        // `*wrong`.
-        [[nodiscard]] ran_t enter_batch(context_t *context, const bytecode::verified_program_t *program, const entered_t &entered, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong);
+        // say how far each stands from the next (04). `refused` where an element holds a wrong byte, which `refusing`
+        // has said.
+        [[nodiscard]] ran_t enter_batch(context_t *context, const bytecode::verified_program_t *program, const entered_t &entered, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, const refusing_t &refusing);
         // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
         // in progress, `program`'s: a variable of the script's, which holds its counts.
         bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);

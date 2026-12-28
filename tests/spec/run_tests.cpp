@@ -125,7 +125,7 @@ static bool _append_outcome(core::string_builder_t *out, const spec::compiled_t 
 }
 
 // One mismatch, at the Markdown line of the tag or of the diagnostic's start.
-// The log the run left, when it left one: `, and logged` with each line.
+// The log the run left, when it left one: `, and logged` with each line; and what it emitted, when it did.
 static bool _append_log(core::string_builder_t *out, const spec::compiled_t *compiled)
 {
     bool kept = compiled->held.lines.count == 0 || core::append(out, core::text("; it logged"));
@@ -133,7 +133,8 @@ static bool _append_log(core::string_builder_t *out, const spec::compiled_t *com
     {
         kept = core::append(out, core::text(line == 0 ? " \"" : ", \"")) && core::append(out, test_host::line(&compiled->held, line)) && core::append_byte(out, '"');
     }
-    return kept;
+    bool emitted = compiled->held.emitted.bytes.count > 0;
+    return kept && (!emitted || (core::append(out, core::text("; it emitted ")) && core::append(out, core::view(&compiled->held.emitted))));
 }
 
 static void _fail_mismatch(test::context_t *context, const spec::specification_t *specification, uint32_t example, const spec::compiled_t *compiled, const spec::mismatch_t &mismatch)
@@ -152,13 +153,18 @@ static void _fail_mismatch(test::context_t *context, const spec::specification_t
     {
         const spec::tag_t &tag = specification->tags.data[mismatch.index];
         line = spec::markdown_line(specification, example, specification->files.data[tag.file].offset + tag.at);
-        built = core::append(&message, core::text(tag.kind == spec::tag_kind_t::value ? "tagged `# expect: " : tag.kind == spec::tag_kind_t::log ? "tagged `# expect log: " : "tagged `# expect trap ")) &&
+        built = core::append(&message, core::text(tag.kind == spec::tag_kind_t::value ? "tagged `# expect: " : tag.kind == spec::tag_kind_t::log ? "tagged `# expect log: " : tag.kind == spec::tag_kind_t::emitted ? "tagged `# expect emitted: " : "tagged `# expect trap ")) &&
                 core::append(&message, tag.text) && core::append(&message, core::text("`, and main ")) && _append_outcome(&message, compiled) && _append_log(&message, compiled);
     }
     else if (mismatch.kind == spec::mismatch_kind_t::unlogged)
     {
         line = specification->fences.data[shown.fence].line;
         built = core::append(&message, core::text("the log's line ")) && core::append_unsigned(&message, mismatch.index + 1) && core::append(&message, core::text(" is one no tag expects")) && _append_log(&message, compiled);
+    }
+    else if (mismatch.kind == spec::mismatch_kind_t::unemitted)
+    {
+        line = specification->fences.data[shown.fence].line;
+        built = core::append(&message, core::text("main emits events, and no tag lists them")) && _append_log(&message, compiled);
     }
     else if (mismatch.kind == spec::mismatch_kind_t::unreported)
     {

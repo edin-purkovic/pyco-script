@@ -157,7 +157,6 @@ static const _reached_t _REACHED[] = {
     {"a task started", "coroutines", "later :: async function(n int) int {\n    return n\n}\n\nmade :: function() int {\n    task := async later(1)\n    return 2\n}\n"},
     {"a task awaited", "coroutines", "later :: async function(n int) int {\n    return n\n}\n\nmade :: function() int {\n    return await later(2)\n}\n"},
     {"a task held", "coroutines", "kept :: struct { n int = 2, task ?async[int] }\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
-    {"an event", "events", "made :: function() int {\n    emit happened(1)\n    return 2\n}\n"},
     {"nothing of it", "annotations", "made :: function() int {\n    return 2\n}\n\n@test_note\nunused :: function() int {\n    return 1\n}\n"},
 };
 

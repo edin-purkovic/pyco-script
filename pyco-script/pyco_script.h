@@ -500,6 +500,21 @@ namespace pyco_script
         uint32_t trap_count;
     };
 
+    // What a script tells the host by `emit scene.left(node)` (20, "Events and emit"): its signature as a function's
+    // row has it, but each parameter by value, none a span or a function, and no result. `received` is called at each
+    // `emit`, in the order the script emits them, and reads its arguments while it runs, as any function of the host's
+    // does: what it keeps of a string or an array it copies. It starts no entry and raises no trap. Null for a host
+    // that doesn't listen: the script works out the arguments all the same.
+    struct event_row_t
+    {
+        const char *name;
+        const char *signature;
+        const parameter_row_t *parameters;
+        uint32_t parameter_count;
+        void (*received)(host_call_t *call, void *function_data);
+        void *function_data;
+    };
+
     // Field syntax over two functions, on a handle: `get` takes the handle and gives the property's type, and `set`
     // takes both. Their own names are not read. A `set` that is all zero is none, and the property read-only.
     struct property_row_t
@@ -534,6 +549,7 @@ namespace pyco_script
     // A method of its first parameter's type: a handle, taken by value, or a struct the host declared.
     bool add_method(module_t module, const function_row_t *method);
     bool add_property(module_t module, const property_row_t *property);
+    bool add_event(module_t module, const event_row_t *event);
     host_trap_t add_trap(module_t module, const char *name);
 
     // A type of the host's, its own or one made of others, by which a function makes an array or a map while a script
@@ -1898,6 +1914,18 @@ namespace pyco_script
                     .traps = beside ? options.traps.first : nullptr,
                     .trap_count = options.traps.count};
         }
+
+        // Whether a C++ function takes each of its parameters by value, no span and no function among them.
+        template <typename line> constexpr bool takes_values()
+        {
+            bool held = true;
+            for (uint32_t index = 0; index < line::PARAMETER_COUNT; index++)
+            {
+                const parameter_row_t &row = line::PARAMETERS[index];
+                held = held && row.mode == parameter_mode_t::value && row.type.form != shared_form_t::span && row.type.form != shared_form_t::function;
+            }
+            return held;
+        }
     } // namespace typed
 
     template <typename function> bool add_function(module_t module, const char *name, function *called, const function_options_t &options = {})
@@ -1922,6 +1950,25 @@ namespace pyco_script
     {
         const property_row_t row = {.name = name, .get = typed::row(name, get, {.effect = effect_t::reads, .traps = {}}), .set = typed::row(name, set, {})};
         return add_property(module, &row);
+    }
+    // An event, and what is called at each `emit` of it: `add_event(scene, "left", on_left);`. For a host that doesn't
+    // listen, its type alone: `add_event<void(node_t)>(scene, "left");`.
+    template <typename function> bool add_event(module_t module, const char *name, function *received)
+    {
+        using line = typed::line_t<function>;
+        static_assert(line::gives::COUNT == 0, "an event gives nothing back: nothing is there to take it");
+        static_assert(typed::takes_values<line>(), "an event takes each of its parameters by value, and none that is a span or a function");
+        const event_row_t row = {.name = name,
+                                 .signature = nullptr,
+                                 .parameters = line::PARAMETERS,
+                                 .parameter_count = line::PARAMETER_COUNT,
+                                 .received = received != nullptr ? line::called : nullptr,
+                                 .function_data = reinterpret_cast<void *>(received)};
+        return add_event(module, &row);
+    }
+    template <typename function> bool add_event(module_t module, const char *name)
+    {
+        return add_event(module, name, static_cast<function *>(nullptr));
     }
 
     // The makers and the readers above, of a C++ type's own parts.

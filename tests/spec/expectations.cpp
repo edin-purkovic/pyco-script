@@ -129,6 +129,9 @@ namespace pyco_script
             case code_t::e1715:
             case code_t::e2001:
             case code_t::e2002:
+            case code_t::e2003:
+            case code_t::e2004:
+            case code_t::e2005:
             case code_t::e2006:
             case code_t::e2007:
             case code_t::e9902:
@@ -1287,15 +1290,11 @@ namespace pyco_script
             for (uint32_t tag = 0; tag < shown.tag_count && kept; tag++)
             {
                 const tag_t &expected = specification->tags.data[shown.first_tag + tag];
-                if (expected.kind == tag_kind_t::value || expected.kind == tag_kind_t::trap || expected.kind == tag_kind_t::log)
+                if (!_is_diagnostic(expected.kind))
                 {
                     continue; // the run's (compare_run)
                 }
-                if (!_is_diagnostic(expected.kind))
-                {
-                    _waits_for(comparison, phase_t::run); // the test host's events, 05's
-                }
-                else if (!reached(expected.code))
+                if (!reached(expected.code))
                 {
                     // Met or not, beyond the reach it is not yet exact.
                     _waits_for(comparison, phase_of(expected.code));
@@ -1344,9 +1343,14 @@ namespace pyco_script
             return kept;
         }
 
-        // Whether the judged run, the VM's, meets a value or trap tag.
+        // Whether the judged run, the VM's, meets a value, trap or emitted tag.
         static bool _meets(const specification_t *specification, const compiled_t *compiled, const tag_t &expected, bool *met)
         {
+            if (expected.kind == tag_kind_t::emitted)
+            {
+                *met = core::equal(core::view(&compiled->held.emitted), expected.text);
+                return true;
+            }
             bool trapped = compiled->vm_trap != bytecode::trap_t::none;
             if (expected.kind == tag_kind_t::value)
             {
@@ -1397,13 +1401,15 @@ namespace pyco_script
                 return core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::internal, .index = 0});
             }
             uint32_t lines = 0; // of the log, met or not
+            bool emits = false; // a tag lists what `main` emits
             for (uint32_t tag = 0; tag < shown.tag_count && kept; tag++)
             {
                 const tag_t &expected = specification->tags.data[shown.first_tag + tag];
-                if (expected.kind != tag_kind_t::value && expected.kind != tag_kind_t::trap && expected.kind != tag_kind_t::log)
+                if (_is_diagnostic(expected.kind))
                 {
                     continue;
                 }
+                emits = emits || expected.kind == tag_kind_t::emitted;
                 if (!compiled->ran)
                 {
                     // A compilation that did not end `compiled`: its diagnostics say why, or `unsupported` lists it.
@@ -1419,6 +1425,10 @@ namespace pyco_script
             if (kept && lines < compiled->held.lines.count)
             {
                 kept = core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::unlogged, .index = lines});
+            }
+            if (kept && !emits && compiled->held.emitted.bytes.count > 0)
+            {
+                kept = core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::unemitted, .index = 0});
             }
             return kept;
         }

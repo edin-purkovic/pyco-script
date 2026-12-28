@@ -346,7 +346,7 @@ namespace pyco_script
             bool writes = method && build->host->parameters.data[function.first_parameter].mode == bytecode::parameter_mode_t::mutable_reference;
             symbol_t made = same(signature, TYPE_NONE) ? symbol_t{0}
                                                        : _made_symbol(checker, module, function.of_property ? core::string_view_t{} : function.name,
-                                                                      {.kind = method ? symbol_kind_t::method : symbol_kind_t::function, .type = signature, .flags = SYMBOL_EXPORTED | (writes ? SYMBOL_MUTABLE : 0u), .first_field = index}, owner);
+                                                                      {.kind = method ? symbol_kind_t::method : symbol_kind_t::function, .type = signature, .flags = SYMBOL_EXPORTED | (function.effect == bytecode::host_effect_t::event ? SYMBOL_EVENT : 0u) | (writes ? SYMBOL_MUTABLE : 0u), .first_field = index}, owner);
             if (made._value != 0)
             {
                 _signed_apart(checker, made);
@@ -374,8 +374,7 @@ namespace pyco_script
             const type_table_t *types = &checker->model->types;
             type_t owner = later.type == UINT32_MAX ? TYPE_NONE : core::at(&build->types, later.type);
             symbol_t member_of = same(owner, TYPE_NONE) ? symbol_t{0} : is_handle(types, owner) ? symbol_t{handle_symbol(types, owner)} : symbol_t{structure_symbol(types, owner)};
-            feature_t feature = later.kind == host::later_kind_t::event ? feature_t::events : feature_t::coroutines;
-            return _made_symbol(checker, module, later.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature, .flags = member_of._value == 0 ? SYMBOL_EXPORTED : 0u}, member_of)._value != 0;
+            return _made_symbol(checker, module, later.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature_t::coroutines, .flags = member_of._value == 0 ? SYMBOL_EXPORTED : 0u}, member_of)._value != 0;
         }
 
         bool _build_host(_checker_t *checker)

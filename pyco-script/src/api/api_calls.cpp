@@ -827,7 +827,7 @@ namespace pyco_script
             before = " raised a trap its declaration doesn't name";
             break;
         case vm::breach_t::entry:
-            before = " called a script's function on the context that was running it, and isn't declared to";
+            before = called.effect == bytecode::host_effect_t::event ? " called a script's function on the context that was running it, which an event never may" : " called a script's function on the context that was running it, and isn't declared to";
             break;
         case vm::breach_t::destroyed_context:
             before = " destroyed the context that was running it";

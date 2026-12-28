@@ -3016,6 +3016,24 @@ namespace pyco_script
             return true;
         }
 
+        // Whether an event's signature takes values alone, no span and no function among them, and gives nothing back
+        // (20, "Events and emit").
+        static bool _takes_values_alone(const _verifier_t *verifier, uint32_t signature)
+        {
+            const uint32_t *taken = verifier->signatures + _SIGNATURE_WORDS * signature;
+            const _signature_view_t view = _signature_view(verifier, signature);
+            bool held = taken[2] == 0;
+            for (uint32_t parameter = 0; parameter < taken[1] && held; parameter++)
+            {
+                held = verifier->modes[taken[4] + parameter] == static_cast<uint8_t>(parameter_mode_t::value);
+            }
+            for (uint32_t slot = 0; slot < view.slot_count && held; slot++)
+            {
+                held = view.slots[slot].kind == slot_kind_t::parameter && !_is_view(verifier, view.slots[slot].record);
+            }
+            return held;
+        }
+
         // Whether a function form's children are the values of its record's signature: each parameter's of its type and
         // passed as it is, then each declared result's (04-3).
         static bool _function_form_holds(const _verifier_t *verifier, const text_form_t &form)
@@ -3094,7 +3112,9 @@ namespace pyco_script
                     held = order < 0;
                 }
                 bool quiet = held && (entry[5] == static_cast<uint32_t>(host_effect_t::pure) || entry[5] == static_cast<uint32_t>(host_effect_t::reads));
-                if (!held || (quiet && !_lends_nothing(verifier, entry[4])))
+                // An event is its module's own, and names no trap.
+                bool event = held && entry[5] == static_cast<uint32_t>(host_effect_t::event);
+                if (!held || (quiet && !_lends_nothing(verifier, entry[4])) || (event && (typed || entry[8] != 0 || !_takes_values_alone(verifier, entry[4]))))
                 {
                     return _rejected(verifier, rule_t::host_function, NO_FUNCTION, NO_OFFSET);
                 }

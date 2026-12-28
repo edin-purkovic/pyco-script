@@ -74,6 +74,7 @@ static const test::case_t CASES[] = {
     {"a_hosts_functions_stand_where_a_scripts_do", a_hosts_functions_stand_where_a_scripts_do},
     {"a_hosts_typed_functions_stand_where_a_scripts_do", a_hosts_typed_functions_stand_where_a_scripts_do},
     {"a_function_given_to_the_host_does_what_one_given_to_a_script_does", a_function_given_to_the_host_does_what_one_given_to_a_script_does},
+    {"an_event_is_told_as_a_functions_call_is", an_event_is_told_as_a_functions_call_is},
     {"a_hosts_result_stands_apart_from_its_arguments", a_hosts_result_stands_apart_from_its_arguments},
     {"a_property_is_written_as_a_field_is", a_property_is_written_as_a_field_is},
     {"a_hosts_methods_stand_behind_an_interface", a_hosts_methods_stand_behind_an_interface},

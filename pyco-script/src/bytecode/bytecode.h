@@ -1795,15 +1795,17 @@ namespace pyco_script
         host_constant_t host_constant(const program_t *program, uint32_t index);
 
         // What a function of the host's may touch, as its declaration says it (20 "Effects"), in the public header's
-        // order.
+        // order; and an event, which the header's `effect_t` doesn't have, since no function is declared one.
         enum class host_effect_t : uint32_t
         {
             writes = 0,      // every call happens, in order
             reads,           // reads the host's state: a call nobody uses may go
             pure,            // its arguments alone
             may_call_script, // may start an entry before it returns (03)
+            event,           // what a script reaches by `emit` alone (05-1): it takes values, gives nothing back and
+                             // raises no trap, and every one happens, in order
         };
-        constexpr uint32_t HOST_EFFECT_COUNT = static_cast<uint32_t>(host_effect_t::may_call_script) + 1;
+        constexpr uint32_t HOST_EFFECT_COUNT = static_cast<uint32_t>(host_effect_t::event) + 1;
 
         // No type, for a host's function that is its module's own and no type's method.
         constexpr uint32_t NO_TYPE_FORM = UINT32_MAX;

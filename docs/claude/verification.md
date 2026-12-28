@@ -387,8 +387,7 @@ build/debug/bin/pyco-script-spec-tests every_example_agrees_with_its_tags  # the
   that M3 reports, the warnings and E0501 among them, 20's E2006 and E2007, and E9902: 77 codes. A tag matches one
   diagnostic of its code and severity whose range is the whole range the tag names.
 - **Beyond the reach,** a diagnostic must still match a tag exactly, so nothing the compiler says is false, and every
-  tag is pending, met or not, as are the emitted tags, the runner's test host's events, 007/05's (03 R3, amended on
-  003-04-2's Q1). In a compilation that ended `unsupported`, a tag of the checker's table may go unmet, since it may
+  tag is pending, met or not (03 R3, amended on 003-04-2's Q1). In a compilation that ended `unsupported`, a tag of the checker's table may go unmet, since it may
   stand in what was not checked; the syntax phases always finish, so their tags stay exact (04 R5).
 - **A run's tags are judged by the VM** (plans/003 09, V16 as amended): an example whose compilation ends `compiled`
   with no error is built into the IR, every function verified, and `main` run by `tests/interpreter/` at O0 under the

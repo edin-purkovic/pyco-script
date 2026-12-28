@@ -36,10 +36,6 @@
 19-annotations.md#checking 9f976f0f986333ef annotations
 19-annotations.md#checking 1f1e976893ec9f69 annotations
 19-annotations.md#arguments 347606b494c44992 annotations
-20-the-host.md#events-and-emit 9bc8b0ff374f9152 events
-20-the-host.md#events-and-emit 080d193756681afb events
-20-the-host.md#events-and-emit 98cdc8a070bd5a0b events
-20-the-host.md#events-and-emit 4a425f17d083c9b2 events
 20-the-host.md#entry-points cf3c0607433d2dae annotations
 20-the-host.md#entry-points 806eccb6eeb46c17 annotations
 23-coroutines.md#async-functions 7d928d71eb00d6ed coroutines

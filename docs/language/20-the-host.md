@@ -471,19 +471,26 @@ emit_statement = "emit" call .
 ```
 
 - **An event is a function the host declares as an event**, in a host module: its parameters are by value only, with no
-  spans, references or function values, since whatever receives it runs later, and it has no results.
+  spans, references or function values, since whatever receives it runs later, and it has no results. It is called at
+  each `emit` of it. A host that doesn't listen may declare one with no function of its own, and a script does the same
+  work for it, the arguments worked out all the same (*pending user review, plans/007-boundary 05*).
 - **`emit test.happened(3)` is a statement.** The call's arguments are checked as any call's. These are errors:
-  - an event called without `emit` (E2003), with a machine fix that inserts it, so an event is visibly an event at every
-    call;
+  - an event called without `emit` (E2003), so an event is visibly an event at every call, with a machine fix that
+    inserts it where the call is a whole statement: anywhere else there is no program to fix it to, since an event gives
+    nothing back;
   - `emit` of something that is not an event (E2004), with a manual fix that removes `emit`;
-  - an event used as a value (E2005), and `emit` where a value is expected (E2005).
-- **What `emit` does:** it evaluates the arguments left to right, hands copies of them to the host's event sink (O(1)
-  for strings and arrays, [11](11-values-and-references.md#value-semantics)), and returns. **It never runs script
-  code**: a host that starts an entry from inside its sink gets an error from the host API instead.
-- **What a script may rely on:** the events one entry emits reach the sink in the order they were emitted, each with
+  - an event used as a value (E2005), a discard's among them (`_ = test.happened`), and `emit` where a value is expected
+    (E2005).
+- **What `emit` does:** it evaluates the arguments left to right, calls the event's function with them, and goes on.
+  The function reads each argument where it stands, at no cost however long it is, and until it returns; what it keeps
+  it copies, as any host function does ([above](#what-a-host-function-keeps)). An `emit` counts no step
+  ([05](05-functions.md#limits-the-host-sets)). **It never runs script code**: an event's function that starts an entry
+  has broken its declaration, and so has one that raises a trap.
+- **What a script may rely on:** the events one entry emits reach the host in the order they were emitted, each with
   its arguments' values at the `emit`; in a batch, element by element in index order ([below](#batches)); and those of
   one coroutine root in the order they were emitted across all its entries
-  ([23](23-coroutines.md#steps-depth-and-events)). What runs in response, and when, is the host's.
+  ([23](23-coroutines.md#steps-depth-and-events)). A trap takes nothing back: what was emitted before it was told. What
+  runs in response, and when, is the host's.
 - `emit` can't run at compile time ([18](18-compile-time-evaluation.md#calls-at-compile-time)). Events declared by a
   script are not in this version.
 

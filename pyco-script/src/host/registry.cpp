@@ -1278,12 +1278,13 @@ namespace pyco_script
         }
 
         // A function's row held to what 20 lets one be, and kept in `made`, its parameters, its results and its traps
-        // each at the end of the registry's lists. What is refused leaves the lists as they were.
-        static bool _read_function(registry_t *registry, const _declaring_t &declaring, const function_row_t &row, function_t *made)
+        // each at the end of the registry's lists. What is refused leaves the lists as they were. An event's row says
+        // no effect, and is kept as one.
+        static bool _read_function(registry_t *registry, const _declaring_t &declaring, const function_row_t &row, function_t *made, bool event = false)
         {
             uint32_t effect = static_cast<uint32_t>(row.effect);
             const char *why = row.called == nullptr                                                                                          ? "it has no function to call"
-                              : effect >= bytecode::HOST_EFFECT_COUNT                                                                        ? "its effect is past the last, `may_call_script`"
+                              : effect > static_cast<uint32_t>(effect_t::may_call_script)                                                    ? "its effect is past the last, `may_call_script`"
                               : row.signature != nullptr && (row.parameter_count > 0 || row.result_count > 0)                                ? "its signature is given both as text and by its parts"
                               : (row.parameters == nullptr && row.parameter_count > 0) || (row.results == nullptr && row.result_count > 0) ? "its signature's rows are null"
                               : row.traps == nullptr && row.trap_count > 0                                                                   ? "its traps are null"
@@ -1299,7 +1300,7 @@ namespace pyco_script
                      .parameter_count = 0,
                      .first_result = registry->results.count,
                      .result_count = 0,
-                     .effect = static_cast<bytecode::host_effect_t>(effect), // the header's are the bytecode's by their numbers
+                     .effect = event ? bytecode::host_effect_t::event : static_cast<bytecode::host_effect_t>(effect), // the header's are the bytecode's by their numbers
                      .first_trap = registry->raised.count,
                      .trap_count = 0,
                      .of_property = false,
@@ -1363,7 +1364,9 @@ namespace pyco_script
                 {
                     misnamed = parameter.name.length > 0 && core::equal(registry->parameters.data[made->first_parameter + before].name, parameter.name) ? "two parameters have its name" : nullptr;
                 }
+                bool alone = parameter.mode == bytecode::parameter_mode_t::value && type.kind != type_kind_t::span && type.kind != type_kind_t::function;
                 const char *wrong = misnamed != nullptr                                                                                ? misnamed
+                                    : event && !alone                                                                                  ? "an event takes each of its parameters by value, and none that is a span or a function"
                                     : type.kind == type_kind_t::result                                                                 ? "`T or E` is what a function gives back, and nothing it takes"
                                     : type.kind == type_kind_t::span && parameter.mode == bytecode::parameter_mode_t::value            ? "a span is passed by `&` or by `&mutable`"
                                     : type.kind == type_kind_t::function && parameter.mode != bytecode::parameter_mode_t::value        ? "a function is passed by value"
@@ -1378,6 +1381,10 @@ namespace pyco_script
                     _say(&refusal, wrong);
                     read = _end(&refusal);
                 }
+            }
+            if (read && event && made->result_count > 0)
+            {
+                read = _refuse(registry, declaring, "it gives something back, and nothing is there to take it");
             }
             for (uint32_t index = 0; index < made->result_count && read; index++)
             {
@@ -1442,6 +1449,38 @@ namespace pyco_script
             function_t made = {};
             if (module == UINT32_MAX || !_present(registry, module, function, "a function") || !_declared(registry, module, function->name, "a function", false, &name) ||
                 !_read_function(registry, {.module = module, .type = NO_TYPE, .name = function->name, .what = "a function"}, *function, &made))
+            {
+                return false;
+            }
+            made.name = _own(registry, module, name);
+            return _add_function(registry, &registry->function_names, name, made);
+        }
+
+        // What the event of a host that doesn't listen calls.
+        static void _unheard(host_call_t *, void *)
+        {
+        }
+
+        bool add_event(registry_t *registry, uint32_t module, const event_row_t *event)
+        {
+            core::string_view_t name = {};
+            function_t made = {};
+            if (module == UINT32_MAX || !_present(registry, module, event, "an event") || !_declared(registry, module, event->name, "an event", false, &name))
+            {
+                return false;
+            }
+            const function_row_t row = {.name = event->name,
+                                        .signature = event->signature,
+                                        .parameters = event->parameters,
+                                        .parameter_count = event->parameter_count,
+                                        .results = nullptr,
+                                        .result_count = 0,
+                                        .called = event->received != nullptr ? event->received : _unheard,
+                                        .function_data = event->function_data,
+                                        .effect = effect_t::writes,
+                                        .traps = nullptr,
+                                        .trap_count = 0};
+            if (!_read_function(registry, {.module = module, .type = NO_TYPE, .name = event->name, .what = "an event"}, row, &made, true))
             {
                 return false;
             }

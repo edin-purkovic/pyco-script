@@ -65,6 +65,7 @@ namespace pyco_script
         bool add_handle(registry_t *registry, uint32_t module, const handle_row_t *handle);
         bool add_constant(registry_t *registry, uint32_t module, const constant_row_t *constant);
         bool add_function(registry_t *registry, uint32_t module, const function_row_t *function);
+        bool add_event(registry_t *registry, uint32_t module, const event_row_t *event);
         bool add_method(registry_t *registry, uint32_t module, const function_row_t *method);
         bool add_property(registry_t *registry, uint32_t module, const property_row_t *property);
         // A trap, and a type its functions make values of, the host's own or one made of others, each by its name's

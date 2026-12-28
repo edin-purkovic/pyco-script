@@ -666,6 +666,325 @@ void a_function_given_to_the_host_does_what_one_given_to_a_script_does(test::con
     _stand_where_a_scripts_do(context, true, true);
 }
 
+// ---- events beside a function's calls (05-1) ------------------------------------------------------------------------
+
+namespace
+{
+    // What a run's host was told: each call's and each event's place and value, in their order.
+    struct heard_t
+    {
+        const host::declarations_t *host;
+        core::string_builder_t runs[differential::HOSTED_RUNS];
+        uint32_t begun;
+        uint32_t run; // the last begun
+    };
+
+    // A function of the host's or an event of one type, which its `function_data` says.
+    struct telling_t
+    {
+        const crossing_t *type;
+        const char *kind;
+    };
+} // namespace
+
+static void _append_number(core::string_builder_t *out, uint64_t number)
+{
+    char written[24];
+    snprintf(written, sizeof(written), "%llx ", static_cast<unsigned long long>(number));
+    PYCO_SCRIPT_UNUSED(core::append(out, core::text(written)));
+}
+
+static void _append_string(core::string_builder_t *out, const string_t &string)
+{
+    const text_t text = text_of(string);
+    PYCO_SCRIPT_UNUSED(core::append(out, {.data = text.data, .length = text.length}) && core::append_byte(out, ' '));
+}
+
+static void _append_ints(core::string_builder_t *out, const array_t<int32_t> &items)
+{
+    const span_t<const int32_t> all = elements_of(items);
+    _append_number(out, all.count);
+    for (uint32_t index = 0; index < all.count; index++)
+    {
+        _append_number(out, static_cast<uint32_t>(all.first[index]));
+    }
+}
+
+// A record's value by its parts, so nothing of its padding is read.
+static void _append_record(core::string_builder_t *out, const crossing_t &type, const void *bytes)
+{
+    const char *const id = type.id;
+    if (strcmp(id, "string") == 0)
+    {
+        _append_string(out, *static_cast<const string_t *>(bytes));
+    }
+    else if (strcmp(id, "bag") == 0)
+    {
+        const bag_t &bag = *static_cast<const bag_t *>(bytes);
+        _append_string(out, bag.name);
+        _append_ints(out, bag.items);
+        _append_number(out, bag.level.present ? 1 + static_cast<uint64_t>(bag.level.held) : 0);
+    }
+    else if (strcmp(id, "maybe_text") == 0)
+    {
+        const optional_t<string_t> &maybe = *static_cast<const optional_t<string_t> *>(bytes);
+        _append_number(out, maybe.present ? 1 : 0);
+        _append_string(out, maybe.present ? maybe.held : string_t{});
+    }
+    else if (strcmp(id, "maybe_int") == 0)
+    {
+        const optional_t<int32_t> &maybe = *static_cast<const optional_t<int32_t> *>(bytes);
+        _append_number(out, maybe.present ? 1 + static_cast<uint64_t>(static_cast<uint32_t>(maybe.held)) : 0);
+    }
+    else if (strcmp(id, "maybe_spot") == 0)
+    {
+        const optional_t<spot_t> &maybe = *static_cast<const optional_t<spot_t> *>(bytes);
+        _append_number(out, maybe.present ? 1 + static_cast<uint64_t>(static_cast<uint32_t>(maybe.held.count)) : 0);
+    }
+    else if (strcmp(id, "ints") == 0)
+    {
+        _append_ints(out, *static_cast<const array_t<int32_t> *>(bytes));
+    }
+    else if (strcmp(id, "texts") == 0 || strcmp(id, "spots") == 0)
+    {
+        const array_t<string_t> &texts = *static_cast<const array_t<string_t> *>(bytes);
+        const array_t<spot_t> &spots = *static_cast<const array_t<spot_t> *>(bytes);
+        const uint32_t count = id[0] == 't' ? elements_of(texts).count : elements_of(spots).count;
+        _append_number(out, count);
+        for (uint32_t index = 0; index < count; index++)
+        {
+            id[0] == 't' ? _append_string(out, elements_of(texts).first[index]) : _append_number(out, static_cast<uint32_t>(elements_of(spots).first[index].count));
+        }
+    }
+    else if (strcmp(id, "ages") == 0)
+    {
+        _append_number(out, entry_count(static_cast<const map_t<string_t, int32_t> *>(bytes)));
+    }
+    else
+    {
+        const uint8_t *const all = static_cast<const uint8_t *>(bytes); // components and elements side by side
+        for (uint32_t index = 0; index < type.size; index++)
+        {
+            _append_number(out, all[index]);
+        }
+    }
+}
+
+static void _hears(host_call_t *call, void *data)
+{
+    const telling_t &telling = *static_cast<const telling_t *>(data);
+    heard_t *heard = static_cast<heard_t *>(user_data(call));
+    core::string_builder_t *out = &heard->runs[heard->run];
+    PYCO_SCRIPT_UNUSED(core::append(out, core::text(telling.kind)) && core::append_byte(out, ' '));
+    _append_number(out, static_cast<uint32_t>(argument(call, 1, value_type_t::int32).int32));
+    if (telling.type->scalar != value_type_t::none)
+    {
+        _append_number(out, argument(call, 0, telling.type->scalar).uint64 & (telling.type->size == 8 ? UINT64_MAX : (uint64_t{1} << (8 * telling.type->size)) - 1));
+    }
+    else
+    {
+        _append_record(out, *telling.type, argument_bytes(call, 0, telling.type->size));
+    }
+    PYCO_SCRIPT_UNUSED(core::append_byte(out, '\n'));
+}
+
+static bool _give_heard(bytecode::verified_program_t *program, void *user)
+{
+    return host::give_functions(program, static_cast<heard_t *>(user)->host, nullptr);
+}
+
+static void *_begin_heard(void *user, uint32_t run)
+{
+    heard_t *heard = static_cast<heard_t *>(user);
+    heard->begun = (run == 0 ? 0 : heard->begun) | 1u << run;
+    heard->run = run;
+    core::clear(&heard->runs[run].bytes);
+    return heard;
+}
+
+static bool _heard_alike(void *user, core::string_builder_t *difference)
+{
+    const heard_t *heard = static_cast<const heard_t *>(user);
+    for (uint32_t run = 1; run < differential::HOSTED_RUNS; run++)
+    {
+        if ((heard->begun & 1u << run) != 0 && !core::equal(core::view(&heard->runs[run]), core::view(&heard->runs[0])))
+        {
+            PYCO_SCRIPT_UNUSED(core::append(difference, core::text("run ")) && core::append_unsigned(difference, run) && core::append(difference, core::text(" told its host\n")) && core::append(difference, core::view(&heard->runs[run])) &&
+                               core::append(difference, core::text("and the interpreter\n")) && core::append(difference, core::view(&heard->runs[0])));
+            return false;
+        }
+    }
+    return true;
+}
+
+// How many pairs a run told: a call and an event of one place and value, side by side, whichever came first; or
+// UINT32_MAX where one has none.
+static uint32_t _pairs_of(core::string_view_t told)
+{
+    uint32_t pairs = 0;
+    uint32_t at = 0;
+    while (at < told.length)
+    {
+        core::string_view_t lines[2] = {};
+        for (core::string_view_t &line : lines)
+        {
+            uint32_t end = at;
+            while (end < told.length && told.data[end] != '\n')
+            {
+                end++;
+            }
+            line = core::slice(told, at, end);
+            at = end + 1;
+        }
+        const bool right = lines[0].length > 6 && lines[1].length > 6 && !core::equal(core::slice(lines[0], 0, 5), core::slice(lines[1], 0, 5)) && core::equal(core::slice(lines[0], 5, lines[0].length), core::slice(lines[1], 5, lines[1].length));
+        if (!right)
+        {
+            return UINT32_MAX;
+        }
+        pairs++;
+    }
+    return pairs;
+}
+
+// Each place tells the host by `calls_$i` and by `event_$i`, both of a value from `$X`: as a statement, by a function
+// that was given it by value and by `&`, in a loop, by an arm, in a `defer`, whose place is its block's end, in an
+// inline function, and before a write of what was told. `$Z` is 0 where the program ends by a trap after them.
+static const char *const EVENT_TEXT = R"(import probe
+
+box_$i :: struct { value $T, tag int }
+
+make_$i :: function(n int) $T { return $L }
+told_$i :: function(value $T, place int) {
+    $Hcalls_$i(value, place)
+    emit $Hevent_$i(value, place)
+}
+by_reference_$i :: function(&value $T, place int) {
+    emit $Hevent_$i(value, place)
+    $Hcalls_$i(value, place)
+}
+applied :: function(work function(int), n int) { work(n) }
+
+uses :: function(parameter $T, n int) string {
+    local := make_$i(n + 1)
+    held := box_$i { .value = make_$i(n + 2), .tag = 1 }
+    many := [make_$i(n), make_$i(n + 3)]
+    boxes := [box_$i { .value = make_$i(1), .tag = n }, box_$i { .value = make_$i(n + 4), .tag = 2 }]
+    $Hcalls_$i($X, 1)
+    emit $Hevent_$i($X, 1)
+    told_$i($X, 2)
+    by_reference_$i($X, 3)
+    for round in 0 ..< 3 {
+        if round == 1 { continue }
+        emit $Hevent_$i(make_$i(round), 4 + round)
+        $Hcalls_$i(make_$i(round), 4 + round)
+    }
+    match n % 2 {
+        0 => emit $Hevent_$i($X, 7)
+        _ => emit $Hevent_$i($X, 8)
+    }
+    match n % 2 {
+        0 => $Hcalls_$i($X, 7)
+        _ => $Hcalls_$i($X, 8)
+    }
+    {
+        defer {
+            $Hcalls_$i($X, 9)
+            emit $Hevent_$i($X, 9)
+        }
+        defer { told_$i(local, 10) }
+        $Hcalls_$i($X, 11)
+        emit $Hevent_$i($X, 11)
+    }
+    applied(function(v int) {
+        $Hcalls_$i(make_$i(v), 12)
+        emit $Hevent_$i(make_$i(v), 12)
+    }, n)
+    spare := make_$i(n)
+    spare = $X
+    $Hcalls_$i(spare, 13)
+    emit $Hevent_$i(spare, 13)
+    spare = make_$i(n + 7)
+    told_$i(spare, 14)
+    return "{spare}{local}{held}{many}{boxes}"
+}
+
+main :: function() string {
+    out := uses(make_$i(3), 5) + uses(make_$i(2), 4)
+    ends := [$Z]
+    if 6 / ends[0] > 0 { told_$i(make_$i(1), 15) }
+    return out
+}
+)";
+
+void an_event_is_told_as_a_functions_call_is(test::context_t *context)
+{
+    host_t *host = _probe(false, false);
+    const module_t probe = {._host = host, ._index = 1}; // the first;
+    static telling_t tellings[2 * PYCO_SCRIPT_COUNT_OF(TYPES)];
+    for (uint32_t index = 0; index < 2 * PYCO_SCRIPT_COUNT_OF(TYPES); index++)
+    {
+        const crossing_t &type = TYPES[index / 2];
+        char name[48];
+        char signature[96];
+        tellings[index] = {.type = &type, .kind = index % 2 == 0 ? "call" : "sent"};
+        snprintf(name, sizeof(name), "%s_%s", index % 2 == 0 ? "calls" : "event", type.id);
+        snprintf(signature, sizeof(signature), "function(value %s, place int)", type.script);
+        const function_row_t row = {.name = name, .signature = signature, .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _hears, .function_data = &tellings[index], .effect = effect_t::writes, .traps = nullptr, .trap_count = 0};
+        const event_row_t event = {.name = name, .signature = signature, .parameters = nullptr, .parameter_count = 0, .received = _hears, .function_data = &tellings[index]};
+        PYCO_SCRIPT_CHECK(context, index % 2 == 0 ? add_function(probe, &row) : add_event(probe, &event));
+    }
+    const text_t errors = host_errors(host);
+    printf("%.*s", static_cast<int>(errors.length), errors.data);
+    PYCO_SCRIPT_REQUIRE(context, is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    uint32_t programs = 0;
+    uint32_t apart = 0;
+    for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(TYPES) * PYCO_SCRIPT_COUNT_OF(SOURCES) && apart < 4; which++)
+    {
+        const crossing_t &type = TYPES[which / PYCO_SCRIPT_COUNT_OF(SOURCES)];
+        const char *const source = SOURCES[which % PYCO_SCRIPT_COUNT_OF(SOURCES)];
+        if ((type.constant == nullptr && source[1] == 'C') || (source[0] == 'C' && !type.typed))
+        {
+            continue;
+        }
+        for (uint32_t way = 0; way < 4; way++) // each level, ending whole and by a trap
+        {
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
+            heard_t heard = {.host = &declared, .runs = {}, .begun = 0, .run = 0};
+            for (core::string_builder_t &run : heard.runs)
+            {
+                run.bytes.allocator = context->allocator;
+            }
+            differential::compared_host_t hosted = {.give = _give_heard, .begin = _begin_heard, .alike = _heard_alike, .user = &heard, .ends = {}};
+            const bool ends = way >= 2;
+            char whole[4096];
+            const char *place = strstr(EVENT_TEXT, "$Z");
+            snprintf(whole, sizeof(whole), "%.*s%s%s", static_cast<int>(place - EVENT_TEXT), EVENT_TEXT, ends ? "0" : "2", place + 2);
+            bool held = _written(&text, whole, type, source, true) && (!type.typed || _written(&text, CONSTANT_TEXT, type, source, true)) && core::append_byte(&text, '\0');
+            held = held && _runs_with(context, text.bytes.data, &declared, way % 2, &hosted, &gives, nullptr, ends ? ir::trap_t::division_by_zero : ir::trap_t::none);
+            const uint32_t pairs = held ? _pairs_of(core::view(&heard.runs[0])) : 0;
+            const uint32_t wanted = 2 * 12 + (ends ? 0 : 1);
+            if (!held || pairs != wanted)
+            {
+                printf("%s from `%s`, way %u: %u pairs of %u\n%.*s\n", type.id, source, way, pairs, wanted, static_cast<int>(heard.runs[0].bytes.count), heard.runs[0].bytes.data);
+                apart++;
+            }
+            programs++;
+            for (core::string_builder_t &run : heard.runs)
+            {
+                core::destroy(&run.bytes);
+            }
+            core::destroy(&gives.bytes);
+            core::destroy(&text.bytes);
+        }
+    }
+    printf("pyco-script-codegen-tests: events beside a function's calls: %u programs, %u apart\n", programs, apart);
+    PYCO_SCRIPT_CHECK(context, programs > 800 && apart == 0);
+    destroy(host);
+}
+
 // ---- N3 ------------------------------------------------------------------------------------------------------------
 
 // `turned(&at spot) spot`: gives a first result, reads its argument again, and gives the one that is right.

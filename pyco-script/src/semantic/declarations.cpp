@@ -1695,7 +1695,6 @@ namespace pyco_script
             case syntax::node_kind_t::return_statement:
             case syntax::node_kind_t::fail_statement:
             case syntax::node_kind_t::defer_statement:
-            case syntax::node_kind_t::emit:
             case syntax::node_kind_t::block:
                 return true;
             default:

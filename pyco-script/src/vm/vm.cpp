@@ -9377,7 +9377,7 @@ namespace pyco_script
             batch->next = plain && !batch->looks && !batch->takes ? _next_plainly : _next_element;
         }
 
-        ran_t enter_batch(context_t *context, const bytecode::verified_program_t *verified, const entered_t &entered, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong)
+        ran_t enter_batch(context_t *context, const bytecode::verified_program_t *verified, const entered_t &entered, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, const refusing_t &refusing)
         {
             const bytecode::entry_callee_t &callee = *entered.callee;
             PYCO_SCRIPT_ASSERT(count > 0, "a batch of none runs nothing (the API answers it)");
@@ -9402,8 +9402,11 @@ namespace pyco_script
                 _make_rows(context, entered, values, base, reinterpret_cast<batch_row_t *>(own + callee.own_size), &batch);
                 ran = _run_open(context, base, nullptr);
             }
-            *wrong = batch.wrong; // what holds a count its host has already, each element's as it ended
-            _end_entry(context, verified, ran);
+            if (ran == ran_t::refused)
+            {
+                refusing.say(refusing.asked, batch.wrong, batch.element);
+            }
+            _end_entry(context, verified, ran); // what holds a count its host has already, each element's as it ended
             return ran;
         }
 

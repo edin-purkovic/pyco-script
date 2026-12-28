@@ -319,7 +319,7 @@ void a_growth_not_whole_spends_the_compile_time_program(test::context_t *context
     // Neither an error beside a run's fault nor a construct beyond this version, met after it, hides it: the program
     // ends `faulted`, not `failed` (AQ577) and not `unsupported` (AQ648).
     const program_file_t beside[] = {{"main.pyco", "A :: twice(1)\n\ntwice :: function(n int) int {\n    return n + n\n}\n\nmain :: function() int {\n    return A + other\n}\n"},
-                                     {"main.pyco", "A :: twice(1)\n\ntwice :: function(n int) int {\n    return n + n\n}\n\nmain :: function() int {\n    emit happened(A)\n    return A\n}\n"}};
+                                     {"main.pyco", "A :: twice(1)\n\ntwice :: function(n int) int {\n    return n + n\n}\n\nmain :: function() int {\n    _ = await happened(A)\n    return A\n}\n"}};
     const semantic::status_t ends[] = {semantic::status_t::failed, semantic::status_t::unsupported};
     for (uint32_t run = 0; run < 4; run++)
     {

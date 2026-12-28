@@ -1,36 +1,12 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-04-3 (plans/007-boundary 04): a function of the script's in its host's hands: the handle, the entry of a
-# function apart from its callee, and the C++ type of a parameter that is one.
-cut 007-04-3
-FUNCTION_RESULT
-IS_GIVEN
-TEXT_KIND_COUNT
-_begin_entry
-_make_rows
-_take_values
-argument_function
-between_t
-call_host
-context_t
-enter
+# 007-05-1b (plans/007-boundary 05): a host's events, and the bounds of what an entry is given
+cut 007-05-1b
+HOST_EFFECT_COUNT
+add_event
+add_property
 enter_batch
-entered_t
-entry_callee_t
-entry_line_t
-entry_t
-find_entry
-find_given
-function_t
-function_type_t
-given_callee
-host_call_t
-host_callee_t
-parameter_row_t
-result
-rule_t
-shared_form_t
-shared_t
-signature
-taken_t
-text_kind_t
+event_row_t
+host_effect_t
+refusing_t
+takes_values

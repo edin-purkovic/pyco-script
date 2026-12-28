@@ -35,8 +35,9 @@ namespace pyco_script
         // what the program uses of its host (plans/007-boundary 01); 20 from 007/02-1: the functions of its host's it
         // calls and their traps, `host_call`, last on the primary page, and the three ends it has (007-boundary 02); 21
         // from 007/03-2: the forms of each function a host can call, and an interface's; 22 from 007/03-3: the defaults
-        // of the types they name.
-        constexpr uint32_t _VERSION = 23;
+        // of the types they name; 23 from 007/04-3: a function's form; 24 from 007/05-1: a host's event among the
+        // functions a program calls.
+        constexpr uint32_t _VERSION = 24;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
@@ -172,12 +173,12 @@ namespace pyco_script
 
         // The format's fingerprint (AQ378, plans/006-abstraction 01 R4): FNV-1a over everything a saved program's
         // meaning hangs on, each opcode row in order by name with its page and format, the members of the block's
-        // sections, record kinds, slot kinds, parameter modes, array methods, built-ins, traps, types and text kinds,
-        // each in its order by name (AQ380, AQ385), and the sizes read in place, held against `_FINGERPRINT` by the
-        // static_assert below. A change to any of them fails the build until the recorded value is brought up to date,
-        // and the cut tool (tools/verification/format_check.py) refuses a cut whose recorded fingerprint differs from
-        // its base commit's while `_VERSION` does not, so no change of meaning keeps a version a program saved before
-        // it would load under (005/07-2 and 07-3c moved extended codes under 13).
+        // sections, record kinds, slot kinds, parameter modes, host's effects, array methods, built-ins, traps, types
+        // and text kinds, each in its order by name (AQ380, AQ385), and the sizes read in place, held against
+        // `_FINGERPRINT` by the static_assert below. A change to any of them fails the build until the recorded value
+        // is brought up to date, and the cut tool (tools/verification/format_check.py) refuses a cut whose recorded
+        // fingerprint differs from its base commit's while `_VERSION` does not, so no change of meaning keeps a version
+        // a program saved before it would load under (005/07-2 and 07-3c moved extended codes under 13).
         struct _fingerprint_row_t
         {
             const char *name;
@@ -232,6 +233,9 @@ namespace pyco_script
         static_assert(sizeof(_FINGERPRINT_SLOT_KINDS) / sizeof(_FINGERPRINT_SLOT_KINDS[0]) == SLOT_KIND_COUNT, "every slot kind in the fingerprint (AQ380)");
         constexpr _fingerprint_member_t _FINGERPRINT_MODES[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(parameter_mode_t, value), PYCO_SCRIPT_FINGERPRINT_MEMBER(parameter_mode_t, reference), PYCO_SCRIPT_FINGERPRINT_MEMBER(parameter_mode_t, mutable_reference)};
         static_assert(sizeof(_FINGERPRINT_MODES) / sizeof(_FINGERPRINT_MODES[0]) == PARAMETER_MODE_COUNT, "every mode in the fingerprint (AQ380)");
+        constexpr _fingerprint_member_t _FINGERPRINT_EFFECTS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(host_effect_t, writes), PYCO_SCRIPT_FINGERPRINT_MEMBER(host_effect_t, reads), PYCO_SCRIPT_FINGERPRINT_MEMBER(host_effect_t, pure),
+                                                           PYCO_SCRIPT_FINGERPRINT_MEMBER(host_effect_t, may_call_script), PYCO_SCRIPT_FINGERPRINT_MEMBER(host_effect_t, event)};
+        static_assert(sizeof(_FINGERPRINT_EFFECTS) / sizeof(_FINGERPRINT_EFFECTS[0]) == HOST_EFFECT_COUNT, "every effect of a host's function in the fingerprint (AQ736)");
         constexpr _fingerprint_member_t _FINGERPRINT_METHODS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, last), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, remove), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, remove_record), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, clear), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, contains),
                                                            PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, index_of), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, sort), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, reversed), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, swap), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, sort_by)};
         static_assert(sizeof(_FINGERPRINT_METHODS) / sizeof(_FINGERPRINT_METHODS[0]) == ARRAY_METHOD_COUNT, "every array method in the fingerprint (AQ380)");
@@ -302,6 +306,7 @@ namespace pyco_script
             hash = _fingerprint_list(hash, _FINGERPRINT_RECORD_KINDS);
             hash = _fingerprint_list(hash, _FINGERPRINT_SLOT_KINDS);
             hash = _fingerprint_list(hash, _FINGERPRINT_MODES);
+            hash = _fingerprint_list(hash, _FINGERPRINT_EFFECTS);
             hash = _fingerprint_list(hash, _FINGERPRINT_METHODS);
             hash = _fingerprint_list(hash, _FINGERPRINT_BUILT_INS);
             hash = _fingerprint_list(hash, _FINGERPRINT_TRAPS);
@@ -311,7 +316,7 @@ namespace pyco_script
             {
                 hash = _fingerprint_name(hash, name);
             }
-            const uint64_t sizes[] = {_RECORD_WORDS, _SIGNATURE_WORDS, _CALLABLE_WORDS, _TYPE_DEFAULT_WORDS, sizeof(_header_t), sizeof(_function_record_t), sizeof(slot_t), sizeof(string_header_t), sizeof(text_form_t), sizeof(text_child_t),
+            const uint64_t sizes[] = {_RECORD_WORDS, _SIGNATURE_WORDS, _METHOD_TABLE_WORDS, _HOST_CONSTANT_WORDS, _HOST_FUNCTION_WORDS, _HOST_TRAP_WORDS, _CALLABLE_WORDS, _TYPE_DEFAULT_WORDS, sizeof(_header_t), sizeof(_function_record_t), sizeof(slot_t), sizeof(string_header_t), sizeof(text_form_t), sizeof(text_child_t),
                                       sizeof(text_format_t), sizeof(debug_entry_t), sizeof(array_header_t), sizeof(map_header_t), sizeof(span_slot_t), sizeof(function_slot_t)};
             for (uint64_t size : sizes)
             {
@@ -320,7 +325,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xb4663defd08b615full; // 007/04-3, version 23
+        constexpr uint64_t _FINGERPRINT = 0xac864b022ddffa04ull; // 007/05-1, version 24
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

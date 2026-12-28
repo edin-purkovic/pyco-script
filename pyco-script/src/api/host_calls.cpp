@@ -80,6 +80,11 @@ namespace pyco_script
         return module._host && host::add_function(&module._host->registry, _module(module), function);
     }
 
+    bool add_event(module_t module, const event_row_t *event)
+    {
+        return module._host && host::add_event(&module._host->registry, _module(module), event);
+    }
+
     bool add_method(module_t module, const function_row_t *method)
     {
         return module._host && host::add_method(&module._host->registry, _module(module), method);

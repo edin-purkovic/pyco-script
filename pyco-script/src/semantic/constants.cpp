@@ -3317,7 +3317,7 @@ namespace pyco_script
         // function's call and, once they can be met, `emit` and a coroutine (X11), each by this one routine. A label
         // for each frame the runner kept, innermost first, naming its function, and the function with no source a call
         // through a value reached; the trap's own message in a note, the same text a run's trap carries; the count of
-        // frames left out in one.
+        // frames left out in one. What the list doesn't keep, closed or out of memory, it remembers itself (AQ738).
         static void _report_run_stack(_checker_t *checker, code_t code, source::range_t range, core::string_view_t what, const run_report_t &report)
         {
             diagnostics::report(checker->diagnostics, code, range, what);
@@ -3338,18 +3338,29 @@ namespace pyco_script
                 {
                     kept = core::append(text, core::text("called here, in `"));
                 }
-                kept = kept && core::append(text, label.function) && core::append(text, core::text("`")) && diagnostics::label(checker->diagnostics, label.range, core::view(text));
+                kept = kept && core::append(text, label.function) && core::append(text, core::text("`"));
+                if (kept)
+                {
+                    diagnostics::label(checker->diagnostics, label.range, core::view(text));
+                }
             }
             if (kept && report.message.length > 0)
             {
                 core::string_builder_t *text = _scratch(checker);
-                kept = core::append(text, core::text("its message: ")) && core::append(text, report.message) && diagnostics::note(checker->diagnostics, core::view(text));
+                kept = core::append(text, core::text("its message: ")) && core::append(text, report.message);
+                if (kept)
+                {
+                    diagnostics::note(checker->diagnostics, core::view(text));
+                }
             }
             if (kept && report.labels_left_out > 0)
             {
                 core::string_builder_t *text = _scratch(checker);
-                kept = core::append_unsigned(text, report.labels_left_out) && core::append(text, core::text(report.labels_left_out == 1 ? " call between the eighth label and the ninth is left out" : " calls between the eighth label and the ninth are left out")) &&
-                       diagnostics::note(checker->diagnostics, core::view(text));
+                kept = core::append_unsigned(text, report.labels_left_out) && core::append(text, core::text(report.labels_left_out == 1 ? " call between the eighth label and the ninth is left out" : " calls between the eighth label and the ninth are left out"));
+                if (kept)
+                {
+                    diagnostics::note(checker->diagnostics, core::view(text));
+                }
             }
             if (!kept)
             {

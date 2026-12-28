@@ -1979,6 +1979,19 @@ void a_closed_list_is_the_whole_ones_start(test::context_t *context)
             printf("example #%.*s closes otherwise\n", static_cast<int>(example.anchor.length), example.anchor.data);
         }
     }
+    // The error past the last one kept is a compile-time run's trap, with its calls' labels and its message (AQ738).
+    static const char TRAPS[] = "inner :: function(at int) int {\n    assert(at > 3, \"at {at}\")\n    return at\n}\n\nouter :: function(at int) int {\n    return inner(at)\n}\n\n"
+                                "FIRST :: outer(1)\nSECOND :: outer(2)\nTHIRD :: outer(3)\n\nmain :: function() int {\n    return FIRST + SECOND + THIRD\n}\n";
+    uint32_t own = 0;
+    while (own < specification.examples.count && specification.examples.data[own].file_count != 1)
+    {
+        own++;
+    }
+    PYCO_SCRIPT_REQUIRE(context, own < specification.examples.count);
+    const spec::example_t &carrier = specification.examples.data[own];
+    const _mutated_example_t traps = {.specification = &specification, .example = &carrier, .mutated_file = carrier.first_file, .mutated_text = core::text(TRAPS)};
+    uint32_t trapped = 0;
+    PYCO_SCRIPT_CHECK(context, _closes_alike_anywhere(context, &traps, specification.files.data[carrier.first_file].path, 8, &trapped) && trapped == 4);
     uint32_t whole_closed = closed;
     test::random_t random = {.state = test::seed(context)};
     core::array_t<char> mutated = {.allocator = context->allocator};

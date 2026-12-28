@@ -84,6 +84,112 @@ void a_property_is_no_variable(test::context_t *context)
     _run(context, CASES, PYCO_SCRIPT_COUNT_OF(CASES), __LINE__);
 }
 
+void an_event_is_emitted_and_nothing_else(test::context_t *context)
+{
+    // 20's "Events and emit": an event is called after `emit` alone (E2003), `emit` stands before nothing else (E2004),
+    // and neither an event nor its `emit` is a value (E2005); each once, whatever stands around it.
+    const host_case_t CASES[] = {
+        {"emitted", "export main :: function() {\n    emit test.happened(3)\n    if true { emit test.happened(4) }\n    defer { emit test.happened(5) }\n}\n", ""},
+        {"emitted by the arms of a statement", "export main :: function() {\n    match 1 {\n        1 => emit test.happened(1)\n        _ => emit test.happened(2)\n    }\n}\n", ""},
+        {"emitted by an inline function", "apply :: function(work function(int)) {\n    work(1)\n}\n\nexport main :: function() {\n    apply(function(n int) { emit test.happened(n) })\n}\n", ""},
+        {"not emitted", "export main :: function() {\n    test.happened(3)\n}\n", "E2003 main.pyco:4 `test.happened(3)`\n"},
+        {"not emitted, where a value goes", "export main :: function() {\n    kept := test.happened(3)\n    _ = test.happened(4)\n}\n", "E2003 main.pyco:4 `test.happened(3)`\nE2003 main.pyco:5 `test.happened(4)`\n"},
+        {"not emitted, by an arm", "export main :: function() {\n    match 1 {\n        1 => test.happened(1)\n        _ => emit test.happened(2)\n    }\n}\n", "E2003 main.pyco:5 `test.happened(1)`\n"},
+        {"not emitted, as an argument", "export main :: function() {\n    test.log(\"{test.happened(3)}\")\n}\n", "E2003 main.pyco:4 `test.happened(3)`\n"},
+        {"a host's function emitted", "export main :: function() {\n    emit test.log(\"a\")\n    emit test.square(3)\n}\n", "E2004 main.pyco:4 `emit`\nE2004 main.pyco:5 `emit`\n"},
+        {"a method, a built-in, a conversion and a value's function emitted", "apply :: function(work function(int)) {\n    emit work(1)\n}\n\nexport main :: function() {\n    made := test.make(1)\n    emit made.doubled()\n    emit assert(true)\n    emit int64(3)\n    numbers := [1]\n    emit numbers.push(2)\n    emit main()\n}\n", "E2004 main.pyco:4 `emit`\nE2004 main.pyco:9 `emit`\nE2004 main.pyco:10 `emit`\nE2004 main.pyco:11 `emit`\nE2004 main.pyco:13 `emit`\nE2004 main.pyco:14 `emit`\n"},
+        {"another emitted where a value goes", "export main :: function() {\n    kept := emit test.square(3)\n    test.log(\"{kept}\")\n}\n", "E2004 main.pyco:4 `emit`\n"},
+        {"another emitted, an event among its arguments", "export main :: function() {\n    emit test.square(test.happened(3))\n    kept := emit test.square(test.happened(4))\n    emit test.happened(test.happened(5))\n}\n", "E2004 main.pyco:4 `emit`\nE2003 main.pyco:4 `test.happened(3)`\nE2004 main.pyco:5 `emit`\nE2003 main.pyco:5 `test.happened(4)`\nE2003 main.pyco:6 `test.happened(5)`\n"},
+        {"what is no name's emitted", "export main :: function() {\n    emit nothing(3)\n    emit test.nothing(3)\n}\n", "E0202 main.pyco:4 `nothing`\nE1713 main.pyco:5 `test.nothing`\n"},
+        {"an event as a value", "apply :: function(work function(int)) {\n    work(1)\n}\n\nexport main :: function() {\n    apply(test.happened)\n    kept := test.happened\n    _ = test.happened\n    same := test.happened == test.happened\n}\n", "E2005 main.pyco:8 `test.happened`\nE2005 main.pyco:9 `test.happened`\nE2005 main.pyco:10 `test.happened`\nE2005 main.pyco:11 `test.happened`\nE2005 main.pyco:11 `test.happened`\n"},
+        {"`emit` where a value goes", "export main :: function() {\n    kept := emit test.happened(3)\n    _ = emit test.happened(4)\n    (emit test.happened(5))\n    test.log(\"{emit test.happened(6)}\")\n}\n", "E2005 main.pyco:4 `emit test.happened(3)`\n  note `emit` is a statement, and gives nothing back\nE2005 main.pyco:5 `emit test.happened(4)`\n  note `emit` is a statement, and gives nothing back\nE2005 main.pyco:6 `emit test.happened(5)`\n  note `emit` is a statement, and gives nothing back\nE2005 main.pyco:7 `emit test.happened(6)`\n  note `emit` is a statement, and gives nothing back\n"},
+        {"`emit` by a value's arm", "export main :: function(n int) int {\n    return match n {\n        1 => emit test.happened(1)\n        _ => 2\n    }\n}\n", "E2005 main.pyco:5 `emit test.happened(1)`\n  note `emit` is a statement, and gives nothing back\n"},
+        {"its arguments", "export main :: function() {\n    emit test.happened(\"3\")\n    emit test.happened()\n    emit test.happened(1, 2)\n    emit test.happened(&3)\n}\n", "E0506 main.pyco:4 `\"3\"`\n  note `test.happened` is the host's: `function(int)`\nE0505 main.pyco:5 `test.happened()`\n  note `test.happened` is the host's: `function(int)`\nE0505 main.pyco:6 `test.happened(1, 2)`\n  note `test.happened` is the host's: `function(int)`\nE0522 main.pyco:7 `&`\n"},
+        {"assigned", "export main :: function() {\n    test.happened = 1\n}\n", "E0413 main.pyco:4 `test.happened`\n"},
+    };
+    _run(context, CASES, PYCO_SCRIPT_COUNT_OF(CASES), __LINE__);
+    // By every name an import gives it.
+    const program_case_t NAMED[] = {
+        {"by its own name, listed", {{"main.pyco", "import test { happened }\n\nexport main :: function() {\n    emit happened(1)\n    happened(2)\n    _ = happened\n}\n"}}, 1, "E2003 main.pyco:5 `happened(2)`\nE2005 main.pyco:6 `happened`\n"},
+        {"by the module's, given another", {{"main.pyco", "import test as host\n\nexport main :: function() {\n    emit host.happened(1)\n    host.happened(2)\n    _ = host.happened\n}\n"}}, 1, "E2003 main.pyco:5 `host.happened(2)`\nE2005 main.pyco:6 `host.happened`\n"},
+    };
+    run_programs(context, NAMED, PYCO_SCRIPT_COUNT_OF(NAMED), nullptr, __FILE__, __LINE__);
+
+    // The fixes: `emit` written before a call that is a whole statement and before no other, and taken away.
+    struct fix_t
+    {
+        const char *text;
+        const char *fixed;
+    };
+    const fix_t FIXES[] = {
+        {"    test.happened(3)", "machine `emit it`\nimport test\n\nexport main :: function() {\n    emit test.happened(3)\n}\n"},
+        {"    match 1 {\n        1 => test.happened(1)\n        _ => {}\n    }", "machine `emit it`\nimport test\n\nexport main :: function() {\n    match 1 {\n        1 => emit test.happened(1)\n        _ => {}\n    }\n}\n"},
+        {"    kept := test.happened(3)", ""},
+        {"    _ = test.happened(3)", ""},
+        {"    test.log(\"{test.happened(3)}\")", ""},
+        {"    emit  test.log(\"a\")", "manual `call it without `emit``\nimport test\n\nexport main :: function() {\n    test.log(\"a\")\n}\n"},
+    };
+    for (const fix_t &fix : FIXES)
+    {
+        char text[256];
+        snprintf(text, sizeof(text), "import test\n\nexport main :: function() {\n%s\n}\n", fix.text);
+        const program_file_t files[] = {{"main.pyco", text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, nullptr, &compiled);
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        const bool right = compiled.checked && diagnostics::count(&compiled.diagnostics) == 1 && fixed_text(&compiled, 0, &out) && core::equal(core::view(&out), core::text(fix.fixed));
+        if (!right)
+        {
+            printf("the fixes of `%s` are:\n%.*s", fix.text, static_cast<int>(out.bytes.count), out.bytes.data);
+            lists_as(context, &compiled, "", fix.text);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        core::destroy(&out);
+        destroy_program(&compiled);
+    }
+    // No fix where a value goes, though a whole statement of another file stands at the same place among its file's
+    // nodes: every distance between the two, each way about (AQ737).
+    uint32_t fixes = 0;
+    uint32_t rows = 0;
+    for (uint32_t way = 0; way < 2; way++)
+    {
+        for (uint32_t before = 0; before < 14; before++)
+        {
+            for (uint32_t after = 0; after < 30; after++)
+            {
+                static const char *const FILL[] = {"    _ = 1\n", "    _ = -(1)\n", "    _ = 1 + 2 * 3\n"};
+                char text[2][1024];
+                uint32_t length = static_cast<uint32_t>(snprintf(text[0], sizeof(text[0]), "import lib\nimport test\n\nexport main :: function() {\n"));
+                for (uint32_t index = 0; index < before; index++)
+                {
+                    length += static_cast<uint32_t>(snprintf(text[0] + length, sizeof(text[0]) - length, "    a%u := 1\n    _ = a%u\n", index, index));
+                }
+                snprintf(text[0] + length, sizeof(text[0]) - length, "    lib.aid()\n    %s\n}\n", way == 0 ? "test.log(\"a\")" : "_ = test.happened(3)");
+                length = static_cast<uint32_t>(snprintf(text[1], sizeof(text[1]), "import test\n\nexport aid :: function() {\n"));
+                for (uint32_t index = 0; index < after; index++)
+                {
+                    length += static_cast<uint32_t>(snprintf(text[1] + length, sizeof(text[1]) - length, "%s", FILL[index % 3]));
+                }
+                snprintf(text[1] + length, sizeof(text[1]) - length, "    %s\n}\n", way == 0 ? "_ = test.happened(3)" : "test.log(\"a\")");
+                const program_file_t files[] = {{"main.pyco", text[0]}, {"lib.pyco", text[1]}};
+                compiled_program_t compiled = {};
+                compile_program(context->allocator, context->allocator, files, 2, nullptr, &compiled);
+                core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+                const bool right = compiled.checked && diagnostics::count(&compiled.diagnostics) == 1 && fixed_text(&compiled, 0, &out) && out.bytes.count == 0;
+                if (!right && fixes++ == 0)
+                {
+                    printf("the fixes of\n%s---\n%sare:\n%.*s", text[0], text[1], static_cast<int>(out.bytes.count), out.bytes.data);
+                    lists_as(context, &compiled, "", "a statement of another file");
+                }
+                rows++;
+                core::destroy(&out);
+                destroy_program(&compiled);
+            }
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, fixes == 0 && rows == 840);
+}
+
 void a_constant_calls_no_host(test::context_t *context)
 {
     // 18's rule and E1801's label on each call of the stack (B8), as a value, a method and a property too.
@@ -94,6 +200,7 @@ void a_constant_calls_no_host(test::context_t *context)
         {"a method", "zero :: function() int {\n    return test.object{}.doubled()\n}\n\nexport SIDE :: zero()\n", "E1801 main.pyco:7 `zero()`\n  label main.pyco:4 `test.object{}.doubled()` called here, in `zero`\n"},
         {"a property", "zero :: function() int {\n    return test.object{}.value\n}\n\nexport SIDE :: zero()\n", "E1801 main.pyco:7 `zero()`\n  label main.pyco:4 `test.object{}.value` called here, in `zero`\n"},
         {"a property written", "zero :: function() int {\n    thing := test.object{}\n    thing.value += 1\n    return 3\n}\n\nexport SIDE :: zero()\n", "E1801 main.pyco:9 `zero()`\n  label main.pyco:5 `thing.value` called here, in `zero`\n"},
+        {"an event", "count :: function() int {\n    emit test.happened(1)\n    return 2\n}\n\nexport COUNT :: count()\n", "E1801 main.pyco:8 `count()`\n  label main.pyco:4 `test.happened(1)` called here, in `count`\n"},
         {"not reached", "either :: function(count int) int {\n    return if count > 2 then count else test.square(count)\n}\n\nexport SIDE :: either(3)\n", ""},
     };
     _run(context, CASES, PYCO_SCRIPT_COUNT_OF(CASES), __LINE__);

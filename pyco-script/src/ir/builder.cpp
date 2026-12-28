@@ -2027,6 +2027,13 @@ namespace pyco_script
         static uint32_t _folded_to(const _builder_t *builder, uint32_t node, uint32_t end);
         static void _walk_expression(_builder_t *builder, uint32_t node, uint32_t depth);
 
+        // The expression a statement runs: an `emit`'s call, which is a host's function's like any other (20).
+        static uint32_t _stated(const _builder_t *builder, uint32_t statement)
+        {
+            uint32_t expression = _child(builder, statement, 0);
+            return _kind(builder, expression) == node_kind_t::emit ? _child(builder, expression, 0) : expression;
+        }
+
         // A constant the outermost loop the walk is in reads: when it has to be made (`_read_made`), it is made before
         // that loop.
         static void _walk_constant(_builder_t *builder, semantic::value_t value)
@@ -2250,7 +2257,7 @@ namespace pyco_script
                     _walk_close(builder, true);
                     break;
                 }
-                _walk_expression(builder, _child(builder, node, 0), depth);
+                _walk_expression(builder, _stated(builder, node), depth);
                 break;
             case node_kind_t::if_statement:
                 _walk_open(builder, node, false, depth);
@@ -13382,7 +13389,7 @@ namespace pyco_script
                     _match(builder, _child(builder, node, 0), false);
                     break;
                 }
-                _values(builder, _child(builder, node, 0));
+                _values(builder, _stated(builder, node));
                 break;
             case node_kind_t::if_statement:
                 _if(builder, node);

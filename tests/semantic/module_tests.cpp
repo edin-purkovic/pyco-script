@@ -381,9 +381,9 @@ void a_private_method_is_its_modules(test::context_t *context)
 
 void unsupported_modules_end_the_compilation(test::context_t *context)
 {
-    // A host's event and what a coroutine waits for end the compilation
-    // `unsupported` where a script reaches one (plans/007-boundary 01 Q7), and so does a task's type; the status names
-    // the first in path and source order. An import of the host's module ends nothing.
+    // What a coroutine waits for ends the compilation `unsupported` where a script reaches it (plans/007-boundary 01
+    // Q7), and so does a task's type; the status names the first in path and source order. An import of the host's
+    // module ends nothing.
     struct case_t
     {
         program_file_t files[3];
@@ -391,7 +391,6 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
         const char *feature;
     };
     const case_t CASES[] = {
-        {{{"main.pyco", "import test\n\nmain :: function() {\n    test.happened(1)\n}\n"}}, 1, "events"},
         {{{"main.pyco", "import test\n\nmain :: function() {\n    wait := test.turns(1)\n}\n"}}, 1, "coroutines"},
         {{{"main.pyco", "import shapes\n\npending :: async[int]\n"}, {"shapes.pyco", "import math\n"}}, 2, "coroutines"},
     };

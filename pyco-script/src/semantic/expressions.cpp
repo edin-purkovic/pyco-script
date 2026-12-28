@@ -989,6 +989,13 @@ namespace pyco_script
                     _not_inferred(checker, context, symbol, 0, node, range);
                     return ERROR_OPERAND;
                 }
+                if (row.flags & SYMBOL_EVENT)
+                {
+                    // Over its module's name too, where it is named by it, the token before its selector.
+                    bool qualified = _kind(context, node) == syntax::node_kind_t::selector;
+                    diagnostics::report(checker->diagnostics, code_t::e2005, qualified ? _span(_token_range(context, _node(context, node).first_token - 1), range) : range);
+                    return ERROR_OPERAND;
+                }
                 if (!has_place(row))
                 {
                     _host_function_value(checker, symbol);
@@ -4475,8 +4482,8 @@ namespace pyco_script
             case syntax::node_kind_t::receiver:
                 return _this(checker, context, node);
             case syntax::node_kind_t::emit:
-                _unsupported(checker, feature_t::events, context.file, range);
-                break;
+                _emit(checker, context, node, false);
+                return ERROR_OPERAND;
             case syntax::node_kind_t::optional_type:
             case syntax::node_kind_t::array_type:
             case syntax::node_kind_t::fixed_array_type:

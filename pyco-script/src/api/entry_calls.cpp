@@ -104,6 +104,14 @@ namespace pyco_script
     {
         const bytecode::host_place_t &place = asked->callee->places[index];
         const uint32_t stride = _stride(asked, index);
+        // Before any range is formed, here or later: none ends past the last address (AQ751).
+        const uint64_t length = stride == 0 ? layout.size : asked->count == 0 ? 0 : uint64_t{asked->count - 1} * stride + layout.size;
+        if (length > UINTPTR_MAX - reinterpret_cast<uintptr_t>(asked->values[index].address))
+        {
+            _begin(asked, index);
+            core::append(&asked->why, stride == 0 ? " runs past the end of the address space" : " has elements past the end of the address space");
+            return false;
+        }
         // What the context holds is written in a copy, which its host gets once the entry has returned; an element of a
         // batch that is done has written where its host, or the next element, reads.
         const vm::context_t &machine = asked->context->machine;
@@ -140,13 +148,6 @@ namespace pyco_script
             core::append_unsigned(&asked->why, layout.size);
             core::append(&asked->why, " at a multiple of ");
             core::append_unsigned(&asked->why, layout.alignment);
-            return false;
-        }
-        const uint64_t length = asked->count == 0 ? 0 : uint64_t{asked->count - 1} * stride + layout.size;
-        if (length > UINTPTR_MAX - reinterpret_cast<uintptr_t>(asked->values[index].address))
-        {
-            _begin(asked, index);
-            core::append(&asked->why, " has elements past the end of the address space");
             return false;
         }
         return true;
@@ -225,10 +226,11 @@ namespace pyco_script
             uint32_t element = bytecode::record(bytecode::program(asked->program), place.record).fields.data[0];
             bytecode::layout_t each = element < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(element)) : bytecode::record_layout(asked->program, element - bytecode::RECORD_BASE);
             bool placed = span.length == 0 || (span.address != nullptr && reinterpret_cast<uintptr_t>(span.address) % each.alignment == 0);
-            if (!placed || span.size != each.size || span.length > INT32_MAX)
+            const bool past = uint64_t{span.length} * span.size > UINTPTR_MAX - reinterpret_cast<uintptr_t>(span.address);
+            if (!placed || span.size != each.size || span.length > INT32_MAX || past)
             {
                 _begin(asked, index);
-                core::append(&asked->why, span.size != each.size ? " is a span whose elements stand further apart than their size" : span.length > INT32_MAX ? " is a span of more elements than an int counts" : " is a span whose elements have no address of their alignment");
+                core::append(&asked->why, span.size != each.size ? " is a span whose elements stand further apart than their size" : span.length > INT32_MAX ? " is a span of more elements than an int counts" : placed ? " is a span that runs past the end of the address space" : " is a span whose elements have no address of their alignment");
                 return false;
             }
         }
@@ -395,6 +397,15 @@ namespace pyco_script
         }
     }
 
+    // The same as the VM asks for it (`refusing_t`), with the element named.
+    static void _say_refused(void *at, uint32_t index, uint32_t element)
+    {
+        _asked_t *asked = static_cast<_asked_t *>(at);
+        _say_element(asked, index, uint64_t{element} * _stride(asked, index));
+        core::append(&asked->why, ", at element ");
+        core::append_unsigned(&asked->why, element);
+    }
+
     // Whether the call is one its function takes, or why it isn't, in the order 20 lists.
     static bool _is_held(_asked_t *asked, uint32_t count, const call_options_t &options)
     {
@@ -511,17 +522,13 @@ namespace pyco_script
         }
         // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
         // (R7).
-        uint32_t wrong = 0;
+        const vm::refusing_t refusing = {.say = _say_refused, .asked = &asked};
         vm::ran_t ran = spans == nullptr ? vm::enter(&context->machine, asked.program, asked.entered, values, options.run_allocator, options.step_budget)
-                                         : vm::enter_batch(&context->machine, asked.program, asked.entered, values, spans, elements, options.run_allocator, options.step_budget, &wrong);
+                                         : vm::enter_batch(&context->machine, asked.program, asked.entered, values, spans, elements, options.run_allocator, options.step_budget, refusing);
         context->program = asked.program; // the last entry's to have ended, whatever others it had inside it
         context->refusal_length = 0;
         if (ran == vm::ran_t::refused)
         {
-            const uint32_t done = context->machine.elements_done;
-            _say_element(&asked, wrong, uint64_t{done} * _stride(&asked, wrong));
-            core::append(&asked.why, ", at element ");
-            core::append_unsigned(&asked.why, done);
             return _mismatched(context, &asked);
         }
         return _ended(context, ran);

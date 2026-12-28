@@ -497,6 +497,8 @@ namespace pyco_script
         // A field whose declaration gives its default, which its type's need not be (06): what a host's own value
         // begins with (20, plans/007-boundary 03-3).
         constexpr uint32_t SYMBOL_OWN_DEFAULT = 1u << 15;
+        // A function of the host's that is an event (20, "Events and emit"): called after `emit`, and no value.
+        constexpr uint32_t SYMBOL_EVENT = 1u << 16;
         // R12's two limits: how deep one instance may ask for another (E9923), and the source bytes a program's
         // instances are charged together, past a floor, for each byte of its source (E9924).
         constexpr uint32_t INSTANCE_DEPTH_MAXIMUM = 64;

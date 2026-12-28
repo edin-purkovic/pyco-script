@@ -5,6 +5,7 @@
 #include <pyco-script/src/api/api.h>
 #include <pyco-script/src/internal.h>
 
+#include <stdio.h>
 #include <string.h>
 
 namespace pyco_script
@@ -20,7 +21,7 @@ namespace pyco_script
         };
 
         static constexpr _later_t _LATER[] = {
-            {nullptr, "happened", host::later_kind_t::event}, {nullptr, "turns", host::later_kind_t::coroutine}, {nullptr, "never", host::later_kind_t::coroutine}, {nullptr, "keep", host::later_kind_t::coroutine}, {nullptr, "kept", host::later_kind_t::coroutine},
+            {nullptr, "turns", host::later_kind_t::coroutine}, {nullptr, "never", host::later_kind_t::coroutine}, {nullptr, "keep", host::later_kind_t::coroutine}, {nullptr, "kept", host::later_kind_t::coroutine},
         };
 
         // ---- a run's objects and its log ----------------------------------------------------------------------------
@@ -30,6 +31,7 @@ namespace pyco_script
             core::clear(&run->values);
             core::clear(&run->log.bytes);
             core::clear(&run->lines);
+            core::clear(&run->emitted.bytes);
         }
 
         void destroy(run_t *run)
@@ -37,6 +39,7 @@ namespace pyco_script
             core::destroy(&run->values);
             core::destroy(&run->log.bytes);
             core::destroy(&run->lines);
+            core::destroy(&run->emitted.bytes);
         }
 
         core::string_view_t line(const run_t *run, uint32_t index)
@@ -47,7 +50,8 @@ namespace pyco_script
         bool same(const run_t *one, const run_t *other)
         {
             return one->values.count == other->values.count && (one->values.count == 0 || memcmp(one->values.data, other->values.data, sizeof(int32_t) * one->values.count) == 0) && one->lines.count == other->lines.count &&
-                   (one->lines.count == 0 || memcmp(one->lines.data, other->lines.data, sizeof(uint32_t) * one->lines.count) == 0) && core::equal(core::view(&one->log), core::view(&other->log));
+                   (one->lines.count == 0 || memcmp(one->lines.data, other->lines.data, sizeof(uint32_t) * one->lines.count) == 0) && core::equal(core::view(&one->log), core::view(&other->log)) &&
+                   core::equal(core::view(&one->emitted), core::view(&other->emitted));
         }
 
         // ---- its functions ------------------------------------------------------------------------------------------
@@ -97,6 +101,17 @@ namespace pyco_script
             run_t *run = _run_of(call);
             bool kept = core::append(&run->log, {.data = text.data, .length = text.length}) && core::push(&run->lines, run->log.bytes.count);
             PYCO_SCRIPT_ASSERT(kept, "room for a line of the log");
+            PYCO_SCRIPT_UNUSED(kept); // checked by the assert only
+        }
+
+        // The event, which a tag lists as `test.happened(3)`.
+        static void _happened(host_call_t *call, int32_t value)
+        {
+            run_t *run = _run_of(call);
+            char text[32] = {};
+            snprintf(text, sizeof(text), "%stest.happened(%d)", run->emitted.bytes.count > 0 ? ", " : "", value);
+            bool kept = core::append(&run->emitted, core::text(text));
+            PYCO_SCRIPT_ASSERT(kept, "room for an event");
             PYCO_SCRIPT_UNUSED(kept); // checked by the assert only
         }
 
@@ -160,6 +175,7 @@ namespace pyco_script
             add_function(test, &refuse);
             const function_row_t batch = {.name = "run_batch", .signature = "function(kernel function(&mutable int, int), &mutable values span[int], step int)", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _run_batch, .function_data = refused, .effect = effect_t::may_call_script, .traps = refused, .trap_count = 1};
             add_function(test, &batch);
+            add_event(test, "happened", _happened);
             add_method(test, "doubled", _doubled, {.effect = effect_t::reads, .traps = {}});
             add_property(test, "value", _value, _set_value);
             add_property(test, "serial", _serial);

@@ -987,7 +987,10 @@ void a_batch_is_refused_before_its_first_element(test::context_t *context)
     int32_t *const none = nullptr;
     int32_t *const last = reinterpret_cast<int32_t *>(UINTPTR_MAX - 7);
     const triple_t *vectors = reinterpret_cast<const triple_t *>(numbers);
+    int32_t *const highest = reinterpret_cast<int32_t *>(UINTPTR_MAX - 3);
+    const string_t *const held = reinterpret_cast<const string_t *>(UINTPTR_MAX - 7);
     const span_t<int32_t> all = {.first = words, .count = 4, .stride = 4};
+    const span_t<int32_t> past = {.first = last, .count = 4, .stride = 4};
     const string_t empty = {};
     const char *const SUM = "function(&mutable total int, value int)";
     const char *const FAR = "function(position vec3, &mutable to vec3) float";
@@ -999,6 +1002,11 @@ void a_batch_is_refused_before_its_first_element(test::context_t *context)
         {"sum", SUM, 0, {_from(none, 0), _from(none, 4)}, 2, "`sum`: argument 0 has no address"},
         {"sum", SUM, 1, {_from(&words[0], 0), _from(reinterpret_cast<int32_t *>(reinterpret_cast<uint8_t *>(words) + 34), 4)}, 2, "`sum`: argument 1 stands at no multiple of 4, its type's alignment"},
         {"sum", SUM, 3, {_from(&words[0], 0), _from(last, 4)}, 2, "`sum`: argument 1 has elements past the end of the address space"},
+        // What stands at the end of the address space, before anything else is said of where it stands (AQ751).
+        {"sum", SUM, 3, {_from(&words[0], 0), _from(last, 2)}, 2, "`sum`: argument 1 has elements past the end of the address space"},
+        {"sum", SUM, 3, {_from(highest, 0), _from(&words[8], 4)}, 2, "`sum`: argument 0 runs past the end of the address space"},
+        {"joined", "function(&mutable all string, value int)", 2, {_from(held, 16), _from(&words[8], 4)}, 2, "`joined`: argument 0 has elements past the end of the address space"},
+        {"over", "function(&numbers span[int], &mutable total int)", 2, {_from(&past, 0), _from(&words[8], 4)}, 2, "`over`: argument 0 is a span that runs past the end of the address space"},
         {"sum", SUM, 1u << 31, {_from(&words[0], 0), _from(&words[8], 4)}, 2, "a batch has at most 2,147,483,647 elements"},
         {"sum", SUM, 3, {_from(&words[0], 0), _from(reinterpret_cast<int64_t *>(&words[8]), 8)}, 2, "`sum`: argument 1 takes 4 bytes, and is given 8"},
         {"sum", SUM, 3, {_from(&words[0], 0)}, 1, "`sum`: it takes 2 arguments and gives 0 results, and was given 1 value for them"},
@@ -1075,6 +1083,8 @@ namespace
         uint32_t done;
         uint32_t past; // how many more than it was lent the host's function asks for
         string_t *tag;        // in an array of a state's, which the host's function writes over, or tries to
+        string_t *own;        // two of the host's own, which its function starts a batch over
+        bool said;            // whether that batch was refused for the entry's own allocator
         uint32_t written;     // how often it could
     };
 } // namespace
@@ -1099,6 +1109,14 @@ touched :: function(id int, &mutable s state) {
     scene.touch(id)
     s.turns += 10
 }
+
+spelled :: function(id int, &mutable length int) {
+    text := "{id}/{length}"
+    assert(length > 0, "none for {text}")
+    length = text.length()
+}
+
+begins :: function() { scene.begin() }
 )";
 
 static const char *const UPDATE = "function(id int, &mutable s main.state, suffix string) string";
@@ -1139,6 +1157,17 @@ static void _run_lent(host_call_t *call, void *)
     asked->done = elements_done(context_of(call));
 }
 
+static void _run_own(host_call_t *call, void *)
+{
+    running_t *asked = static_cast<running_t *>(user_data(call));
+    batch_value_t values[] = {_from(asked->own, sizeof(string_t)), _from(&SUFFIXES[0], sizeof(text_t))};
+    values[0].value.kind = argument_kind_t::owned;
+    values[1].value.kind = argument_kind_t::text;
+    asked->status = run_batch(context_of(call), find(asked->program, "rename", "function(&mutable name string, suffix string)"), 2, values, 2);
+    asked->done = elements_done(context_of(call));
+    asked->said = same_text(trap_message(context_of(call)), "`rename`: argument 0 is the host's own, and the entry this one would stand inside has an allocator of its own, whose memory it would keep");
+}
+
 static void _touch(host_call_t *call, int32_t)
 {
     running_t *asked = static_cast<running_t *>(user_data(call));
@@ -1163,7 +1192,8 @@ void a_batch_holds_what_a_call_does(test::context_t *context)
     host_t *host = create_host(context->allocator);
     module_t scene = add_module(host, "scene");
     const function_row_t runs = {.name = "run", .signature = "function(&mutable names span[string])", .called = _run_lent, .effect = effect_t::may_call_script};
-    PYCO_SCRIPT_CHECK(context, add_function(scene, &runs) && add_function(scene, "touch", _touch, {.effect = effect_t::writes, .traps = {}}) && is_valid(host));
+    const function_row_t begins = {.name = "begin", .signature = "function()", .called = _run_own, .effect = effect_t::may_call_script};
+    PYCO_SCRIPT_CHECK(context, add_function(scene, &runs) && add_function(scene, &begins) && add_function(scene, "touch", _touch, {.effect = effect_t::writes, .traps = {}}) && is_valid(host));
     program_t *program = _holding(context, host, HOLDING);
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     const host_type_t type = type_spelled("main.state");
@@ -1210,7 +1240,7 @@ void a_batch_holds_what_a_call_does(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, refused > 10 && ended[1] > 0 && ended[2] > 0 && ended[3] > 0);
 
     core::tracking_allocator_t tracking = {.parent = context->allocator};
-    running_t asked = {.program = program, .status = call_status_t::none, .done = 0, .past = 0, .tag = nullptr, .written = 0};
+    running_t asked = {.program = program, .status = call_status_t::none, .done = 0, .past = 0, .tag = nullptr, .own = nullptr, .said = false, .written = 0};
     context_t *running = create_context({.allocator = core::allocator_of(&tracking), .user_data = &asked});
     state_t states[4] = {};
     string_t given[4] = {};
@@ -1252,6 +1282,33 @@ void a_batch_holds_what_a_call_does(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, destroy(running, program, type, &state, sizeof(state)));
     }
+    // An allocator of the batch's own: every element's memory is of it, and all of it back by the end, a trap's too.
+    core::tracking_allocator_t run = {.parent = context->allocator};
+    const call_options_t options = {.run_allocator = core::allocator_of(&run), .step_budget = 0};
+    const function_t spelled = find(program, "spelled", "function(id int, &mutable length int)");
+    int32_t lengths[4] = {10, 2000, 0, 4};
+    const batch_value_t spelling[] = {_from(&_ids[0], 4), _from(&lengths[0], 4)};
+    PYCO_SCRIPT_CHECK(context, run_batch(running, spelled, 4, spelling, 2, options) == call_status_t::trapped && elements_done(running) == 2 && _says(trap_message(running), "none for 2/0"));
+    PYCO_SCRIPT_CHECK(context, lengths[0] == 4 && lengths[1] == 6 && lengths[3] == 4 && core::allocation_count(&run) >= 3 && core::live_count(&run) == 0);
+    lengths[2] = 1;
+    PYCO_SCRIPT_CHECK(context, run_batch(running, spelled, 4, spelling, 2, options) == call_status_t::returned && lengths[1] == 3 && lengths[2] == 3 && core::allocation_count(&run) >= 7 && core::live_count(&run) == 0);
+    // What outlives the batch takes none: a string of the host's own, also inside an entry that has such an allocator.
+    const uint64_t made_before = core::allocation_count(&run);
+    string_t outlives[2] = {};
+    batch_value_t renaming[] = {_from(&outlives[0], sizeof(string_t)), _from(&SUFFIXES[0], sizeof(text_t))};
+    renaming[0].value.kind = argument_kind_t::owned;
+    renaming[1].value.kind = argument_kind_t::text;
+    PYCO_SCRIPT_CHECK(context, run_batch(running, find(program, "rename", "function(&mutable name string, suffix string)"), 2, renaming, 2, options) == call_status_t::mismatched && elements_done(running) == 0 &&
+                                   _says(trap_message(running), "`rename`: it leaves its host a string, an array or a map, which may outlive the call: it takes no allocator of its own"));
+    PYCO_SCRIPT_CHECK(context, core::allocation_count(&run) == made_before && text_of(outlives[0]).length == 0);
+    asked.own = outlives;
+    for (uint32_t given_one = 0; given_one < 2; given_one++)
+    {
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "begins", "function()"), nullptr, 0, given_one == 1 ? options : call_options_t{}) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK(context, asked.status == (given_one == 1 ? call_status_t::mismatched : call_status_t::returned) && asked.done == (given_one == 1 ? 0 : 2) && asked.said == (given_one == 1) && _says(text_of(outlives[0]), "a!"));
+    }
+    PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("string"), &outlives[0], sizeof(string_t)) && core::live_count(&run) == 0 && core::error_count(&run) == 0);
+    core::destroy(&run);
     // A batch that a host's function starts over what the script lent it, which the script holds whoever owns it.
     string_t own[4] = {};
     for (uint32_t turn = 0; turn < 3; turn++)
@@ -1273,4 +1330,83 @@ void a_batch_holds_what_a_call_does(test::context_t *context)
     destroy(other);
     destroy(program);
     destroy(host);
+}
+
+void an_element_leaves_nothing_in_its_frame(test::context_t *context)
+{
+    // A struct with a string stands in the function's own memory by its first element's end; the second traps before it
+    // has one, and what it lets go of is what it made, nothing of the first's. By the short turn, and by the whole one,
+    // whose elements have a text each.
+    static const char LEAVING[] = "part :: struct { name string, count int }\nfill :: function(&mutable at part, n int) {\n    at.name = \"part {n}\"\n    at.count = n\n}\n"
+                                  "plain :: function(&mutable out int, n int) {\n    share := 100 / (n - 1)\n    held := part{}\n    fill(&mutable held, n)\n    out = share + held.name.length()\n}\n"
+                                  "texts :: function(&mutable out int, n int, text string) {\n    share := 100 / (n - 1)\n    held := part{}\n    fill(&mutable held, n)\n    out = share + held.name.length() + text.length()\n}\n";
+    for (uint32_t form = 0; form < 4; form++)
+    {
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        program_t *program = nullptr;
+        compile_options_t options = {};
+        options.unoptimized = form % 2 == 0;
+        PYCO_SCRIPT_CHECK(context, compile_text(compiler, {.data = LEAVING, .length = sizeof(LEAVING) - 1}, options, &program) == compiled_t::compiled);
+        destroy(compiler);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        context_t *running = create_context({.allocator = core::allocator_of(&tracking)});
+        const bool texts = form >= 2;
+        const function_t leaving = texts ? find(program, "texts", "function(&mutable out int, n int, text string)") : find(program, "plain", "function(&mutable out int, n int)");
+        int32_t outs[4] = {};
+        int32_t numbers[4] = {0, 1, 2, 3};
+        const text_t given[4] = {{.data = "a", .length = 1}, {.data = "bc", .length = 2}, {.data = "def", .length = 3}, {.data = "", .length = 0}};
+        batch_value_t values[] = {_from(&outs[0], 4), _from(&numbers[0], 4), _from(&given[0], sizeof(text_t))};
+        values[2].value.kind = argument_kind_t::text;
+        PYCO_SCRIPT_CHECK(context, run_batch(running, leaving, 4, values, texts ? 3 : 2) == call_status_t::trapped && elements_done(running) == 1 && trap(running).kind == trap_kind_t::division_by_zero && outs[0] == (texts ? -93 : -94) && outs[1] == 0);
+        batch_value_t rest[] = {_from(&outs[2], 4), _from(&numbers[2], 4), _from(&given[2], sizeof(text_t))};
+        rest[2].value.kind = argument_kind_t::text;
+        PYCO_SCRIPT_CHECK(context, run_batch(running, leaving, 2, rest, texts ? 3 : 2) == call_status_t::returned && outs[2] == (texts ? 109 : 106) && outs[3] == 56);
+        destroy(running);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        core::destroy(&tracking);
+        destroy(program);
+    }
+}
+
+// An allocator whose freed blocks are written over and never given out again: what reads one reads that.
+static void *_allocate_once(void *arena, size_t size, size_t alignment)
+{
+    const allocator_t *from = allocator_of(static_cast<arena_t *>(arena));
+    return from->allocate(from->user_data, size, alignment);
+}
+
+static void _spoil(void *, void *pointer, size_t size, size_t)
+{
+    memset(pointer, 0xDD, size);
+}
+
+// AQ755: the elements of a batch stand in an array that an entry gave, which the context holds until the next one ends;
+// and the reason that element 2 is refused is read from it all the same.
+void a_batch_says_why_while_all_of_it_stands(test::context_t *context)
+{
+    static const char TEXT[] = "tag :: enum { low, high = 7 }\n"
+                               "mark :: function(kind tag) int {\n    return int(kind)\n}\n"
+                               "kinds :: function(n int) []int {\n    return [n, 0, 3, n]\n}\n";
+    static uint8_t memory[1 << 18];
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    program_t *program = nullptr;
+    PYCO_SCRIPT_REQUIRE(context, compile_text(compiler, {.data = TEXT, .length = sizeof(TEXT) - 1}, {}, &program) == compiled_t::compiled);
+    destroy(compiler);
+    arena_t arena;
+    initialize(&arena, memory, sizeof(memory));
+    const allocator_t once = {.allocate = _allocate_once, .reallocate = nullptr, .free = _spoil, .user_data = &arena};
+    context_t *running = create_context({.allocator = &once});
+    array_t<int32_t> kinds = {};
+    const int32_t n = 7;
+    const argument_t giving[] = {{.address = &n, .size = sizeof(n), .kind = argument_kind_t::value}, {.address = &kinds, .size = sizeof(kinds), .kind = argument_kind_t::value}};
+    PYCO_SCRIPT_CHECK(context, call(running, find(program, "kinds", "function(n int) []int"), giving, 2) == call_status_t::returned);
+    const span_t<const int32_t> given = elements_of(kinds);
+    int32_t marks[4] = {};
+    const batch_value_t marking[] = {_from(const_cast<int32_t *>(given.first), 4), _from(&marks[0], 4)};
+    PYCO_SCRIPT_CHECK(context, given.count == 4 && run_batch(running, find(program, "mark", "function(kind main.tag) int"), 4, marking, 2) == call_status_t::mismatched && elements_done(running) == 2 && marks[0] == 7 && marks[1] == 0);
+    PYCO_SCRIPT_CHECK(context, _says(trap_message(running), "`mark`: argument 0 holds 3, which is no case of `tag`, at element 2"));
+    PYCO_SCRIPT_CHECK(context, given.first[0] == static_cast<int32_t>(0xDDDDDDDD)); // and it is gone with the entry
+    destroy(running);
+    destroy(program);
 }

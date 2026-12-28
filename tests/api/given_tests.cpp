@@ -138,8 +138,11 @@ static void _other(host_call_t *call, void *)
     give(call, 0, {.type = value_type_t::int32, .as = {.int32 = given}});
 }
 
+static const char TOOLS[] = "export tripled :: function(n int) int { return n * 3 }\n";
+
 static const char SCRIPT[] = R"(import scene
 import math
+import tools
 
 pair :: struct { name string, tags []string, at vec3 }
 
@@ -153,6 +156,16 @@ own_fold :: function(joined function(string, string) string, words []string) str
         all = joined(all, word)
     }
     return all
+}
+drive :: function(how function(function(int) int, int) int, change function(int) int, n int) int { return how(change, n) }
+worker :: interface { run :: function(change function(int) int, n int) int }
+driver :: struct { base int }
+driver.run :: function(change function(int) int, n int) int { return scene.apply(change, n) + this.base }
+plain :: struct { factor int }
+plain.run :: function(change function(int) int, n int) int { return change(n) * this.factor }
+through :: function(with worker, n int) int {
+    offset := n * 5
+    return with.run(function(v int) int { return v + offset }, n) + with.run(twice, n)
 }
 own_over :: function(work function(&mutable int, int), &mutable values span[int], step int) {
     for &mutable value in values {
@@ -212,6 +225,15 @@ export same :: function(n int) int {
     first := scene.both(function(v int) int { return scene.other(v + offset) + 1 }, function(v int) int { return v * 10 + words.length() }, n)
     if first != (n + offset) * 10 + 4 {
         return 13
+    }
+    if scene.apply(tools.tripled, n) != n * 3 || passed_on(tools.tripled, n) != n * 3 {
+        return 14
+    }
+    if drive(scene.apply, twice, n) != n * 2 || drive(own, tools.tripled, n) != n * 3 || drive(scene.apply, function(v int) int { return v + offset }, n) != n + offset {
+        return 15
+    }
+    if through(driver { .base = 100 }, n) != n * 6 + n * 2 + 200 || through(plain { .factor = 7 }, n) != (n * 6 + n * 2) * 7 {
+        return 16
     }
     return 0
 }
@@ -283,7 +305,11 @@ static program_t *_compiled(test::context_t *context, host_t *host, bool unoptim
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     compile_options_t options = {.host = host};
     options.unoptimized = unoptimized;
-    if (compile_text(compiler, {.data = SCRIPT, .length = sizeof(SCRIPT) - 1}, options, &program) != compiled_t::compiled)
+    static const api_file_t FILES[] = {{"main.pyco", SCRIPT}, {"tools.pyco", TOOLS}};
+    const api_files_t files = {FILES, PYCO_SCRIPT_COUNT_OF(FILES)};
+    options.root = text_of("main.pyco");
+    options.files = source_files(&files);
+    if (compile(compiler, options, &program) != compiled_t::compiled)
     {
         printf("%.*s%.*s", static_cast<int>(diagnostics_text(compiler).length), diagnostics_text(compiler).data, static_cast<int>(fault(compiler).length), fault(compiler).data);
     }

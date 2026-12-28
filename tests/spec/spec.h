@@ -175,7 +175,7 @@ namespace pyco_script
             lexer,
             parser,
             checker, // its table, stage 04's, and every code no table holds yet, which stage 05's will
-            run,     // the outcome and trap tags, which the IR interpreter judges from 06 (R10); emitted and log, M5's
+            run,     // the outcome, trap, log and emitted tags, which `main`'s run is judged by (R10)
         };
 
         // The runner's limits on every entry (README "The runner's limits"), the one definition the interpreter and,
@@ -274,8 +274,9 @@ namespace pyco_script
             unreported, // a tag within the reach that no diagnostic matches
             untagged,   // a diagnostic within the reach that no tag matches
             unreached,  // a diagnostic beyond the reach that no tag matches exactly (plans/003 04, on 003-04-2's Q1)
-            unmet,      // a value, trap or log tag the run does not meet (R10)
+            unmet,      // a value, trap, log or emitted tag the run does not meet (R10)
             unlogged,   // a line the run logged past those tagged, `index` its place in the log
+            unemitted,  // the run emitted events, and the example has no tag that lists any
             internal,   // the IR built or optimized breaks one of its rules, or its two runs differ: `internal` says why
         };
 

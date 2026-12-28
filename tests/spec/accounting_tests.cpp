@@ -46,7 +46,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 177u); // 007/02-2: E1801, E2001, E2002; 006/04-3: E0917; 006/04-1: E9903; 006/03-2: E1407; 006/03-1: E1401 to E1404, E1408, E1409, E9923, E9924; 006/02-2: E9922, E0615, E1803; 006/02: E1301, E1302, E1303, E2312; 006/01-2b: E1203; 006/01-2: E1004, E1201, E1202; 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101; 07-1: E0904, E0905, E0906; 07-2: E0916; 07-3: E1102, E1103, E1405, E1406; 08-1: E1501 to E1504
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 180u); // 007/05-1: E2003 to E2005; 007/02-2: E1801, E2001, E2002; 006/04-3: E0917; 006/04-1: E9903; 006/03-2: E1407; 006/03-1: E1401 to E1404, E1408, E1409, E9923, E9924; 006/02-2: E9922, E0615, E1803; 006/02: E1301, E1302, E1303, E2312; 006/01-2b: E1203; 006/01-2: E1004, E1201, E1202; 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101; 07-1: E0904, E0905, E0906; 07-2: E0916; 07-3: E1102, E1103, E1405, E1406; 08-1: E1501 to E1504
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
@@ -279,7 +279,7 @@ void examples_are_judged_whole(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return 1\n}\n# expect: 1\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    count := 1   # expect error E2003 at \"count\"\n    return count\n}\n```\n"
+                                  "```pyco\nmain :: function() int {\n    count := 1   # expect error E2303 at \"count\"\n    return count\n}\n```\n"
                                   "\n"
                                   "```pyco\nX :: (1\n```\n"
                                   "\n"
@@ -299,17 +299,25 @@ void examples_are_judged_whole(test::context_t *context)
                                   "\n"
                                   "```pyco\nimport test\n\nmain :: function() {\n    test.log(\"one\")\n}\n# expect log: \"one\"\n# expect log: \"two\"\n```\n"
                                   "\n"
-                                  "```pyco\nimport test\n\nmain :: function() {\n    test.log(\"one\")\n    test.refuse()   # expect trap test.refused\n}\n# expect log: \"one\"\n```\n";
+                                  "```pyco\nimport test\n\nmain :: function() {\n    test.log(\"one\")\n    test.refuse()   # expect trap test.refused\n}\n# expect log: \"one\"\n```\n"
+                                  "\n"
+                                  "```pyco\nimport test\n\nmain :: function() {\n    emit test.happened(1)\n    emit test.happened(-2)\n}\n# expect emitted: test.happened(1), test.happened(-2)\n```\n"
+                                  "\n"
+                                  "```pyco\nimport test\n\nmain :: function() {\n    emit test.happened(1)\n    emit test.happened(2)\n}\n# expect emitted: test.happened(1)\n```\n"
+                                  "\n"
+                                  "```pyco\nimport test\n\nmain :: function() int {\n    emit test.happened(1)\n    return 2\n}\n# expect: 2\n```\n"
+                                  "\n"
+                                  "```pyco\nmain :: function() int {\n    return 2\n}\n# expect emitted: test.happened(1)\n# expect: 2\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 13 && specification.problems.count == 1 && specification.problems.data[0].example == 5);
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 17 && specification.problems.count == 1 && specification.problems.data[0].example == 5);
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
     PYCO_SCRIPT_REQUIRE(context, spec::append_manifest_line(&text, &specification, 5, core::text("generics")) && core::append_byte(&text, '\n'));
     spec::manifest_t manifest = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::view(&text)) && manifest.problems.count == 0);
     using verdict_t = spec::verdict_t;
-    static const verdict_t VERDICTS[] = {verdict_t::passed, verdict_t::passed, verdict_t::pending, verdict_t::failed, verdict_t::failed, verdict_t::listed_supported, verdict_t::failed, verdict_t::passed, verdict_t::failed, verdict_t::passed, verdict_t::failed, verdict_t::failed, verdict_t::passed};
-    static const spec::phase_t WAITS_FOR[] = {spec::phase_t::none, spec::phase_t::none, spec::phase_t::checker, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none};
+    static const verdict_t VERDICTS[] = {verdict_t::passed, verdict_t::passed, verdict_t::pending, verdict_t::failed, verdict_t::failed, verdict_t::listed_supported, verdict_t::failed, verdict_t::passed, verdict_t::failed, verdict_t::passed, verdict_t::failed, verdict_t::failed, verdict_t::passed, verdict_t::passed, verdict_t::failed, verdict_t::failed, verdict_t::failed};
+    static const spec::phase_t WAITS_FOR[] = {spec::phase_t::none, spec::phase_t::none, spec::phase_t::checker, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none};
     for (uint32_t example = 0; example < PYCO_SCRIPT_COUNT_OF(VERDICTS); example++)
     {
         spec::judgement_t judgement = {};
@@ -320,9 +328,10 @@ void examples_are_judged_whole(test::context_t *context)
         }
         PYCO_SCRIPT_CHECK(context, judgement.verdict == VERDICTS[example] && judgement.comparison.waits_for == WAITS_FOR[example]);
         PYCO_SCRIPT_CHECK(context, judgement.read == (example != 4) && (judgement.entry != nullptr) == (example == 5));
-        // The wrong value, the trap a line off and the line never logged are each one unmet tag; and a line no tag
-        // names is one of its own.
-        bool unmet = example == 6 || example == 8 || example == 11;
+        // The wrong value, the trap a line off, the line never logged and the events not as listed are each one unmet
+        // tag; a line no tag names is one of its own, and so are events that no tag lists.
+        bool unmet = example == 6 || example == 8 || example == 11 || example == 14 || example == 16;
+        PYCO_SCRIPT_CHECK(context, example != 15 || (judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::unemitted));
         PYCO_SCRIPT_CHECK(context, example != 10 || (judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::unlogged && judgement.comparison.mismatches.data[0].index == 1));
         PYCO_SCRIPT_CHECK(context, !unmet || (judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::unmet));
         spec::destroy(&judgement);

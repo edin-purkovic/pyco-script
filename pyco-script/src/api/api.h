@@ -1,15 +1,22 @@
 #pragma once
 // api/api.h - the public API's own types (pyco-script/pyco_script.h, plans/003 09 R6), which the header names and does
-// not define: the compiler context, the program and the execution context, which compiler.cpp and api_calls.cpp share,
-// with the conversions between the header's types and the library's. This module is the top of the layers: it uses
-// every one below it, and none uses it.
+// not define: the host, the compiler context, the program and the execution context, which host_calls.cpp, compiler.cpp
+// and api_calls.cpp share, with the conversions between the header's types and the library's. This module is the top of
+// the layers: it uses every one below it, and none uses it.
 
 #include <pyco-script/pyco_script.h>
 #include <pyco-script/src/codegen/codegen.h>
+#include <pyco-script/src/host/registry.h>
 #include <pyco-script/src/vm/vm.h>
 
 namespace pyco_script
 {
+    // What a host offers its scripts: its registry, which a compile closes and then only reads.
+    struct host_t
+    {
+        host::registry_t registry;
+    };
+
     // A compiler context: the last compile's sources, model, IR and diagnostics, kept until the next compile, so its
     // diagnostics stay readable. The host's paths and texts are copied into `files`, so the host's need last only the
     // call that gives them.
@@ -65,6 +72,9 @@ namespace pyco_script
         [[nodiscard]] program_t *make_program(const allocator_t *allocator, bytecode::verified_program_t *verified);
         // The tests' options of the compiler's compile-time programs (04 R19): its later compiles' runs under them.
         void grow_tested(compiler_t *compiler, const codegen::grown_options_t &options);
+        // The tests' hosts' alone (host::later_t): a name of `module`, or of its type `type` when that isn't null, that
+        // this version can't use yet. False when the type isn't the module's, or the allocator refuses.
+        bool add_later(module_t module, const char *type, const char *name, host::later_kind_t kind);
 
         inline core::string_view_t view(text_t text)
         {

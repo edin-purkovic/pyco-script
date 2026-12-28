@@ -65,13 +65,14 @@ endif()
 # ---- pyco: the library ----------------------------------------------------------------------------------------------
 # Each module is an object library of its own, so the layering check below can read every module's objects, and the
 # library is all of them. PYCO_SCRIPT_MODULES lists the modules bottom up: a module builds only on those before it
-# (plans/003 V1). bytecode/ and vm/ are the runtime's, below everything of the compiler's, so they build on core and
-# source alone and a runtime-only library can hold them without them (plans/003 07, 09); so does host/, a host's
-# declarations and the routine that holds a program to them (plans/007-boundary 01). compile_time/ runs a
+# (plans/003 V1). bytecode/ and vm/ are the runtime's and build on core and source alone, so a runtime-only library can
+# hold them without the compiler's (plans/003 07, 09). host/, a host's declarations and the routine that holds a program
+# to them, builds on bytecode/ and, for a type written as text, on syntax/, and on nothing above them, so a library
+# without the checker holds it too (plans/007-boundary 01). compile_time/ runs a
 # constant's expression for the checker, through the builder, codegen and the VM (plans/006-abstraction 04 R18): the
 # checker asks through the runner its options carry, so nothing below names it. api/ is the public header's, on every
 # module, and on nothing above it (plans/003 09 R6).
-set(PYCO_SCRIPT_MODULES core source diagnostics bytecode host vm syntax semantic ir codegen compile_time api)
+set(PYCO_SCRIPT_MODULES core source diagnostics syntax bytecode host vm semantic ir codegen compile_time api)
 
 # pyco_script_add_module(<module> <sources>): pyco-script/src/<module>/'s object library, built as the library is.
 function(pyco_script_add_module module)
@@ -144,7 +145,9 @@ pyco_script_add_module(bytecode
     pyco-script/src/bytecode/text_writer.cpp
     pyco-script/src/bytecode/bytecode_verifier.cpp)
 pyco_script_add_module(host
-    pyco-script/src/host/host.cpp)
+    pyco-script/src/host/host.cpp
+    pyco-script/src/host/registry.cpp
+    pyco-script/src/host/type_text.cpp)
 pyco_script_add_module(vm
     pyco-script/src/vm/vm.cpp)
 # The VM dispatches by computed goto, labels as values being a GNU extension that clang and gcc have and MSVC lacks;
@@ -203,6 +206,7 @@ pyco_script_add_module(semantic
     pyco-script/src/semantic/semantic_program.cpp
     pyco-script/src/semantic/resolver.cpp
     pyco-script/src/semantic/universe.cpp
+    pyco-script/src/semantic/host_modules.cpp
     pyco-script/src/semantic/declarations.cpp
     pyco-script/src/semantic/bodies.cpp
     pyco-script/src/semantic/uses.cpp
@@ -234,6 +238,7 @@ pyco_script_add_module(codegen
 pyco_script_add_module(compile_time
     pyco-script/src/compile_time/compile_time.cpp)
 pyco_script_add_module(api
+    pyco-script/src/api/host_calls.cpp
     pyco-script/src/api/compiler.cpp
     pyco-script/src/api/api_calls.cpp)
 

@@ -1,0 +1,431 @@
+// semantic/host_modules.cpp - the modules a host declares (docs/language/20 "Host modules", plans/007-boundary 01) as
+// the checker's symbols: made whole before any declared one, their types, their values and their layouts resolved, and
+// with no place, since a host's declaration stands in no file (H2). What is checked after them meets them as it meets a
+// script's own, and what would point at a declaration writes it out instead (H3).
+
+#include "checker.h"
+
+namespace pyco_script
+{
+    namespace semantic
+    {
+        // ---- the symbols --------------------------------------------------------------------------------------------
+
+        // The host's modules being made.
+        struct _host_build_t
+        {
+            const host::declarations_t *host;
+            core::array_t<uint32_t> modules; // each of the host's modules' row in the program, UINT32_MAX for one it doesn't meet
+            core::array_t<type_t> types;     // each of the host's types' as the checker has it, TYPE_NONE before it is asked
+            run_values_t values;             // a constant's, as a run would give it
+        };
+
+        // A symbol of the host's, resolved in every way one can be, under its name in its module or among its owner's
+        // members; 0 when the allocator refuses.
+        static symbol_t _made_symbol(_checker_t *checker, uint32_t module, core::string_view_t spelling, symbol_row_t row, symbol_t owner)
+        {
+            core::name_t name = {};
+            if (!core::intern(checker->interner, spelling, &name))
+            {
+                return {0};
+            }
+            row.name = name;
+            row.module = module;
+            row._place = NO_PLACE;
+            row.target = owner;
+            symbol_t symbol = _add_symbol(checker, row);
+            if (symbol._value == 0)
+            {
+                return {0};
+            }
+            _declared_t &declared = core::at(&checker->declared, symbol._value);
+            declared.state = _resolution_state_t::resolved;
+            declared.type_state = _resolution_state_t::resolved;
+            core::at(&checker->type_declared, symbol._value).state = _resolution_state_t::resolved;
+            core::at(&checker->signature_declared, symbol._value).state = _resolution_state_t::resolved;
+            core::at(&checker->body_declared, symbol._value).state = _resolution_state_t::resolved;
+            bool named = owner._value != 0 ? core::insert(&checker->members, _member_key(owner, name), symbol) : core::insert(&core::at(&checker->scopes, module).names, name, symbol);
+            return named ? symbol : symbol_t{0};
+        }
+
+        // One of the host's types as the checker has it, a type made of others from those, which stand before it; the
+        // host's own were made with their symbols. TYPE_NONE when the allocator refuses.
+        static type_t _shared_type(_checker_t *checker, _host_build_t *build, uint32_t index)
+        {
+            type_t known = core::at(&build->types, index);
+            if (!same(known, TYPE_NONE))
+            {
+                return known;
+            }
+            const host::type_t &row = build->host->types.data[index];
+            type_table_t *types = &checker->model->types;
+            type_t element = row.kind == host::type_kind_t::optional || row.kind == host::type_kind_t::fixed || row.kind == host::type_kind_t::array || row.kind == host::type_kind_t::map ? _shared_type(checker, build, row.element) : TYPE_ERROR;
+            type_t value = row.kind == host::type_kind_t::map ? _shared_type(checker, build, row.value) : TYPE_ERROR;
+            bool kept = !same(element, TYPE_NONE) && !same(value, TYPE_NONE);
+            type_t made = TYPE_NONE;
+            switch (row.kind)
+            {
+            case host::type_kind_t::scalar:
+            case host::type_kind_t::string:
+            case host::type_kind_t::vector:
+            {
+                // By its name in the universe, which the host's rows are named by.
+                core::name_t name = {};
+                kept = kept && core::intern(checker->interner, row.name, &name);
+                const symbol_t *universal = kept ? core::find(&checker->universe, name) : nullptr;
+                PYCO_SCRIPT_ASSERT(!kept || universal != nullptr, "a type every host has is a name every script has");
+                made = universal == nullptr ? TYPE_NONE : _row(checker, *universal).type;
+                break;
+            }
+            case host::type_kind_t::optional:
+                kept = kept && intern_optional(types, element, &made);
+                break;
+            case host::type_kind_t::fixed:
+                kept = kept && intern_fixed(types, element, row.length, &made);
+                break;
+            case host::type_kind_t::array:
+                kept = kept && intern_array(types, element, &made);
+                break;
+            case host::type_kind_t::map:
+                kept = kept && intern_map(types, element, value, &made);
+                break;
+            case host::type_kind_t::enumeration:
+            case host::type_kind_t::handle:
+            case host::type_kind_t::structure:
+                PYCO_SCRIPT_ASSERT(false, "a declared type is made with its symbol, before what is made of it");
+                break;
+            }
+            core::at(&build->types, index) = kept ? made : TYPE_NONE;
+            return kept ? made : TYPE_NONE;
+        }
+
+        // An enum's symbol, then its cases', each its integer's value.
+        static bool _made_enumeration(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module, core::string_view_t name)
+        {
+            const host::type_t &row = build->host->types.data[index];
+            type_t underlying = {TYPE_BOOL._value + static_cast<uint32_t>(row.scalar)}; // the scalars' order is the bytecode's
+            symbol_t made = _made_symbol(checker, module, name, {.kind = symbol_kind_t::enumeration, .type = TYPE_ERROR, .flags = SYMBOL_EXPORTED | SYMBOL_TYPE, .field_count = row.count}, {0});
+            type_t type = TYPE_NONE;
+            bool kept = made._value != 0 && intern_enumeration(&checker->model->types, made._value, underlying, name, &type);
+            for (uint32_t at = 0; at < row.count && kept; at++)
+            {
+                const host::case_t &named = build->host->cases.data[row.first + at];
+                value_t value = _typed_value(checker, underlying, named.value);
+                kept = value._value != 0 && _made_symbol(checker, module, named.name, {.kind = symbol_kind_t::enum_case, .type = type, .value = value}, made)._value != 0;
+            }
+            if (kept)
+            {
+                _row(checker, made).type = type;
+                _row(checker, made).first_field = checker->model->symbols.count; // no case has a payload
+                core::at(&build->types, index) = type;
+            }
+            return kept;
+        }
+
+        // A value type's symbol with the layout the host gave it, then its fields' in the order of their offsets, each
+        // field's default its type's.
+        static bool _made_structure(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module, core::string_view_t name)
+        {
+            const host::type_t &row = build->host->types.data[index];
+            core::array_t<uint32_t> *words = &checker->model->layout_words;
+            uint32_t declared = words->count + 1;
+            bool kept = core::reserve_grown(words, uint64_t{words->count} + bytecode::DECLARED_LAYOUT_WORDS + row.count) && core::push(words, row.size) && core::push(words, row.alignment);
+            for (uint32_t at = 0; at < row.count && kept; at++)
+            {
+                kept = core::push(words, build->host->fields.data[row.first + at].offset);
+            }
+            symbol_t made = !kept ? symbol_t{0} : _made_symbol(checker, module, name, {.kind = symbol_kind_t::structure, .type = TYPE_ERROR, .flags = SYMBOL_EXPORTED | SYMBOL_TYPE, .field_count = row.count, .declared = declared}, {0});
+            type_t type = TYPE_NONE;
+            kept = made._value != 0 && intern_structure(&checker->model->types, made._value, name, &type);
+            for (uint32_t at = 0; at < row.count && kept; at++)
+            {
+                const host::field_t &named = build->host->fields.data[row.first + at];
+                type_t held = _shared_type(checker, build, named.type);
+                value_t value = same(held, TYPE_NONE) ? value_t{0} : _default_value(checker, held);
+                kept = value._value != 0 && _made_symbol(checker, module, named.name, {.kind = symbol_kind_t::field, .type = held, .value = value}, made)._value != 0;
+            }
+            if (kept)
+            {
+                _row(checker, made).type = type;
+                core::at(&build->types, index) = type;
+            }
+            return kept;
+        }
+
+        static bool _made_handle(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module, core::string_view_t name)
+        {
+            symbol_t made = _made_symbol(checker, module, name, {.kind = symbol_kind_t::built_in_type, .type = TYPE_ERROR, .flags = SYMBOL_EXPORTED | SYMBOL_TYPE}, {0});
+            type_t type = TYPE_NONE;
+            if (made._value == 0 || !intern_handle(&checker->model->types, made._value, name, &type))
+            {
+                return false;
+            }
+            _row(checker, made).type = type;
+            core::at(&build->types, index) = type;
+            return true;
+        }
+
+        // ---- a constant's value -------------------------------------------------------------------------------------
+
+        // The value of a type of the host's at `bytes`, as a run gives one back (run_values_t), written to `node`: its
+        // parts a run of nodes made here. A string, an array and a map inside a struct are empty ones, as the registry
+        // holds them. False when the allocator refuses.
+        static bool _host_nodes(_host_build_t *build, uint32_t type, const uint8_t *bytes, uint32_t node)
+        {
+            const host::type_t &row = build->host->types.data[type];
+            core::array_t<run_value_t> *nodes = &build->values.nodes;
+            uint32_t first = nodes->count;
+            uint32_t count = 0;
+            uint32_t element = row.element;
+            uint64_t stride = 0;
+            switch (row.kind)
+            {
+            case host::type_kind_t::scalar:
+            case host::type_kind_t::enumeration:
+            case host::type_kind_t::handle:
+                core::at(nodes, node) = {.kind = run_kind_t::scalar, .bits = host::scalar_in(bytes, row.scalar), .first = 0, .count = 0};
+                return true;
+            case host::type_kind_t::string:
+                core::at(nodes, node) = {.kind = run_kind_t::string, .bits = 0, .first = 0, .count = 0};
+                return true;
+            case host::type_kind_t::array:
+                core::at(nodes, node) = {.kind = run_kind_t::array, .bits = 0, .first = 0, .count = 0};
+                return true;
+            case host::type_kind_t::map:
+                core::at(nodes, node) = {.kind = run_kind_t::map, .bits = 0, .first = 0, .count = 0};
+                return true;
+            case host::type_kind_t::vector:
+            {
+                // Its numbers, or a matrix's columns, each a vector's numbers (15).
+                uint32_t numbers = row.size / 4;
+                uint32_t columns = row.depth == 2 ? (numbers == 9 ? 3u : 4u) : 0u;
+                uint32_t rows = columns == 0 ? numbers : columns;
+                if (!core::resize(nodes, first + columns + numbers))
+                {
+                    return false;
+                }
+                for (uint32_t column = 0; column < columns; column++)
+                {
+                    core::at(nodes, first + column) = {.kind = run_kind_t::record, .bits = 0, .first = first + columns + column * rows, .count = rows};
+                }
+                for (uint32_t number = 0; number < numbers; number++)
+                {
+                    core::at(nodes, first + columns + number) = {.kind = run_kind_t::scalar, .bits = host::scalar_in(bytes + size_t{4} * number, row.scalar), .first = 0, .count = 0};
+                }
+                core::at(nodes, node) = {.kind = run_kind_t::record, .bits = 0, .first = first, .count = rows};
+                return true;
+            }
+            case host::type_kind_t::optional:
+            {
+                const host::type_t &held = build->host->types.data[row.element];
+                uint64_t presence = 0;
+                bytecode::lay_out_optional({.size = held.size, .alignment = held.alignment, .depth = held.depth}, &presence);
+                count = bytes[presence];
+                core::at(nodes, node) = {.kind = run_kind_t::optional, .bits = 0, .first = first, .count = count};
+                break;
+            }
+            case host::type_kind_t::fixed:
+                count = row.length;
+                stride = build->host->types.data[row.element].size;
+                core::at(nodes, node) = {.kind = run_kind_t::array, .bits = 0, .first = first, .count = count};
+                break;
+            case host::type_kind_t::structure:
+                count = row.count;
+                core::at(nodes, node) = {.kind = run_kind_t::record, .bits = 0, .first = first, .count = count};
+                break;
+            }
+            bool kept = core::resize(nodes, first + count);
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                bool field = row.kind == host::type_kind_t::structure;
+                const host::field_t named = field ? build->host->fields.data[row.first + index] : host::field_t{};
+                kept = _host_nodes(build, field ? named.type : element, bytes + (field ? named.offset : index * stride), first + index);
+            }
+            return kept;
+        }
+
+        static bool _made_constant(_checker_t *checker, _host_build_t *build, const host::constant_t &constant, uint32_t module, core::string_view_t name)
+        {
+            const host::type_t &row = build->host->types.data[constant.type];
+            type_t type = _shared_type(checker, build, constant.type);
+            value_t value = {0};
+            if (same(type, TYPE_NONE))
+            {
+                return false;
+            }
+            if (row.kind == host::type_kind_t::string)
+            {
+                value = _string_value(checker, constant.text);
+            }
+            else if (row.kind == host::type_kind_t::scalar || row.kind == host::type_kind_t::enumeration)
+            {
+                value = _typed_value(checker, lowered(&checker->model->types, type), constant.bits);
+            }
+            else
+            {
+                core::clear(&build->values.nodes);
+                value = core::resize(&build->values.nodes, 1) && _host_nodes(build, constant.type, constant.bytes.data, 0) ? _value_of_run(checker, type, build->values) : value_t{0};
+            }
+            return value._value != 0 && _made_symbol(checker, module, name, {.kind = symbol_kind_t::constant, .type = type, .value = value, .flags = SYMBOL_EXPORTED}, {0})._value != 0;
+        }
+
+        // A name this version can't use yet, which ends the compile that reaches it (01 Q7).
+        static bool _made_later(_checker_t *checker, _host_build_t *build, const host::later_t &later, uint32_t module)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t owner = later.type == UINT32_MAX ? TYPE_NONE : core::at(&build->types, later.type);
+            symbol_t member_of = same(owner, TYPE_NONE) ? symbol_t{0} : is_handle(types, owner) ? symbol_t{handle_symbol(types, owner)} : symbol_t{structure_symbol(types, owner)};
+            feature_t feature = later.kind == host::later_kind_t::function ? feature_t::host_functions : later.kind == host::later_kind_t::event ? feature_t::events : feature_t::coroutines;
+            return _made_symbol(checker, module, later.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature, .flags = member_of._value == 0 ? SYMBOL_EXPORTED : 0u}, member_of)._value != 0;
+        }
+
+        bool _build_host(_checker_t *checker)
+        {
+            const program_t *program = checker->program;
+            const host::declarations_t *host = program->source.host;
+            const allocator_t *allocator = checker->allocator;
+            _host_build_t build = {.host = host, .modules = {.allocator = allocator}, .types = {.allocator = allocator}, .values = {.nodes = {.allocator = allocator}, .bytes = {.allocator = allocator}}};
+            bool met = false;
+            bool kept = host == nullptr || (core::resize(&build.modules, host->modules.count) && core::resize(&build.types, host->types.count));
+            for (uint32_t module = 0; module < build.modules.count; module++)
+            {
+                build.modules.data[module] = UINT32_MAX;
+            }
+            for (uint32_t row = 0; row < program->modules.count && kept; row++)
+            {
+                const module_t &described = core::at(&program->modules, row);
+                if (described.kind == module_kind_t::host)
+                {
+                    core::at(&build.modules, described.declared) = row;
+                    met = true;
+                }
+            }
+            // The host's own types in its order, so what a type is made of has its symbol; then the constants.
+            for (uint32_t index = 0; met && kept && index < host->types.count; index++)
+            {
+                const host::type_t &row = host->types.data[index];
+                uint32_t module = row.module == host::NO_MODULE ? UINT32_MAX : build.modules.data[row.module];
+                if (module == UINT32_MAX)
+                {
+                    continue;
+                }
+                core::string_view_t name = host::own_name(host, row.name, row.module);
+                kept = row.kind == host::type_kind_t::enumeration ? _made_enumeration(checker, &build, index, module, name)
+                       : row.kind == host::type_kind_t::structure ? _made_structure(checker, &build, index, module, name)
+                                                                  : _made_handle(checker, &build, index, module, name);
+            }
+            for (uint32_t index = 0; met && kept && index < host->constants.count; index++)
+            {
+                const host::constant_t &constant = host->constants.data[index];
+                uint32_t module = build.modules.data[constant.module];
+                kept = module == UINT32_MAX || _made_constant(checker, &build, constant, module, host::own_name(host, constant.name, constant.module));
+            }
+            for (uint32_t index = 0; met && kept && index < host->later.count; index++)
+            {
+                const host::later_t &later = host->later.data[index];
+                uint32_t module = build.modules.data[later.module];
+                kept = module == UINT32_MAX || _made_later(checker, &build, later, module);
+            }
+            core::destroy(&build.modules);
+            core::destroy(&build.types);
+            core::destroy(&build.values.nodes);
+            core::destroy(&build.values.bytes);
+            return kept && !checker->refused;
+        }
+
+        // ---- a declaration in a diagnostic (H3) ---------------------------------------------------------------------
+
+        // The most fields or cases a note writes, past which it says how many more there are.
+        constexpr uint32_t _MEMBERS_SHOWN = 8;
+
+        void _label_declared(_checker_t *checker, const symbol_row_t &row, core::string_view_t text)
+        {
+            if (has_place(row))
+            {
+                diagnostics::label(checker->diagnostics, _range(_context(checker, place_of(row).file), place_of(row).name_node), text);
+                return;
+            }
+            // A member's declaration is its type's: `test.level` is the host's: `enum uint8 { low, high }`.
+            symbol_t declared = row.target;
+            const symbol_row_t &type = _row(checker, declared);
+            const type_table_t *types = &checker->model->types;
+            bool enumeration = type.kind == symbol_kind_t::enumeration;
+            core::string_builder_t *note = _scratch(checker);
+            bool kept = core::append_byte(note, '`') && append_written_type(note, checker->model, checker->program, type.type) && core::append(note, core::text("` is the host's: `")) && core::append(note, core::text(enumeration ? "enum " : "struct")) &&
+                        (!enumeration || append_written_type(note, checker->model, checker->program, enumeration_underlying(types, type.type))) && core::append(note, core::text(" { "));
+            for (uint32_t member = 0; member < type.field_count && member < _MEMBERS_SHOWN && kept; member++)
+            {
+                const symbol_row_t &shown = _row(checker, {declared._value + 1 + member});
+                kept = core::append(note, core::text(member == 0 ? "" : ", ")) && core::append(note, core::text_of(checker->interner, shown.name)) && (enumeration || (core::append_byte(note, ' ') && append_written_type(note, checker->model, checker->program, shown.type)));
+            }
+            if (kept && type.field_count > _MEMBERS_SHOWN)
+            {
+                kept = core::append(note, core::text(", and ")) && core::append_unsigned(note, type.field_count - _MEMBERS_SHOWN) && core::append(note, core::text(" more"));
+            }
+            if (!kept || !core::append(note, core::text(" }`")))
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+        }
+
+        // ---- what a program uses of its host (Y3, Q6) ---------------------------------------------------------------
+
+        // The host's own types that `type` is made of, each marked.
+        static bool _mark_type(_checker_t *checker, type_t type, core::array_t<type_t> *pending)
+        {
+            const type_table_t *types = &checker->model->types;
+            core::clear(pending);
+            bool kept = core::push(pending, type);
+            while (pending->count > 0 && kept)
+            {
+                type_t next = pending->data[--pending->count];
+                symbol_t declared = is_handle(types, next) ? symbol_t{handle_symbol(types, next)} : is_enumeration(types, next) ? symbol_t{enumeration_symbol(types, next)} : is_structure(types, next) ? symbol_t{structure_symbol(types, next)} : symbol_t{0};
+                if (declared._value != 0)
+                {
+                    _row(checker, declared).flags |= SYMBOL_HOST_USED;
+                }
+                else if (is_optional(types, next))
+                {
+                    kept = core::push(pending, optional_value(types, next));
+                }
+                else if (is_fixed(types, next))
+                {
+                    kept = core::push(pending, fixed_element(types, next));
+                }
+                else if (is_array(types, next))
+                {
+                    kept = core::push(pending, array_element(types, next));
+                }
+                else if (is_map(types, next))
+                {
+                    kept = core::push(pending, map_key(types, next)) && core::push(pending, map_value(types, next));
+                }
+            }
+            return kept;
+        }
+
+        bool _mark_host_uses(_checker_t *checker)
+        {
+            core::array_t<type_t> pending = {.allocator = checker->allocator};
+            bool kept = true;
+            // From the last down: a constant stands after the types, and a type after those it is made of.
+            for (uint32_t symbol = checker->model->first_declared; symbol > checker->model->first_host && kept; symbol--)
+            {
+                const symbol_row_t row = _row(checker, {symbol - 1});
+                if (!(row.flags & SYMBOL_HOST_USED))
+                {
+                    continue;
+                }
+                kept = row.kind != symbol_kind_t::constant || _mark_type(checker, row.type, &pending);
+                for (uint32_t field = 0; row.kind == symbol_kind_t::structure && field < row.field_count && kept; field++)
+                {
+                    kept = _mark_type(checker, _row(checker, {symbol + field}).type, &pending);
+                }
+            }
+            core::destroy(&pending);
+            return kept;
+        }
+    } // namespace semantic
+} // namespace pyco_script

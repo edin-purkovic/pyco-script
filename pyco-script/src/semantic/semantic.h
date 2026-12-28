@@ -16,6 +16,7 @@
 // other error is still found (04 R5); a compilation that ends so reports no warning.
 
 #include "../bytecode/bytecode.h"
+#include "../host/host.h"
 #include "../syntax/syntax.h"
 
 namespace pyco_script
@@ -89,6 +90,7 @@ namespace pyco_script
             matrix,          // `mat3`, `mat4` (15): its count of columns, each a `vec` of that count (005/08 R2)
             interface,       // an interface (13, 006/02): its definition's symbol, so two interfaces are two types
             parameter,       // a generic's type parameter (14, 006/03 R2): its symbol, so two parameters are two types
+            handle,          // a host's handle (20): its definition's symbol, so two handles are two types; below the checker a `uint64`
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -205,6 +207,10 @@ namespace pyco_script
         uint32_t enumeration_symbol(const type_table_t *table, type_t enumeration);   // its definition's symbol
         type_t enumeration_underlying(const type_table_t *table, type_t enumeration); // its cases' integer type, `int` unless it names one; TYPE_NONE for an enum with payloads
         bool has_payloads(const type_table_t *table, type_t enumeration);             // a record below the checker (005/03 R9)
+        // A host's handle (20 "Handles") by its symbol and its name.
+        [[nodiscard]] bool intern_handle(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *handle);
+        bool is_handle(const type_table_t *table, type_t type);
+        uint32_t handle_symbol(const type_table_t *table, type_t handle);
         // `?T` of `value`, interned: one type however it is spelled (005/04 R1).
         [[nodiscard]] bool intern_optional(type_table_t *table, type_t value, type_t *optional);
         bool is_optional(const type_table_t *table, type_t type);
@@ -431,11 +437,6 @@ namespace pyco_script
         // A built-in function's name as written, without its module's: `abs`, `sqrt`, `join` (006/01 R22).
         core::string_view_t built_in_name(built_in_t built_in);
 
-        // A module name's `target_module` when it names 21's `math` (09 Q1) or 22's `strings` (10 R3), whose names are
-        // the checker's.
-        constexpr uint32_t MATH_MODULE = UINT32_MAX;
-        constexpr uint32_t STRINGS_MODULE = UINT32_MAX - 1;
-
         // Whether a built-in is one of `math`'s functions, which are in math.inc's order after `must`.
         constexpr bool is_math_function(built_in_t built_in)
         {
@@ -484,6 +485,9 @@ namespace pyco_script
         // A capture whose variable is declared outside the constant's expression the capture is made in (18): no
         // constant there, as the variable is not, so each use of it is E0209 (AQ601).
         constexpr uint32_t SYMBOL_OUTSIDE_CONSTANT = 1u << 12;
+        // A host's type or constant the program uses: a name of its source reaches it, or what one reaches is made of
+        // it (20, plans/007-boundary 01 Q6). A program records these alone (D18).
+        constexpr uint32_t SYMBOL_HOST_USED = 1u << 13;
         // R12's two limits: how deep one instance may ask for another (E9923), and the source bytes a program's
         // instances are charged together, past a floor, for each byte of its source (E9924).
         constexpr uint32_t INSTANCE_DEPTH_MAXIMUM = 64;
@@ -496,14 +500,23 @@ namespace pyco_script
             uint32_t _value;
         };
 
+        // Where a file declares a symbol.
+        struct place_t
+        {
+            uint32_t file;      // the program's
+            uint32_t node;      // the declaring node: a definition, a parameter, a module-level declaration
+            uint32_t name_node; // its name's node, where diagnostics point
+        };
+
+        // The place of a symbol no file declares: the universe's, a built-in module's, a host's (20).
+        constexpr place_t NO_PLACE = {.file = UINT32_MAX, .node = 0, .name_node = 0};
+
         struct symbol_row_t
         {
             symbol_kind_t kind;
             core::name_t name;
-            uint32_t module; // the program's module, and its file, of a declared symbol; 0 for the universe's
-            uint32_t file;
-            uint32_t node;      // the declaring node: a definition, a parameter, a module-level declaration
-            uint32_t name_node; // its name's node, where diagnostics point
+            uint32_t module; // the program's module, of a declared symbol; 0 for the universe's
+            place_t _place;  // read through `has_place` and `place_of` alone
             type_t type;
             value_t value;          // a constant's; a field's default; a struct's default value, `T{}`
             built_in_t built_in;    // a built-in function's
@@ -519,6 +532,20 @@ namespace pyco_script
             uint32_t constraints;   // a constraint's bits, or a type parameter's built-in constraints' (CONSTRAINT_*, 03 R6)
             uint32_t declared;      // a struct's whose layout is given to it (plans/007-boundary 01 H5): 1 plus its first word in the model's `layout_words`, 0 for one laid out by its fields' types
         };
+
+        // Whether a file declares a symbol. The universe's, `math`'s and `strings`', and a host's have no place.
+        constexpr bool has_place(const symbol_row_t &row)
+        {
+            return row._place.file != NO_PLACE.file;
+        }
+
+        // Where a symbol is declared, of one a file declares: what reads a place asks first, or knows its symbol to be
+        // a script's.
+        inline const place_t &place_of(const symbol_row_t &row)
+        {
+            PYCO_SCRIPT_ASSERT(has_place(row), "a symbol no file declares");
+            return row._place;
+        }
 
         // The built-in constraints (14, plans/006-abstraction 03 R6, R7, R15), each a bit, each with the ones it
         // includes: `ordered` is comparable too, `numeric` ordered, `integer` numeric, `hashable` comparable.
@@ -715,23 +742,32 @@ namespace pyco_script
 
         // ---- the program --------------------------------------------------------------------------------------------
 
-        // A module: its path, as the resolver named it, and its files, which follow one another in the program's list.
+        // Whose names a module holds.
+        enum class module_kind_t : uint32_t
+        {
+            script = 0, // its files' definitions
+            math,       // the language's own `math` (21), math.inc's
+            strings,    // the language's own `strings` (22), strings.inc's
+            host,       // what the host declares in it (20 "Host modules")
+        };
+
+        // A module: its path, as the resolver named it, and its files, which follow one another in the program's list;
+        // none for one that is no script's, a row after every script's.
         struct module_t
         {
             core::string_view_t path; // dotted: "physics.queries"; the root's is its file's, "main"
             uint32_t first_file;
             uint32_t file_count;
             uint32_t siblings; // a file module's directory with files the program does not read: 1 + its index in sibling_directories; 0 for none
+            module_kind_t kind;
+            uint32_t declared; // a host's: its index in the host's modules
         };
 
         // What an import names, as the resolver found it (17, 20).
         enum class import_kind_t : uint32_t
         {
             none = 0, // nothing it can use: the resolver reported why (E1702, E1703, E1704, E1712)
-            module,   // a script module of the program, `module` says which
-            host,     // a module the host declares: M5's, so the compilation ends `unsupported` with host_modules
-            math,     // the built-in `math` (21): M4's, math_module
-            strings,  // the built-in `strings` (22): M4's, strings_module
+            module,   // a module of the program, `module` says which
         };
 
         // One import of one file.
@@ -740,7 +776,7 @@ namespace pyco_script
             uint32_t file; // the importing file, in the program's list
             uint32_t node; // its import node
             import_kind_t kind;
-            uint32_t module; // a script module's, in the program's list
+            uint32_t module; // its index in the program's list
         };
 
         // A directory that holds a module of one file, `gfx/` beside `gfx.mesh`, and its other `.pyco` files that the
@@ -767,8 +803,9 @@ namespace pyco_script
             bool (*list)(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths);
             // A listed file's text, which must stay unchanged as long as its path; false when it can't be read.
             bool (*read)(void *user_data, core::string_view_t path, core::string_view_t *text);
-            // Whether the host declares a module of this dotted path (20 "Host modules").
-            bool (*is_host_module)(void *user_data, core::string_view_t path);
+            // What the host declares (20 "Host modules"), which the checker reads too, so it stays unchanged until
+            // `check` returns; null for a host that declares nothing.
+            const host::declarations_t *host;
         };
 
         // What the checker reads: the modules, the root first and the rest in path order, each with its files' trees in
@@ -801,8 +838,10 @@ namespace pyco_script
         // Resolves the program whose root module is the file `root` ("main.pyco") by 17's standard rules:
         // - `a.b` is the file `a/b.pyco`, or else every `.pyco` file directly in `a/b/`; both is E1703, neither E1702;
         // - a file that a directory module the program imports holds is not a module of its own as well (E1704);
-        // - `math`, `strings` and the host's modules are not script modules: a script module of such a path, or a
-        //   host's module of `math` or `strings`, is E1712;
+        // - `math`, `strings` and the host's modules are not script modules, and a script module of such a path is
+        // E1712.
+        //   Each one imported, and each of the host's whose types one of those is made of, is a row of its own after
+        //   the script modules, with no file;
         // - an import cycle is E1711, once per strongly connected component of the import graph.
         // Each file read is added to `registry` and parsed into the program's trees, with its diagnostics into
         // `diagnostics`. Every file's module in the registry is then its module's index in the program, so diagnostics'
@@ -854,6 +893,7 @@ namespace pyco_script
             const core::interner_t *interner;
             core::array_t<symbol_row_t> symbols; // [0] is none; the universe's come first
             uint32_t first_declared;             // the first symbol a program declares
+            uint32_t first_host;                 // the first the host's modules do, before those (20): between, all are
             core::array_t<constant_t> constants; // [0] is none
             core::array_t<value_t> members;      // the struct values' fields, a run for each
             core::array_t<symbol_t> captures;    // each inline function's capture symbols, a run for each (006/01 R6)

@@ -546,8 +546,8 @@ namespace pyco_script
             // The text forms, their children and names, one for each of the IR's, and the formats (005/05 R27).
             bytes += sizeof(bytecode::text_form_t) * uint64_t{ir->text_types.count} + sizeof(bytecode::text_child_t) * uint64_t{ir->text_children.count} + ir->text_names.count +
                      sizeof(bytecode::text_format_t) * uint64_t{ir->format_count};
-            // The structs' given layouts and the host's types (plans/007-boundary 01).
-            bytes += sizeof(uint32_t) * (uint64_t{ir->layout_words.count} + ir->host_types.count);
+            // The structs' given layouts, and what it uses of its host (plans/007-boundary 01).
+            bytes += sizeof(uint32_t) * (uint64_t{ir->layout_words.count} + ir->host_types.count + 5 * uint64_t{ir->host_constants.count}) + ir->host_names.count;
             for (uint32_t file = 0; debug && registry != nullptr && file < source::file_count(registry); file++)
             {
                 bytes += 16 + source::file(registry, file).path.length;
@@ -691,7 +691,7 @@ namespace pyco_script
                     return result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted);
                 }
             }
-            if (!_add_host_types(&plain->state))
+            if (!_add_host_uses(&plain->state))
             {
                 return _state_ended(&plain->state);
             }
@@ -826,7 +826,7 @@ namespace pyco_script
                 }
                 plain_whole = true;
             }
-            if (generated == generated_t::generated && !_add_host_types(&real.state))
+            if (generated == generated_t::generated && !_add_host_uses(&real.state))
             {
                 generated = _state_ended(&real.state);
                 if (generated == generated_t::limited)

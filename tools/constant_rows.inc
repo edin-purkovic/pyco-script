@@ -13,7 +13,7 @@
 #include <pyco-script/src/bytecode/bytecode.h>
 #include <pyco-script/src/core/math.h>
 
-struct constant_row_t
+struct constant_charge_row_t
 {
     uint32_t value; // its enum's value, held to its index
     const char *name;
@@ -34,7 +34,7 @@ constexpr uint32_t CONSTANT_OPCODE_COUNT = 0
 #define CONSTANT_BUILT_IN_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::built_in_t::name), #name, kinds, reason}
 #define CONSTANT_ARRAY_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::array_method_t::name), #name, kinds, reason}
 
-static const constant_row_t CONSTANT_OPCODE_ROWS[] = {
+static const constant_charge_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(add_int8, "chain-add-int8", ""),
     CONSTANT_OPCODE_ROW(add_int16, "chain-add-int16", ""),
     CONSTANT_OPCODE_ROW(add_int32, "chain-add-int32", ""),
@@ -517,7 +517,7 @@ static const constant_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(optional_value_mutable, "", "an optional's presence tested and its address kept"),
 };
 
-static const constant_row_t CONSTANT_MATH_FLOAT32_ROWS[] = {
+static const constant_charge_row_t CONSTANT_MATH_FLOAT32_ROWS[] = {
     CONSTANT_MATH_ROW(floor, "", "reached by no source: floor to sqrt are rows of their own"),
     CONSTANT_MATH_ROW(ceil, "", "reached by no source: floor to sqrt are rows of their own"),
     CONSTANT_MATH_ROW(trunc, "", "reached by no source: floor to sqrt are rows of their own"),
@@ -546,7 +546,7 @@ static const constant_row_t CONSTANT_MATH_FLOAT32_ROWS[] = {
     CONSTANT_MATH_ROW(pow, "chain-pow-math-float32, fixed-pow-f32", ""),
 };
 
-static const constant_row_t CONSTANT_MATH_FLOAT64_ROWS[] = {
+static const constant_charge_row_t CONSTANT_MATH_FLOAT64_ROWS[] = {
     CONSTANT_MATH_ROW(floor, "", "reached by no source: floor to sqrt are rows of their own"),
     CONSTANT_MATH_ROW(ceil, "", "reached by no source: floor to sqrt are rows of their own"),
     CONSTANT_MATH_ROW(trunc, "", "reached by no source: floor to sqrt are rows of their own"),
@@ -575,7 +575,7 @@ static const constant_row_t CONSTANT_MATH_FLOAT64_ROWS[] = {
     CONSTANT_MATH_ROW(pow, "chain-pow-math-float64, fixed-pow-f64", ""),
 };
 
-static const constant_row_t CONSTANT_VECTOR_MATH_ROWS[] = {
+static const constant_charge_row_t CONSTANT_VECTOR_MATH_ROWS[] = {
     CONSTANT_MATH_ROW(floor, "chain-floor-vector-math, fixed-floor-vec4", ""),
     CONSTANT_MATH_ROW(ceil, "chain-ceil-vector-math, fixed-ceil-vec4", ""),
     CONSTANT_MATH_ROW(trunc, "chain-trunc-vector-math, fixed-trunc-vec4", ""),
@@ -604,7 +604,7 @@ static const constant_row_t CONSTANT_VECTOR_MATH_ROWS[] = {
     CONSTANT_MATH_ROW(pow, "chain-pow-vector-math, fixed-pow-vec4", ""),
 };
 
-static const constant_row_t CONSTANT_MATRIX_ROWS[] = {
+static const constant_charge_row_t CONSTANT_MATRIX_ROWS[] = {
     CONSTANT_MATRIX_ROW(transpose3, "chain-transpose3-matrix, fixed-transpose3", ""),
     CONSTANT_MATRIX_ROW(transpose4, "chain-transpose4-matrix, fixed-transpose4", ""),
     CONSTANT_MATRIX_ROW(determinant3, "chain-determinant3-matrix, fixed-determinant3", ""),
@@ -621,7 +621,7 @@ static const constant_row_t CONSTANT_MATRIX_ROWS[] = {
     CONSTANT_MATRIX_ROW(slerp, "chain-slerp-matrix, fixed-slerp", ""),
 };
 
-static const constant_row_t CONSTANT_STRINGS_ROWS[] = {
+static const constant_charge_row_t CONSTANT_STRINGS_ROWS[] = {
     CONSTANT_BUILT_IN_ROW(text, "fixed-text", ""),
     CONSTANT_BUILT_IN_ROW(contains, "fixed-strings-contains, search", ""),
     CONSTANT_BUILT_IN_ROW(starts_with, "fixed-starts-with", ""),
@@ -640,7 +640,7 @@ static const constant_row_t CONSTANT_STRINGS_ROWS[] = {
     CONSTANT_BUILT_IN_ROW(parse_float, "fixed-parse-float, parse-float, parse-float-exact", ""),
 };
 
-static const constant_row_t CONSTANT_ARRAY_ROWS[] = {
+static const constant_charge_row_t CONSTANT_ARRAY_ROWS[] = {
     CONSTANT_ARRAY_ROW(last, "fixed-array-last", ""),
     CONSTANT_ARRAY_ROW(remove, "fixed-array-remove, remove-front", ""),
     CONSTANT_ARRAY_ROW(remove_record, "fixed-array-remove-record", ""),

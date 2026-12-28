@@ -63,6 +63,7 @@ namespace pyco_script
             case type_kind_t::matrix:
             case type_kind_t::interface:
             case type_kind_t::parameter:
+            case type_kind_t::handle:
                 return {};
             }
             return {};
@@ -186,6 +187,8 @@ namespace pyco_script
                 return enumeration_symbol(table, type);
             case type_kind_t::interface:
                 return interface_symbol(table, type);
+            case type_kind_t::handle:
+                return handle_symbol(table, type);
             default:
                 return 0;
             }
@@ -201,7 +204,8 @@ namespace pyco_script
 
         static bool _named(type_kind_t kind)
         {
-            return kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration || kind == type_kind_t::interface || kind == type_kind_t::parameter;
+            return kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration || kind == type_kind_t::interface || kind == type_kind_t::parameter ||
+                   kind == type_kind_t::handle;
         }
 
         // Step `step` of `type`'s own form.

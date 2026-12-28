@@ -4,6 +4,7 @@
 #include "programs.h"
 
 #include "accounting.h"
+#include "test_host/test_host.h"
 
 #include <pyco-script/src/compile_time/compile_time.h>
 
@@ -76,18 +77,11 @@ static bool _index(memory_source_t *memory)
     return true;
 }
 
-// The runner's test host declares one module, `test` (README "The runner's test host"), and a case may add one.
-static bool _is_host_module(void *user_data, core::string_view_t path)
-{
-    const memory_source_t *memory = static_cast<const memory_source_t *>(user_data);
-    return core::equal(path, core::text("test")) || (memory->host && core::equal(path, core::text(memory->host)));
-}
-
-static void _compile(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads, bool plant,
+static void _compile(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const host::declarations_t *host, compiled_program_t *compiled, uint32_t *reads, bool plant,
                      const codegen::grown_options_t &grown, grown_counts_t *counts, bool open = false)
 {
     *compiled = {
-        .memory = {.files = files, .count = count, .host = host, .reads = reads, .by_path = {.allocator = allocator}, .first_in = {.allocator = allocator}, .next_in = {.allocator = allocator}},
+        .memory = {.files = files, .count = count, .reads = reads, .by_path = {.allocator = allocator}, .first_in = {.allocator = allocator}, .next_in = {.allocator = allocator}},
         .registry = {.allocator = allocator},
         .interner = {.allocator = allocator},
         .diagnostics = {.allocator = allocator, .count_maximum = open ? UINT32_MAX : 0, .text_maximum = open ? UINT64_MAX : 0},
@@ -98,7 +92,7 @@ static void _compile(const allocator_t *allocator, const allocator_t *checker_al
         .resolve_ticks = 0,
         .check_ticks = 0,
     };
-    semantic::resolver_source_t source = {.user_data = &compiled->memory, .list = _list, .read = _read, .is_host_module = _is_host_module};
+    semantic::resolver_source_t source = {.user_data = &compiled->memory, .list = _list, .read = _read, .host = host != nullptr ? host : test_host::declarations()};
     clock_t started = clock();
     compiled->resolved = _index(&compiled->memory) && semantic::resolve(source, core::text("main.pyco"), &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
     compiled->resolve_ticks = clock() - started;
@@ -118,7 +112,7 @@ static void _compile(const allocator_t *allocator, const allocator_t *checker_al
     compiled->check_ticks = clock() - started;
 }
 
-void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads, bool plant)
+void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const host::declarations_t *host, compiled_program_t *compiled, uint32_t *reads, bool plant)
 {
     // Every growth's verification held equal to one from nothing (plans/006-abstraction 04 R19).
     _compile(allocator, checker_allocator, files, count, entry, host, compiled, reads, plant, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, nullptr);

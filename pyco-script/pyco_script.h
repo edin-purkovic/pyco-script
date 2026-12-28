@@ -157,6 +157,558 @@ namespace pyco_script
         uint32_t end_column;
     };
 
+    // ---- types a script and its host share --------------------------------------------------------------------------
+
+    // A script's int8 to uint64, float, float64 and bool are C++'s own. These are the others, each laid out as
+    // docs/language/20's "Host layouts" says. C++'s `{}` is all zeros, and so is a script's default of each but the
+    // quaternion and the matrices, whose default is the identity.
+    struct vector2_t // vec2
+    {
+        float32_t x, y;
+    };
+    struct vector3_t // vec3
+    {
+        float32_t x, y, z;
+    };
+    struct vector4_t // vec4
+    {
+        float32_t x, y, z, w;
+    };
+    struct integer_vector2_t // ivec2
+    {
+        int32_t x, y;
+    };
+    struct integer_vector3_t // ivec3
+    {
+        int32_t x, y, z;
+    };
+    struct integer_vector4_t // ivec4
+    {
+        int32_t x, y, z, w;
+    };
+    struct quaternion_t // quat
+    {
+        float32_t x, y, z, w;
+    };
+    struct matrix3_t // mat3, its columns
+    {
+        vector3_t columns[3];
+    };
+    struct matrix4_t // mat4, its columns
+    {
+        vector4_t columns[4];
+    };
+
+    // `?T`: its value, all zero bytes where there is none, and whether there is one.
+    template <typename value> struct optional_t
+    {
+        value held;
+        bool present;
+    };
+
+    // A `string`, a `[]T` and a `[K: V]` inside a struct: one opaque value each, which a host never makes or reads by
+    // its bits. All zero bits, `{}`, are the empty one.
+    struct string_t
+    {
+        void *_block;
+    };
+    template <typename element> struct array_t
+    {
+        void *_block;
+    };
+    template <typename key, typename value> struct map_t
+    {
+        void *_block;
+    };
+
+    // A host's own type that stands for one of the above, of the same size, alignment and layout:
+    // `template <> struct pyco_script::stands_for<my_vector> { using type = pyco_script::vector3_t; };`
+    template <typename own> struct stands_for;
+
+    // ---- offering things to scripts ---------------------------------------------------------------------------------
+
+    // Everything a host offers its scripts (docs/language/20, "Host modules"), registered once and then only read: the
+    // `add_*` functions below, one thread at a time, and then any number of compiles by any number of threads. A
+    // program keeps what it needs of its host, so a host may be destroyed at any time but during a compile that was
+    // given it.
+    struct host_t;
+
+    // A module of a host's, which a script imports by its path. The zero module is none, and nothing can be added to
+    // it.
+    struct module_t
+    {
+        host_t *_host;
+        uint32_t _index; // 1 more than its place in the host's
+    };
+
+    // A host with no module yet; null when the allocator refused. What each `add_*` is given, names, rows and values,
+    // is copied, so it need last only the call.
+    [[nodiscard]] host_t *create_host(const allocator_t *allocator = nullptr);
+    void destroy(host_t *host);
+    // Whether everything was taken. False for a null host, once anything was refused, and once something was added
+    // after a program was compiled with the host. A compile given a host that isn't valid ends `bad_host`.
+    bool is_valid(const host_t *host);
+    // What was refused, a line for each, with its declaration and the reason; empty when nothing was. The host's, valid
+    // until its next `add_*`.
+    text_t host_errors(const host_t *host);
+
+    // Each `add_*` answers whether it was taken, so a host can stop at the first mistake. It may ignore the answer,
+    // since `is_valid` and `host_errors` tell it all at the end; what was refused declares nothing.
+
+    // The module `path`, `scene` or `physics.queries`. A refused one gives the zero module, whose own `add_*` calls
+    // then say nothing more.
+    module_t add_module(host_t *host, const char *path);
+
+    // ---- the plain forms: rows any language can fill in ----
+
+    // A type a script and its host share, in one of two ways. As text, the way a script writes it: `{.text = "vec3"}`,
+    // `{.text = "?scene.level"}`, `{.text = "[4]scene.node"}`, with every other member zero. **One of the host's own is
+    // named by its module's whole path:** `physics.shapes.layer`, where a script that imported `physics.shapes` writes
+    // `shapes.layer`. Or by its parts, as the typed forms below give it: `form` with its element, or the identity its
+    // own `add_*` was given.
+    enum class shared_form_t : uint32_t
+    {
+        written = 0, // `text`
+        declared,    // the type `identity` was given for; `text` is how its own language writes it, for a reason
+        optional,    // of `element`
+        fixed,       // `length` of `element`
+        array,       // of `element`
+        map,         // from `element` to `value`
+    };
+
+    struct shared_type_t
+    {
+        const char *text;
+        shared_form_t form;
+        uint32_t length;
+        const void *identity;
+        const shared_type_t *element;
+        const shared_type_t *value;
+    };
+
+    // A field: its name, its type and the bytes from its struct's start. A `size` that isn't 0 is held to its type's,
+    // so a field declared as one type over another of a different size is refused.
+    struct field_row_t
+    {
+        const char *name;
+        shared_type_t type;
+        uint32_t offset;
+        uint32_t size;
+    };
+
+    // A struct the host declares field by field; bytes no field names stay the host's own. `identity` is any address
+    // that is this type's alone, by which `shared_form_t::declared` finds it, and `spelling` how its own language
+    // writes the type, for a refusal's reason; each may be null, here and in the rows below.
+    struct type_row_t
+    {
+        const char *name;
+        uint32_t size;
+        uint32_t alignment;
+        const field_row_t *fields; // in any order
+        uint32_t field_count;
+        const void *identity;
+        const char *spelling;
+    };
+
+    struct case_row_t
+    {
+        const char *name;
+        uint64_t value; // its bits, a negative one's sign-extended
+    };
+
+    // An enum without payloads over an integer type. Its first case is a script's default.
+    struct enum_row_t
+    {
+        const char *name;
+        value_type_t integer;
+        const case_row_t *cases;
+        uint32_t case_count;
+        const void *identity;
+        const char *spelling;
+    };
+
+    // A handle: 64 bits that name something of the host's, which a script copies, compares and keeps and never reads.
+    struct handle_row_t
+    {
+        const char *name;
+        const void *identity;
+        const char *spelling;
+    };
+
+    // A constant: its `value` as its type lies in memory, `size` bytes of it, and for a string its UTF-8 bytes.
+    struct constant_row_t
+    {
+        const char *name;
+        shared_type_t type;
+        const void *value;
+        uint64_t size;
+    };
+
+    bool add_type(module_t module, const type_row_t *type);
+    bool add_enum(module_t module, const enum_row_t *enumeration);
+    bool add_handle(module_t module, const handle_row_t *handle);
+    bool add_constant(module_t module, const constant_row_t *constant);
+
+    // ---- the same, from C++'s own types ----
+
+    // Each of these fills in a plain row above from a C++ type and gives it to the plain form, so nothing gets past its
+    // rules. A type is known again by its own `add_type`, `add_enum` or `add_handle`: a field or a constant of it is of
+    // that type for a script. These need no declaration: `bool`, C++'s integers and floats, each by its size, the types
+    // above that a script shares, a C array, and a type that stands for one of them.
+
+    // How the typed forms read a C++ type. No host names anything here.
+    namespace typed
+    {
+        template <typename type> constexpr const char *decorated()
+        {
+#if defined(_MSC_VER) && !defined(__clang__)
+            return __FUNCSIG__;
+#else
+            return __PRETTY_FUNCTION__;
+#endif
+        }
+
+        constexpr uint32_t length_of(const char *text)
+        {
+            uint32_t length = 0;
+            while (text[length] != 0)
+            {
+                length++;
+            }
+            return length;
+        }
+
+        // Where `double` stands in its own decorated name, as every type does in its.
+        constexpr uint32_t name_start()
+        {
+            const char *text = decorated<double>();
+            const char *name = "double";
+            uint32_t start = 0;
+            for (uint32_t at = 0; text[at] != 0; at++)
+            {
+                uint32_t same = 0;
+                while (same < 6 && text[at + same] == name[same])
+                {
+                    same++;
+                }
+                start = same == 6 ? at : start;
+            }
+            return start;
+        }
+
+        constexpr uint32_t NAME_START = name_start();
+        constexpr uint32_t NAME_AROUND = length_of(decorated<double>()) - 6;
+
+        // A type's name as the compiler writes it, at an address that is the type's alone in one library: what it is
+        // known by, and what a refusal calls it. (A script's name for it would not do for the first, nor would the
+        // compiler's: two files may each have a type of their own of one name.)
+        template <typename type> struct spelling_t
+        {
+            char text[length_of(decorated<type>()) - NAME_AROUND + 1];
+
+            constexpr spelling_t() : text{}
+            {
+                const char *whole = decorated<type>();
+                for (uint32_t at = 0; at + 1 < sizeof(text); at++)
+                {
+                    text[at] = whole[NAME_START + at];
+                }
+            }
+        };
+        template <typename type> inline constexpr spelling_t<type> SPELLING = {};
+
+        template <typename own> concept stands = requires { typename stands_for<own>::type; };
+
+        // A C++ type as the plain forms name it: one an `add_*` declared, unless it is one of those below.
+        template <typename type> struct shared_t
+        {
+            static constexpr shared_type_t TYPE = {.text = SPELLING<type>.text, .form = shared_form_t::declared, .length = 0, .identity = &SPELLING<type>, .element = nullptr, .value = nullptr};
+        };
+        template <typename type> struct shared_t<const type> : shared_t<type>
+        {
+        };
+        template <stands own> struct shared_t<own> : shared_t<typename stands_for<own>::type>
+        {
+            using type = typename stands_for<own>::type;
+            static_assert(sizeof(own) == sizeof(type) && alignof(own) == alignof(type), "a type that stands for one of Pyco Script's has its size and its alignment");
+            static_assert(__is_trivially_copyable(own), "a type that stands for one of Pyco Script's is copied by its bytes");
+        };
+
+        constexpr shared_type_t written(const char *text)
+        {
+            return {.text = text, .form = shared_form_t::written, .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
+        }
+
+        // An integer of C++'s, by its size and its sign, whichever it is.
+        template <typename type> constexpr value_type_t integer()
+        {
+            constexpr bool SIGNED = static_cast<type>(-1) < static_cast<type>(1);
+            return sizeof(type) == 1   ? (SIGNED ? value_type_t::int8 : value_type_t::uint8)
+                   : sizeof(type) == 2 ? (SIGNED ? value_type_t::int16 : value_type_t::uint16)
+                   : sizeof(type) == 4 ? (SIGNED ? value_type_t::int32 : value_type_t::uint32)
+                                       : (SIGNED ? value_type_t::int64 : value_type_t::uint64);
+        }
+        template <typename type> constexpr shared_type_t written_integer()
+        {
+            constexpr value_type_t KIND = integer<type>();
+            return written(KIND == value_type_t::int8     ? "int8"
+                           : KIND == value_type_t::int16  ? "int16"
+                           : KIND == value_type_t::int32  ? "int"
+                           : KIND == value_type_t::int64  ? "int64"
+                           : KIND == value_type_t::uint8  ? "uint8"
+                           : KIND == value_type_t::uint16 ? "uint16"
+                           : KIND == value_type_t::uint32 ? "uint32"
+                                                          : "uint64");
+        }
+        template <> struct shared_t<bool>
+        {
+            static constexpr shared_type_t TYPE = written("bool");
+        };
+        template <> struct shared_t<signed char>
+        {
+            static constexpr shared_type_t TYPE = written_integer<signed char>();
+        };
+        template <> struct shared_t<short>
+        {
+            static constexpr shared_type_t TYPE = written_integer<short>();
+        };
+        template <> struct shared_t<int>
+        {
+            static constexpr shared_type_t TYPE = written_integer<int>();
+        };
+        template <> struct shared_t<long>
+        {
+            static constexpr shared_type_t TYPE = written_integer<long>();
+        };
+        template <> struct shared_t<long long>
+        {
+            static constexpr shared_type_t TYPE = written_integer<long long>();
+        };
+        template <> struct shared_t<unsigned char>
+        {
+            static constexpr shared_type_t TYPE = written_integer<unsigned char>();
+        };
+        template <> struct shared_t<unsigned short>
+        {
+            static constexpr shared_type_t TYPE = written_integer<unsigned short>();
+        };
+        template <> struct shared_t<unsigned int>
+        {
+            static constexpr shared_type_t TYPE = written_integer<unsigned int>();
+        };
+        template <> struct shared_t<unsigned long>
+        {
+            static constexpr shared_type_t TYPE = written_integer<unsigned long>();
+        };
+        template <> struct shared_t<unsigned long long>
+        {
+            static constexpr shared_type_t TYPE = written_integer<unsigned long long>();
+        };
+        template <> struct shared_t<float32_t>
+        {
+            static constexpr shared_type_t TYPE = written("float");
+        };
+        template <> struct shared_t<float64_t>
+        {
+            static constexpr shared_type_t TYPE = written("float64");
+        };
+        template <> struct shared_t<string_t>
+        {
+            static constexpr shared_type_t TYPE = written("string");
+        };
+        template <> struct shared_t<vector2_t>
+        {
+            static constexpr shared_type_t TYPE = written("vec2");
+        };
+        template <> struct shared_t<vector3_t>
+        {
+            static constexpr shared_type_t TYPE = written("vec3");
+        };
+        template <> struct shared_t<vector4_t>
+        {
+            static constexpr shared_type_t TYPE = written("vec4");
+        };
+        template <> struct shared_t<integer_vector2_t>
+        {
+            static constexpr shared_type_t TYPE = written("ivec2");
+        };
+        template <> struct shared_t<integer_vector3_t>
+        {
+            static constexpr shared_type_t TYPE = written("ivec3");
+        };
+        template <> struct shared_t<integer_vector4_t>
+        {
+            static constexpr shared_type_t TYPE = written("ivec4");
+        };
+        template <> struct shared_t<quaternion_t>
+        {
+            static constexpr shared_type_t TYPE = written("quat");
+        };
+        template <> struct shared_t<matrix3_t>
+        {
+            static constexpr shared_type_t TYPE = written("mat3");
+        };
+        template <> struct shared_t<matrix4_t>
+        {
+            static constexpr shared_type_t TYPE = written("mat4");
+        };
+        template <typename value> struct shared_t<optional_t<value>>
+        {
+            static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::optional, .length = 0, .identity = nullptr, .element = &shared_t<value>::TYPE, .value = nullptr};
+        };
+        template <typename element, size_t count> struct shared_t<element[count]>
+        {
+            static_assert(count <= UINT32_MAX, "an array shorter than 2^32");
+            static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::fixed, .length = static_cast<uint32_t>(count), .identity = nullptr, .element = &shared_t<element>::TYPE, .value = nullptr};
+        };
+        template <typename element, size_t count> struct shared_t<const element[count]> : shared_t<element[count]>
+        {
+        };
+        template <typename element> struct shared_t<array_t<element>>
+        {
+            static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::array, .length = 0, .identity = nullptr, .element = &shared_t<element>::TYPE, .value = nullptr};
+        };
+        template <typename key, typename value> struct shared_t<map_t<key, value>>
+        {
+            static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::map, .length = 0, .identity = nullptr, .element = &shared_t<key>::TYPE, .value = &shared_t<value>::TYPE};
+        };
+
+        template <typename first, typename second> struct same_t
+        {
+            static constexpr bool SAME = false;
+        };
+        template <typename first> struct same_t<first, first>
+        {
+            static constexpr bool SAME = true;
+        };
+
+        // What a type stands for, itself where nothing says so.
+        template <typename type> struct stood_for_t
+        {
+            using plain = type;
+        };
+        template <stands own> struct stood_for_t<own>
+        {
+            using plain = typename stands_for<own>::type;
+        };
+
+        // Zero bytes to work out a member's place over: no object is made, since a type may have no default
+        // constructor, and nothing is read or written.
+        template <typename type> struct room_t
+        {
+            alignas(type) unsigned char bytes[sizeof(type)];
+        };
+        template <typename type> inline constexpr room_t<type> ROOM = {};
+
+        template <typename type> uint32_t place_in(const void *member)
+        {
+            return static_cast<uint32_t>(static_cast<const unsigned char *>(member) - ROOM<type>.bytes);
+        }
+    } // namespace typed
+
+    // A field of `type`, as `field` below makes one.
+    template <typename type> struct field_t
+    {
+        const char *name;
+        uint32_t offset;
+        uint32_t size;
+        const shared_type_t *_type;
+
+        // A base's field is one of every struct that inherits it.
+        template <typename derived> operator field_t<derived>() const
+        {
+            const type *base = reinterpret_cast<const derived *>(typed::ROOM<derived>.bytes);
+            return {.name = name, .offset = offset + typed::place_in<derived>(base), .size = size, ._type = _type};
+        }
+    };
+
+    // `field("velocity", &particle_t::velocity)`: a field by the name scripts will use, its type and its place its
+    // member's.
+    template <typename type, typename member> field_t<type> field(const char *name, member type::*place)
+    {
+        const type *in = reinterpret_cast<const type *>(typed::ROOM<type>.bytes);
+        return {.name = name, .offset = typed::place_in<type>(__builtin_addressof(in->*place)), .size = static_cast<uint32_t>(sizeof(member)), ._type = &typed::shared_t<member>::TYPE};
+    }
+
+    template <typename type> struct case_t
+    {
+        const char *name;
+        type value;
+    };
+
+    // A struct of the host's, by the fields it lets scripts see:
+    // `add_type(scene, "particle", {field("position", &particle_t::position), field("velocity",
+    // &particle_t::velocity)});` One that lists a base's fields names itself, `add_type<derived_t>(...)`.
+    template <typename type, uint32_t count> bool add_type(module_t module, const char *name, const field_t<type> (&fields)[count])
+    {
+        static_assert(__is_trivially_copyable(type), "a script copies a host's struct by its bytes, so its copy constructor, its assignment and its destructor are the compiler's: write them `= default`, or leave them out");
+        static_assert(sizeof(type) <= UINT32_MAX, "a struct below 2^32 bytes");
+        field_row_t rows[count];
+        for (uint32_t index = 0; index < count; index++)
+        {
+            rows[index] = {.name = fields[index].name, .type = *fields[index]._type, .offset = fields[index].offset, .size = fields[index].size};
+        }
+        const type_row_t row = {.name = name, .size = static_cast<uint32_t>(sizeof(type)), .alignment = static_cast<uint32_t>(alignof(type)), .fields = rows, .field_count = count, .identity = &typed::SPELLING<type>, .spelling = typed::SPELLING<type>.text};
+        return add_type(module, &row);
+    }
+
+    // An enum of the host's: `add_enum<level_t>(scene, "level", {{"low", level_t::low}, {"high", level_t::high}});`
+    template <typename type, uint32_t count> bool add_enum(module_t module, const char *name, const case_t<type> (&cases)[count])
+    {
+        static_assert(__is_enum(type), "add_enum takes an `enum` or an `enum class`");
+        using integer = __underlying_type(type);
+        case_row_t rows[count];
+        for (uint32_t index = 0; index < count; index++)
+        {
+            rows[index] = {.name = cases[index].name, .value = static_cast<uint64_t>(static_cast<integer>(cases[index].value))};
+        }
+        constexpr value_type_t KIND = typed::same_t<integer, bool>::SAME ? value_type_t::boolean : typed::integer<integer>();
+        const enum_row_t row = {.name = name, .integer = KIND, .cases = rows, .case_count = count, .identity = &typed::SPELLING<type>, .spelling = typed::SPELLING<type>.text};
+        return add_enum(module, &row);
+    }
+
+    // A handle, by the type the host passes it as, a struct that holds one `uint64_t`:
+    // `add_handle<node_t>(scene, "node");`
+    template <typename type> bool add_handle(module_t module, const char *name)
+    {
+        static_assert(sizeof(type) == 8 && alignof(type) == 8 && __is_trivially_copyable(type) && (__is_class(type) || __is_enum(type)), "a handle is a type of its own that holds one uint64_t: `struct node_t { uint64_t id; };`");
+        const handle_row_t row = {.name = name, .identity = &typed::SPELLING<type>, .spelling = typed::SPELLING<type>.text};
+        return add_handle(module, &row);
+    }
+
+    // A constant, of its value's type: `add_constant(scene, "GRAVITY", -9.81f);`. A string is a `const char *` that
+    // ends at its zero byte, or a text_t of any bytes.
+    inline bool add_constant(module_t module, const char *name, const text_t &text)
+    {
+        const constant_row_t row = {.name = name, .type = typed::shared_t<string_t>::TYPE, .value = text.data, .size = text.length};
+        return add_constant(module, &row);
+    }
+    template <typename value> bool add_constant(module_t module, const char *name, const value &constant)
+    {
+        if constexpr (typed::same_t<value, const char *>::SAME || typed::same_t<value, char *>::SAME)
+        {
+            const constant_row_t row = {.name = name, .type = typed::shared_t<string_t>::TYPE, .value = constant, .size = constant != nullptr ? __builtin_strlen(constant) : 1};
+            return add_constant(module, &row);
+        }
+        else
+        {
+            static_assert(!typed::same_t<typename typed::stood_for_t<value>::plain, string_t>::SAME, "a constant that is a string is given as text, a `const char *` or a text_t");
+            const constant_row_t row = {.name = name, .type = typed::shared_t<value>::TYPE, .value = __builtin_addressof(constant), .size = sizeof(value)};
+            return add_constant(module, &row);
+        }
+    }
+    // A string in quotes, or an array of characters, which ends at its first zero byte, or with the array when it has
+    // none.
+    template <uint32_t count> bool add_constant(module_t module, const char *name, const char (&text)[count])
+    {
+        uint32_t length = 0;
+        while (length < count && text[length] != 0)
+        {
+            length++;
+        }
+        return add_constant(module, name, text_t{.data = text, .length = length});
+    }
+
     // ---- compiling ----------------------------------------------------------------------------------------------
 
     // Where a program's files come from, so Pyco Script assumes no file system (docs/language/17): the host lists a
@@ -190,6 +742,9 @@ namespace pyco_script
         // A test mode, as `unoptimized` is: compile-time evaluation's step limit, 0 for the language's (18). A host
         // that sets it compiles outside the language; the tests lower it so a case that passes the limit stays quick.
         uint64_t compile_time_steps;
+        // What the program may import beside its own modules; null for nothing. The first compile given a host closes
+        // it: anything added to it after that is refused, and makes it one that isn't valid.
+        host_t *host;
     };
 
     enum class compiled_t : uint32_t
@@ -200,6 +755,7 @@ namespace pyco_script
         unsupported, // the program uses a construct beyond this version's subset, which unsupported_feature names
         refused,     // the allocator refused, which is no fault of the source; it lists no diagnostics
         faulted,     // Pyco Script broke one of its own rules, which fault() says: a bug to report
+        bad_host,    // `options.host` isn't valid: host_errors says why, and no source was read
     };
 
     enum class severity_t : uint32_t

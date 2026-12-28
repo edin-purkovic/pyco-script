@@ -2,6 +2,8 @@
 
 #include "programs.h"
 
+#include "test_host/test_host.h"
+
 #include <pyco-script/src/compile_time/compile_time.h>
 
 #include <stdio.h>
@@ -40,12 +42,6 @@ static bool _read(void *user_data, core::string_view_t path, core::string_view_t
     return false;
 }
 
-static bool _is_host_module(void *user_data, core::string_view_t path)
-{
-    PYCO_SCRIPT_UNUSED(user_data);
-    return core::equal(path, core::text("test"));
-}
-
 void compile_program(const allocator_t *allocator, const allocator_t *ir_allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built)
 {
     *built = {
@@ -64,7 +60,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
         .plain = {.allocator = ir_allocator},
         .plain_count = 0,
     };
-    semantic::resolver_source_t source = {.user_data = built, .list = _list, .read = _read, .is_host_module = _is_host_module};
+    semantic::resolver_source_t source = {.user_data = built, .list = _list, .read = _read, .host = test_host::declarations()};
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
     compile_time::state_t running = compile_time::state(allocator, &built->program, &built->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     semantic::check_options_t options = {.required_entry = entry ? core::text("main") : core::string_view_t{}, .runner = compile_time::runner(&running)};

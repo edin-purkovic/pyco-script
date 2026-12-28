@@ -44,13 +44,13 @@ namespace pyco_script
             return type_in(ir, semantic::lowered(&model->types, type));
         }
 
-        // Whether a type is one no host passes or takes until M5: an enum (005/03 R10), an optional or a result (005/04
-        // R9), an array (005/06), an interface value (006/02, AQ438: its block is the run's, and 20 gives a host one
-        // only through M5's API), a distinct one's included.
+        // Whether a type is one no host passes or takes yet, a distinct one's included: an enum (005/03 R10) or a
+        // handle, which the signature a host gives can't name (plans/007-boundary 03 gives it both), an optional or a
+        // result (005/04 R9), an array (005/06), an interface value (006/02, AQ438: its block is the run's).
         static bool _off_the_host(const semantic::type_table_t *types, semantic::type_t type)
         {
             type = semantic::representation(types, type);
-            return semantic::is_enumeration(types, type) || semantic::is_optional(types, type) || semantic::is_result(types, type) || semantic::is_array(types, type) ||
+            return semantic::is_enumeration(types, type) || semantic::is_handle(types, type) || semantic::is_optional(types, type) || semantic::is_result(types, type) || semantic::is_array(types, type) ||
                    semantic::is_interface(types, type);
         }
 
@@ -113,7 +113,7 @@ namespace pyco_script
         {
             const semantic::type_table_t *types = &model->types;
             _used_types_t used = {};
-            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
+            for (uint32_t symbol = model->first_host; symbol < model->symbols.count; symbol++) // its host's first
             {
                 _mark_used(types, semantic::symbol(model, {symbol}).type, &used);
             }
@@ -175,6 +175,7 @@ namespace pyco_script
                 case semantic::type_kind_t::enumeration:
                 case semantic::type_kind_t::interface:
                 case semantic::type_kind_t::parameter:
+                case semantic::type_kind_t::handle: // a host's, 64 bits
                 // Built in, each before BUILT_IN_TYPE_COUNT: they hold no string and no vector but a matrix's columns.
                 case semantic::type_kind_t::none:
                 case semantic::type_kind_t::error:
@@ -769,8 +770,8 @@ namespace pyco_script
             return kept;
         }
 
-        // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, then each
-        // record of the checker's table's types, then each held scalar's, completed.
+        // The program's structs (005/01 R3), each model struct in symbol order, its host's first, a type from
+        // TYPE_COUNT on, then each record of the checker's table's types, then each held scalar's, completed.
         static bool _declare_structures(const semantic::model_t *model, program_t *ir)
         {
             bool kept = true;
@@ -780,7 +781,7 @@ namespace pyco_script
             {
                 kept = _string_row(ir);
             }
-            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && kept; symbol++)
+            for (uint32_t symbol = model->first_host; symbol < model->symbols.count && kept; symbol++)
             {
                 const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
                 // A generic type's instance in its generic's own code, its arguments a parameter's, is no record: only
@@ -827,8 +828,8 @@ namespace pyco_script
             }
             if ((row.flags & semantic::SYMBOL_INLINE) != 0)
             {
-                const syntax::tree_t *tree = core::at(&program->files, row.file);
-                source::range_t word = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
+                const syntax::tree_t *tree = core::at(&program->files, place_of(row).file);
+                source::range_t word = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, place_of(row).node).first_token));
                 source::position_t position = source::position(registry, word.start);
                 return _append_name(model, program, registry, row.target, names) && core::append(names, core::text(".function@")) && core::append_unsigned(names, position.line) && core::append_byte(names, ':') &&
                        core::append_unsigned(names, position.column);
@@ -905,6 +906,8 @@ namespace pyco_script
             ir->members.allocator = ir->allocator;
             ir->layout_words.allocator = ir->allocator;
             ir->host_types.allocator = ir->allocator;
+            ir->host_constants.allocator = ir->allocator;
+            ir->host_names.allocator = ir->allocator;
             ir->method_tables.allocator = ir->allocator;
             ir->method_table_functions.allocator = ir->allocator;
             ir->names.allocator = ir->allocator;
@@ -927,18 +930,18 @@ namespace pyco_script
             const semantic::type_table_t *types = &model->types;
             const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
             const allocator_t *allocator = ir->allocator;
-            const syntax::tree_t *tree = core::at(&program->files, row.file);
+            const syntax::tree_t *tree = core::at(&program->files, place_of(row).file);
             // A method is a function whose first parameter is its receiver (005/02 R2), named `type.name`: its
             // type's name to its own.
             bool method = row.kind == semantic::symbol_kind_t::method;
-            source::range_t name = syntax::range(tree, row.name_node);
+            source::range_t name = syntax::range(tree, place_of(row).name_node);
             if (method)
             {
-                name.start = syntax::range(tree, syntax::child(tree, row.node, 0)).start;
+                name.start = syntax::range(tree, syntax::child(tree, place_of(row).node, 0)).start;
             }
             function_t function = {
                 .symbol = {symbol},
-                .file = row.file,
+                .file = place_of(row).file,
                 .name = name,
                 .callable = module == 0 && !method && !(row.flags & semantic::SYMBOL_INSTANCE) && !_holds_off_the_host(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10) or an optional (005/04 R9), nor an instance (14)
                 .module_path_first = path_first,
@@ -952,7 +955,7 @@ namespace pyco_script
             {
                 // An inline function (006/01 R7): no host's to call, its place its `function` word.
                 function.callable = false;
-                function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
+                function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, place_of(row).node).first_token));
             }
             if ((row.flags & (semantic::SYMBOL_INLINE | semantic::SYMBOL_INSTANCE)) != 0)
             {
@@ -1005,7 +1008,7 @@ namespace pyco_script
             return core::insert(&ir->_by_made, uint64_t{made.symbol._value} << 32 | made.form._value, index);
         }
 
-        static bool _declare_host_types(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir);
+        static bool _declare_host_uses(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir);
 
         static bool _declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
         {
@@ -1043,7 +1046,7 @@ namespace pyco_script
                 {
                     continue;
                 }
-                uint32_t module = module_of.data[row.file];
+                uint32_t module = module_of.data[place_of(row).file];
                 declared_all = _declare_function(model, program, registry, ir, symbol, module, path_first.data[module]);
                 if (declared_all && model->entry._value == symbol)
                 {
@@ -1063,7 +1066,7 @@ namespace pyco_script
             {
                 declared_all = _declare_table(model, program, registry, ir, model->conversions.data[at]);
             }
-            return declared_all && _declare_host_types(model, program, registry, ir);
+            return declared_all && _declare_host_uses(model, program, registry, ir);
         }
 
         bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
@@ -1141,7 +1144,7 @@ namespace pyco_script
                 const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
                 if ((row.kind == semantic::symbol_kind_t::function || row.kind == semantic::symbol_kind_t::method) && !_generic_code(model, {symbol}))
                 {
-                    uint32_t module = ir->_file_modules.data[row.file];
+                    uint32_t module = ir->_file_modules.data[place_of(row).file];
                     kept = _declare_function(model, program, registry, ir, symbol, module, ir->_path_firsts.data[module]);
                     // No host calls the compile-time program, so its name index stays empty and a growth inserts into
                     // nothing sorted (R19).
@@ -1166,8 +1169,8 @@ namespace pyco_script
         bool declare_constant(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, semantic::symbol_t constant, semantic::type_t signature, uint32_t *index)
         {
             const semantic::symbol_row_t &row = semantic::symbol(model, constant);
-            const syntax::tree_t *tree = core::at(&program->files, row.file);
-            function_t function = {.symbol = constant, .file = row.file, .name = syntax::range(tree, row.name_node), .callable = false, .no_source = false, .built = false};
+            const syntax::tree_t *tree = core::at(&program->files, place_of(row).file);
+            function_t function = {.symbol = constant, .file = place_of(row).file, .name = syntax::range(tree, place_of(row).name_node), .callable = false, .no_source = false, .built = false};
             function.constant = constant;
             // Its limits at the constant's expression (`semantic::run_expression`), noting that the program that passed
             // them is the constant's compile-time program (R3 (b)'s ruling of 2026-12-01): a limit of the made
@@ -1904,7 +1907,7 @@ namespace pyco_script
                 return 0;
             }
             semantic::symbol_t label = _symbol(builder, _child(builder, node, 0));
-            return label._value != 0 ? semantic::symbol(builder->model, label).node : UINT32_MAX;
+            return label._value != 0 ? place_of(semantic::symbol(builder->model, label)).node : UINT32_MAX;
         }
 
         // The loop a `break` or `continue` leaves, by its place among the pre-walk's open loops; UINT32_MAX for none.
@@ -5181,9 +5184,32 @@ namespace pyco_script
                 return semantic::symbol(model, {semantic::structure_symbol(types, type)}).field_count;
             case semantic::type_kind_t::enumeration:
                 return semantic::has_payloads(types, type) ? semantic::symbol(model, {semantic::enumeration_symbol(types, type)}).field_count : 0;
-            default:
+            case semantic::type_kind_t::boolean:
+            case semantic::type_kind_t::int8:
+            case semantic::type_kind_t::int16:
+            case semantic::type_kind_t::int32:
+            case semantic::type_kind_t::int64:
+            case semantic::type_kind_t::uint8:
+            case semantic::type_kind_t::uint16:
+            case semantic::type_kind_t::uint32:
+            case semantic::type_kind_t::uint64:
+            case semantic::type_kind_t::float32:
+            case semantic::type_kind_t::float64:
+            case semantic::type_kind_t::string:
+            case semantic::type_kind_t::handle:
+                return 0;
+            // None of these has a text form: 10 refuses an interpolation of one, and no value is of the rest.
+            case semantic::type_kind_t::none:
+            case semantic::type_kind_t::error:
+            case semantic::type_kind_t::untyped_integer:
+            case semantic::type_kind_t::untyped_float:
+            case semantic::type_kind_t::interface:
+            case semantic::type_kind_t::parameter:
+            case semantic::type_kind_t::results:
+            case semantic::type_kind_t::signature:
                 return 0;
             }
+            return 0;
         }
 
         static _text_item_t _text_child_item(const _builder_t *builder, const _text_item_t &item, uint32_t at)
@@ -5397,8 +5423,33 @@ namespace pyco_script
                     core::destroy(&written.bytes);
                     break;
                 }
-                default:
+                case semantic::type_kind_t::handle:
+                    made.kind = text_kind_t::handle;
+                    named = {semantic::handle_symbol(types, type)};
+                    break;
+                case semantic::type_kind_t::boolean:
+                case semantic::type_kind_t::int8:
+                case semantic::type_kind_t::int16:
+                case semantic::type_kind_t::int32:
+                case semantic::type_kind_t::int64:
+                case semantic::type_kind_t::uint8:
+                case semantic::type_kind_t::uint16:
+                case semantic::type_kind_t::uint32:
+                case semantic::type_kind_t::uint64:
+                case semantic::type_kind_t::float32:
+                case semantic::type_kind_t::float64:
                     made.kind = text_kind_t::scalar;
+                    break;
+                // None of these has a text form (`_text_child_count`).
+                case semantic::type_kind_t::none:
+                case semantic::type_kind_t::error:
+                case semantic::type_kind_t::untyped_integer:
+                case semantic::type_kind_t::untyped_float:
+                case semantic::type_kind_t::interface:
+                case semantic::type_kind_t::parameter:
+                case semantic::type_kind_t::results:
+                case semantic::type_kind_t::signature:
+                    PYCO_SCRIPT_ASSERT(false, "a text type of a type with a text form");
                     break;
                 }
                 break;
@@ -5517,28 +5568,34 @@ namespace pyco_script
             return _stopped(builder) ? 0 : _built_text(builder, root);
         }
 
-        // The types of its host the program uses (`program_t::host_types`): each struct's whose layout is given, its
-        // text type made, then what those hold through optionals, arrays, maps and distinct types, as the bytecode
-        // verifier walks them (`host_type`).
-        static bool _declare_host_types(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir)
+        // The types of its host the program uses (`program_t::host_types`): each the checker marked, and each struct of
+        // a script's whose layout a test gave, its text type made, then what those hold through optionals, arrays, maps
+        // and distinct types, as the bytecode verifier walks them (`host_type`).
+        static bool _declare_host_types(_builder_t *builder)
         {
-            _builder_t builder = {};
-            builder.model = model;
-            builder.program = program;
-            builder.registry = registry;
-            builder.ir = ir;
-            builder.allocator = ir->allocator;
+            const semantic::model_t *model = builder->model;
+            program_t *ir = builder->ir;
             core::array_t<uint32_t> reached = {.allocator = ir->allocator};
-            for (uint32_t index = 0; index < ir->structures.count && !_stopped(&builder); index++)
+            for (uint32_t symbol = model->first_host; symbol < model->first_declared && !_stopped(builder); symbol++)
             {
-                if (ir->structures.data[index].declared != 0)
+                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                if ((row.flags & semantic::SYMBOL_HOST_USED) != 0 && (row.flags & semantic::SYMBOL_TYPE) != 0)
                 {
-                    uint32_t text = _text_type(&builder, semantic::symbol(model, ir->structures.data[index].symbol).type);
-                    _push(&builder, &reached, text);
+                    uint32_t text = _text_type(builder, row.type);
+                    _push(builder, &reached, text);
+                }
+            }
+            for (uint32_t index = 0; index < ir->structures.count && !_stopped(builder); index++)
+            {
+                const structure_t row = ir->structures.data[index];
+                if (row.declared != 0 && row.symbol._value >= model->first_declared)
+                {
+                    uint32_t text = _text_type(builder, semantic::symbol(model, row.symbol).type);
+                    _push(builder, &reached, text);
                 }
             }
             core::array_t<bool> marks = {.allocator = ir->allocator};
-            bool kept = !_stopped(&builder) && core::resize(&marks, ir->text_types.count);
+            bool kept = !_stopped(builder) && core::resize(&marks, ir->text_types.count);
             for (uint32_t at = 0; at < reached.count && kept; at++)
             {
                 uint32_t text = reached.data[at];
@@ -5566,6 +5623,100 @@ namespace pyco_script
             core::destroy(&marks);
             core::destroy(&reached);
             return kept;
+        }
+
+        static bool _named_before(const host_constant_t &first, const host_constant_t &second, void *user_data)
+        {
+            const char *names = static_cast<const program_t *>(user_data)->host_names.data;
+            return core::compare({.data = names + first.name_first, .length = first.name_length}, {.data = names + second.name_first, .length = second.name_length}) < 0;
+        }
+
+        // A used constant's value as `host_constant_t` holds it.
+        static uint64_t _host_value(_builder_t *builder, const semantic::symbol_row_t &constant)
+        {
+            const semantic::model_t *model = builder->model;
+            const semantic::type_table_t *types = &model->types;
+            program_t *ir = builder->ir;
+            if (semantic::is_enumeration(types, constant.type))
+            {
+                // The case of its value, a host's enum having no two of one (H9).
+                uint32_t enumeration = semantic::enumeration_symbol(types, constant.type);
+                uint64_t bits = semantic::constant(model, constant.value).bits;
+                uint32_t at = 0;
+                uint32_t count = semantic::symbol(model, {enumeration}).field_count;
+                while (at < count && semantic::constant(model, semantic::symbol(model, {enumeration + 1 + at}).value).bits != bits)
+                {
+                    at++;
+                }
+                PYCO_SCRIPT_ASSERT(at < count, "a host's constant of an enum's, one of its cases");
+                return at;
+            }
+            if (semantic::is_string(types, constant.type))
+            {
+                uint32_t leaf = _string_leaf(builder, constant.value);
+                if (leaf == 0 && !_stopped(builder))
+                {
+                    // The empty one is a string of the program's too, since what is recorded names one.
+                    _push(builder, &ir->strings, string_constant_t{.first = ir->string_bytes.count, .length = 0});
+                    leaf = ir->strings.count;
+                }
+                return uint64_t{leaf} - 1;
+            }
+            if (!_record_value(model, constant.value))
+            {
+                return semantic::constant(model, constant.value).bits;
+            }
+            // Whole in the block whatever `whole_limits_t` says: a host's bytes stand there once, as many as it gave,
+            // however the source names them.
+            uint32_t node = _structure_constant(builder, constant.value);
+            if (!_stopped(builder) && !node_is_whole(ir, core::at(&ir->constants, node)))
+            {
+                core::at(&ir->constants, node).marks |= CONSTANT_WHOLE;
+            }
+            return node;
+        }
+
+        // The constants of its host the program uses (`program_t::host_constants`), by their names, rising.
+        static bool _declare_host_constants(_builder_t *builder)
+        {
+            const semantic::model_t *model = builder->model;
+            program_t *ir = builder->ir;
+            for (uint32_t symbol = model->first_host; symbol < model->first_declared && !_stopped(builder); symbol++)
+            {
+                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                if ((row.flags & semantic::SYMBOL_HOST_USED) == 0 || row.kind != semantic::symbol_kind_t::constant)
+                {
+                    continue;
+                }
+                host_constant_t made = {.name_first = ir->host_names.count, .name_length = 0, .text_type = 0, .value = 0};
+                core::string_view_t path = core::at(&builder->program->modules, row.module).path;
+                core::string_view_t name = core::text_of(model->interner, row.name);
+                core::string_builder_t names = {.bytes = ir->host_names};
+                bool kept = core::append(&names, path) && core::append_byte(&names, '.') && core::append(&names, name);
+                ir->host_names = names.bytes;
+                if (!kept)
+                {
+                    _refused(builder);
+                    return false;
+                }
+                made.name_length = ir->host_names.count - made.name_first;
+                made.text_type = _text_type(builder, row.type);
+                made.value = _host_value(builder, row);
+                _push(builder, &ir->host_constants, made);
+            }
+            return !_stopped(builder) && core::stable_sort<host_constant_t>({.data = ir->host_constants.data, .count = ir->host_constants.count}, _named_before, ir, ir->allocator);
+        }
+
+        // What the program uses of its host (plans/007-boundary 01 Y3, D18).
+        static bool _declare_host_uses(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir)
+        {
+            _builder_t builder = {};
+            builder.model = model;
+            builder.program = program;
+            builder.registry = registry;
+            builder.ir = ir;
+            builder.allocator = ir->allocator;
+            return _declare_host_types(&builder) && _declare_host_constants(&builder);
         }
 
         // An interpolation's specifier, read again from its token's text (R7), the checker having held it.
@@ -13182,7 +13333,7 @@ namespace pyco_script
             }
             const semantic::symbol_row_t &row = semantic::symbol(model, function->symbol);
             const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, function->symbol));
-            const syntax::tree_t *tree = core::at(&program->files, row.file);
+            const syntax::tree_t *tree = core::at(&program->files, place_of(row).file);
             const allocator_t *allocator = ir->allocator;
             _builder_t builder = {
                 .model = model,
@@ -13191,7 +13342,7 @@ namespace pyco_script
                 .ir = ir,
                 .function = function,
                 .tree = tree,
-                .file = (outer.flags & semantic::SYMBOL_INSTANCE) ? outer.first_field : row.file, // an instance's table, an inline function's in it too (03 R11, AQ458)
+                .file = (outer.flags & semantic::SYMBOL_INSTANCE) ? outer.first_field : place_of(row).file, // an instance's table, an inline function's in it too (03 R11, AQ458)
                 .allocator = allocator,
                 .refused = false,
                 .limited = false,
@@ -13277,18 +13428,18 @@ namespace pyco_script
             }
             else
             {
-                uint32_t count = syntax::child_count(tree, row.node);
-                uint32_t block = syntax::child(tree, row.node, count - 1);
+                uint32_t count = syntax::child_count(tree, place_of(row).node);
+                uint32_t block = syntax::child(tree, place_of(row).node, count - 1);
                 // A function's parameters follow its name, a method's its receiver's type and its name, an inline
                 // function's are its first child (006/01).
                 bool inline_function = (row.flags & semantic::SYMBOL_INLINE) != 0;
                 // A generic type's method restates its type's parameters after its type's name (14,
                 // plans/006-abstraction 03 R8).
-                bool restated = row.kind == semantic::symbol_kind_t::method && syntax::kind(core::at(&tree->nodes, syntax::child(tree, row.node, 1))) == syntax::node_kind_t::type_parameters;
-                uint32_t parameters = syntax::child(tree, row.node, inline_function ? 0 : row.kind == semantic::symbol_kind_t::method ? (restated ? 3 : 2) : 1);
+                bool restated = row.kind == semantic::symbol_kind_t::method && syntax::kind(core::at(&tree->nodes, syntax::child(tree, place_of(row).node, 1))) == syntax::node_kind_t::type_parameters;
+                uint32_t parameters = syntax::child(tree, place_of(row).node, inline_function ? 0 : row.kind == semantic::symbol_kind_t::method ? (restated ? 3 : 2) : 1);
                 if (syntax::kind(core::at(&tree->nodes, parameters)) == syntax::node_kind_t::type_parameters)
                 {
-                    parameters = syntax::child(tree, row.node, row.kind == semantic::symbol_kind_t::method ? 3 : 2); // an instance's generic's (14)
+                    parameters = syntax::child(tree, place_of(row).node, row.kind == semantic::symbol_kind_t::method ? 3 : 2); // an instance's generic's (14)
                 }
                 source::range_t extent = {.start = function->name.start, .end = syntax::range(tree, block).end};
                 builder.limit = FUNCTION_OPERANDS_BASE + static_cast<uint64_t>(FUNCTION_OPERANDS_PER_BYTE) * (extent.end._value - extent.start._value);

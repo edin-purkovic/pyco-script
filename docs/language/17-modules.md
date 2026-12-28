@@ -529,8 +529,9 @@ export rectangle :: struct { width int, height int }
   first of its modules in path order, with a label on each other import in the cycle. A module that imports itself is a
   cycle of one. Keeping modules layered lets each be compiled before the modules that import it.
 - **`math` and `strings` are built-in modules,** in every program: [21](21-math.md) and [22](22-strings.md). Their paths
-  are reserved, and a script module or a host module with one of them, or a script module with a host module's path, is
-  an error at the import (E1712).
+  are reserved, and a script module with one of them, or with a host module's path, is an error at the import (E1712).
+  *Pending user review (plans/007-boundary 01):* a host module never has one of them, since the host is refused it
+  when it registers the module ([20](20-the-host.md#what-the-host-api-refuses)).
 
 ```pyco
 import first

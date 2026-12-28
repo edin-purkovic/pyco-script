@@ -9,6 +9,7 @@
 #include "differential/drawn_layouts.h"
 #include "fuzzer/fuzzer.h"
 #include "generator/generator.h"
+#include "test_host/test_host.h"
 
 #include <pyco-script/pyco_script.h>
 #include <pyco-script/src/compile_time/compile_time.h>
@@ -346,12 +347,6 @@ static bool _example_read(void *user_data, core::string_view_t path, core::strin
         }
     }
     return false;
-}
-
-static bool _example_host(void *user_data, core::string_view_t path)
-{
-    PYCO_SCRIPT_UNUSED(user_data);
-    return core::equal(path, core::text("test"));
 }
 
 // R7 (plans/003 10): the example, its mutated file as mutated, compiled once more through pyco_script.h as a host
@@ -732,7 +727,7 @@ static bool _places_counted(const allocator_t *allocator, const ir::program_t *i
 static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out, _places_t *places, semantic::layout_giver_t layouts = {})
 {
     _mutated_example_t files = {.specification = specification, .example = example, .mutated_file = UINT32_MAX, .mutated_text = {}};
-    semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+    semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .host = test_host::declarations()};
     source::registry_t registry = {.allocator = allocator};
     core::interner_t interner = {.allocator = allocator, .map_seed = seed};
     diagnostics::list_t list = {.allocator = allocator, .map_seed = seed};
@@ -1796,7 +1791,7 @@ void checker_survives_mutated_examples(test::context_t *context)
         uint32_t file = example.first_file + test::below(&random, example.file_count);
         bool built = _mutate(context->allocator, &random, specification.files.data[file].text, &mutated);
         _mutated_example_t files = {.specification = &specification, .example = &example, .mutated_file = file, .mutated_text = {.data = mutated.data, .length = mutated.count}};
-        semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+        semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .host = test_host::declarations()};
         const char *what = "failed";
         bool compiled = false;
         sound = built;
@@ -1841,7 +1836,7 @@ static void _check_listed(test::context_t *context, const _mutated_example_t *fi
 {
     const allocator_t *allocator = context->allocator;
     *listed = {.registry = {.allocator = allocator}, .interner = {.allocator = allocator}, .list = {.allocator = allocator, .count_maximum = count_maximum, .text_maximum = text_maximum}, .status = {}, .checked = false};
-    semantic::resolver_source_t source = {.user_data = const_cast<_mutated_example_t *>(files), .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+    semantic::resolver_source_t source = {.user_data = const_cast<_mutated_example_t *>(files), .list = _example_list, .read = _example_read, .host = test_host::declarations()};
     semantic::program_t program = {.allocator = allocator};
     semantic::model_t model = {.allocator = allocator};
     compile_time::state_t running = compile_time::state(allocator, &program, &listed->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
@@ -2325,7 +2320,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         uint32_t file = example.first_file;
         bool built = _mutate_values(context->allocator, &random, specification.files.data[file].text, &mutated);
         _mutated_example_t files = {.specification = &specification, .example = &example, .mutated_file = file, .mutated_text = {.data = mutated.data, .length = mutated.count}};
-        semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+        semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .host = test_host::declarations()};
         source::registry_t registry = {.allocator = context->allocator};
         core::interner_t interner = {.allocator = context->allocator};
         diagnostics::list_t list = {.allocator = context->allocator};
@@ -2397,7 +2392,7 @@ static pyco_script::compiled_t _compiled_by_the_api(core::string_view_t text, bo
         return pyco_script::compiled_t::refused;
     }
     pyco_script::program_t *program = nullptr;
-    pyco_script::compiled_t compiled = pyco_script::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS}, &program);
+    pyco_script::compiled_t compiled = pyco_script::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS, .host = test_host::shared()}, &program);
     if (program != nullptr)
     {
         pyco_script::destroy(program);
@@ -2413,7 +2408,7 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
     // the checker did not, whose limits are theirs (AQ675). False with the failure printed.
     test::context_t *context = static_cast<test::context_t *>(user_data);
     _one_file_t file = {.text = {.data = reinterpret_cast<const char *>(data), .length = static_cast<uint32_t>(size)}};
-    semantic::resolver_source_t source = {.user_data = &file, .list = _one_file_list, .read = _one_file_read, .is_host_module = _example_host};
+    semantic::resolver_source_t source = {.user_data = &file, .list = _one_file_list, .read = _one_file_read, .host = test_host::declarations()};
     bool sound = false;
     bool accounted = false;
     bool compiled = false;

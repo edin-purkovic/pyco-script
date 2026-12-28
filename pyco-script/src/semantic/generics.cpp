@@ -74,10 +74,10 @@ namespace pyco_script
             diagnostics::note(checker->diagnostics, core::view(note));
             // The fix adds the constraint after the parameter's last part: `T` becomes `T: name`, `T: ordered` becomes
             // `T: ordered + name`.
-            const _context_t context = _context(checker, row.file);
-            source::range_t declared = _range(context, row.node);
+            const _context_t context = _context(checker, place_of(row).file);
+            source::range_t declared = _range(context, place_of(row).node);
             core::string_builder_t *added = _scratch(checker);
-            bool alone = syntax::child_count(context.tree, row.node) == 1;
+            bool alone = syntax::child_count(context.tree, place_of(row).node) == 1;
             if (!core::append(added, core::text(alone ? ": " : " + ")) || !core::append(added, name))
             {
                 _refused(checker);
@@ -106,7 +106,7 @@ namespace pyco_script
         {
             const type_table_t *types = &checker->model->types;
             const symbol_row_t &row = _row(checker, generic);
-            const _context_t context = _context(checker, row.file);
+            const _context_t context = _context(checker, place_of(row).file);
             for (uint32_t parameter = row.first_field; parameter < row.first_field + row.field_count && !checker->refused; parameter++)
             {
                 const symbol_row_t &held = _row(checker, {parameter});
@@ -132,11 +132,11 @@ namespace pyco_script
                         continue;
                     }
                     // At the second interface's name among the parameter's constraints, found by what each names.
-                    uint32_t at = held.name_node;
+                    uint32_t at = place_of(held).name_node;
                     uint32_t interfaces = 0;
-                    for (uint32_t part = 1; part < syntax::child_count(context.tree, held.node); part++)
+                    for (uint32_t part = 1; part < syntax::child_count(context.tree, place_of(held).node); part++)
                     {
-                        uint32_t node = syntax::child(context.tree, held.node, part);
+                        uint32_t node = syntax::child(context.tree, place_of(held).node, part);
                         symbol_t named = _kind(context, node) == syntax::node_kind_t::name ? _lookup(checker, context, _name(context, node)) : symbol_t{0};
                         if (named._value != 0 && _row(checker, named).kind == symbol_kind_t::constraint)
                         {
@@ -472,8 +472,8 @@ namespace pyco_script
         static uint64_t _source_bytes(_checker_t *checker, symbol_t generic)
         {
             const symbol_row_t &row = _row(checker, generic);
-            const _context_t context = _context(checker, row.file);
-            return _range(context, row.node).end._value - _range(context, row.name_node).start._value;
+            const _context_t context = _context(checker, place_of(row).file);
+            return _range(context, place_of(row).node).end._value - _range(context, place_of(row).name_node).start._value;
         }
 
         // E9924's bound (R12): 1,048,576 bytes and 256 for each byte of the program's source.
@@ -673,7 +673,7 @@ namespace pyco_script
             bool method = row.kind == symbol_kind_t::method;
             const symbol_row_t receiver = method ? _row(checker, {generic._value + 1}) : symbol_row_t{};
             uint32_t table = checker->model->files.count + checker->instances.count;
-            symbol_t made = _add_symbol(checker, {.kind = method ? symbol_kind_t::method : symbol_kind_t::function, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node,
+            symbol_t made = _add_symbol(checker, {.kind = method ? symbol_kind_t::method : symbol_kind_t::function, .name = row.name, .module = row.module, ._place = place_of(row),
                                                   .type = signature, .flags = (row.flags & ~SYMBOL_GENERIC) | SYMBOL_INSTANCE, .target = generic, .first_field = table});
             if (made._value == 0)
             {
@@ -685,8 +685,7 @@ namespace pyco_script
                 checker->substituting_at = asked;
                 substituted = _substitute(checker, generic, arguments, receiver.type, &held);
                 checker->substituting_at = substituting_at;
-                symbol_t made_receiver = substituted ? _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = receiver.name, .module = receiver.module, .file = receiver.file, .node = receiver.node,
-                                                                            .name_node = receiver.name_node, .type = held, .flags = SYMBOL_RECEIVER, .mode = receiver.mode})
+                symbol_t made_receiver = substituted ? _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = receiver.name, .module = receiver.module, ._place = place_of(receiver), .type = held, .flags = SYMBOL_RECEIVER, .mode = receiver.mode})
                                                  : symbol_t{0};
                 if (made_receiver._value == 0)
                 {
@@ -746,7 +745,7 @@ namespace pyco_script
                 _refused(checker);
                 return false;
             }
-            *made = _add_symbol(checker, {.kind = kind, .name = name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = TYPE_ERROR,
+            *made = _add_symbol(checker, {.kind = kind, .name = name, .module = row.module, ._place = place_of(row), .type = TYPE_ERROR,
                                           .flags = SYMBOL_TYPE | SYMBOL_INSTANCE | (row.flags & SYMBOL_EXPORTED), .target = generic});
             if (made->_value == 0)
             {
@@ -768,8 +767,8 @@ namespace pyco_script
 
         bool _own_instance(_checker_t *checker, symbol_t generic, core::view_t<const type_t> parameters, symbol_t *instance)
         {
-            const _context_t context = _context(checker, _row(checker, generic).file);
-            bool structure = _kind(context, _row(checker, generic).node) == syntax::node_kind_t::struct_definition;
+            const _context_t context = _context(checker, place_of(_row(checker, generic)).file);
+            bool structure = _kind(context, place_of(_row(checker, generic)).node) == syntax::node_kind_t::struct_definition;
             uint64_t hash = _instance_hash(generic, parameters);
             uint32_t last = 0;
             PYCO_SCRIPT_ASSERT(_instance_found(checker, generic, parameters, hash, &last) == 0, "one own instance a generic type");
@@ -804,7 +803,7 @@ namespace pyco_script
         static symbol_t _copied_field(_checker_t *checker, symbol_t from, symbol_t owner, symbol_t record)
         {
             const symbol_row_t row = _row(checker, from);
-            symbol_t made = _add_symbol(checker, {.kind = row.kind, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = TYPE_ERROR,
+            symbol_t made = _add_symbol(checker, {.kind = row.kind, .name = row.name, .module = row.module, ._place = place_of(row), .type = TYPE_ERROR,
                                                   .flags = row.flags & (SYMBOL_ERRONEOUS | SYMBOL_DEFAULT_ERRONEOUS), .target = owner});
             bool named = record._value != 0 && _member(checker, row.target, row.name)._value == from._value;
             if (made._value != 0 && named && !core::insert(&checker->members, _member_key(record, row.name), made))
@@ -1286,7 +1285,8 @@ namespace pyco_script
                     // that was some instance's type number answered "not complete", and a constraint passed quietly).
                     kept = core::push(&pending, operands[0]);
                 }
-                else if (row.kind != type_kind_t::signature && row.kind != type_kind_t::interface && row.kind != type_kind_t::parameter && row.kind != type_kind_t::distinct)
+                else if (row.kind != type_kind_t::signature && row.kind != type_kind_t::interface && row.kind != type_kind_t::parameter && row.kind != type_kind_t::distinct &&
+                         row.kind != type_kind_t::handle)
                 {
                     // An optional, a result, several results, an array, a map, a span: each operand a type.
                     for (uint32_t operand = 0; operand < row.count && kept; operand++)

@@ -73,6 +73,7 @@ namespace pyco_script
                 case semantic::type_kind_t::vector:
                 case semantic::type_kind_t::quaternion:
                 case semantic::type_kind_t::matrix:
+                case semantic::type_kind_t::handle:
                     break;
                 case semantic::type_kind_t::structure:
                 {

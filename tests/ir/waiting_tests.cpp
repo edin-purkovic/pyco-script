@@ -95,7 +95,7 @@ namespace
         {"    held, other := $, x\n    return held + other - x\n", 1, 0},
     };
 
-    struct type_row_t
+    struct typed_row_t
     {
         const char *type;
         bool floating;
@@ -104,7 +104,7 @@ namespace
         int32_t defaults; // the kind whose default the type is: 0 none, 1 an integer's, 2 a float's
     };
 
-    const type_row_t TYPES[] = {
+    const typed_row_t TYPES[] = {
         {"int", false, true, false, 1}, {"int8", false, true, false, 0}, {"uint8", false, false, false, 0}, {"int64", false, true, false, 0}, {"tile", false, true, true, 0}, {"float", true, true, false, 2}, {"float64", true, true, false, 0}, {"rate", true, true, true, 0},
     };
 
@@ -126,7 +126,7 @@ namespace
     }
 
     // `halves` as a value of the type, in the type.
-    bool _number(core::string_builder_t *out, const type_row_t &type, int32_t halves)
+    bool _number(core::string_builder_t *out, const typed_row_t &type, int32_t halves)
     {
         return core::append(out, core::text(type.type)) && core::append_byte(out, '(') && core::append_unsigned(out, static_cast<uint32_t>(halves / 2)) && (!type.floating || core::append(out, core::text(halves % 2 != 0 ? ".5" : ".0"))) &&
                core::append_byte(out, ')');
@@ -137,7 +137,7 @@ namespace
                              "first :: function[A](a A, _b A) A {\n    return a\n}\n\nsecond :: function[A](_a A, b A) A {\n    return b\n}\n\n";
 
     // One function a place and a waiting expression, and its two calls in `main`.
-    bool _place(core::string_builder_t *text, core::string_builder_t *main, const type_row_t &type, const waiting_row_t &waiting, const place_row_t &place, uint32_t number)
+    bool _place(core::string_builder_t *text, core::string_builder_t *main, const typed_row_t &type, const waiting_row_t &waiting, const place_row_t &place, uint32_t number)
     {
         bool written = _write(text, "at_# :: function(c bool, k int, x T) T {\n", type.type, "", number) && _write(text, place.text, type.type, waiting.text, number) && core::append(text, core::text("}\n\n"));
         written = written && _write(main, "    if at_#(true, 1, 11) != ", type.type, "", number) && _number(main, type, waiting.first * place.times + place.more);
@@ -153,7 +153,7 @@ void what_waits_takes_its_places_type(test::context_t *context)
     // as an argument a type parameter is inferred from; and where nothing gives one, the default of their kind. A type
     // a program, a function a place: the program gives the number of the first that is wrong.
     uint32_t cases = 0;
-    for (const type_row_t &type : TYPES)
+    for (const typed_row_t &type : TYPES)
     {
         core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
         core::string_builder_t main = {.bytes = {.allocator = context->allocator}};

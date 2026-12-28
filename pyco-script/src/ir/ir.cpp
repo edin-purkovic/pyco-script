@@ -335,6 +335,8 @@ namespace pyco_script
             core::destroy(&program->field_leaves);
             core::destroy(&program->layout_words);
             core::destroy(&program->host_types);
+            core::destroy(&program->host_constants);
+            core::destroy(&program->host_names);
             core::destroy(&program->constants);
             core::destroy(&program->leaves);
             core::destroy(&program->constant_references);

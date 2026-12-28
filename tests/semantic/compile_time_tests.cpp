@@ -77,12 +77,12 @@ static semantic::symbol_t _constant_named(const compiled_program_t *compiled, co
     for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
     {
         const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
-        if (row.kind != semantic::symbol_kind_t::constant || row.file != 0)
+        if (row.kind != semantic::symbol_kind_t::constant || place_of(row).file != 0)
         {
             continue;
         }
-        const syntax::tree_t *tree = core::at(&compiled->program.files, row.file);
-        core::string_view_t written = source::text(&compiled->registry, syntax::range(tree, row.name_node));
+        const syntax::tree_t *tree = core::at(&compiled->program.files, place_of(row).file);
+        core::string_view_t written = source::text(&compiled->registry, syntax::range(tree, place_of(row).name_node));
         if (written.length == strlen(name) && memcmp(written.data, name, written.length) == 0)
         {
             return {symbol};

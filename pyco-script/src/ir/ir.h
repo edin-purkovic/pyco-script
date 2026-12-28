@@ -747,6 +747,17 @@ namespace pyco_script
             uint64_t value;     // a payload-less enum's case: its value's bits
         };
 
+        // A constant of its host the program uses (plans/007-boundary 01 Y3): its name with its module's path, its text
+        // type, and its value: a scalar's bits, an enum's case's place among its cases, a string's among the program's
+        // strings, or, of any type with a structure else, its struct constant, which the block may hold whole.
+        struct host_constant_t
+        {
+            uint32_t name_first; // in the program's host_names
+            uint32_t name_length;
+            uint32_t text_type;
+            uint64_t value;
+        };
+
         // A program: every function of every module, in symbol id order, each called by its index here (R1). A
         // function is built by build_function alone, so a compile-time call can build its callee on demand (V15), and a
         // call needs only its callee's signature.
@@ -801,10 +812,12 @@ namespace pyco_script
             core::array_t<text_child_t> text_children;          // each text type's, a run
             core::array_t<char> text_names;                     // their names
             core::hash_map_t<uint64_t, uint32_t> _by_text;      // a checker's type, or a case's or a result's payload, to its text type
-            // The types of its host the program uses, by their text types (plans/007-boundary 01 Y3, D18): each struct
-            // whose layout is given, and each enum without payloads and each handle such a struct holds. The
-            // compile-time program has none.
+            // What the program uses of its host (plans/007-boundary 01 Y3, D18): its types by their text types, each
+            // struct whose layout is given, and each enum without payloads and each handle, those a used one holds
+            // among them; and its constants by their names, rising. The compile-time program has none.
             core::array_t<uint32_t> host_types;
+            core::array_t<host_constant_t> host_constants;
+            core::array_t<char> host_names; // `test.LIMIT`, each constant's
             // The distinct formats the built functions' text writes give, a text type's and a specifier each, as the
             // builder meets them (005/05 R27): a count no pass changes, which codegen holds E9913 to, so an
             // interpolation the optimizer removes changes no verdict (D19's AQ136 bullet).

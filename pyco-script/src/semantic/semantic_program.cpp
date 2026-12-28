@@ -186,7 +186,7 @@ namespace pyco_script
 
         uint32_t run_expression(const syntax::tree_t *tree, const symbol_row_t &constant)
         {
-            return constant.kind == symbol_kind_t::length ? constant.node : syntax::child(tree, constant.node, syntax::child_count(tree, constant.node) - 1);
+            return constant.kind == symbol_kind_t::length ? place_of(constant).node : syntax::child(tree, place_of(constant).node, syntax::child_count(tree, place_of(constant).node) - 1);
         }
 
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol)

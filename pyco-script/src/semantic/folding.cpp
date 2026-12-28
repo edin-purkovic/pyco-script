@@ -332,6 +332,7 @@ namespace pyco_script
             case type_kind_t::quaternion:
             case type_kind_t::matrix:
             case type_kind_t::interface:
+            case type_kind_t::handle:
             case type_kind_t::parameter: // no value of a parameter's type is constant in its generic (03 R3)
                 break;
             }

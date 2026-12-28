@@ -211,12 +211,12 @@ namespace
     // `table`'s entries checked: each at its value's index, its kinds or its reason and not both, its kinds exactly
     // the kinds whose FIXED charges name it (`entries`, the table's own, or the rows' when null), and a row with a
     // reason charged no fixed steps (`fixed[index]`, its fixed charge). Each fault printed; the count returned.
-    uint32_t _rows_faults(const char *table, const constant_row_t *rows, uint32_t count, const uint32_t *fixed, const uint32_t *entries)
+    uint32_t _rows_faults(const char *table, const constant_charge_row_t *rows, uint32_t count, const uint32_t *fixed, const uint32_t *entries)
     {
         uint32_t faults = 0;
         for (uint32_t index = 0; index < count; index++)
         {
-            const constant_row_t &row = rows[index];
+            const constant_charge_row_t &row = rows[index];
             bool kinds = row.kinds[0] != 0;
             bool reason = row.reason[0] != 0;
             const char *fault = row.value != index ? "not at its value's index, or listed twice" : kinds == reason ? "neither kinds nor a reason, or both" : reason && fixed[index] != 0 ? "a reason, and a fixed charge" : nullptr;

@@ -12,8 +12,9 @@ the compiler or the VM checks.
   payload-less enums and events, and registers them before it compiles a program. A script imports them exactly as it
   imports a script module ([17](17-modules.md#imports)), under the same rules: qualified or selective, unused imports
   warned about, names under the shadowing ban.
-- A host module and a script module with the same path, or a host module named `math` or `strings`, is an error at the
-  import (E1712).
+- A host module and a script module with the same path is an error at the import (E1712). *Pending user review
+  (plans/007-boundary 01):* a host module named `math` or `strings` is refused when the host registers it
+  ([below](#what-the-host-api-refuses)), so no import meets one.
 - **The host's resolver** is how a program's script modules are found: the host maps each imported path to source text,
   and the standard resolver ([17](17-modules.md#modules-and-files)) is one such mapping.
 - The examples use the runner's test host, whose one module `test` is listed in the
@@ -32,6 +33,18 @@ error, never a script's. The host API refuses:
   ([below](#host-value-types));
 - a host module whose path is `math` or `strings`, and a second annotation with a registered name
   ([19](19-annotations.md#registration));
+- *Pending user review (plans/007-boundary 01):* what follows here, up to the coroutines' line:
+  - a module's path that is not `snake_case` names with dots between them, or that is registered already;
+  - a name a script could not declare in that module: no identifier, a keyword,
+    a predeclared name, one declared already, or one not spelled as its kind is
+    ([02](02-declarations-and-scopes.md#names));
+  - a host value type of no size or of 2^31 bytes and more, whose size is no multiple of its alignment, whose
+    alignment is no power of two or is past 16, or that names a type declared after it or not at all;
+  - a host enum with no case, with two cases of one name or of one value, or with a value its integer type can't hold;
+  - a constant that is a handle or holds one, that holds a value no script could make (a `bool` that is neither 0 nor
+    1, an enum's value no case has, a string that is not UTF-8), or whose string, array or map inside a struct is not
+    the empty one;
+  - anything registered once a program was compiled with the host;
 - an `awaitable` host function that is also `may_call_script`, or whose result is not a task type, and the misuses of
   coroutine roots [23](23-coroutines.md#steps-depth-and-events) lists.
 
@@ -48,6 +61,9 @@ A handle names an object the host owns, as an opaque 64-bit value: `scene.node`,
 - **The language says nothing about what a stale or zero handle does.** That is each host function's behaviour, which
   it declares: a lookup returns `?node`, `none` when there is no such object, and a function given a handle it can't use
   may trap with a host trap ([below](#host-traps)).
+- *Pending user review (plans/007-boundary 01):* **a handle converts to and from nothing** but a distinct type of its
+  own ([below](#host-methods)). `uint64(target)`, `test.object(5)` and a conversion between two handle types are errors
+  (E0310), since nothing inside a handle is reached except through the host.
 - **Text form:** the type's name and the handle's 64 bits in hex, `test.object(0x0000000000000002)`.
 
 ```pyco
@@ -63,6 +79,44 @@ main :: function() (test.object, bool, bool, ?int, ?test.object) {
 # expect: test.object(0x0000000000000002), false, true, 10, none
 ```
 
+```pyco
+import test
+
+main :: function() uint64 {
+    return uint64(test.object{})   # expect error E0310 at "uint64(test.object{})"
+}
+```
+
+### Host enums and constants
+
+*Pending user review (plans/007-boundary 01), the whole section:*
+
+- **A host enum has no payloads,** and a script uses it as its own: its cases, `match`, conversions to its integer type
+  and back ([07](07-enums-and-match.md)). **Its default is the first case the host registers.**
+- **A host constant is a constant of the script's** ([02](02-declarations-and-scopes.md#constants)): it folds, and it
+  can be an array's length. Its type is any shareable one ([below](#host-layouts)) that holds no handle, since a handle
+  names an object of the running host, and a constant is kept in the compiled program.
+- **Bytes a value type leaves unnamed are zero in a constant,** whatever the host's own value held there, so one host
+  compiles one program to the same bytes every time.
+
+```pyco
+import test
+
+HALF :: test.LIMIT / 2
+
+name :: function(chosen test.level) string {
+    return match chosen {
+        .low => "low"
+        .high => "high"
+    }
+}
+
+main :: function() (test.level, uint8, string, int) {
+    return test.level{}, uint8(test.level.high), name(test.level.high), HALF
+}
+# expect: test.level.low, 1, "high", 50
+```
+
 ### Host value types
 
 A host value type is a struct the host declares field by field, `test.particle`, with each field's name, type and byte
@@ -72,8 +126,13 @@ offset, and the struct's size and alignment.
   `&` or by `&mutable`.
 - **The host may leave bytes unnamed,** for padding or for fields it keeps to itself. A script never sees them; a
   literal or `T{}` zeroes them, and a copy carries them along, since copying a host value type copies its bytes.
+  *Pending user review (plans/007-boundary 01):* a string, an array or a map it holds is copied as any struct's is.
+  Unnamed bytes never count in `==`, in a map's key or in the text form.
+- *Pending user review (plans/007-boundary 01):* **its fields are in the order of their offsets,** whatever order the
+  host names them in, as a C++ struct's members are. The text form writes them so.
 - **What the host API checks** before it accepts the declaration: every named field is aligned for its type and lies
-  inside the size, no two fields overlap, and every field's type is shareable ([below](#host-layouts)).
+  inside the size, no two fields overlap, and every field's type is shareable ([below](#host-layouts)). *Pending user
+  review (plans/007-boundary 01):* its alignment is 16 at most.
 - A script can't define methods on it (E0611) but can wrap it: `pose :: distinct scene.transform` takes methods
   ([16](16-type-definitions.md#distinct-types)).
 
@@ -561,8 +620,11 @@ A type is **shareable** when it is made only of the kinds below other than spans
 - **Copying and destroying.** A value of a type that holds a string, an array, a map or an interface value is copied and
   destroyed only with its type's own functions, since a byte copy would break their counts. Every other shareable type
   is copied by its bytes.
-- **Zero.** For a type made only of shareable kinds, all zero bytes are its default value exactly when no field default
-  says otherwise. Reflection tells a host whether that holds, so it can clear memory rather than copy the default.
+- **Zero.** For a type made only of shareable kinds, all zero bytes are its default value unless something in it says
+  otherwise: a field's default, or, *pending user review (plans/007-boundary 01, AQ703),* a `quat`, a `mat3` or a
+  `mat4`, whose default is the identity ([15](15-vectors-and-matrices.md)), or an enum whose first case is not 0
+  ([07](07-enums-and-match.md)). Reflection tells a host whether that holds, so it can clear memory rather than copy
+  the default.
 
 ## The boundary
 

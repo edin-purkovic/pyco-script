@@ -75,14 +75,6 @@ namespace pyco_script
         return reading->files->read && reading->files->read(reading->files->user_data, api::text(path), &given) && _copy(reading->compiler, given, text);
     }
 
-    // M5 adds host modules (docs/language/20, "Host modules"); this version's host declares none.
-    static bool _is_host_module(void *user_data, core::string_view_t path)
-    {
-        PYCO_SCRIPT_UNUSED(user_data);
-        PYCO_SCRIPT_UNUSED(path);
-        return false;
-    }
-
     // The compiler as a new compile finds it: the last compile's sources, model, IR and diagnostics given back.
     static void _reset(compiler_t *compiler)
     {
@@ -112,8 +104,19 @@ namespace pyco_script
     {
         _reset(compiler);
         const allocator_t *allocator = compiler->allocator;
+        // The host closed first, so what is read here is what every later compile reads (plans/007-boundary 01 Q2).
+        host::declarations_t declared = {};
+        if (options.host)
+        {
+            host::close(&options.host->registry);
+            if (!host::is_valid(&options.host->registry))
+            {
+                return compiled_t::bad_host;
+            }
+            declared = host::declarations(&options.host->registry);
+        }
         _reading_t reading = {.compiler = compiler, .files = &options.files, .paths = nullptr};
-        semantic::resolver_source_t source = {.user_data = &reading, .list = _list, .read = _read, .is_host_module = _is_host_module};
+        semantic::resolver_source_t source = {.user_data = &reading, .list = _list, .read = _read, .host = options.host ? &declared : nullptr};
         bool kept = semantic::resolve(source, api::view(options.root), &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->program);
         // A constant's run (plans/006-abstraction 04 R18): the compile's compile-time state, its runner handed to the
         // check and the state gone once the check returns.
@@ -278,7 +281,8 @@ namespace pyco_script
         core::float_environment_t entered = core::enter_float_environment();
         compiled_t compiled = _compile(compiler, options, program);
         core::leave_float_environment(entered);
-        if (compiled == compiled_t::refused)
+        compiler->program.source = {}; // the host's files and declarations, which last no longer than the compile
+        if (compiled == compiled_t::refused || compiled == compiled_t::bad_host)
         {
             diagnostics::finish_empty(&compiler->diagnostics); // whichever stage was refused, so no reader meets half a list
         }

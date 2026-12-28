@@ -604,6 +604,22 @@ namespace pyco_script
             return type;
         }
 
+        bool intern_handle(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *handle)
+        {
+            return _intern_named(table, type_kind_t::handle, {.data = &symbol, .count = 1}, name, handle);
+        }
+
+        bool is_handle(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::handle;
+        }
+
+        uint32_t handle_symbol(const type_table_t *table, type_t handle)
+        {
+            PYCO_SCRIPT_ASSERT(is_handle(table, handle), "a handle");
+            return _operand(table, handle, 0);
+        }
+
         bool is_enumeration(const type_table_t *table, type_t type)
         {
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::enumeration;
@@ -723,13 +739,13 @@ namespace pyco_script
         type_t lowered(const type_table_t *table, type_t type)
         {
             type = representation(table, type);
-            return is_enumeration(table, type) && !has_payloads(table, type) ? enumeration_underlying(table, type) : type;
+            return is_handle(table, type) ? TYPE_UINT64 : is_enumeration(table, type) && !has_payloads(table, type) ? enumeration_underlying(table, type) : type;
         }
 
         type_t operand_representation(const type_table_t *table, type_t type)
         {
             type = representation(table, type);
-            return is_enumeration(table, type) ? TYPE_NONE : type;
+            return is_enumeration(table, type) || is_handle(table, type) ? TYPE_NONE : type;
         }
 
         uint32_t parameter_count(const type_table_t *table, type_t signature)
@@ -860,6 +876,7 @@ namespace pyco_script
             case type_kind_t::matrix:
             case type_kind_t::interface:
             case type_kind_t::parameter:
+            case type_kind_t::handle:
                 return 0;
             }
             return 0;

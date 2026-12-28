@@ -100,16 +100,6 @@ void paths_that_name_nothing_are_reported(test::context_t *context)
                                                                                                          "W0203 shapes.pyco:1 `X`\n"},
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
-    // A host that declares `math` or `strings` has taken a path the language reserves (17 "The import graph").
-    const program_file_t math[] = {{"main.pyco", "import math\n\nX :: math.PI\n"}};
-    const program_file_t strings[] = {{"main.pyco", "import strings { length }\n"}};
-    compiled_program_t compiled = {};
-    compile_hosted(context->allocator, context->allocator, math, PYCO_SCRIPT_COUNT_OF(math), nullptr, "math", &compiled);
-    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E1712 main.pyco:1 `math`\n", "a host's math") && compiled.model.status == semantic::status_t::failed);
-    destroy_program(&compiled);
-    compile_hosted(context->allocator, context->allocator, strings, PYCO_SCRIPT_COUNT_OF(strings), nullptr, "strings", &compiled);
-    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E1712 main.pyco:1 `strings`\n", "a host's strings") && compiled.model.status == semantic::status_t::failed);
-    destroy_program(&compiled);
 }
 
 void import_cycles_are_one_report_per_component(test::context_t *context)
@@ -368,9 +358,9 @@ void imports_reach_constants_across_modules(test::context_t *context)
 
 void unsupported_modules_end_the_compilation(test::context_t *context)
 {
-    // An import of a host module (M5) ends the compilation `unsupported`, the names it binds quiet, and so does a
-    // `strings` call in a field's default (V15's compile-time call at 04-2's place; a module constant's runs since
-    // 006/04-1); the status names the first in path and source order, an import before the definitions below it.
+    // A host's function, its handle's member, its event and what a coroutine waits for end the compilation
+    // `unsupported` where a script reaches one (plans/007-boundary 01 Q7), and so does a task's type; the status names
+    // the first in path and source order. An import of the host's module ends nothing.
     struct case_t
     {
         program_file_t files[3];
@@ -378,8 +368,16 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
         const char *feature;
     };
     const case_t CASES[] = {
-        {{{"main.pyco", "import test\n\nX :: test.value\n"}}, 1, "host_modules"},
-        {{{"main.pyco", "import test\n\npoint :: struct { x int }\n"}}, 1, "host_modules"},
+        {{{"main.pyco", "import test\n\nmain :: function() int {\n    return test.square(2)\n}\n"}}, 1, "host_functions"},
+        {{{"main.pyco", "import test\n\nmain :: function() int {\n    call := test.square\n    return call(2)\n}\n"}}, 1, "host_functions"},
+        {{{"main.pyco", "import test { log }\n\nmain :: function() {\n    log(\"text\")\n}\n"}}, 1, "host_functions"},
+        {{{"main.pyco", "import test\n\nread :: function(object test.object) int {\n    return object.value\n}\n"}}, 1, "host_functions"},
+        {{{"main.pyco", "import test\n\nread :: function(object test.object) int {\n    return object.doubled()\n}\n"}}, 1, "host_functions"},
+        // A write of the host's object, which no variable is: a by-value parameter's, and one in a field of another.
+        {{{"main.pyco", "import test\n\nwrite :: function(object test.object) {\n    object.value = 1\n}\n"}}, 1, "host_functions"},
+        {{{"main.pyco", "import test\n\nrow :: struct { who test.object }\n\nwrite :: function(&held row) {\n    held.who.value += 1\n}\n"}}, 1, "host_functions"},
+        {{{"main.pyco", "import test\n\nmain :: function() {\n    test.happened(1)\n}\n"}}, 1, "events"},
+        {{{"main.pyco", "import test\n\nmain :: function() {\n    wait := test.turns(1)\n}\n"}}, 1, "coroutines"},
         {{{"main.pyco", "import shapes\n\npending :: async[int]\n"}, {"shapes.pyco", "import math\n"}}, 2, "coroutines"},
     };
     uint32_t rows = 0;

@@ -36,7 +36,8 @@ namespace pyco_script
         struct _answer_t
         {
             import_kind_t kind;
-            uint32_t found;           // a script module's
+            module_kind_t made;       // a module's: whose names it holds
+            uint32_t found;           // a script module's; a host's: its index in the host's declarations
             code_t code;              // why it names nothing: E1702, E1703, E1704 or E1712
             core::string_view_t path; // the file a file module reads, to find it again
         };
@@ -229,18 +230,17 @@ namespace pyco_script
             }
             core::string_view_t file = _listed(resolver, _list(resolver, parent), core::view(path));
             _listing_t files = _list(resolver, directory);
-            bool reserved = core::equal(dotted, core::text("math")) || core::equal(dotted, core::text("strings"));
-            bool host = resolver->source->is_host_module(resolver->source->user_data, dotted);
-            if (reserved || host)
+            uint32_t declared = resolver->source->host == nullptr ? UINT32_MAX : host::find_module(resolver->source->host, dotted);
+            module_kind_t made = core::equal(dotted, core::text("math")) ? module_kind_t::math : core::equal(dotted, core::text("strings")) ? module_kind_t::strings : declared != UINT32_MAX ? module_kind_t::host : module_kind_t::script;
+            if (made != module_kind_t::script)
             {
-                // A script module may not take a path the language or the host has, nor a host's module the language's
-                // (17 "The import graph").
-                if (file.length || files.count || (reserved && host))
+                // A script module may not take a path the language or the host has (17 "The import graph"); a host's
+                // module of the language's is refused where it is registered (20).
+                if (file.length || files.count)
                 {
                     return _answer(resolver, dotted, {.kind = import_kind_t::none, .code = code_t::e1712});
                 }
-                import_kind_t kind = host ? import_kind_t::host : (core::equal(dotted, core::text("math")) ? import_kind_t::math : import_kind_t::strings);
-                return _answer(resolver, dotted, {.kind = kind});
+                return _answer(resolver, dotted, {.kind = import_kind_t::module, .made = made, .found = declared});
             }
             if (file.length && files.count)
             {
@@ -384,6 +384,64 @@ namespace pyco_script
             return core::at(file_of, first.read) < core::at(file_of, second.read);
         }
 
+        // The rows of the modules that are no script's, each once, after every script's: `math` and `strings` where an
+        // import names one, then the host's in the order it registered them, each one imported and each whose types one
+        // of those is made of, since a script that imports `scene` alone may meet a `physics.body` through it. `rows`
+        // gives each one's row, `math`'s, `strings`' and then the host's; UINT32_MAX for one that has none.
+        static bool _add_made_modules(_resolver_t *resolver, core::array_t<uint32_t> *rows)
+        {
+            const host::declarations_t *host = resolver->source->host;
+            uint32_t declared = host == nullptr ? 0 : host->modules.count;
+            if (!core::resize(rows, 2 + declared))
+            {
+                return false;
+            }
+            for (uint32_t row = 0; row < rows->count; row++)
+            {
+                rows->data[row] = UINT32_MAX;
+            }
+            for (uint32_t index = 0; index < resolver->imports.count; index++)
+            {
+                const _answer_t &answer = core::at(&resolver->answers, core::at(&resolver->imports, index).answer);
+                if (answer.kind == import_kind_t::module && answer.made != module_kind_t::script)
+                {
+                    core::at(rows, answer.made == module_kind_t::math ? 0 : answer.made == module_kind_t::strings ? 1 : 2 + answer.found) = 0;
+                }
+            }
+            for (bool met = true; met;)
+            {
+                met = false;
+                for (uint32_t index = 0; host != nullptr && index < host->needs.count; index++)
+                {
+                    const host::need_t &need = host->needs.data[index];
+                    if (core::at(rows, 2 + need.module) == 0 && core::at(rows, 2 + need.needed) != 0)
+                    {
+                        core::at(rows, 2 + need.needed) = 0;
+                        met = true;
+                    }
+                }
+            }
+            program_t *program = resolver->program;
+            for (uint32_t row = 0; row < rows->count; row++)
+            {
+                if (rows->data[row] != UINT32_MAX)
+                {
+                    rows->data[row] = program->modules.count;
+                    module_t made = {.path = row == 0 ? core::text("math") : row == 1 ? core::text("strings") : host->modules.data[row - 2].path,
+                                     .first_file = program->files.count,
+                                     .file_count = 0,
+                                     .siblings = 0,
+                                     .kind = row == 0 ? module_kind_t::math : row == 1 ? module_kind_t::strings : module_kind_t::host,
+                                     .declared = row < 2 ? 0 : row - 2};
+                    if (!core::push(&program->modules, made))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
         // The modules with files, the root first and the rest in path order, each with its files in path order, every
         // file given to its program module in the registry so the two agree; then every import in the program's terms
         // and order, `resolver->imports` sorted alike so each keeps its answer.
@@ -428,13 +486,18 @@ namespace pyco_script
                 source::set_module(resolver->registry, placed.registered, core::at(&module_of, placed.found));
                 kept = core::push(&program->files, static_cast<const syntax::tree_t *>(&core::at(&program->trees, placed.tree)));
             }
-            kept = kept && core::stable_sort(core::view(&resolver->imports), _seen_before, &ordering, allocator);
+            core::array_t<uint32_t> made_rows = {.allocator = allocator};
+            kept = kept && _add_made_modules(resolver, &made_rows) && core::stable_sort(core::view(&resolver->imports), _seen_before, &ordering, allocator);
             for (uint32_t index = 0; index < resolver->imports.count && kept; index++)
             {
                 const _seen_import_t &seen = core::at(&resolver->imports, index);
                 const _answer_t &answer = core::at(&resolver->answers, seen.answer);
                 import_t import = {.file = core::at(&file_of, seen.read), .node = seen.node, .kind = answer.kind, .module = 0};
-                if (answer.kind == import_kind_t::module)
+                if (answer.kind == import_kind_t::module && answer.made != module_kind_t::script)
+                {
+                    import.module = core::at(&made_rows, answer.made == module_kind_t::math ? 0 : answer.made == module_kind_t::strings ? 1 : 2 + answer.found);
+                }
+                else if (answer.kind == import_kind_t::module)
                 {
                     // A file module whose file a directory module took names nothing (E1704).
                     uint32_t module = core::at(&module_of, answer.found);
@@ -448,6 +511,7 @@ namespace pyco_script
             core::destroy(&module_of);
             core::destroy(&file_of);
             core::destroy(&file_count);
+            core::destroy(&made_rows);
             if (!kept)
             {
                 _refuse(resolver);
@@ -493,6 +557,10 @@ namespace pyco_script
             for (uint32_t module = 1; module < program->modules.count && !resolver->refused; module++)
             {
                 module_t &described = core::at(&program->modules, module);
+                if (described.kind != module_kind_t::script)
+                {
+                    break; // no file, nor has any after it
+                }
                 const syntax::tree_t *own = core::at(&program->files, described.first_file);
                 core::string_view_t own_path = source::file(resolver->registry, own->file).path;
                 core::string_builder_t *expected = &resolver->text;

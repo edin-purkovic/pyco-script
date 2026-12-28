@@ -431,9 +431,9 @@ namespace pyco_script
         // The bytecode text form of an IR text type (005/05 R25), added with every form it names first; false when the
         // builder refused, or `records_past` when the encoding names no more.
         [[nodiscard]] bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form);
-        // The types of its host the program uses, each recorded by its form (plans/007-boundary 01 Y3), the forms made
-        // first; false as `_text_form_of` is.
-        [[nodiscard]] bool _add_host_types(_function_state_t *state);
+        // The types and the constants of its host the program uses, recorded (plans/007-boundary 01 Y3), their forms
+        // and values made first; false as `_text_form_of` is.
+        [[nodiscard]] bool _add_host_uses(_function_state_t *state);
         // The program's struct constant of an IR one, its bytes laid out by its record; false when refused.
         [[nodiscard]] bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index);
         // The same constant held whole, with no reference, so it has a place (plans/006-abstraction 05 R16): its node

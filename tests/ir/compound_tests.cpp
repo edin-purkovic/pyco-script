@@ -12,7 +12,7 @@ namespace
 {
     // A type of a compound operator: a value, what the value's call writes over it, what the call gives, and the value
     // and what was given under the operator, worked out by hand.
-    struct type_row_t
+    struct typed_row_t
     {
         const char *type;
         const char *start;
@@ -22,7 +22,7 @@ namespace
         const char *result;
     };
 
-    const type_row_t TYPES[] = {
+    const typed_row_t TYPES[] = {
         {"int", "5", "90", "3", "+=", "8"},
         {"uint8", "uint8(5)", "uint8(90)", "uint8(3)", "-=", "uint8(2)"},
         {"float", "1.5", "9.0", "2.0", "*=", "3.0"},
@@ -81,7 +81,7 @@ namespace
     // What a mark in a piece of a program stands for, or null for a character that is its own: `@` the target's path
     // and `$` the loop's element's, and, standing alone, `T`, `S`, `W`, `G`, `O` and `R` the type's row, `V` and `M`
     // the variable's type and value, `X` what the call does beside, and `E` the loop's element's type.
-    const char *_mark(char mark, bool alone, const type_row_t &type, const target_row_t &target)
+    const char *_mark(char mark, bool alone, const typed_row_t &type, const target_row_t &target)
     {
         switch (alone || mark == '@' || mark == '$' ? mark : '\0')
         {
@@ -108,7 +108,7 @@ namespace
 
     // `text` with each mark written as what it stands for, whose own marks are written so too, and `#` as the case's
     // number.
-    bool _write(core::string_builder_t *out, const char *text, const type_row_t &type, const target_row_t &target, uint32_t number)
+    bool _write(core::string_builder_t *out, const char *text, const typed_row_t &type, const target_row_t &target, uint32_t number)
     {
         bool written = true;
         for (const char *at = text; *at != '\0' && written; at++)
@@ -136,7 +136,7 @@ void a_compound_write_reads_its_target_before_its_value(test::context_t *context
     // expected values are 04's sentence worked out by hand, since every level, the interpreter and the evaluator run
     // what one builder makes and agree on an order it has wrong (AQ679).
     uint32_t cases = 0;
-    for (const type_row_t &type : TYPES)
+    for (const typed_row_t &type : TYPES)
     {
         core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
         core::string_builder_t main = {.bytes = {.allocator = context->allocator}};

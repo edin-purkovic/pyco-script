@@ -97,7 +97,7 @@ namespace pyco_script
             const symbol_row_t variable = _row(checker, outer);
             const symbol_row_t &inline_function = _row(checker, body->function);
             uint32_t flags = (variable.flags & (SYMBOL_ERRONEOUS | SYMBOL_OUTSIDE_CONSTANT)) | (outside ? SYMBOL_OUTSIDE_CONSTANT : 0u);
-            symbol_t capture = _add_symbol(checker, {.kind = symbol_kind_t::capture, .name = variable.name, .module = variable.module, .file = variable.file, .node = inline_function.node, .name_node = variable.name_node,
+            symbol_t capture = _add_symbol(checker, {.kind = symbol_kind_t::capture, .name = variable.name, .module = variable.module, ._place = {.file = place_of(variable).file, .node = place_of(inline_function).node, .name_node = place_of(variable).name_node},
                                                       .type = variable.type, .flags = flags, .mode = parameter_mode_t::value, .target = outer});
             if (capture._value == 0 || !core::push(&body->captures, capture))
             {
@@ -349,11 +349,7 @@ namespace pyco_script
         // The names a module name reaches: a script module's scope's, or `math`'s or `strings`' table (09 Q1, 10 R3).
         static const core::hash_map_t<core::name_t, symbol_t> *_module_names(const _checker_t *checker, uint32_t module)
         {
-            if (module == MATH_MODULE)
-            {
-                return &checker->math_names;
-            }
-            return module == STRINGS_MODULE ? &checker->strings_names : &core::at(&checker->scopes, module).names;
+            return &core::at(&checker->scopes, module).names;
         }
 
         symbol_t _export(_checker_t *checker, const _context_t &context, uint32_t postfix, symbol_t module, bool report)
@@ -921,6 +917,7 @@ namespace pyco_script
         {
             symbol_row_t &row = _row(checker, symbol);
             row.uses++;
+            row.flags |= _is_host(checker, symbol) ? SYMBOL_HOST_USED : 0u; // what it's made of is marked at the end (Q6)
             bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method ||
                               row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::interface_type ||
                               row.kind == symbol_kind_t::generic_type;
@@ -959,7 +956,7 @@ namespace pyco_script
             {
                 const symbol_row_t &other = _row(checker, *earlier);
                 diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
-                diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("declared here first"));
+                diagnostics::label(checker->diagnostics, _range(_context(checker, place_of(other).file), place_of(other).name_node), core::text("declared here first"));
                 return false;
             }
             if (core::find(&checker->universe, name))
@@ -1037,7 +1034,7 @@ namespace pyco_script
                 type_t base = representation(types, type);
                 return own._value != 0 ? own : (is_structure(types, base) ? _field(checker, _structure_of(checker, base), name) : symbol_t{0});
             }
-            symbol_t record = is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : is_structure(types, type) ? _structure_of(checker, type) : symbol_t{0};
+            symbol_t record = is_handle(types, type) ? symbol_t{handle_symbol(types, type)} : is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : is_structure(types, type) ? _structure_of(checker, type) : symbol_t{0};
             if (record._value == 0)
             {
                 return {0};
@@ -1058,15 +1055,19 @@ namespace pyco_script
         uint32_t _default_node(const _checker_t *checker, symbol_t field)
         {
             const symbol_row_t &row = core::at(&checker->model->symbols, field._value);
-            const syntax::tree_t *tree = core::at(&checker->program->files, row.file);
-            uint32_t count = syntax::child_count(tree, row.node);
+            if (!has_place(row))
+            {
+                return 0; // a host's field, whose value is made with it
+            }
+            const syntax::tree_t *tree = core::at(&checker->program->files, place_of(row).file);
+            uint32_t count = syntax::child_count(tree, place_of(row).node);
             // Its annotations, its name and its type, then its default.
             uint32_t name = 0;
-            while (name < count && syntax::kind(core::at(&tree->nodes, syntax::child(tree, row.node, name))) == syntax::node_kind_t::annotation)
+            while (name < count && syntax::kind(core::at(&tree->nodes, syntax::child(tree, place_of(row).node, name))) == syntax::node_kind_t::annotation)
             {
                 name++;
             }
-            return name + 2 < count ? syntax::child(tree, row.node, name + 2) : 0;
+            return name + 2 < count ? syntax::child(tree, place_of(row).node, name + 2) : 0;
         }
 
         // The edits that make one string another, the cheaper of two rows kept, for E0604's nearest field.
@@ -1123,7 +1124,7 @@ namespace pyco_script
                 return false;
             }
             const symbol_row_t &row = _row(checker, {distinct_symbol(types, type)});
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             uint32_t right = _right_of(checker, row);
             syntax::node_kind_t kind = _kind(context, right);
             bool named = kind == syntax::node_kind_t::name || kind == syntax::node_kind_t::postfix;
@@ -1211,11 +1212,11 @@ namespace pyco_script
         // case, two of one name E0601, and its type and default left for _check_structures and the constants' walk.
         static void _collect_fields(_checker_t *checker, const _context_t &context, symbol_t structure, uint32_t first)
         {
-            uint32_t count = syntax::child_count(context.tree, _row(checker, structure).node);
+            uint32_t count = syntax::child_count(context.tree, place_of(_row(checker, structure)).node);
             uint32_t fields = 0;
             for (uint32_t index = first; index < count && !checker->refused; index++)
             {
-                uint32_t node = syntax::child(context.tree, _row(checker, structure).node, index);
+                uint32_t node = syntax::child(context.tree, place_of(_row(checker, structure)).node, index);
                 if (_kind(context, node) != syntax::node_kind_t::struct_field)
                 {
                     continue;
@@ -1223,7 +1224,7 @@ namespace pyco_script
                 uint32_t name_node = syntax::child(context.tree, node, _past_annotations(checker, context, node));
                 core::name_t name = _name(context, name_node);
                 _check_name(checker, context, name_node, false);
-                symbol_t field = _add_symbol(checker, {.kind = symbol_kind_t::field, .name = name, .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = TYPE_ERROR, .target = structure});
+                symbol_t field = _add_symbol(checker, {.kind = symbol_kind_t::field, .name = name, .module = context.module, ._place = {.file = context.file, .node = node, .name_node = name_node}, .type = TYPE_ERROR, .target = structure});
                 if (field._value == 0)
                 {
                     return;
@@ -1236,7 +1237,7 @@ namespace pyco_script
                 {
                     source::range_t range = _range(context, name_node);
                     diagnostics::report(checker->diagnostics, code_t::e0601, range, _text(checker, range));
-                    diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier).name_node), core::text("declared here first"));
+                    diagnostics::label(checker->diagnostics, _range(context, place_of(_row(checker, earlier)).name_node), core::text("declared here first"));
                     _row(checker, field).flags |= SYMBOL_ERRONEOUS;
                 }
                 else if (!core::insert(&checker->members, _member_key(structure, name), field))
@@ -1248,7 +1249,7 @@ namespace pyco_script
             if (fields > STRUCT_FIELDS_MAXIMUM)
             {
                 const symbol_row_t &row = _row(checker, structure);
-                diagnostics::report(checker->diagnostics, code_t::e9914, _range(context, row.name_node));
+                diagnostics::report(checker->diagnostics, code_t::e9914, _range(context, place_of(row).name_node));
                 _row(checker, structure).flags |= SYMBOL_ERRONEOUS;
             }
         }
@@ -1260,11 +1261,11 @@ namespace pyco_script
         // interface is in error: it may be left with no member at all, which no program holds (AQ655).
         static void _collect_members(_checker_t *checker, const _context_t &context, symbol_t interface_symbol, uint32_t first)
         {
-            uint32_t count = syntax::child_count(context.tree, _row(checker, interface_symbol).node);
+            uint32_t count = syntax::child_count(context.tree, place_of(_row(checker, interface_symbol)).node);
             uint32_t members = 0;
             for (uint32_t index = first; index < count && !checker->refused; index++)
             {
-                uint32_t node = syntax::child(context.tree, _row(checker, interface_symbol).node, index);
+                uint32_t node = syntax::child(context.tree, place_of(_row(checker, interface_symbol)).node, index);
                 if (_kind(context, node) == syntax::node_kind_t::interface_field)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e1303, _range(context, node));
@@ -1279,7 +1280,7 @@ namespace pyco_script
                 core::name_t name = _name(context, name_node);
                 _check_name(checker, context, name_node, false);
                 uint8_t node_flags = _node(context, node).flags;
-                symbol_t member = _add_symbol(checker, {.kind = symbol_kind_t::member, .name = name, .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = TYPE_ERROR, .target = interface_symbol, .flags = (node_flags & syntax::NODE_MUTABLE) ? SYMBOL_MUTABLE : 0u});
+                symbol_t member = _add_symbol(checker, {.kind = symbol_kind_t::member, .name = name, .module = context.module, ._place = {.file = context.file, .node = node, .name_node = name_node}, .type = TYPE_ERROR, .target = interface_symbol, .flags = (node_flags & syntax::NODE_MUTABLE) ? SYMBOL_MUTABLE : 0u});
                 if (member._value == 0)
                 {
                     return;
@@ -1299,7 +1300,7 @@ namespace pyco_script
                 {
                     source::range_t range = _range(context, name_node);
                     diagnostics::report(checker->diagnostics, code_t::e1302, range, _text(checker, range));
-                    diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier).name_node), core::text("declared here first"));
+                    diagnostics::label(checker->diagnostics, _range(context, place_of(_row(checker, earlier)).name_node), core::text("declared here first"));
                     _row(checker, member).flags |= SYMBOL_ERRONEOUS;
                 }
                 else if (!core::insert(&checker->members, _member_key(interface_symbol, name), member))
@@ -1312,7 +1313,7 @@ namespace pyco_script
             // MEMBERS_MAXIMUM; one past it is in error, reported at its name.
             if (members > bytecode::MEMBERS_MAXIMUM)
             {
-                diagnostics::report(checker->diagnostics, code_t::e9922, _range(context, _row(checker, interface_symbol).name_node));
+                diagnostics::report(checker->diagnostics, code_t::e9922, _range(context, place_of(_row(checker, interface_symbol)).name_node));
                 _row(checker, interface_symbol).flags |= SYMBOL_ERRONEOUS;
             }
         }
@@ -1323,7 +1324,7 @@ namespace pyco_script
         // its type is left for _field_types.
         static void _collect_payload(_checker_t *checker, const _context_t &context, symbol_t member)
         {
-            uint32_t node = _row(checker, member).node;
+            uint32_t node = place_of(_row(checker, member)).node;
             uint32_t count = syntax::child_count(context.tree, node);
             uint32_t fields = 0;
             symbol_t first = {static_cast<uint32_t>(checker->model->symbols.count)};
@@ -1337,7 +1338,7 @@ namespace pyco_script
                 uint32_t name_node = syntax::child(context.tree, field_node, 0);
                 core::name_t name = _name(context, name_node);
                 _check_name(checker, context, name_node, false);
-                symbol_t field = _add_symbol(checker, {.kind = symbol_kind_t::field, .name = name, .module = context.module, .file = context.file, .node = field_node, .name_node = name_node, .type = TYPE_ERROR, .target = member});
+                symbol_t field = _add_symbol(checker, {.kind = symbol_kind_t::field, .name = name, .module = context.module, ._place = {.file = context.file, .node = field_node, .name_node = name_node}, .type = TYPE_ERROR, .target = member});
                 if (field._value == 0)
                 {
                     return;
@@ -1351,7 +1352,7 @@ namespace pyco_script
                     {
                         source::range_t range = _range(context, name_node);
                         diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
-                        diagnostics::label(checker->diagnostics, _range(context, _row(checker, {earlier}).name_node), core::text("declared here first"));
+                        diagnostics::label(checker->diagnostics, _range(context, place_of(_row(checker, {earlier})).name_node), core::text("declared here first"));
                         _row(checker, field).flags |= SYMBOL_ERRONEOUS;
                         break;
                     }
@@ -1361,7 +1362,7 @@ namespace pyco_script
             _row(checker, member).field_count = fields;
             if (fields > STRUCT_FIELDS_MAXIMUM)
             {
-                diagnostics::report(checker->diagnostics, code_t::e9914, _range(context, _row(checker, member).name_node));
+                diagnostics::report(checker->diagnostics, code_t::e9914, _range(context, place_of(_row(checker, member)).name_node));
                 _row(checker, member).flags |= SYMBOL_ERRONEOUS;
             }
         }
@@ -1371,11 +1372,11 @@ namespace pyco_script
         // value left for the constants' walk.
         static void _collect_cases(_checker_t *checker, const _context_t &context, symbol_t enumeration, uint32_t first)
         {
-            uint32_t count = syntax::child_count(context.tree, _row(checker, enumeration).node);
+            uint32_t count = syntax::child_count(context.tree, place_of(_row(checker, enumeration)).node);
             uint32_t cases = 0;
             for (uint32_t index = first; index < count && !checker->refused; index++)
             {
-                uint32_t node = syntax::child(context.tree, _row(checker, enumeration).node, index);
+                uint32_t node = syntax::child(context.tree, place_of(_row(checker, enumeration)).node, index);
                 if (_kind(context, node) != syntax::node_kind_t::enum_case)
                 {
                     continue;
@@ -1383,7 +1384,7 @@ namespace pyco_script
                 uint32_t name_node = syntax::child(context.tree, node, _past_annotations(checker, context, node));
                 core::name_t name = _name(context, name_node);
                 _check_name(checker, context, name_node, false);
-                symbol_t member = _add_symbol(checker, {.kind = symbol_kind_t::enum_case, .name = name, .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = TYPE_ERROR, .target = enumeration});
+                symbol_t member = _add_symbol(checker, {.kind = symbol_kind_t::enum_case, .name = name, .module = context.module, ._place = {.file = context.file, .node = node, .name_node = name_node}, .type = TYPE_ERROR, .target = enumeration});
                 if (member._value == 0)
                 {
                     return;
@@ -1396,7 +1397,7 @@ namespace pyco_script
                 {
                     source::range_t range = _range(context, name_node);
                     diagnostics::report(checker->diagnostics, code_t::e0701, range, _text(checker, range));
-                    diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier).name_node), core::text("declared here first"));
+                    diagnostics::label(checker->diagnostics, _range(context, place_of(_row(checker, earlier)).name_node), core::text("declared here first"));
                     _row(checker, member).flags |= SYMBOL_ERRONEOUS;
                 }
                 else if (!core::insert(&checker->members, _member_key(enumeration, name), member))
@@ -1412,7 +1413,7 @@ namespace pyco_script
             }
             if (cases > ENUM_CASES_MAXIMUM)
             {
-                diagnostics::report(checker->diagnostics, code_t::e9919, _range(context, _row(checker, enumeration).name_node));
+                diagnostics::report(checker->diagnostics, code_t::e9919, _range(context, place_of(_row(checker, enumeration)).name_node));
                 _row(checker, enumeration).flags |= SYMBOL_ERRONEOUS;
             }
         }
@@ -1464,8 +1465,8 @@ namespace pyco_script
                 _refused(checker);
                 return;
             }
-            uint32_t first = _past_annotations(checker, context, row.node) + 2; // past the name and the parameters
-            if (_kind(context, row.node) == syntax::node_kind_t::struct_definition)
+            uint32_t first = _past_annotations(checker, context, place_of(row).node) + 2; // past the name and the parameters
+            if (_kind(context, place_of(row).node) == syntax::node_kind_t::struct_definition)
             {
                 _collect_fields(checker, context, instance, first);
             }
@@ -1479,7 +1480,7 @@ namespace pyco_script
         {
             uint32_t name_index = _past_annotations(checker, context, item);
             uint32_t name_node = syntax::child(context.tree, item, name_index);
-            symbol_row_t row = {.name = _name(context, name_node), .module = context.module, .file = context.file, .node = item, .name_node = name_node};
+            symbol_row_t row = {.name = _name(context, name_node), .module = context.module, ._place = {.file = context.file, .node = item, .name_node = name_node}};
             row.flags = (_node(context, item).flags & syntax::NODE_EXPORTED) ? SYMBOL_EXPORTED : 0;
             bool named_now = true; // a `NAME :: right` is named once it is classified, below
             bool constant_case = false;
@@ -1500,7 +1501,7 @@ namespace pyco_script
                 // at them, the definition declared as unreadable so its uses are quiet.
                 diagnostics::report(checker->diagnostics, code_t::e1409, _range(context, after));
                 diagnostics::note(checker->diagnostics, core::text("a function, a struct and an enum take type parameters; an alias, a function type, a distinct type, an interface and a constant do not in this version"));
-                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::unreadable_definition, .name = row.name, .module = context.module, .file = context.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::unreadable_definition, .name = row.name, .module = context.module, ._place = {.file = context.file, .node = item, .name_node = name_node}, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
                 if (symbol._value != 0)
                 {
                     _record_symbol(context, name_node, symbol);
@@ -1636,7 +1637,7 @@ namespace pyco_script
                 {
                     continue;
                 }
-                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::module_declaration, .name = name, .module = context.module, .file = context.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::module_declaration, .name = name, .module = context.module, ._place = {.file = context.file, .node = item, .name_node = name_node}, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
                 if (symbol._value != 0)
                 {
                     _record_symbol(context, name_node, symbol);
@@ -1666,7 +1667,7 @@ namespace pyco_script
             {
                 return; // a second one, which the shadowing ban would report if it could be read
             }
-            symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::unreadable_definition, .name = name, .module = context.module, .file = context.file, .node = item, .name_node = item, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+            symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::unreadable_definition, .name = name, .module = context.module, ._place = {.file = context.file, .node = item, .name_node = item}, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
             if (symbol._value != 0)
             {
                 _bind(checker, context, symbol);
@@ -1701,47 +1702,6 @@ namespace pyco_script
             }
         }
 
-        // The feature of a module M3 does not have, which an import names: a host's, `math` or `strings`.
-        static feature_t _import_feature(import_kind_t kind)
-        {
-            switch (kind)
-            {
-            case import_kind_t::host:
-                return feature_t::host_modules;
-            case import_kind_t::none:
-            case import_kind_t::module:
-            case import_kind_t::math:    // 09-1: its names are math.inc's
-            case import_kind_t::strings: // 10-1: its names are strings.inc's
-                return feature_t::none;
-            }
-            return feature_t::none;
-        }
-
-        // The program's imports are in file and source order, as collection meets them, so one cursor finds each.
-        static void _unsupported_import(_checker_t *checker, const _context_t &context, uint32_t item)
-        {
-            const program_t *program = checker->program;
-            while (checker->next_import < program->imports.count && core::at(&program->imports, checker->next_import).file < context.file)
-            {
-                checker->next_import++;
-            }
-            if (checker->next_import >= program->imports.count)
-            {
-                return; // a program built by hand, whose imports nothing resolved
-            }
-            const import_t &import = core::at(&program->imports, checker->next_import);
-            if (import.file != context.file || import.node != item)
-            {
-                return;
-            }
-            checker->next_import++;
-            feature_t feature = _import_feature(import.kind);
-            if (feature != feature_t::none)
-            {
-                _unsupported(checker, feature, context.file, _range(context, syntax::child(context.tree, item, 0)));
-            }
-        }
-
         static void _collect(_checker_t *checker, const _context_t &context)
         {
             uint32_t count = syntax::child_count(context.tree, 0);
@@ -1769,9 +1729,7 @@ namespace pyco_script
                     }
                     break;
                 case syntax::node_kind_t::import:
-                    // Its names are bound once every module's scope is complete, by _collect_imports; a module beyond
-                    // M3 ends the compilation here, in source order.
-                    _unsupported_import(checker, context, item);
+                    // Its names are bound once every module's scope is complete, by _collect_imports.
                     break;
                 case syntax::node_kind_t::error:
                     _collect_unreadable(checker, context, item);
@@ -1792,12 +1750,12 @@ namespace pyco_script
         // place in the file.
         static bool _declared_before(_checker_t *checker, const symbol_row_t &first, const symbol_row_t &second)
         {
-            if (first.file != second.file)
+            if (place_of(first).file != place_of(second).file)
             {
-                return first.file < second.file;
+                return place_of(first).file < place_of(second).file;
             }
-            source::range_t one = _range(_context(checker, first.file), first.name_node);
-            source::range_t other = _range(_context(checker, second.file), second.name_node);
+            source::range_t one = _range(_context(checker, place_of(first).file), place_of(first).name_node);
+            source::range_t other = _range(_context(checker, place_of(second).file), place_of(second).name_node);
             return one.start._value < other.start._value;
         }
 
@@ -1807,26 +1765,26 @@ namespace pyco_script
         static bool _free_in_file(_checker_t *checker, const _context_t &context, symbol_t symbol)
         {
             const symbol_row_t row = _row(checker, symbol);
-            source::range_t range = _range(context, row.name_node);
+            source::range_t range = _range(context, place_of(row).name_node);
             const symbol_t *earlier = core::find(&core::at(&checker->file_scopes, context.file).names, row.name);
             if (earlier)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
-                diagnostics::label(checker->diagnostics, _range(context, _row(checker, *earlier).name_node), core::text("declared here first"));
+                diagnostics::label(checker->diagnostics, _range(context, place_of(_row(checker, *earlier)).name_node), core::text("declared here first"));
                 return false;
             }
             const symbol_t *defined = core::find(&core::at(&checker->scopes, context.module).names, row.name);
             if (defined)
             {
                 const symbol_row_t other = _row(checker, *defined);
-                _context_t other_context = _context(checker, other.file);
+                _context_t other_context = _context(checker, place_of(other).file);
                 if (_declared_before(checker, other, row))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
-                    diagnostics::label(checker->diagnostics, _range(other_context, other.name_node), core::text("declared here first"));
+                    diagnostics::label(checker->diagnostics, _range(other_context, place_of(other).name_node), core::text("declared here first"));
                     return false;
                 }
-                source::range_t later = _range(other_context, other.name_node);
+                source::range_t later = _range(other_context, place_of(other).name_node);
                 diagnostics::report(checker->diagnostics, code_t::e0201, later, _text(checker, later));
                 diagnostics::label(checker->diagnostics, range, core::text("declared here first"));
                 // The file's name is the import's, but which of the two a use meant is not known: its uses are quiet.
@@ -1850,7 +1808,7 @@ namespace pyco_script
             {
                 return;
             }
-            _record_symbol(context, row.name_node, symbol);
+            _record_symbol(context, place_of(row).name_node, symbol);
             if (_free_in_file(checker, context, symbol) && !core::insert(&core::at(&checker->file_scopes, context.file).names, row.name, symbol))
             {
                 _refused(checker);
@@ -2187,8 +2145,7 @@ namespace pyco_script
                     break; // the model is incomplete, and no slot stands for this import
                 }
                 _repeated(checker, &seen, slot, context, index);
-                feature_t feature = _import_feature(import.kind);
-                bool reached = import.kind == import_kind_t::module || import.kind == import_kind_t::math || import.kind == import_kind_t::strings;
+                bool reached = import.kind == import_kind_t::module;
                 uint32_t flags = reached ? 0 : SYMBOL_ERRONEOUS;
                 uint32_t alias = 0;
                 uint32_t names = 0;
@@ -2202,8 +2159,8 @@ namespace pyco_script
                     }
                     if (!_bound_once(&seen, slot, context, false, name_node))
                     {
-                        uint32_t target_module = import.kind == import_kind_t::math ? MATH_MODULE : (import.kind == import_kind_t::strings ? STRINGS_MODULE : import.module);
-                        _bind_import(checker, context, {.kind = symbol_kind_t::module_name, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = flags, .target_module = target_module});
+                        uint32_t target_module = import.module;
+                        _bind_import(checker, context, {.kind = symbol_kind_t::module_name, .name = _name(context, name_node), .module = context.module, ._place = {.file = context.file, .node = import.node, .name_node = name_node}, .flags = flags, .target_module = target_module});
                     }
                 }
                 uint32_t count = names != 0 ? syntax::child_count(context.tree, names) : 0;
@@ -2218,7 +2175,7 @@ namespace pyco_script
                     symbol_t target = {0};
                     if (reached)
                     {
-                        const symbol_t *found = core::find(_module_names(checker, import.kind == import_kind_t::math ? MATH_MODULE : (import.kind == import_kind_t::strings ? STRINGS_MODULE : import.module)), name);
+                        const symbol_t *found = core::find(_module_names(checker, import.module), name);
                         if (found && ((_row(checker, *found).flags & SYMBOL_EXPORTED) || (_row(checker, *found).flags & SYMBOL_ERRONEOUS)))
                         {
                             target = *found;
@@ -2234,7 +2191,7 @@ namespace pyco_script
                         }
                     }
                     uint32_t listed_flags = target._value != 0 ? 0 : SYMBOL_ERRONEOUS;
-                    _bind_import(checker, context, {.kind = symbol_kind_t::imported_name, .name = name, .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = listed_flags, .target = target});
+                    _bind_import(checker, context, {.kind = symbol_kind_t::imported_name, .name = name, .module = context.module, ._place = {.file = context.file, .node = import.node, .name_node = name_node}, .flags = listed_flags, .target = target});
                 }
                 _seen(checker, &seen, context, slot, index, import.node);
             }
@@ -2280,11 +2237,11 @@ namespace pyco_script
             {
                 return;
             }
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             bool entry = row.kind == symbol_kind_t::function;
             if (entry)
             {
-                uint32_t part = syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + 1);
+                uint32_t part = syntax::child(context.tree, place_of(row).node, _past_annotations(checker, context, place_of(row).node) + 1);
                 bool generic = _kind(context, part) == syntax::node_kind_t::type_parameters;
                 // An async function's signature waits for M7 (`coroutines`), its type the error type, and the
                 // registration takes either kind.
@@ -2296,7 +2253,7 @@ namespace pyco_script
                 checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;
                 return;
             }
-            diagnostics::report(checker->diagnostics, code_t::e2007, _range(context, row.name_node));
+            diagnostics::report(checker->diagnostics, code_t::e2007, _range(context, place_of(row).name_node));
             core::string_builder_t *note = _scratch(checker);
             if (!core::append(note, core::text("the host registered `")) || !core::append(note, required) || !core::append(note, core::text(" :: function()`, with any results, async or not")))
             {
@@ -2320,7 +2277,7 @@ namespace pyco_script
             {
                 return _definition_class_t::alias;
             }
-            if (row.kind == symbol_kind_t::constant && _kind(_context(checker, row.file), row.node) == syntax::node_kind_t::definition)
+            if (row.kind == symbol_kind_t::constant && has_place(row) && _kind(_context(checker, place_of(row).file), place_of(row).node) == syntax::node_kind_t::definition)
             {
                 *next = symbol;
                 return _definition_class_t::unknown;
@@ -2463,8 +2420,8 @@ namespace pyco_script
 
         uint32_t _right_of(_checker_t *checker, const symbol_row_t &row)
         {
-            _context_t context = _context(checker, row.file);
-            return syntax::child(context.tree, row.node, syntax::child_count(context.tree, row.node) - 1);
+            _context_t context = _context(checker, place_of(row).file);
+            return syntax::child(context.tree, place_of(row).node, syntax::child_count(context.tree, place_of(row).node) - 1);
         }
 
         // Classifies a `NAME :: right` and every such definition its right side names in turn, along one path, so a
@@ -2497,7 +2454,7 @@ namespace pyco_script
                         head = in_cycle && member._value < head._value ? member : head;
                     }
                     const symbol_row_t &row = _row(checker, head);
-                    bool type_name = _is_snake_case(_text(checker, _range(_context(checker, row.file), row.name_node)));
+                    bool type_name = _is_snake_case(_text(checker, _range(_context(checker, place_of(row).file), place_of(row).name_node)));
                     found = type_name ? _definition_class_t::alias : _definition_class_t::constant;
                     break;
                 }
@@ -2509,7 +2466,7 @@ namespace pyco_script
                 }
                 const symbol_row_t &row = _row(checker, current);
                 symbol_t next = {0};
-                found = _class_of_right(checker, _context(checker, row.file), _right_of(checker, row), &next);
+                found = _class_of_right(checker, _context(checker, place_of(row).file), _right_of(checker, row), &next);
                 current = next;
             }
             for (uint32_t index = 0; index < path->count; index++)
@@ -2517,10 +2474,10 @@ namespace pyco_script
                 symbol_t member = core::at(path, index);
                 core::at(&checker->declared, member._value).definition_class = found;
                 symbol_row_t &row = _row(checker, member);
-                _context_t context = _context(checker, row.file);
+                _context_t context = _context(checker, place_of(row).file);
                 if (_kind(context, _right_of(checker, row)) != syntax::node_kind_t::result_type)
                 {
-                    _check_name(checker, context, row.name_node, found == _definition_class_t::constant);
+                    _check_name(checker, context, place_of(row).name_node, found == _definition_class_t::constant);
                 }
                 if (found == _definition_class_t::alias)
                 {
@@ -2544,7 +2501,7 @@ namespace pyco_script
                 head = core::at(&path, index)._value < head._value ? core::at(&path, index) : head;
             }
             const symbol_row_t &first = _row(checker, head);
-            source::range_t range = _range(_context(checker, first.file), first.name_node);
+            source::range_t range = _range(_context(checker, place_of(first).file), place_of(first).name_node);
             diagnostics::report(checker->diagnostics, code_t::e1601, range, _text(checker, range));
             for (uint32_t index = from; index < path.count; index++)
             {
@@ -2552,7 +2509,7 @@ namespace pyco_script
                 symbol_row_t &row = _row(checker, member);
                 if (member._value != head._value)
                 {
-                    diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text("in the cycle"));
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, place_of(row).file), place_of(row).name_node), core::text("in the cycle"));
                 }
                 row.flags |= SYMBOL_ERRONEOUS;
                 row.type = TYPE_ERROR;
@@ -2589,7 +2546,7 @@ namespace pyco_script
                 return TYPE_ERROR;
             }
             const symbol_row_t &row = _row(checker, definition);
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             uint32_t right = _right_of(checker, row);
             bool distinct = row.kind == symbol_kind_t::distinct_type;
             // The definition owns what its right side names, for W0203: an unused alias leaves its target unused.
@@ -2737,6 +2694,7 @@ namespace pyco_script
             case type_kind_t::structure:
             case type_kind_t::distinct:
             case type_kind_t::enumeration:
+            case type_kind_t::handle:
                 break;
             }
             return "a function is not hashable";
@@ -2801,7 +2759,7 @@ namespace pyco_script
                 if (!record)
                 {
                     // The integer vectors too, `ivec2` to `ivec4` (09, 005/08 R1: hashed by their components in order).
-                    bool hashable = kind == type_kind_t::error || kind == type_kind_t::boolean || kind == type_kind_t::string || kind == type_kind_t::enumeration || is_integer(types, type) ||
+                    bool hashable = kind == type_kind_t::error || kind == type_kind_t::boolean || kind == type_kind_t::string || kind == type_kind_t::enumeration || kind == type_kind_t::handle || is_integer(types, type) ||
                                     (kind == type_kind_t::vector && same(vector_component(types, type), TYPE_INT32));
                     found = hashable ? TYPE_NONE : type;
                     continue;
@@ -2946,7 +2904,7 @@ namespace pyco_script
             symbol_t length = found != nullptr ? *found : symbol_t{0};
             if (length._value == 0)
             {
-                length = _add_symbol(checker, {.kind = symbol_kind_t::length, .name = {0}, .module = context.module, .file = context.file, .node = length_node, .name_node = length_node, .type = TYPE_ERROR,
+                length = _add_symbol(checker, {.kind = symbol_kind_t::length, .name = {0}, .module = context.module, ._place = {.file = context.file, .node = length_node, .name_node = length_node}, .type = TYPE_ERROR,
                                                .target = checker->owner});
                 if (length._value == 0 || !core::insert(&checker->lengths, key, length))
                 {
@@ -3053,16 +3011,16 @@ namespace pyco_script
                 return TYPE_ERROR;
             }
             const symbol_row_t &row = _row(checker, enumeration);
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             // The underlying type: a name after the enum's, `int` without one; E0710 for one that is not an integer
             // type, the enum then `int`'s so its cases are still checked (V3). An enum with payloads has none (R9): a
             // name there is E0710 too, its cases unnumbered.
-            uint32_t name_index = _past_annotations(checker, context, row.node);
+            uint32_t name_index = _past_annotations(checker, context, place_of(row).node);
             // A generic enum's instance (03 R8): its underlying type after the type parameters.
             uint32_t at = name_index + 1;
-            at += at < syntax::child_count(context.tree, row.node) && _kind(context, syntax::child(context.tree, row.node, at)) == syntax::node_kind_t::type_parameters ? 1 : 0;
-            uint32_t written = at < syntax::child_count(context.tree, row.node) ? syntax::child(context.tree, row.node, at) : 0;
-            bool payloads = _has_payload(context, row.node);
+            at += at < syntax::child_count(context.tree, place_of(row).node) && _kind(context, syntax::child(context.tree, place_of(row).node, at)) == syntax::node_kind_t::type_parameters ? 1 : 0;
+            uint32_t written = at < syntax::child_count(context.tree, place_of(row).node) ? syntax::child(context.tree, place_of(row).node, at) : 0;
+            bool payloads = _has_payload(context, place_of(row).node);
             type_t underlying = payloads ? TYPE_NONE : TYPE_INT32;
             if (payloads && written != 0 && _kind(context, written) == syntax::node_kind_t::name)
             {
@@ -3185,14 +3143,14 @@ namespace pyco_script
             }
             declared.type_state = _resolution_state_t::resolved;
             const symbol_row_t row = _row(checker, symbol);
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             // A field of a generic type's instance names its generic's parameters, bound to the instance's arguments
             // where `_type_instance` resolves it (03 R8).
             const symbol_row_t &record = _row(checker, _owner_record(checker, symbol));
             context.generic = (record.flags & SYMBOL_INSTANCE) ? record.target : symbol_t{0};
             symbol_t owner = checker->owner;
             checker->owner = _owner_record(checker, symbol);
-            type_t type = _resolve_type(checker, context, _field_type_node(checker, context, row.node));
+            type_t type = _resolve_type(checker, context, _field_type_node(checker, context, place_of(row).node));
             checker->owner = owner;
             symbol_row_t &resolved = _row(checker, symbol);
             resolved.type = type;
@@ -3262,7 +3220,7 @@ namespace pyco_script
             {
                 return false;
             }
-            return row.kind == symbol_kind_t::structure || (row.kind == symbol_kind_t::enumeration && _has_payload(_context(checker, row.file), row.node));
+            return row.kind == symbol_kind_t::structure || (row.kind == symbol_kind_t::enumeration && has_place(row) && _has_payload(_context(checker, place_of(row).file), place_of(row).node));
         }
 
         // The generic type whose own instance a field is of, whose parameters its type names (03 R8); 0 for any other.
@@ -3321,6 +3279,10 @@ namespace pyco_script
                     // so the field reaches the records its arguments are; the shapes' walk found no cycle by value
                     // through it, so the opening ends.
                     symbol_t record = is_structure(types, held) ? _structure_of(checker, held) : symbol_t{enumeration_symbol(types, held)};
+                    if (_is_host(checker, record))
+                    {
+                        continue; // its layout is given
+                    }
                     if (!(_row(checker, record).flags & SYMBOL_INSTANCE))
                     {
                         kept = core::push(edges, _containment_edge_t{.field = field, .held = record});
@@ -3424,7 +3386,7 @@ namespace pyco_script
             if (is_structure(types, held) || is_enumeration(types, held))
             {
                 symbol_t record = is_structure(types, held) ? _structure_of(checker, held) : symbol_t{enumeration_symbol(types, held)};
-                if (layouts == nullptr)
+                if (layouts == nullptr || _is_host(checker, record))
                 {
                     return _record_measured(checker, record);
                 }
@@ -3506,6 +3468,8 @@ namespace pyco_script
                 // Two words, its block's address and its table's, one level deep whatever it holds, as the block's
                 // interface record is (006/02 R1, layout.cpp).
                 return {.size = 16, .alignment = 8, .depth = 1};
+            case type_kind_t::handle:
+                return bytecode::scalar_layout(bytecode::type_t::uint64); // 64 bits, whatever the host keeps in them (20)
             case type_kind_t::none:
             case type_kind_t::error:
             case type_kind_t::untyped_integer:
@@ -3919,6 +3883,11 @@ namespace pyco_script
                         kept = core::push(reached, _shape_reach_t{.held = named, .added = item.added, .judged = item.judged});
                         continue;
                     }
+                    if (row && _is_host(checker, named) && row->kind == symbol_kind_t::structure)
+                    {
+                        _shape_leaf(item, item.added + _record_measured(checker, named).depth, leaf);
+                        continue;
+                    }
                     if (row && row->kind == symbol_kind_t::type_parameter && row->target._value == item.generic && item.generic != 0)
                     {
                         // A generic type's parameter in its own fields (R8): what holds it, kept for its offset.
@@ -3938,7 +3907,7 @@ namespace pyco_script
                         {
                             checker->shape_road_walks.data[road] = checker->shape_walks;
                             checker->shape_road_added.data[road] = item.added;
-                            kept = core::push(stack, _shape_item_t{.file = row->file, .node = _right_of(checker, *row), .added = item.added, .generic = 0, .judged = item.judged != 0 ? item.judged : item.added + 1});
+                            kept = core::push(stack, _shape_item_t{.file = place_of(*row).file, .node = _right_of(checker, *row), .added = item.added, .generic = 0, .judged = item.judged != 0 ? item.judged : item.added + 1});
                         }
                         continue;
                     }
@@ -3976,9 +3945,9 @@ namespace pyco_script
         static uint32_t _shape_field_depth(_checker_t *checker, symbol_t field, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached, uint32_t level)
         {
             const symbol_row_t &row = _row(checker, field);
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             uint32_t depth = 0;
-            if (!_shape_reach(checker, row.file, _field_type_node(checker, context, row.node), _field_generic(checker, field), stack, reached, &depth))
+            if (!_shape_reach(checker, place_of(row).file, _field_type_node(checker, context, place_of(row).node), _field_generic(checker, field), stack, reached, &depth))
             {
                 _refused(checker);
                 return UINT32_MAX;
@@ -4053,9 +4022,9 @@ namespace pyco_script
         static bool _held_records_by_shape(_checker_t *checker, symbol_t field, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached, core::array_t<_containment_edge_t> *edges)
         {
             const symbol_row_t &row = _row(checker, field);
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             uint32_t leaf = 0;
-            bool kept = _shape_reach(checker, row.file, _field_type_node(checker, context, row.node), _field_generic(checker, field), stack, reached, &leaf);
+            bool kept = _shape_reach(checker, place_of(row).file, _field_type_node(checker, context, place_of(row).node), _field_generic(checker, field), stack, reached, &leaf);
             for (uint32_t index = 0; index < reached->count && kept; index++)
             {
                 if (_row(checker, reached->data[index].held).kind != symbol_kind_t::type_parameter) // a parameter is no record (03 R8)
@@ -4134,7 +4103,7 @@ namespace pyco_script
                 if (depth != UINT32_MAX && depth > bytecode::RECORD_DEPTH_MAXIMUM)
                 {
                     const symbol_row_t &row = _row(checker, structure);
-                    diagnostics::report(checker->diagnostics, code_t::e9918, _range(_context(checker, row.file), row.name_node));
+                    diagnostics::report(checker->diagnostics, code_t::e9918, _range(_context(checker, place_of(row).file), place_of(row).name_node));
                     depth = UINT32_MAX;
                 }
                 checker->shape_depths.data[structure._value] = depth == UINT32_MAX ? UINT32_MAX : depth + 1;
@@ -4158,16 +4127,16 @@ namespace pyco_script
                 if (layout.size > STRUCT_BYTES_MAXIMUM)
                 {
                     const symbol_row_t &row = _row(checker, structure);
-                    diagnostics::report(checker->diagnostics, code_t::e9915, _range(_context(checker, row.file), row.name_node));
+                    diagnostics::report(checker->diagnostics, code_t::e9915, _range(_context(checker, place_of(row).file), place_of(row).name_node));
                     core::at(layouts, structure._value).alignment = 0;
                 }
                 return;
             }
             const symbol_row_t &reported = _row(checker, first);
-            _context_t context = _context(checker, reported.file);
+            _context_t context = _context(checker, place_of(reported).file);
             symbol_t reported_owner = _owner_record(checker, first);
             const symbol_row_t &owner = _row(checker, reported_owner);
-            diagnostics::report(checker->diagnostics, code_t::e0603, _range(context, _field_type_node(checker, context, reported.node)), core::text_of(checker->interner, owner.name));
+            diagnostics::report(checker->diagnostics, code_t::e0603, _range(context, _field_type_node(checker, context, place_of(reported).node)), core::text_of(checker->interner, owner.name));
             for (uint32_t member = 0; member < component.count; member++)
             {
                 symbol_t structure = component.data[member];
@@ -4176,8 +4145,8 @@ namespace pyco_script
                     if (stacked->data[edges.edges[edge].held._value])
                     {
                         const symbol_row_t &labelled = _row(checker, edges.edges[edge].field);
-                        _context_t at = _context(checker, labelled.file);
-                        diagnostics::label(checker->diagnostics, _range(at, _field_type_node(checker, at, labelled.node)), core::text("in the cycle"));
+                        _context_t at = _context(checker, place_of(labelled).file);
+                        diagnostics::label(checker->diagnostics, _range(at, _field_type_node(checker, at, place_of(labelled).node)), core::text("in the cycle"));
                         break;
                     }
                 }
@@ -4347,7 +4316,7 @@ namespace pyco_script
                         const symbol_row_t &row = _row(checker, {field});
                         uint32_t leaf = 0;
                         kept = _field_in_error(row) ||
-                               _shape_reach(checker, row.file, _field_type_node(checker, _context(checker, row.file), row.node), _row(checker, own).target, stack, reached, &leaf);
+                               _shape_reach(checker, place_of(row).file, _field_type_node(checker, _context(checker, place_of(row).file), place_of(row).node), _row(checker, own).target, stack, reached, &leaf);
                         for (uint32_t index = 0; index < reached->count && kept && !_field_in_error(row); index++)
                         {
                             uint32_t reach = reached->data[index].held._value;
@@ -4731,7 +4700,7 @@ namespace pyco_script
             if (earlier && earlier->function._value == function._value)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
-                diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier->parameter).name_node), core::text("declared here first"));
+                diagnostics::label(checker->diagnostics, _range(context, place_of(_row(checker, earlier->parameter)).name_node), core::text("declared here first"));
                 return;
             }
             symbol_t visible = _lookup(checker, context, name);
@@ -4747,7 +4716,7 @@ namespace pyco_script
             }
             else
             {
-                diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("declared here first"));
+                diagnostics::label(checker->diagnostics, _range(_context(checker, place_of(other).file), place_of(other).name_node), core::text("declared here first"));
             }
         }
 
@@ -4766,7 +4735,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < types->count; index++)
             {
                 type_t held = representation(table, types->data[index]);
-                bool scalar = is_enumeration(table, held) ? !has_payloads(table, held) : is_scalar(table, held);
+                bool scalar = is_enumeration(table, held) ? !has_payloads(table, held) : is_scalar(table, held) || is_handle(table, held);
                 results += modes->data[index] == parameter_mode_t::mutable_reference && scalar ? 1 : 0;
             }
             return results > 255;
@@ -4778,8 +4747,8 @@ namespace pyco_script
         // are no part of it. A part in error leaves the member in error, so nothing is judged against it.
         void _member_signature(_checker_t *checker, symbol_t member, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes)
         {
-            _context_t context = _context(checker, _row(checker, member).file);
-            uint32_t definition = _row(checker, member).node;
+            _context_t context = _context(checker, place_of(_row(checker, member)).file);
+            uint32_t definition = place_of(_row(checker, member)).node;
             uint32_t index = _past_annotations(checker, context, definition) + 1;
             uint32_t list = syntax::child(context.tree, definition, index);
             core::clear(types);
@@ -4856,7 +4825,7 @@ namespace pyco_script
             // suite's mutated examples, at a refused push).
             if (!erroneous && !checker->refused && _member_past_e9910(checker, types, modes, result))
             {
-                diagnostics::report(checker->diagnostics, code_t::e9910, _range(context, _row(checker, member).name_node));
+                diagnostics::report(checker->diagnostics, code_t::e9910, _range(context, place_of(_row(checker, member)).name_node));
                 erroneous = true;
             }
             type_t signature = TYPE_ERROR;
@@ -4899,8 +4868,8 @@ namespace pyco_script
                 }
                 if (distinct > bytecode::MEMBER_SIGNATURES_MAXIMUM)
                 {
-                    _context_t context = _context(checker, row.file);
-                    diagnostics::report(checker->diagnostics, code_t::e9922, _range(context, row.name_node));
+                    _context_t context = _context(checker, place_of(row).file);
+                    diagnostics::report(checker->diagnostics, code_t::e9922, _range(context, place_of(row).name_node));
                     core::at(&checker->model->symbols, index).flags |= SYMBOL_ERRONEOUS;
                     break;
                 }
@@ -4962,7 +4931,7 @@ namespace pyco_script
                 uint32_t parameter = syntax::child(context.tree, list, index);
                 uint32_t name_node = syntax::child(context.tree, parameter, 0);
                 core::name_t name = _name(context, name_node);
-                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::type_parameter, .name = name, .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = TYPE_ERROR, .flags = SYMBOL_TYPE, .target = function});
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::type_parameter, .name = name, .module = context.module, ._place = {.file = context.file, .node = parameter, .name_node = name_node}, .type = TYPE_ERROR, .flags = SYMBOL_TYPE, .target = function});
                 if (symbol._value == 0)
                 {
                     _refused(checker);
@@ -5016,7 +4985,7 @@ namespace pyco_script
                     else
                     {
                         const symbol_row_t &other = _row(checker, visible);
-                        diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("declared here first"));
+                        diagnostics::label(checker->diagnostics, _range(_context(checker, place_of(other).file), place_of(other).name_node), core::text("declared here first"));
                     }
                 }
                 uint32_t constraints = 0;
@@ -5111,12 +5080,12 @@ namespace pyco_script
             symbol_row_t &row = _row(checker, function);
             // The error type until the signature is made, so a refusal on the way leaves no type that is none (AQ32).
             row.type = TYPE_ERROR;
-            _context_t context = _context(checker, row.file);
+            _context_t context = _context(checker, place_of(row).file);
             if (row.flags & SYMBOL_INLINE)
             {
                 context.generic = _enclosing_generic(checker, function);
             }
-            uint32_t definition = row.node;
+            uint32_t definition = place_of(row).node;
             // A method's parameters follow its type's name and its own; its receiver is its first parameter (02 R2). An
             // inline function's come first, with no name before them (12, plans/006-abstraction 01).
             bool method = row.kind == symbol_kind_t::method;
@@ -5210,7 +5179,7 @@ namespace pyco_script
                 // follows from it.
                 type = _function_by_reference(checker, context, type, mode, _node(context, name_node).first_token) ? TYPE_ERROR : type;
                 _check_parameter_name(checker, context, function, name_node);
-                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = type, .mode = mode});
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = _name(context, name_node), .module = context.module, ._place = {.file = context.file, .node = parameter, .name_node = name_node}, .type = type, .mode = mode});
                 if (symbol._value == 0 || !core::push(parameters, symbol) || !core::push(types, type) || !core::push(modes, mode))
                 {
                     _refused(checker);
@@ -5261,7 +5230,7 @@ namespace pyco_script
             // `&mutable` parameter's write-back among them, is its instance's, since only a scalar's is written back.
             if ((_row(checker, function).flags & SYMBOL_GENERIC) && types->count > 255)
             {
-                diagnostics::report(checker->diagnostics, code_t::e9910, _range(context, _row(checker, function).name_node));
+                diagnostics::report(checker->diagnostics, code_t::e9910, _range(context, place_of(_row(checker, function)).name_node));
             }
         }
 
@@ -5372,6 +5341,7 @@ namespace pyco_script
             case type_kind_t::quaternion:
             case type_kind_t::matrix:
             case type_kind_t::parameter:
+            case type_kind_t::handle: // a host's, exported
                 return {0};
             case type_kind_t::distinct:
                 return _private_definition(checker, {distinct_symbol(types, type)});
@@ -5431,8 +5401,8 @@ namespace pyco_script
             }
             const symbol_row_t &row = _row(checker, owner);
             diagnostics::report(checker->diagnostics, code_t::e1709, _range(context, node));
-            _context_t defined = _context(checker, row.file);
-            source::location_t start = _range(defined, row.node).start;
+            _context_t defined = _context(checker, place_of(row).file);
+            source::location_t start = _range(defined, place_of(row).node).start;
             diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("export the type"));
             diagnostics::edit(checker->diagnostics, {.start = start, .end = start}, core::text("export "));
             return true;
@@ -5457,22 +5427,22 @@ namespace pyco_script
                 {
                     continue;
                 }
-                _context_t context = _context(checker, row.file);
+                _context_t context = _context(checker, place_of(row).file);
                 if ((row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && !same(row.type, TYPE_ERROR))
                 {
                     // A method's face is its parameters and results; its receiver's type is E1708's (17).
-                    uint32_t at = _past_annotations(checker, context, row.node) + _head_parts(checker, context, row.node, row.kind == symbol_kind_t::method);
-                    at += _kind(context, syntax::child(context.tree, row.node, at)) == syntax::node_kind_t::type_parameters ? 1 : 0;
-                    uint32_t parameters = syntax::child(context.tree, row.node, at);
+                    uint32_t at = _past_annotations(checker, context, place_of(row).node) + _head_parts(checker, context, place_of(row).node, row.kind == symbol_kind_t::method);
+                    at += _kind(context, syntax::child(context.tree, place_of(row).node, at)) == syntax::node_kind_t::type_parameters ? 1 : 0;
+                    uint32_t parameters = syntax::child(context.tree, place_of(row).node, at);
                     bool private_face = false;
                     // A generic's constraints are part of its face (plans/006-abstraction 03 R9): a caller must name
                     // what it meets, so a private interface there is E1709 at the constraint, with its fix.
                     for (uint32_t parameter = row.first_field; (row.flags & SYMBOL_GENERIC) && parameter < row.first_field + row.field_count; parameter++)
                     {
                         const symbol_row_t &held = _row(checker, {parameter});
-                        for (uint32_t part = 1; part < syntax::child_count(context.tree, held.node); part++)
+                        for (uint32_t part = 1; part < syntax::child_count(context.tree, place_of(held).node); part++)
                         {
-                            uint32_t node = syntax::child(context.tree, held.node, part);
+                            uint32_t node = syntax::child(context.tree, place_of(held).node, part);
                             symbol_t named = _kind(context, node) == syntax::node_kind_t::name ? _meaning(checker, _lookup(checker, context, _name(context, node))) : symbol_t{0};
                             if (named._value != 0 && _row(checker, named).kind == symbol_kind_t::interface_type)
                             {
@@ -5487,7 +5457,7 @@ namespace pyco_script
                         uint32_t type_node = parts > 0 ? syntax::child(context.tree, node, parts - 1) : 0;
                         private_face = (type_node != 0 && _public_type(checker, context, type_node, core::at(&context.side->types, _place(context, type_node)))) || private_face;
                     }
-                    uint32_t results = syntax::child(context.tree, row.node, at + 1);
+                    uint32_t results = syntax::child(context.tree, place_of(row).node, at + 1);
                     uint32_t count = _kind(context, results) == syntax::node_kind_t::results ? syntax::child_count(context.tree, results) : 0;
                     for (uint32_t result = 0; result < count; result++)
                     {
@@ -5501,7 +5471,7 @@ namespace pyco_script
                 }
                 else if (row.kind == symbol_kind_t::constant)
                 {
-                    PYCO_SCRIPT_UNUSED(_private_reported(checker, context, row.name_node, _private_held(checker, row.type)));
+                    PYCO_SCRIPT_UNUSED(_private_reported(checker, context, place_of(row).name_node, _private_held(checker, row.type)));
                 }
                 else if (row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration)
                 {
@@ -5511,7 +5481,7 @@ namespace pyco_script
                     for (uint32_t field = first; field < first + count; field++)
                     {
                         const symbol_row_t &member = _row(checker, {field});
-                        PYCO_SCRIPT_UNUSED(_public_type(checker, context, _field_type_node(checker, context, member.node), member.type));
+                        PYCO_SCRIPT_UNUSED(_public_type(checker, context, _field_type_node(checker, context, place_of(member).node), member.type));
                     }
                 }
                 else if (row.kind == symbol_kind_t::interface_type)
@@ -5519,7 +5489,7 @@ namespace pyco_script
                     // Each member's parameters and results, as a function's are (02 R11).
                     for (uint32_t member = index + 1; member <= index + row.field_count; member++)
                     {
-                        uint32_t definition = _row(checker, {member}).node;
+                        uint32_t definition = place_of(_row(checker, {member})).node;
                         uint32_t at = _past_annotations(checker, context, definition) + 1;
                         uint32_t parameters = syntax::child(context.tree, definition, at);
                         for (uint32_t parameter = 0; parameter < syntax::child_count(context.tree, parameters); parameter++)
@@ -5808,9 +5778,9 @@ namespace pyco_script
                 core::name_t name = _name(context, name_node);
                 _check_name(checker, context, name_node, false);
                 uint32_t symbol_flags = ((flags & syntax::NODE_EXPORTED) ? SYMBOL_EXPORTED : 0) | ((flags & syntax::NODE_MUTABLE) ? SYMBOL_MUTABLE : 0);
-                symbol_t method = _add_symbol(checker, {.kind = symbol_kind_t::method, .name = name, .module = context.module, .file = context.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .flags = symbol_flags, .target = type});
+                symbol_t method = _add_symbol(checker, {.kind = symbol_kind_t::method, .name = name, .module = context.module, ._place = {.file = context.file, .node = item, .name_node = name_node}, .type = TYPE_ERROR, .flags = symbol_flags, .target = type});
                 parameter_mode_t mode = (flags & syntax::NODE_MUTABLE) ? parameter_mode_t::mutable_reference : parameter_mode_t::reference;
-                symbol_t receiver = method._value != 0 ? _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = receiver_name, .module = context.module, .file = context.file, .node = item, .name_node = name_node, .type = _row(checker, type).type, .flags = SYMBOL_RECEIVER, .mode = mode}) : symbol_t{0};
+                symbol_t receiver = method._value != 0 ? _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = receiver_name, .module = context.module, ._place = {.file = context.file, .node = item, .name_node = name_node}, .type = _row(checker, type).type, .flags = SYMBOL_RECEIVER, .mode = mode}) : symbol_t{0};
                 if (receiver._value == 0)
                 {
                     return;
@@ -5829,7 +5799,7 @@ namespace pyco_script
                     source::range_t range = _range(context, name_node);
                     const symbol_row_t &other = _row(checker, earlier);
                     diagnostics::report(checker->diagnostics, code_t::e0610, range, _text(checker, range));
-                    diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), other.kind == symbol_kind_t::field ? core::text("the field") : core::text("the method defined first"));
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, place_of(other).file), place_of(other).name_node), other.kind == symbol_kind_t::field ? core::text("the field") : core::text("the method defined first"));
                     _row(checker, method).flags |= SYMBOL_ERRONEOUS;
                     continue;
                 }
@@ -5891,7 +5861,7 @@ namespace pyco_script
                 {
                     continue;
                 }
-                source::range_t range = _range(_context(checker, method.file), method.name_node);
+                source::range_t range = _range(_context(checker, place_of(method).file), place_of(method).name_node);
                 diagnostics::report(checker->diagnostics, code_t::e0610, range, _text(checker, range));
                 if (word || part)
                 {
@@ -5899,7 +5869,7 @@ namespace pyco_script
                 }
                 else
                 {
-                    diagnostics::label(checker->diagnostics, _range(_context(checker, _row(checker, kept).file), _row(checker, kept).name_node), kind == symbol_kind_t::field ? core::text("the field its base has") : core::text("the case its base has"));
+                    _label_declared(checker, _row(checker, kept), kind == symbol_kind_t::field ? core::text("the field its base has") : core::text("the case its base has"));
                 }
                 _row(checker, {index}).flags |= SYMBOL_ERRONEOUS;
             }
@@ -5936,8 +5906,8 @@ namespace pyco_script
                 const symbol_row_t &row = core::at(&model->symbols, index);
                 if (row.kind == symbol_kind_t::generic_type)
                 {
-                    _context_t context = _context(checker, row.file);
-                    _type_parameter_constraints(checker, context, {index}, syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + 1));
+                    _context_t context = _context(checker, place_of(row).file);
+                    _type_parameter_constraints(checker, context, {index}, syntax::child(context.tree, place_of(row).node, _past_annotations(checker, context, place_of(row).node) + 1));
                 }
             }
             core::array_t<symbol_t> symbols = {.allocator = checker->allocator};
@@ -5947,7 +5917,7 @@ namespace pyco_script
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
                 const symbol_row_t &row = core::at(&model->symbols, index);
-                if (row.kind == symbol_kind_t::constant && _kind(_context(checker, row.file), row.node) == syntax::node_kind_t::definition)
+                if (row.kind == symbol_kind_t::constant && _kind(_context(checker, place_of(row).file), place_of(row).node) == syntax::node_kind_t::definition)
                 {
                     _classify(checker, {index}, &symbols);
                 }
@@ -5957,13 +5927,13 @@ namespace pyco_script
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
                 const symbol_row_t &row = core::at(&model->symbols, index);
-                if ((row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::alias) && _kind(_context(checker, row.file), row.node) == syntax::node_kind_t::definition)
+                if ((row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::alias) && _kind(_context(checker, place_of(row).file), place_of(row).node) == syntax::node_kind_t::definition)
                 {
-                    _context_t context = _context(checker, row.file);
+                    _context_t context = _context(checker, place_of(row).file);
                     uint32_t right = _right_of(checker, row);
                     if (_kind(context, right) == syntax::node_kind_t::result_type)
                     {
-                        _check_name(checker, context, row.name_node, _joins_values(checker, context, right));
+                        _check_name(checker, context, place_of(row).name_node, _joins_values(checker, context, right));
                     }
                 }
             }
@@ -6158,14 +6128,24 @@ namespace pyco_script
             {
                 return false;
             }
-            bool imports_math = false;
-            bool imports_strings = false;
-            for (uint32_t index = 0; index < program->imports.count; index++)
+            bool made = true;
+            for (uint32_t module = 0; module < program->modules.count && made; module++)
             {
-                imports_math = imports_math || core::at(&program->imports, index).kind == import_kind_t::math;
-                imports_strings = imports_strings || core::at(&program->imports, index).kind == import_kind_t::strings;
+                switch (core::at(&program->modules, module).kind)
+                {
+                case module_kind_t::script:
+                case module_kind_t::host: // together below: a host's module may name another's types
+                    break;
+                case module_kind_t::math:
+                    made = _build_math(checker, module);
+                    break;
+                case module_kind_t::strings:
+                    made = _build_strings(checker, module);
+                    break;
+                }
             }
-            if ((imports_math && !_build_math(checker)) || (imports_strings && !_build_strings(checker)))
+            model->first_host = model->symbols.count;
+            if (!made || !_build_host(checker))
             {
                 return false;
             }
@@ -6203,8 +6183,6 @@ namespace pyco_script
             }
             core::destroy(&checker->file_scopes);
             core::destroy(&checker->universe);
-            core::destroy(&checker->math_names);
-            core::destroy(&checker->strings_names);
             core::destroy(&checker->file_modules);
             core::destroy(&checker->declared);
             core::destroy(&checker->type_declared);
@@ -6463,6 +6441,10 @@ namespace pyco_script
             }
             _check_phases(&checker);
             _instance_tables_moved(&checker);
+            if (!checker.refused && !_mark_host_uses(&checker))
+            {
+                _refused(&checker);
+            }
             // What the checker checked whole but nothing below it builds yet ends a program with no error `unsupported`
             // (plans/006-abstraction 02); a program with an error is `failed` by its own diagnostics.
             if (model->feature == feature_t::none && checker.unbuilt != feature_t::none && !diagnostics::has_errors(diagnostics))

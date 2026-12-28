@@ -401,14 +401,14 @@ namespace pyco_script
             for (uint32_t index = model->first_declared; index < model->symbols.count && written; index++)
             {
                 const symbol_row_t &row = core::at(&model->symbols, index);
-                const syntax::tree_t *tree = core::at(&program->files, row.file);
+                const syntax::tree_t *tree = core::at(&program->files, place_of(row).file);
                 written = core::append(out, core::text("  #")) && core::append_unsigned(out, index) && core::append_byte(out, ' ') && core::append(out, _kind_name(row.kind)) && core::append_byte(out, ' ') &&
                           core::append(out, core::text_of(interner, row.name)) && core::append_byte(out, ' ') && core::append(out, source::file(registry, tree->file).path) && core::append_byte(out, ' ') &&
-                          _position(out, registry, syntax::range(tree, row.name_node));
+                          _position(out, registry, syntax::range(tree, place_of(row).name_node));
                 // What an import's name reaches: a module, or a definition of one.
                 if (written && row.kind == symbol_kind_t::module_name && !(row.flags & SYMBOL_ERRONEOUS))
                 {
-                    written = core::append(out, core::text(" -> module ")) && core::append(out, row.target_module == MATH_MODULE ? core::text("math") : (row.target_module == STRINGS_MODULE ? core::text("strings") : core::at(&program->modules, row.target_module).path));
+                    written = core::append(out, core::text(" -> module ")) && core::append(out, core::at(&program->modules, row.target_module).path);
                 }
                 if (written && (row.kind == symbol_kind_t::imported_name || row.kind == symbol_kind_t::field) && row.target._value != 0)
                 {
@@ -455,6 +455,10 @@ namespace pyco_script
             for (uint32_t module = 0; module < program->modules.count && written; module++)
             {
                 const module_t &shown = core::at(&program->modules, module);
+                if (shown.kind != module_kind_t::script)
+                {
+                    continue; // no file of its own to show
+                }
                 written = core::append(out, core::text("module ")) && core::append(out, shown.path) && core::append_byte(out, '\n');
                 for (uint32_t file = shown.first_file; file < shown.first_file + shown.file_count && written; file++)
                 {

@@ -87,6 +87,7 @@ namespace
         {"a distinct type's enum unlisted", {0, 1, 2, 3, 4, 5, 12}, 7, 15, false},
         {"the struct unlisted", {0, 1, 2, 3, 4, 5, 6}, 7, 15, false},
         {"no type listed", {}, 0, 15, false},
+        {"a declared record no form names, beside a type that is listed", {0}, 1, 7, false},
         {"an optional listed", {0, 1, 2, 3, 4, 5, 6, 7, 12}, 9, 15, false},
         {"an array listed", {0, 1, 2, 3, 4, 5, 6, 8, 12}, 9, 15, false},
         {"a script's struct listed", {0, 1, 2, 3, 4, 5, 6, 12, 14}, 9, 15, false},
@@ -143,8 +144,6 @@ namespace
     struct declared_t
     {
         host::type_t types[TYPE_ROWS];
-        uint32_t named[6];
-        uint32_t named_count;
         host::field_t fields[13];
         host::case_t cases[4];
         host::constant_t constants[7];
@@ -153,6 +152,8 @@ namespace
         uint8_t start[96];
         uint8_t up[12];
         char name[80];
+        host::names_t type_names;
+        host::names_t constant_names;
     };
     // The types' rows.
     enum row_t : uint32_t
@@ -180,7 +181,7 @@ namespace
 
 static host::type_t _row(host::type_kind_t kind, const char *name, uint32_t element = 0, uint32_t length = 0)
 {
-    return {.kind = kind, .name = core::text(name), .scalar = type_t::int32, .element = element, .value = 0, .length = length, .first = 0, .count = 0, .size = 0, .alignment = 0};
+    return {.kind = kind, .name = core::text(name), .scalar = type_t::int32, .element = element, .value = 0, .length = length, .first = 0, .count = 0, .size = 0, .alignment = 0, .module = host::NO_MODULE};
 }
 
 static void _declare(declared_t *host)
@@ -215,9 +216,11 @@ static void _declare(declared_t *host)
         host->types[shape[0]].size = shape[3];
         host->types[shape[0]].alignment = shape[4];
     }
-    const uint32_t named[] = {ROW_HOLDER, ROW_LEVEL, ROW_OBJECT, ROW_PARTICLE, ROW_SPOT};
-    memcpy(host->named, named, sizeof(named));
-    host->named_count = 5;
+    const uint32_t declared_rows[] = {ROW_HOLDER, ROW_LEVEL, ROW_OBJECT, ROW_PARTICLE, ROW_SPOT};
+    for (uint32_t declared : declared_rows)
+    {
+        host->types[declared].module = 0;
+    }
     const host::field_t fields[] = {{core::text("x"), ROW_INT, 0},          {core::text("y"), ROW_INT, 12},     {core::text("position"), ROW_VEC3, 0}, {core::text("velocity"), ROW_VEC3, 16}, {core::text("life"), ROW_FLOAT, 28},
                                     {core::text("rank"), ROW_LEVEL, 32},    {core::text("name"), ROW_STRING, 40}, {core::text("marks"), ROW_MARKS, 48},  {core::text("spots"), ROW_SPOTS, 56},   {core::text("home"), ROW_SPOT, 64},
                                     {core::text("active"), ROW_BOOL, 80},   {core::text("owner"), ROW_MAYBE_OBJECT, 0}, {core::text("self"), ROW_OBJECT, 24}};
@@ -236,9 +239,27 @@ static void _declare(declared_t *host)
     host->constant_count = 6;
 }
 
-static host::declarations_t _view(const declared_t *host)
+// Each row by its name, as a registry keeps them.
+static bool _named(const allocator_t *allocator, core::view_t<const host::type_t> types, core::view_t<const host::constant_t> constants, host::names_t *type_names, host::names_t *constant_names)
 {
-    return {.types = {host->types, TYPE_ROWS}, .named = {host->named, host->named_count}, .fields = {host->fields, 13}, .cases = {host->cases, 4}, .constants = {host->constants, host->constant_count}};
+    *type_names = {.allocator = allocator};
+    *constant_names = {.allocator = allocator};
+    bool kept = true;
+    for (uint32_t index = 0; index < types.count && kept; index++)
+    {
+        kept = core::insert(type_names, types.data[index].name, index);
+    }
+    for (uint32_t index = 0; index < constants.count && kept; index++)
+    {
+        kept = core::insert(constant_names, constants.data[index].name, index);
+    }
+    return kept;
+}
+
+static bool _view(const allocator_t *allocator, declared_t *host, host::declarations_t *declarations)
+{
+    *declarations = {.types = {host->types, TYPE_ROWS}, .fields = {host->fields, 13}, .cases = {host->cases, 4}, .constants = {host->constants, host->constant_count}, .type_names = &host->type_names, .constant_names = &host->constant_names};
+    return _named(allocator, declarations->types, declarations->constants, &host->type_names, &host->constant_names);
 }
 
 // ---- what a host declares otherwise ----
@@ -249,8 +270,7 @@ static void _alike(declared_t *)
 
 static void _more(declared_t *host) // what the program never used
 {
-    host->named[5] = ROW_TOP;
-    host->named_count = 6;
+    host->types[ROW_TOP].module = 0;
     host->constants[6] = {.name = core::text("test.ZERO"), .type = ROW_INT, .bits = 0, .text = {}, .bytes = {}};
     host->constant_count = 7;
 }
@@ -355,10 +375,7 @@ static void _warning_higher(declared_t *host)
 
 static void _no_level(declared_t *host)
 {
-    host->named[1] = ROW_OBJECT;
-    host->named[2] = ROW_PARTICLE;
-    host->named[3] = ROW_SPOT;
-    host->named_count = 4;
+    host->types[ROW_LEVEL].module = host::NO_MODULE;
 }
 
 static void _object_an_enum(declared_t *host)
@@ -423,6 +440,11 @@ static void _spot_of_floats(declared_t *host)
 static void _velocity_closer(declared_t *host)
 {
     host->fields[3].offset = 12;
+}
+
+static void _velocity_farther(declared_t *host)
+{
+    host->fields[3].offset = 20;
 }
 
 static void _velocity_of_four(declared_t *host)
@@ -497,6 +519,7 @@ namespace
         {_no_self, "test.holder: this host has no field `self`"},
         {_spot_of_floats, "test.spot: x's type is int, and float in this host"},
         {_velocity_closer, "test.particle: velocity stands at 16, and at 12 in this host"},
+        {_velocity_farther, "test.particle: velocity stands at 16, and at 20 in this host"},
         {_velocity_of_four, "test.particle: velocity's type is vec3, and vec4 in this host"},
         {_three_marks, "test.particle: marks's type is [2]int, and [3]int in this host"},
         {_spots_ints, "test.particle: spots's type is []test.spot, and []int in this host"},
@@ -535,7 +558,8 @@ void a_program_is_held_against_a_host(test::context_t *context)
     {
         _declare(&host);
         difference.change(&host);
-        const host::declarations_t declarations = _view(&host);
+        host::declarations_t declarations = {};
+        PYCO_SCRIPT_REQUIRE(context, _view(context->allocator, &host, &declarations));
         PYCO_SCRIPT_CHECK(context, _held_is(context, &program, &declarations, difference.said));
         // An allocator that refuses at any place: said so, whatever is written by then, and nothing kept.
         bool clean = true;
@@ -554,6 +578,8 @@ void a_program_is_held_against_a_host(test::context_t *context)
             }
         }
         PYCO_SCRIPT_CHECK(context, clean);
+        core::destroy(&host.type_names);
+        core::destroy(&host.constant_names);
     }
     // A program with nothing of a host's is every host's, one that declares nothing among them.
     bytecode::verified_program_t plain = {};
@@ -600,7 +626,7 @@ void a_constant_held_apart_is_held_against_a_host(test::context_t *context)
     rows[3].count = 5;
     rows[3].size = 3640;
     rows[3].alignment = 8;
-    const uint32_t names[] = {3};
+    rows[3].module = 0;
     const host::field_t fields[] = {{core::text("head"), 0, 0}, {core::text("body"), 1, 8}, {core::text("rest"), 2, 1216}, {core::text("spare"), 2, 2424}, {core::text("tail"), 0, 3632}};
     struct change_t
     {
@@ -627,8 +653,13 @@ void a_constant_held_apart_is_held_against_a_host(test::context_t *context)
         whole[3632] = 2;
         whole[change.at] = change.byte;
         const host::constant_t constant[] = {{.name = core::text("test.BIG"), .type = 3, .bits = 0, .text = {}, .bytes = {whole, 3640}}};
-        const host::declarations_t declarations = {.types = {rows, 4}, .named = {names, 1}, .fields = {fields, 5}, .cases = {}, .constants = {constant, 1}};
+        host::names_t type_names = {};
+        host::names_t constant_names = {};
+        PYCO_SCRIPT_REQUIRE(context, _named(context->allocator, {rows, 4}, {constant, 1}, &type_names, &constant_names));
+        const host::declarations_t declarations = {.types = {rows, 4}, .fields = {fields, 5}, .cases = {}, .constants = {constant, 1}, .type_names = &type_names, .constant_names = &constant_names};
         PYCO_SCRIPT_CHECK(context, _held_is(context, &program, &declarations, change.said));
+        core::destroy(&type_names);
+        core::destroy(&constant_names);
     }
     bytecode::destroy(&program);
 }

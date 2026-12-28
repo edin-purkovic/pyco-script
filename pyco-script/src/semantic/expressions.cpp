@@ -1095,11 +1095,13 @@ namespace pyco_script
                 return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
             case symbol_kind_t::local_constant:
                 return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = row.value};
+            case symbol_kind_t::unsupported_definition: // a host's name this version can't use yet (plans/007-boundary 01 Q7)
+                _unsupported(checker, row.feature, context.file, range);
+                return ERROR_OPERAND;
             case symbol_kind_t::label:  // in a namespace of its own, which no name reaches
             case symbol_kind_t::length: // no name, so none reaches it
             case symbol_kind_t::module_declaration:
             case symbol_kind_t::unreadable_definition:
-            case symbol_kind_t::unsupported_definition:
             case symbol_kind_t::imported_name: // one whose import is in error, which was reported
             case symbol_kind_t::none:
                 return ERROR_OPERAND;
@@ -2547,7 +2549,7 @@ namespace pyco_script
             }
             // A distinct type compares as its representation, giving `bool` (16, 005/02 R4); an enum by `==` and `!=`
             // alone, by case (11, 005/03 R1), so as its integer, and one with payloads by case and then payload (R9).
-            if (is_enumeration(&checker->model->types, representation(&checker->model->types, left.operand.type)))
+            if (is_enumeration(&checker->model->types, representation(&checker->model->types, left.operand.type)) || is_handle(&checker->model->types, representation(&checker->model->types, left.operand.type)))
             {
                 if (!equality)
                 {
@@ -2560,7 +2562,7 @@ namespace pyco_script
                 }
                 type_t compared = representation(&checker->model->types, left.operand.type);
                 bool within = true;
-                bool alike = has_payloads(&checker->model->types, compared) ? _equal_values(checker, left.operand.value, right.operand.value, range, &within)
+                bool alike = is_enumeration(&checker->model->types, compared) && has_payloads(&checker->model->types, compared) ? _equal_values(checker, left.operand.value, right.operand.value, range, &within)
                                                                             : _constant(checker, left.operand.value).bits == _constant(checker, right.operand.value).bits;
                 if (!within)
                 {
@@ -3117,7 +3119,7 @@ namespace pyco_script
             bool held = context.body == nullptr || owner_kind == symbol_kind_t::local_constant || owner_kind == symbol_kind_t::length;
             symbol_t holder = held ? checker->owner : checker->current->function;
             const symbol_row_t &enclosing = _row(checker, holder);
-            symbol_t function = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = enclosing.name, .module = context.module, .file = context.file, .node = node, .name_node = node, .type = TYPE_ERROR,
+            symbol_t function = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = enclosing.name, .module = context.module, ._place = {.file = context.file, .node = node, .name_node = node}, .type = TYPE_ERROR,
                                                        .flags = SYMBOL_INLINE, .target = holder});
             if (function._value == 0)
             {
@@ -3297,7 +3299,7 @@ namespace pyco_script
                     _record_resolution(context, syntax::child(context.tree, node, 1), resolution_t::export_name);
                     _use(checker, reached);
                     const symbol_row_t &exported = _row(checker, reached);
-                    if ((exported.kind == symbol_kind_t::structure || exported.kind == symbol_kind_t::interface_type) && !(exported.flags & SYMBOL_ERRONEOUS))
+                    if ((exported.kind == symbol_kind_t::structure || exported.kind == symbol_kind_t::interface_type || exported.kind == symbol_kind_t::built_in_type) && !(exported.flags & SYMBOL_ERRONEOUS))
                     {
                         type = exported.type;
                     }

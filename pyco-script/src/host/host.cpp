@@ -8,41 +8,45 @@ namespace pyco_script
 {
     namespace host
     {
+        static uint32_t _find(const names_t *names, core::string_view_t name)
+        {
+            const uint32_t *found = names == nullptr ? nullptr : core::find(names, name);
+            return found == nullptr ? UINT32_MAX : *found;
+        }
+
+        uint32_t find_module(const declarations_t *declarations, core::string_view_t path)
+        {
+            return _find(declarations->module_paths, path);
+        }
+
         uint32_t find_type(const declarations_t *declarations, core::string_view_t name)
         {
-            uint32_t low = 0;
-            uint32_t high = declarations->named.count;
-            while (low < high)
-            {
-                uint32_t middle = low + (high - low) / 2;
-                uint32_t type = declarations->named.data[middle];
-                int32_t order = core::compare(declarations->types.data[type].name, name);
-                if (order == 0)
-                {
-                    return type;
-                }
-                low = order < 0 ? middle + 1 : low;
-                high = order < 0 ? high : middle;
-            }
-            return UINT32_MAX;
+            uint32_t type = _find(declarations->type_names, name);
+            return type != UINT32_MAX && declarations->types.data[type].module != NO_MODULE ? type : UINT32_MAX;
         }
 
         uint32_t find_constant(const declarations_t *declarations, core::string_view_t name)
         {
-            uint32_t low = 0;
-            uint32_t high = declarations->constants.count;
-            while (low < high)
+            return _find(declarations->constant_names, name);
+        }
+
+        core::string_view_t own_name(const declarations_t *declarations, core::string_view_t name, uint32_t module)
+        {
+            uint32_t before = declarations->modules.data[module].path.length + 1; // the path and its dot
+            return core::slice(name, before, name.length);
+        }
+
+        uint64_t scalar_in(const uint8_t *bytes, bytecode::type_t type)
+        {
+            uint64_t bits = 0;
+            uint64_t size = bytecode::scalar_layout(type).size;
+            for (uint64_t byte = 0; byte < size; byte++)
             {
-                uint32_t middle = low + (high - low) / 2;
-                int32_t order = core::compare(declarations->constants.data[middle].name, name);
-                if (order == 0)
-                {
-                    return middle;
-                }
-                low = order < 0 ? middle + 1 : low;
-                high = order < 0 ? high : middle;
+                bits |= uint64_t{bytes[byte]} << (8 * byte);
             }
-            return UINT32_MAX;
+            // Canonical: a signed integer's sign carried over the bits above it.
+            uint32_t above = static_cast<uint32_t>(64 - 8 * size);
+            return bytecode::is_signed(type) && above > 0 ? static_cast<uint64_t>(static_cast<int64_t>(bits << above) >> above) : bits;
         }
 
         // ---- the sentence -------------------------------------------------------------------------------------------
@@ -472,19 +476,6 @@ namespace pyco_script
             _say_scalar(held, static_cast<bytecode::type_t>(form.operand), value);
         }
 
-        static uint64_t _scalar_in(const uint8_t *bytes, bytecode::type_t type)
-        {
-            uint64_t bits = 0;
-            uint64_t size = bytecode::scalar_layout(type).size;
-            for (uint64_t byte = 0; byte < size; byte++)
-            {
-                bits |= uint64_t{bytes[byte]} << (8 * byte);
-            }
-            // Canonical: a signed integer's sign carried over the bits above it.
-            uint32_t above = static_cast<uint32_t>(64 - 8 * size);
-            return bytecode::is_signed(type) && above > 0 ? static_cast<uint64_t>(static_cast<int64_t>(bits << above) >> above) : bits;
-        }
-
         // Where two values of one type first differ, at `byte`: the path to the field or the element there, then the
         // two where it ends at a number or an enum's case. `position.x is 1.0, and 2.0 in this host`.
         static void _say_values(_held_t *held, uint32_t index, const uint8_t *own, const uint8_t *host, uint32_t byte)
@@ -542,7 +533,7 @@ namespace pyco_script
                 if (form.kind == bytecode::text_kind_t::scalar || form.kind == bytecode::text_kind_t::enumeration)
                 {
                     bytecode::type_t type = static_cast<bytecode::type_t>(form.operand);
-                    uint64_t values[2] = {_scalar_in(own + base, type), _scalar_in(host + base, type)};
+                    uint64_t values[2] = {scalar_in(own + base, type), scalar_in(host + base, type)};
                     _say(held, " is ");
                     for (uint32_t side = 0; side < 2; side++)
                     {

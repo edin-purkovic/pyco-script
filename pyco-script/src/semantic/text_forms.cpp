@@ -177,6 +177,9 @@ namespace pyco_script
                     }
                     return _write(writer, core::text(" { ")) && _push(writer, {.form = _open_form_t::structure, .type = type, .value = value, .next = 0, .count = fields, .first = definition + 1});
                 }
+                case type_kind_t::handle:
+                    return _write_type_name(writer, handle_symbol(types, type)) && _write(writer, core::text("(0x")) &&
+                           core::append_unsigned(writer->out, constant(model, value).bits, {.base = 16, .width = 16, .zero_pad = true}) && _write(writer, core::text(")"));
                 case type_kind_t::enumeration:
                 {
                     uint32_t definition = enumeration_symbol(types, type);

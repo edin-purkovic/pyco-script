@@ -179,13 +179,13 @@ static void features_follow_the_roadmap(test::context_t *context)
     semantic::feature_t feature = semantic::feature_t::none;
     PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text("modules"), &feature)); // M3's since 003/04 R6
     // M4a's built so far, which the checker supports: 06's and 16's (005/01, 02), 07's (005/03 U9, C8), 08's (005/04
-    // R12).
-    const char *const built[] = {"structs", "methods", "type_definitions", "enums", "match", "optionals", "results"};
+    // R12); and of M5's, a host's modules (007/01).
+    const char *const built[] = {"structs", "methods", "type_definitions", "enums", "match", "optionals", "results", "host_modules"};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(built); index++)
     {
         PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text(built[index]), &feature));
     }
-    PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("host_modules"), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M5")));
+    PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("host_functions"), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M5")));
     const char *const data[] = {"arrays", "vectors", "math_module", "strings_module"};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(data); index++)
     {

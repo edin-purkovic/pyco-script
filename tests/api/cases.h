@@ -85,6 +85,18 @@ void a_refusal_in_the_checkers_array_paths_ends_clean_at_even_fillers(pyco_scrip
 void a_refusal_in_the_checkers_array_paths_ends_clean_at_odd_fillers(pyco_script::test::context_t *context);
 void a_refused_listing_ends_the_compile_refused_whatever_the_host_answers(pyco_script::test::context_t *context);
 
+// host_tests.cpp and host_layout_tests.cpp: what a host offers its scripts (plans/007-boundary 01).
+void a_program_over_a_host_ends_as_its_twin(pyco_script::test::context_t *context);
+void a_handle_is_copied_compared_and_kept(pyco_script::test::context_t *context);
+void a_program_records_what_it_uses_of_its_host(pyco_script::test::context_t *context);
+void a_host_refuses_what_the_specification_does(pyco_script::test::context_t *context);
+void a_host_is_closed_by_its_first_compile(pyco_script::test::context_t *context);
+void a_hosts_modules_name_each_others_types(pyco_script::test::context_t *context);
+void a_note_writes_a_hosts_declaration_out(pyco_script::test::context_t *context);
+void a_refusal_while_a_host_is_offered_ends_clean(pyco_script::test::context_t *context);
+void one_host_serves_two_compiles_at_once(pyco_script::test::context_t *context);
+void a_hosts_types_are_laid_out_as_cpp_lays_them(pyco_script::test::context_t *context);
+
 // api/fuzz_tests.cpp: random operations over pools of compilers, programs and contexts, interrupted at random (R9), and
 // a call into a mutant judged as the mutant runs (AQ41), and the oracle that ends unpaid work before the VM (R10).
 void api_operations_fuzzed(pyco_script::test::context_t *context);

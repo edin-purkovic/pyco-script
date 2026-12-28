@@ -7,6 +7,7 @@
 #include "spec.h"
 
 #include "differential/differential.h"
+#include "test_host/test_host.h"
 
 #include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/vm/vm.h>
@@ -315,12 +316,6 @@ namespace pyco_script
             return false;
         }
 
-        static bool _is_host_module(void *user_data, core::string_view_t path)
-        {
-            PYCO_SCRIPT_UNUSED(user_data); // the runner's test host has one module
-            return core::equal(path, core::text("test"));
-        }
-
         // 07's R10: the program's IR generated into bytecode, twice to the same bytes (R8) and once without debug info
         // to the same code (R7), and its entry run by the evaluator, ending as the IR interpreter's run on that IR did.
         // A difference, a limit met (no compiled example meets one), or codegen's own fault, is `internal`'s text. The
@@ -609,7 +604,7 @@ namespace pyco_script
             compiled->internal = {.bytes = {.allocator = allocator}};
             const example_t &shown = specification->examples.data[example];
             _example_source_t files = {.specification = specification, .example = &shown};
-            semantic::resolver_source_t source = {.user_data = &files, .list = _list, .read = _read, .is_host_module = _is_host_module};
+            semantic::resolver_source_t source = {.user_data = &files, .list = _list, .read = _read, .host = test_host::declarations()};
             // The root's file is main.pyco, the text before the first file marker (README "Programs of several files").
             bool kept = semantic::resolve(source, specification->files.data[shown.first_file].path, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
             // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).

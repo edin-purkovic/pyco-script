@@ -473,7 +473,7 @@ namespace pyco_script
                 if (syntax::child_count(context.tree, pattern) != row.field_count)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0705, _range(context, pattern));
-                    diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text("the case is declared here"));
+                    _label_declared(checker, row, core::text("the case is declared here"));
                     match->failed = true;
                     return;
                 }

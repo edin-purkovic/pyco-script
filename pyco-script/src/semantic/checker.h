@@ -412,11 +412,8 @@ namespace pyco_script
             uint32_t unbuilt_file;
             source::range_t unbuilt_range;
             core::hash_map_t<core::name_t, symbol_t> universe;
-            core::hash_map_t<core::name_t, symbol_t> math_names; // 21's `math` module's (math.inc), each exported
-            core::hash_map_t<core::name_t, symbol_t> strings_names; // 22's `strings` module's (strings.inc), each exported
             core::array_t<_module_scope_t> scopes;    // per module
             core::array_t<_file_scope_t> file_scopes; // per file
-            uint32_t next_import;                     // collection's place in the program's imports
             core::array_t<uint32_t> file_modules;     // each file's module
             core::array_t<_declared_t> declared;      // per symbol
             // Per symbol, its type node's (005/06 R34): a field's type, an alias's target, a distinct type's base, a
@@ -879,6 +876,12 @@ namespace pyco_script
         bool _lays_out(_checker_t *checker, type_t type);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
+
+        // Whether a symbol is one of the host's modules' (20), which stand between the built-in ones and the declared.
+        inline bool _is_host(const _checker_t *checker, symbol_t symbol)
+        {
+            return symbol._value >= checker->model->first_host && symbol._value < checker->model->first_declared;
+        }
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
         void _record_symbol(const _context_t &context, uint32_t node, symbol_t symbol);
         void _record_resolution(const _context_t &context, uint32_t node, resolution_t resolution);
@@ -1059,12 +1062,29 @@ namespace pyco_script
         // ---- universe.cpp -------------------------------------------------------------------------------------------
 
         [[nodiscard]] bool _build_universe(_checker_t *checker);
-        // `math`'s names (math.inc), built after the universe's and before the first declared symbol, and only for a
-        // program that imports `math`, so no other program's symbols are numbered otherwise (09 Q1).
-        [[nodiscard]] bool _build_math(_checker_t *checker);
-        [[nodiscard]] bool _build_strings(_checker_t *checker);
+        // `math`'s names (math.inc) and `strings`' (strings.inc), each into its module's scope, built after the
+        // universe's and before the first declared symbol, and only for a program that imports it, so no other
+        // program's symbols are numbered otherwise (09 Q1).
+        [[nodiscard]] bool _build_math(_checker_t *checker, uint32_t module);
+        [[nodiscard]] bool _build_strings(_checker_t *checker, uint32_t module);
+
+        // ---- host_modules.cpp ---------------------------------------------------------------------------------------
+
+        // The names of the host's modules that the program has rows for (20, plans/007-boundary 01): each type,
+        // constant and member whole, with no place, into its module's scope. False when the allocator refuses.
+        [[nodiscard]] bool _build_host(_checker_t *checker);
+        // A label at a member's declaration, a field's or a case's; for a host's, which stands in no file, a note that
+        // writes its type's declaration out: "`test.level` is the host's: `enum uint8 { low, high }`" (H3).
+        void _label_declared(_checker_t *checker, const symbol_row_t &row, core::string_view_t text);
+        // Every type of the host's that a constant or a type marked SYMBOL_HOST_USED is made of, marked too, at the
+        // check's end (01 Q6). False when the allocator refuses.
+        [[nodiscard]] bool _mark_host_uses(_checker_t *checker);
 
         // ---- constants.cpp ------------------------------------------------------------------------------------------
+
+        // The model's value of a tree of nodes of `type`, `values`' first (run_values_t), as a run's is made: what the
+        // host declares goes the same way. 0 when the allocator refuses.
+        value_t _value_of_run(_checker_t *checker, type_t type, const run_values_t &values);
 
         // Resolves a constant and, first, every constant it depends on, as one walk on the resolution's own stack (K3).
         void _resolve_constant(_checker_t *checker, symbol_t constant);

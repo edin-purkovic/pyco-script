@@ -4,6 +4,7 @@
 // a refusal ends, with nothing leaked. The generator's fuzz and the spec suite's source fuzzes share it.
 
 #include "differential/differential.h"
+#include "test_host/test_host.h"
 
 #include <pyco-script/pyco_script.h>
 #include <pyco-script/src/compile_time/compile_time.h>
@@ -134,7 +135,7 @@ namespace
         {
             pyco_script::source_files_t files = {.user_data = const_cast<pyco_script::differential::hosted_input_t *>(input), .list = _list, .read = _read};
             pyco_script::text_t root = {.data = input->files.data[0].path.data, .length = input->files.data[0].path.length};
-            hosted.compiled = pyco_script::compile(compiler, {.root = root, .files = files, .required_entry = {.data = "main", .length = 4}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = pyco_script::compile_time::TEST_STEPS}, &compiled);
+            hosted.compiled = pyco_script::compile(compiler, {.root = root, .files = files, .required_entry = {.data = "main", .length = 4}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = pyco_script::compile_time::TEST_STEPS, .host = pyco_script::test_host::shared()}, &compiled);
             hosted.listed = hosted.compiled == pyco_script::compiled_t::refused && (pyco_script::diagnostic_count(compiler) != 0 || pyco_script::diagnostics_text(compiler).length != 0);
         }
         hosted.program = compiled != nullptr;

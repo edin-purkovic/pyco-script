@@ -410,7 +410,39 @@ namespace pyco_script
             return first < second;
         }
 
-        bool _add_host_types(_function_state_t *state)
+        static bool _string_of(_function_state_t *state, uint32_t string, uint32_t *index);
+
+        // A constant of the host's, its value as the block names it (`bytecode::host_constant_t`).
+        static bool _add_host_constant(_function_state_t *state, const ir::host_constant_t &row)
+        {
+            const ir::program_t *ir = state->ir;
+            const ir::text_type_t &text = ir->text_types.data[row.text_type];
+            bytecode::host_constant_t made = {.name = {.data = ir->host_names.data + row.name_first, .length = row.name_length}, .form = 0, .value = row.value};
+            uint32_t index = 0;
+            if (!_text_form_of(state, row.text_type, &made.form))
+            {
+                return false;
+            }
+            if (text.kind == ir::text_kind_t::string)
+            {
+                if (!_string_of(state, static_cast<uint32_t>(row.value), &index))
+                {
+                    return false;
+                }
+                made.value = index;
+            }
+            else if (ir::is_structure(text.type))
+            {
+                if (!_constant_of(state, static_cast<uint32_t>(row.value), &index))
+                {
+                    return false;
+                }
+                made.value = index;
+            }
+            return bytecode::add_host_constant(state->builder, made);
+        }
+
+        bool _add_host_uses(_function_state_t *state)
         {
             const ir::program_t *ir = state->ir;
             core::array_t<uint32_t> forms = {.allocator = state->allocator};
@@ -424,6 +456,10 @@ namespace pyco_script
             for (uint32_t index = 0; index < forms.count && kept; index++)
             {
                 kept = bytecode::add_host_type(state->builder, forms.data[index]);
+            }
+            for (uint32_t index = 0; index < ir->host_constants.count && kept; index++)
+            {
+                kept = _add_host_constant(state, ir->host_constants.data[index]);
             }
             core::destroy(&forms);
             return kept;

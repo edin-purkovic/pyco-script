@@ -461,9 +461,9 @@ namespace pyco_script
         {
             uint32_t alias = 0;
             uint32_t names = 0;
-            _import_forms(context, row.node, &alias, &names);
+            _import_forms(context, place_of(row).node, &alias, &names);
             uint32_t count = names != 0 ? syntax::child_count(context.tree, names) : 0;
-            const bool *known = core::find(&lists->all_unused, _in_file(context.file, row.node));
+            const bool *known = core::find(&lists->all_unused, _in_file(context.file, place_of(row).node));
             bool all = known ? *known : true;
             for (uint32_t listed = 0; listed < count && !known; listed++)
             {
@@ -475,19 +475,19 @@ namespace pyco_script
                     _refused(checker);
                 }
             }
-            if (!known && !core::insert(&lists->all_unused, _in_file(context.file, row.node), all))
+            if (!known && !core::insert(&lists->all_unused, _in_file(context.file, place_of(row).node), all))
             {
                 _refused(checker);
             }
-            const uint32_t *found = core::find(&lists->place, _in_file(context.file, row.name_node));
+            const uint32_t *found = core::find(&lists->place, _in_file(context.file, place_of(row).name_node));
             uint32_t at = found ? *found : count;
             diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it"));
             if (all || at == count)
             {
-                diagnostics::edit(checker->diagnostics, _removal(checker, context, row.node), {});
+                diagnostics::edit(checker->diagnostics, _removal(checker, context, place_of(row).node), {});
                 return;
             }
-            source::range_t own = _range(context, row.name_node);
+            source::range_t own = _range(context, place_of(row).name_node);
             if (at + 1 < count)
             {
                 // `sqrt, floor`: up to the next name.
@@ -509,12 +509,12 @@ namespace pyco_script
             {
                 const symbol_row_t row = model->symbols.data[symbol];
                 // An instance's own symbols warn nothing: its generic's gave each warning once (03 R3).
-                if ((row.flags & (SYMBOL_ERRONEOUS | SYMBOL_IN_INSTANCE | SYMBOL_INSTANCE)) || row.name_node == 0)
+                if ((row.flags & (SYMBOL_ERRONEOUS | SYMBOL_IN_INSTANCE | SYMBOL_INSTANCE)) || place_of(row).name_node == 0)
                 {
                     continue;
                 }
-                _context_t context = _context(checker, row.file);
-                source::range_t range = _range(context, row.name_node);
+                _context_t context = _context(checker, place_of(row).file);
+                source::range_t range = _range(context, place_of(row).name_node);
                 switch (row.kind)
                 {
                 case symbol_kind_t::local:
@@ -546,7 +546,7 @@ namespace pyco_script
                 case symbol_kind_t::label:
                     if (row.uses == 0 && !_exempt(checker, row))
                     {
-                        _warn(checker, code_t::w0402, row, _token_range(context, _node(context, row.name_node).first_token));
+                        _warn(checker, code_t::w0402, row, _token_range(context, _node(context, place_of(row).name_node).first_token));
                     }
                     break;
                 case symbol_kind_t::function:
@@ -573,7 +573,7 @@ namespace pyco_script
                     {
                         _warn(checker, code_t::w1701, row, range);
                         diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it"));
-                        diagnostics::edit(checker->diagnostics, _removal(checker, context, row.node), {});
+                        diagnostics::edit(checker->diagnostics, _removal(checker, context, place_of(row).node), {});
                     }
                     break;
                 case symbol_kind_t::imported_name:

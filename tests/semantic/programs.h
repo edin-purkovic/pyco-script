@@ -19,8 +19,7 @@ struct memory_source_t
 {
     const program_file_t *files;
     uint32_t count;
-    const char *host; // a module the host declares besides `test`, or none
-    uint32_t *reads;  // each file's reads, by its index in `files`, counted when a case asks
+    uint32_t *reads; // each file's reads, by its index in `files`, counted when a case asks
     // Built once, so a program of many files costs the source no scan per call: each file by its path, and each
     // directory's `.pyco` files directly in it, as a chain through `next_in`.
     pyco_script::core::hash_map_t<pyco_script::core::string_view_t, uint32_t> by_path;
@@ -54,9 +53,10 @@ struct program_case_t
     const char *listing;
 };
 
+// `host` is what the host declares, the runner's test host's when null.
 // `reads`, when given, holds a count for each file, which each read of it adds to.
 // `plant` sets the checker's test plant (plans/006-abstraction 03 R3): its first instance's check reports once.
-void compile_hosted(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads = nullptr,
+void compile_hosted(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const pyco_script::host::declarations_t *host, compiled_program_t *compiled, uint32_t *reads = nullptr,
                     bool plant = false);
 // The compile-time program after a compile (plans/006-abstraction 04 R3 (b), R19): its IR's functions, each built once,
 // and its block's layouts anew and growths in place.

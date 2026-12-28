@@ -249,7 +249,8 @@ pyco_script_add_module(api
     pyco-script/src/api/entry_calls.cpp
     pyco-script/src/api/lent.cpp
     pyco-script/src/api/own_values.cpp
-    pyco-script/src/api/reflection.cpp)
+    pyco-script/src/api/reflection.cpp
+    pyco-script/src/api/copy_across.cpp)
 
 set(PYCO_SCRIPT_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_SCRIPT_MODULES)

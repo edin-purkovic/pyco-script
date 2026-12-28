@@ -765,6 +765,31 @@ entry has ended, and a destroy or a write before that is refused. A program is i
 its state is just memory: a thousand enemies are one program and a thousand structs, and a batch over them is a batch
 over a span of the struct.
 
+### A state in another program
+
+A state belongs to the program that made it. When its script has been compiled again, a host may ask for a value of the
+new program's type made from the old one's (*pending user review, plans/007-boundary 05*). **What a value is, is said by
+the names of its fields and its cases, never by its types' names,** and nothing is converted:
+
+- **The new value begins as the new program's own default,** and each part that has one to come from is written over it.
+  An array's element, an optional's value, a map's value and a payload's field begin as their type's default.
+- **A struct goes by its fields' names,** in any order, and an enum by its case's, whatever its number. A field that is
+  new keeps what the new program gives it, and so does one whose case is gone.
+- **A number, a `bool`, a string, a vector and a handle go to their own type alone.** A distinct type goes as what it is
+  made over ([04](16-type-definitions.md)).
+- **An array, an optional and a `T or E` go one value at a time,** as many as there are, where what they hold can go. A
+  fixed array gives as many elements as both have. Where what they hold can't, the whole part stays as it began.
+- **A map goes where every part of its old key's type has its place in the new one,** so no two keys become one. An
+  entry whose key holds a case that is gone is left out.
+
+**What the old value held and the new one has no place for is told to the host, and is no failure:** the first by its
+path, `items[].owner`, and how many more there are. A part held something when it was a number other than 0, `true`, a
+string, an array or a map that wasn't empty, an optional that was there, an enum at another case than its first, or
+anything with such a part. A case that is gone is always told.
+
+An interface value can't be carried, and a type that holds one has no default ([13](13-interfaces.md)),
+so its value isn't made. The old value isn't changed, and goes with its own program.
+
 ## Host layouts
 
 What a host sees of a value in memory it shares with a script: the state, a span's elements, a host value type's fields.

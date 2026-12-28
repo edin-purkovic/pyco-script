@@ -508,6 +508,34 @@ namespace pyco_script
         return true;
     }
 
+    bool api::own_type(const program_t *program, host_type_t type, uint32_t size, own_type_t *own, core::clipped_t *said)
+    {
+        _own_t found = {};
+        const bool there = _find_sized(program, type, size, &found, said);
+        *own = {.form = found.form, .type = found.type, .layout = found.layout};
+        return there;
+    }
+
+    bool api::own_holds(const program_t *program, const own_type_t &own, const void *at, const char *what, core::clipped_t *said)
+    {
+        return _holds({.program = &program->verified, .form = own.form, .type = own.type, .layout = own.layout}, at, what, said);
+    }
+
+    bool api::has_own_default(const program_t *program, const own_type_t &own, core::clipped_t *said)
+    {
+        return _says_default(bytecode::program(&program->verified), own.form, said);
+    }
+
+    bool api::is_together(const vm::context_t &machine, core::clipped_t *said)
+    {
+        return _is_together(machine, said);
+    }
+
+    void api::write_default(const bytecode::verified_program_t *program, uint32_t form, uint8_t *at)
+    {
+        _write_default(program, form, at);
+    }
+
     bool initialize(const program_t *program, host_type_t type, void *value, uint32_t size, reason_t *why)
     {
         core::clipped_t said = api::room_for(why);

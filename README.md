@@ -27,9 +27,9 @@ main :: function() string {
 # "2 shapes cover 12.0 units"
 ```
 
-> **Status: in development.** The compiler and VM run most of the language today, and a host can compile programs
-> and call their functions. Host modules, annotations, coroutines and the command-line tools are not built yet, and
-> the API will still grow. See [Status](#status).
+> **Status: in development.** The compiler and VM run the language but for its coroutines. A host can offer scripts its
+> own functions, types and events, and call theirs. Coroutines and the command-line tools are not built yet, and the API
+> may still change. See [Status](#status).
 
 ## Why Pyco Script
 
@@ -183,51 +183,63 @@ change.
 
 using namespace pyco_script;
 
+// A function of the host's, which a script calls as `game.log`.
+static void log_line(text_t line)
+{
+    printf("script: %.*s\n", (int)line.length, line.data);
+}
+
 int main()
 {
     const char *source =
+        "import game\n"
+        "\n"
         "export damage :: function(attack int, armor int) int {\n"
-        "    return if attack > armor then attack - armor else 0\n"
+        "    dealt := if attack > armor then attack - armor else 0\n"
+        "    game.log(\"{attack} against {armor}\")\n"
+        "    return dealt\n"
         "}\n";
+
+    // What scripts may import: modules of functions, types, constants and events, by C++'s own types.
+    host_t *host = create_host();
+    add_function(add_module(host, "game"), "log", log_line);
 
     // Compile. A compiler context holds the diagnostics; a program is immutable and can be shared across threads.
     compiler_t *compiler = create_compiler();
     program_t *program = nullptr;
-    if (compile_text(compiler, {source, (uint32_t)strlen(source)}, {}, &program) != compiled_t::compiled)
+    if (compile_text(compiler, {source, (uint32_t)strlen(source)}, {.host = host}, &program) != compiled_t::compiled)
     {
         text_t report = diagnostics_text(compiler);
         fwrite(report.data, 1, report.length, stderr);
-        destroy(compiler);
         return 1;
     }
 
-    // Find a function once, by its name and the signature the host expects.
-    parameter_t parameters[] = {{value_type_t::int32, parameter_mode_t::value}, {value_type_t::int32, parameter_mode_t::value}};
-    value_type_t results[] = {value_type_t::int32};
-    function_t damage = find(program, {"damage", 6}, {parameters, 2, results, 1});
+    // Find a function once, by its name and the C++ signature the host calls it by.
+    reason_t why;
+    const entry_t<int32_t(int32_t, int32_t)> damage = find_entry<int32_t(int32_t, int32_t)>(program, "damage", &why);
+    if (!damage)
+    {
+        fprintf(stderr, "%s\n", why.text); // the program has no such function, or another signature
+        return 1;
+    }
 
     // Call it as often as needed. An execution context belongs to one thread.
     context_t *context = create_context();
-    value_t arguments[] = {{value_type_t::int32, {.int32 = 12}}, {value_type_t::int32, {.int32 = 5}}};
-    value_t result[1];
-    call_status_t status = call(context, damage, arguments, 2, result, 1);
-    if (status == call_status_t::returned)
+    int32_t dealt = 0;
+    if (call(context, damage, &dealt, 12, 5) == call_status_t::returned)
     {
-        printf("damage: %d\n", result[0].as.int32); // damage: 7
-    }
-    else if (status == call_status_t::trapped)
-    {
-        text_t trap = render_trap(context); // the trap's name, source position and call stack
-        fwrite(trap.data, 1, trap.length, stderr);
+        printf("damage: %d\n", dealt); // script: 12 against 5, then damage: 7
     }
     else
     {
-        fprintf(stderr, "the program has no `damage` with that signature\n"); // nothing ran
+        text_t trap = render_trap(context); // the trap's name, source position and call stack
+        fwrite(trap.data, 1, trap.length, stderr);
     }
 
     destroy(context);
     destroy(program);
     destroy(compiler);
+    destroy(host);
     return 0;
 }
 ```
@@ -243,9 +255,15 @@ target_link_libraries(my_host PRIVATE pyco_script)
 Without CMake, put the repository's root and `pyco-script/config/` on the include path: the header includes
 `pyco_script_config.h`, the library's compile-time constants, which a host may replace with a copy of its own.
 
+A host's own structs, enums and handles cross the same way: describe a struct's fields once, and scripts read and write
+the host's memory where it stands. A batch runs one script function over arrays of the host's in a single call. Events
+tell a host what happened, annotations mark a script's declarations for its tools, and reflection reads what a compiled
+program declares.
+
 [`pyco-script/pyco_script.h`](pyco-script/pyco_script.h) is the whole public API and documents each call: compiling
-from a host's files or from one text, diagnostics as structs, text or JSON, limits, interrupts, traps, and an arena
-allocator for the strings, arrays, maps and interface values a call makes.
+from a host's files or from one text, diagnostics as structs, text or JSON, what a host offers its scripts, calls and
+batches, values a host keeps, limits, interrupts, traps, and an arena allocator for the strings, arrays, maps and
+interface values a call makes.
 
 ## Status
 
@@ -256,17 +274,17 @@ them.
 
 - The whole pipeline: lexer, parser, type checker, SSA IR with optimization passes, bytecode generation, the
   bytecode verifier and the VM.
-- The specification's examples: 470 of 538 pass as tests. The other 68 need one of three features not built yet,
-  host modules (with their events), annotations or coroutines, and are listed in
-  [`tests/spec/unsupported.txt`](tests/spec/unsupported.txt). The compiler names the missing feature when a program
-  uses one.
-- The host API above: compile, find, call with scalar arguments and results, limits and traps.
+- The specification's examples: 544 of 575 pass as tests. The other 31 need coroutines, which aren't built yet, and are
+  listed in [`tests/spec/unsupported.txt`](tests/spec/unsupported.txt). The compiler names the missing feature when a
+  program uses it.
+- The host API: a host's modules of functions, types, properties, constants, events and annotations; typed calls in
+  both directions and batches over a host's arrays; values a host keeps and takes to another program; reflection; limits
+  and traps.
 
 **Not built yet**
 
-- Host modules: a host's own types, functions and events, annotations, and values richer than scalars across the
-  boundary.
 - Coroutines (`async`, `await`, tasks).
+- A C header for hosts written in C and other languages, and a budget that bounds an entry's time.
 - Tooling: a command-line compiler, serialized bytecode with a runtime-only library, hot reload.
 - A stable release. Until then the API and the bytecode format may change.
 

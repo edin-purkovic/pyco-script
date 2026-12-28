@@ -167,6 +167,14 @@ void a_large_constant_of_a_hosts_is_read_by_its_parts(pyco_script::test::context
 void a_program_may_leave_its_declarations_out(pyco_script::test::context_t *context);
 void questions_about_nothing_have_no_answer(pyco_script::test::context_t *context);
 void a_listing_broken_is_refused(pyco_script::test::context_t *context);
+void a_value_crosses_by_the_names_of_its_parts(pyco_script::test::context_t *context);
+void a_value_crosses_whole_or_not_at_all(pyco_script::test::context_t *context);
+void a_value_that_cannot_cross_says_why(pyco_script::test::context_t *context);
+void a_wrong_byte_crosses_nowhere(pyco_script::test::context_t *context);
+void a_value_crosses_inside_an_entry_of_its_context(pyco_script::test::context_t *context);
+void a_value_nests_as_deep_as_its_data(pyco_script::test::context_t *context);
+void drawn_values_cross_as_the_rules_say(pyco_script::test::context_t *context);
+void a_crossing_grows_with_what_it_carries(pyco_script::test::context_t *context);
 void a_listing_grows_with_what_it_lists(pyco_script::test::context_t *context);
 void a_script_gives_its_host_every_function(pyco_script::test::context_t *context);
 void a_batch_of_a_function_with_no_source_tells_its_element(pyco_script::test::context_t *context);

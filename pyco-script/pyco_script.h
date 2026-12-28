@@ -1,14 +1,15 @@
 #pragma once
 // pyco_script.h - Pyco Script's public API: the one header a program that embeds Pyco Script includes.
 //
-// It holds the allocator interface through which every byte Pyco Script uses is allocated, and the minimal API a host
-// embeds Pyco Script with (plans/003 09, V8): a compiler context that compiles a program from the host's files, with
-// its diagnostics; the program, immutable and shared across threads; and an execution context, one thread's, that calls
-// a program's functions by handle with scalar values and reads a trap back. M5 grows it without breaking it. Everything
-// else in the library is internal (pyco-script/src/internal.h), and nothing here depends on how the library was built:
-// the public header holds no asserts and no build-dependent definitions, and no global or static mutable state stands
-// behind it. A result that says how a call ended, a status, a found handle or an owned pointer, is [[nodiscard]]:
-// dropping one is a bug in the host, which writes `(void)` where it means to.
+// It holds the allocator interface through which every byte Pyco Script uses is allocated; what a host offers its
+// scripts, modules of types, functions, constants, events and annotations; a compiler context that compiles a program
+// from the host's files, with its diagnostics; the program, immutable and shared across threads, and what it declares;
+// and an execution context, one thread's, that calls a program's functions, one at a time or over a host's arrays, and
+// reads a trap back. Plain tables are under all of it, and typed lines of C++ over them (plans/007-boundary Y11).
+// Everything else in the library is internal (pyco-script/src/internal.h), and nothing here depends on how the library
+// was built: the public header holds no asserts and no build-dependent definitions, and no global or static mutable
+// state stands behind it. A result that says how a call ended, a status, a found handle or an owned pointer, is
+// [[nodiscard]]: dropping one is a bug in the host, which writes `(void)` where it means to.
 
 #include <stdint.h>
 #include <stddef.h>
@@ -1465,6 +1466,24 @@ namespace pyco_script
     // The bytes of one value of the host's own moved to another place, that holds nothing, and the first left zero, as
     // a host moves its last mover into a gap. Nothing is counted, so it asks for no program.
     void take(void *to, void *from, uint32_t size);
+    // A value of one program's made anew as another's, **for memory that holds nothing yet:** what a reload does to a
+    // state. The old value and its program stay as they are, and may go once this returns: each string, array and map
+    // is made again, by the context's allocator.
+    //
+    // The new value begins as `initialize` makes it, and every part that has one to come from is written over it:
+    // - **a struct by its fields' names, an enum by its case's,** whatever the types themselves are called, so a
+    //   distinct type goes as what it is made over;
+    // - a number, a text, a vector or a handle to its own type alone, and nothing is converted;
+    // - an array, a map, an optional, a payload and a `T or E` one value at a time, as many as the old one has; a fixed
+    //   array as many as both have. A map goes where each part of its old key has a place in the new one, so no two
+    //   keys fall together.
+    //
+    // A field that is new, that changed its type or whose case is gone keeps what the new program gives it. What the
+    // old value had there and the new one hasn't is **told, and is no failure:** the answer is true, and `*why` says
+    // the first by its path, `items[].owner`, and how many more there are. False, with `to` as it was, where a type
+    // isn't its program's or its size, where the old value holds a byte its type has no value for, where the new type
+    // has no default, or where the allocator refuses.
+    [[nodiscard]] bool copy_across(context_t *context, const program_t *program, host_type_t type, void *to, uint32_t size, const program_t *old_program, host_type_t old_type, const void *from, uint32_t old_size, reason_t *why = nullptr);
 
     // Whether the host's own struct lies in memory as the script's of the row's name, `main.mover`, does, asked once a
     // program: each of the script's fields named, of its type and at its place, in any order, and no other. The first

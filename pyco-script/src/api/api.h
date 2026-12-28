@@ -97,6 +97,21 @@ namespace pyco_script
 
         // Why a type given by its name is none of the program's, or two of them (api_calls.cpp).
         void say_no_type(core::clipped_t *said, const bytecode::verified_program_t *program, host_type_t type);
+        // A type of a value of the host's own: its form, a scalar's type or RECORD_BASE plus a record, and its layout
+        // (own_values.cpp). Each says why not: a type the program hasn't, or of another size; a value with a byte its
+        // type hasn't; one of a type with no default; and a context whose running entry has an allocator of its own.
+        struct own_type_t
+        {
+            uint32_t form;
+            uint32_t type;
+            bytecode::layout_t layout;
+        };
+        bool own_type(const program_t *program, host_type_t type, uint32_t size, own_type_t *own, core::clipped_t *said);
+        bool own_holds(const program_t *program, const own_type_t &own, const void *at, const char *what, core::clipped_t *said);
+        bool has_own_default(const program_t *program, const own_type_t &own, core::clipped_t *said);
+        bool is_together(const vm::context_t &machine, core::clipped_t *said);
+        // A type's default over memory that is zero.
+        void write_default(const bytecode::verified_program_t *program, uint32_t form, uint8_t *at);
         // Whether a type, a form of the program's, has a default, and whether that is all zero bytes (own_values.cpp).
         bool has_default(const bytecode::program_t *block, uint32_t form);
         bool is_zero_default(const bytecode::program_t *block, uint32_t form);

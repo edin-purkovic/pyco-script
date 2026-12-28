@@ -38,6 +38,7 @@ namespace pyco_script
             uint64_t map_seed;               // every map codegen makes, the builder's pool's included (V13, plans/003 10 R8)
             uint32_t slots_maximum;          // 0, or a lower limit than the encoding's for E9917 (006/05 AQ622)
             uint32_t *places;                // null, or where each function's count for E9917 goes, by its index (AQ622)
+            bool stretches;                  // each stretch of its code summed (bytecode::verify_options_t), for a run that charges
             // At the optimized level, every function's form before its passes, by index: each limit is decided on that
             // form, as at O0, and a function past one its plain form fits is generated in that form (005/05 AQ136, D6).
             // Empty at O0.

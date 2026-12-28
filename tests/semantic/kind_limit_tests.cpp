@@ -90,13 +90,15 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
     {
         PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, UINT32_MAX, false, _text, sizeof _text)); // its longest text
         uint64_t others = constant_kind_steps(compiler, kind, 0, true, _text, sizeof _text);
+        // Its steps at 2, 3 and 4 iterations: what the first owes is rounded down with what the setup before it owes
+        // (07/06), so only the later ones' differences are an iteration's alone.
         uint64_t counted[3] = {};
         bool compiled = others != UINT64_MAX;
-        for (uint32_t steps = 1; compiled && steps <= 3; steps++)
+        for (uint32_t steps = 2; compiled && steps <= 4; steps++)
         {
             uint64_t taken = constant_kind_steps(compiler, kind, steps, false, _text, sizeof _text);
             compiled = taken != UINT64_MAX;
-            counted[steps - 1] = taken - others;
+            counted[steps - 2] = taken - others;
         }
         PYCO_SCRIPT_CHECK(context, compiled);
         if (!compiled)
@@ -109,7 +111,7 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
         bool linear = counted[1] > counted[0] && counted[2] - counted[1] == iteration;
         if (!linear)
         {
-            printf("%s: its steps at 1, 2 and 3 iterations %llu, %llu, %llu\n", kind.name, static_cast<unsigned long long>(counted[0]), static_cast<unsigned long long>(counted[1]), static_cast<unsigned long long>(counted[2]));
+            printf("%s: its steps at 2, 3 and 4 iterations %llu, %llu, %llu\n", kind.name, static_cast<unsigned long long>(counted[0]), static_cast<unsigned long long>(counted[1]), static_cast<unsigned long long>(counted[2]));
         }
         PYCO_SCRIPT_CHECK(context, linear);
         if (!linear)
@@ -117,7 +119,7 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
             continue;
         }
         // Its steps an iteration are what it states (AQ511): its instructions (R30) and its charges at
-        // vm_compile_time.h's rates, and a map's probes within their bound, so a charge or codegen changed without its
+        // bytecode/charges.h's rates, and a map's probes within their bound, so a charge or codegen changed without its
         // kind is seen here too.
         constant_check_t check = constant_kind_check(kind, iteration, 1, 1);
         if (!check.held)
@@ -131,7 +133,7 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
             continue;
         }
         // Its setup's steps, and the iterations past the limit: within at `within`, past at one more.
-        uint64_t setup = counted[0] - iteration;
+        uint64_t setup = counted[0] - 2 * iteration;
         bool setup_passes = setup >= compile_time::TEST_STEPS;
         uint64_t within = setup_passes ? 0 : (compile_time::TEST_STEPS - setup) / iteration;
         by_setup += setup_passes ? 1 : 0;
@@ -259,16 +261,16 @@ void every_row_has_its_kind_or_its_reason(test::context_t *context)
     uint32_t opcode_fixed[CONSTANT_OPCODE_COUNT] = {};
     for (uint32_t index = 0; index < CONSTANT_OPCODE_COUNT; index++)
     {
-        opcode_fixed[index] = vm::compile_time::fixed_row(static_cast<bytecode::opcode_t>(index));
+        opcode_fixed[index] = bytecode::CHARGES.rows[index];
     }
     PYCO_SCRIPT_CHECK(context, CONSTANT_OPCODE_COUNT == bytecode::opcode_count());
     uint32_t faults = _rows_faults("the rows", CONSTANT_OPCODE_ROWS, CONSTANT_OPCODE_COUNT, opcode_fixed, nullptr);
-    faults += _rows_faults("FIXED_MATH_FLOAT32", CONSTANT_MATH_FLOAT32_ROWS, core::MATH_FUNCTION_COUNT, vm::compile_time::FIXED_MATH_FLOAT32, vm::compile_time::FIXED_MATH_FLOAT32);
-    faults += _rows_faults("FIXED_MATH_FLOAT64", CONSTANT_MATH_FLOAT64_ROWS, core::MATH_FUNCTION_COUNT, vm::compile_time::FIXED_MATH_FLOAT64, vm::compile_time::FIXED_MATH_FLOAT64);
-    faults += _rows_faults("FIXED_VECTOR_MATH", CONSTANT_VECTOR_MATH_ROWS, core::MATH_FUNCTION_COUNT, vm::compile_time::FIXED_VECTOR_MATH, vm::compile_time::FIXED_VECTOR_MATH);
-    faults += _rows_faults("FIXED_MATRIX", CONSTANT_MATRIX_ROWS, core::MATRIX_FUNCTION_COUNT, vm::compile_time::FIXED_MATRIX, vm::compile_time::FIXED_MATRIX);
-    faults += _rows_faults("FIXED_STRINGS", CONSTANT_STRINGS_ROWS, bytecode::BUILT_IN_COUNT, vm::compile_time::FIXED_STRINGS, vm::compile_time::FIXED_STRINGS);
-    faults += _rows_faults("FIXED_ARRAY", CONSTANT_ARRAY_ROWS, bytecode::ARRAY_METHOD_COUNT, vm::compile_time::FIXED_ARRAY, vm::compile_time::FIXED_ARRAY);
+    faults += _rows_faults("CHARGES.math_float32", CONSTANT_MATH_FLOAT32_ROWS, core::MATH_FUNCTION_COUNT, bytecode::CHARGES.math_float32, bytecode::CHARGES.math_float32);
+    faults += _rows_faults("CHARGES.math_float64", CONSTANT_MATH_FLOAT64_ROWS, core::MATH_FUNCTION_COUNT, bytecode::CHARGES.math_float64, bytecode::CHARGES.math_float64);
+    faults += _rows_faults("CHARGES.vector_math", CONSTANT_VECTOR_MATH_ROWS, core::MATH_FUNCTION_COUNT, bytecode::CHARGES.vector_math, bytecode::CHARGES.vector_math);
+    faults += _rows_faults("CHARGES.matrix", CONSTANT_MATRIX_ROWS, core::MATRIX_FUNCTION_COUNT, bytecode::CHARGES.matrix, bytecode::CHARGES.matrix);
+    faults += _rows_faults("CHARGES.strings", CONSTANT_STRINGS_ROWS, bytecode::BUILT_IN_COUNT, bytecode::CHARGES.strings, bytecode::CHARGES.strings);
+    faults += _rows_faults("CHARGES.array", CONSTANT_ARRAY_ROWS, bytecode::ARRAY_METHOD_COUNT, bytecode::CHARGES.array, bytecode::CHARGES.array);
     printf("pyco-script-semantic-tests: R30's reading: %u rows and %u table entries, %u faults\n", CONSTANT_OPCODE_COUNT,
            3 * core::MATH_FUNCTION_COUNT + core::MATRIX_FUNCTION_COUNT + bytecode::BUILT_IN_COUNT + bytecode::ARRAY_METHOD_COUNT, faults);
     PYCO_SCRIPT_CHECK(context, faults == 0);

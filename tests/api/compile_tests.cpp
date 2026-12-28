@@ -478,7 +478,7 @@ void one_text_compiles_as_its_files_do(test::context_t *context)
 namespace
 {
     // A kind of value a constant keeps many of: the function's body that makes them, `made` its value, and what 18
-    // counts for each (vm_compile_time.h).
+    // counts for each (bytecode/charges.h).
     struct _kept_t
     {
         const char *name;

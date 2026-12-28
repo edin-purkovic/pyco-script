@@ -6916,7 +6916,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         // the loading one's, a constant map's equal keys among the rules both hold (plans/005-data 07).
         bytecode::rejection_t checked_rejection = {};
         bytecode::verified_t checked = bytecode::verify(nullptr, &copy.program, &checked_rejection);
-        bytecode::verified_t verified = bytecode::verify(nullptr, &copy.program, &rejection, &verified_program, bytecode::verify_options_t{.audit_pins = true}); // the pins' counts held to their walk (06 R43)
+        bytecode::verified_t verified = bytecode::verify(nullptr, &copy.program, &rejection, &verified_program, bytecode::verify_options_t{.audit_pins = true, .stretches = true}); // the pins' counts held to their walk (06 R43)
         const char *what = nullptr;
         core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
         if (verified == bytecode::verified_t::accepted)

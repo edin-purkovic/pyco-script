@@ -14,7 +14,7 @@ bool verify_hand(const allocator_t *allocator, const hand_function_t *functions,
         return false;
     }
     bytecode::rejection_t rejection = {};
-    bytecode::verified_t verified = bytecode::verify(nullptr, &built, &rejection, program);
+    bytecode::verified_t verified = bytecode::verify(nullptr, &built, &rejection, program, bytecode::verify_options_t{.stretches = true});
     if (verified != bytecode::verified_t::accepted)
     {
         core::string_view_t rule = bytecode::rule_name(rejection.rule);
@@ -57,7 +57,7 @@ bool generate_text(test::context_t *context, const char *text, bool optimized, b
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     // An optimized program's plain forms, as the compiler passes them (005/05 AQ136, 005/06 R41).
     core::view_t<const ir::function_t> plain = {.data = built->plain.data, .count = built->plain_count == built->ir.functions.count ? built->plain_count : 0};
-    codegen::generated_t generated = codegen::generate(context->allocator, &built->ir, &built->registry, &list, program, &message, {.debug = debug, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain});
+    codegen::generated_t generated = codegen::generate(context->allocator, &built->ir, &built->registry, &list, program, &message, {.debug = debug, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain});
     if (generated != codegen::generated_t::generated)
     {
         printf("not generated (%u): %.*s\n", static_cast<uint32_t>(generated), static_cast<int>(message.bytes.count), message.bytes.data);

@@ -712,10 +712,10 @@ namespace pyco_script
 
         // Every program codegen makes is verified (plans/003 08 R6), once, into the proof the VM takes (09 R6): a
         // rejection is codegen's own fault.
-        static generated_t _verified(const allocator_t *allocator, bytecode::program_t *built, bytecode::verified_program_t *program, core::string_builder_t *message)
+        static generated_t _verified(const allocator_t *allocator, bytecode::program_t *built, bytecode::verified_program_t *program, core::string_builder_t *message, bool stretches)
         {
             bytecode::rejection_t rejection = {};
-            bytecode::verified_t verified = bytecode::verify(allocator, built, &rejection, program);
+            bytecode::verified_t verified = bytecode::verify(allocator, built, &rejection, program, bytecode::verify_options_t{.stretches = stretches});
             if (verified == bytecode::verified_t::refused)
             {
                 return generated_t::refused;
@@ -872,7 +872,7 @@ namespace pyco_script
             }
             if (generated == generated_t::generated)
             {
-                generated = _verified(allocator, &built, program, message);
+                generated = _verified(allocator, &built, program, message, options.stretches);
             }
             _end_generation(&real, allocator);
             if (plain_level)

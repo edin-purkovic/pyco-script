@@ -852,10 +852,12 @@ program, so they trap at the same place at every optimization level:
   string, an array or a map, an append, a map's lookup, insert, removal and `contains`, the growth of its storage, its
   `keys()` and `values()`, and a fixed array's walk or comparison count no step, so their cost grows with the data
   they touch under any budget. A host that must bound time interrupts the entry, as the last item says;
-- **a map places its keys by a hash under a seed of the run's, 0 in this version**, so a program that knows the seed
-  can choose keys that share one place, and then each lookup among them compares every one, at no step: the worst
-  case of a map's work, which only the interrupt bounds. What a program observes never depends on the seed: a map's
-  order is its keys' order of insertion, and its equality and text are the same under any seed;
+- *Pending user review (plans/007-boundary 06 G10):* **a map places its keys by a hash under a seed the host gives its
+  context, 0 unless it gives one**, so a program that knows the seed can choose keys that share one place, and then each
+  lookup among them compares every one, at no step: the worst case of a map's work, which only the interrupt bounds. So
+  a host that runs scripts it doesn't trust gives a random one. What a program observes never depends on the seed: a
+  map's order is its keys' order of insertion, and its equality and text are the same under any seed. A map keeps the
+  seed it was made under, wherever it is used, a constant's 0; a copy that a write makes is the writing context's;
 - **a `sort` is charged `length() × ⌈log2(length())⌉` steps before it starts**, none under two elements, a fixed
   array's as a dynamic array's, since a sort's work passes its data's size: the budget and the interrupt are read
   then, before an element moves, so a sort that traps leaves its array as it was;

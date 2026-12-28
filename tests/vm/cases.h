@@ -67,8 +67,10 @@ void a_walk_past_dead_entries_is_charged_them(pyco_script::test::context_t *cont
 void a_compactions_placements_are_charged_their_probes(pyco_script::test::context_t *context);
 void a_growths_placements_are_charged_their_probes(pyco_script::test::context_t *context);
 void a_reversal_in_place_is_charged_its_swapped_bytes(pyco_script::test::context_t *context);
-void a_rows_step_is_spent_before_its_own_trap(pyco_script::test::context_t *context);
-void a_block_made_is_charged_at_the_next_row(pyco_script::test::context_t *context);
+void every_arrival_counts_its_stretch(pyco_script::test::context_t *context);
+void a_stretch_is_counted_where_it_is_entered(pyco_script::test::context_t *context);
+void a_run_counts_the_same_again(pyco_script::test::context_t *context);
+void a_block_made_is_charged_where_the_count_is_held(pyco_script::test::context_t *context);
 void a_rows_own_trap_stands_over_its_blocks_made(pyco_script::test::context_t *context);
 // tests/vm/map_tests.cpp: a map's block (plans/005-data 07).
 void inserts_grow_a_maps_block_by_doubling(pyco_script::test::context_t *context);

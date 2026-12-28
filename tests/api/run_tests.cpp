@@ -86,6 +86,8 @@ static const test::case_t CASES[] = {
     {"bytes_of_no_value_change_no_answer", bytes_of_no_value_change_no_answer},
     {"every_type_crosses_by_every_mode", every_type_crosses_by_every_mode},
     {"drawn_types_cross_by_every_mode", drawn_types_cross_by_every_mode},
+    {"a_hosts_seed_changes_no_output", a_hosts_seed_changes_no_output},
+    {"a_hosts_key_holds_no_secret_of_the_hashs", a_hosts_key_holds_no_secret_of_the_hashs},
     {"a_hosts_own_values_are_what_was_done_to_them", a_hosts_own_values_are_what_was_done_to_them},
     {"a_hosts_own_value_begins_as_its_fields_do", a_hosts_own_value_begins_as_its_fields_do},
     {"a_types_default_takes_its_sources_room", a_types_default_takes_its_sources_room},

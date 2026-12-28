@@ -391,16 +391,21 @@ main :: function() string {
       Each unit has a fixed rate, measured against an operation, and an operation pays floor(units × rate / 1024)
       steps for its whole work. The computation is compiled the same way whatever a host asks of its own program,
       so the count is the same for every host, option, machine and optimization level.
-    - **An operation's own step comes first:** it is spent, with the fixed steps its work costs, before the
-      operation does anything, so an operation reached with the limit spent is E9903, whatever it would have done,
-      a trap of its own included.
-    - **Then an operation that traps by its own rule is charged nothing for its work:** an index outside its array,
-      a length, a string or a room past the language's bounds. Reached within the limit, its own trap is the error
-      (E1802), never E9903.
-    - **The blocks an operation makes and the fields it visits to share or let go of values are charged at the next
-      operation,** as that operation's first steps: one sum over both, rounded down once, its remainder dropped (a
-      run ends by a return, whose own are not charged). An operation that makes blocks and then traps by its own
-      rule, out of memory among them, ends by its own trap, its blocks uncharged.
+    - *Pending user review (plans/007-boundary 06 G5):* **the operations of a straight stretch are counted together
+      when it is entered,** each one's step and the fixed steps its work costs. A stretch goes from where a
+      computation comes to it, a call's start, the way a condition chose, the next turn of a loop, what follows a
+      call, to where it next leaves the straight line.
+    - **The count is held to the limit** at each turn of a loop, at each call, at each operation whose work grows with
+      its data, before that work, and at the end. So a constant compiles exactly when its whole count is within the
+      limit, and one whose count is past it is E9903.
+    - **An operation that traps by its own rule is charged nothing for its work:** an index outside its array, a
+      length, a string or a room past the language's bounds. Its own trap is the error (E1802), never E9903, though
+      the stretch it stands in may have counted past the limit by then.
+    - **The blocks an operation makes and the fields it visits to share or let go of values are charged where the count
+      is next held to the limit:** one sum over both and over every operation since the last such place, rounded down
+      once, its remainder dropped (what a computation lets go of as it returns its result is not charged). An
+      operation that makes blocks and then traps by its own rule, out of memory among them, ends by its own trap, its
+      blocks uncharged.
   - **Depth** is set with compile-time calls.
   - **Nesting: 256 levels,** what a literal can write ([grammar](grammar.md#nesting)): a constant's value nests no
     deeper, so a call that makes one deeper (a chain of structs, each holding the next in an array) passes it.

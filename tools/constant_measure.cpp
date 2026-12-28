@@ -31,7 +31,7 @@
 // It times, so it runs alone on the machine at pressure level 1 (CLAUDE.md), on `release` and on `debug`, by hand;
 // never in ctest. With `--steps` it times nothing: each kind's program is compiled at no iterations and its steps an
 // iteration counted, a check of the kinds that may share the machine.
-// Either way every rate of vm_compile_time.h is decided by a kind, read from the header's text, or it FAILED (AQ516).
+// Either way every rate of charges.cpp is decided by a kind, read from the file's text, or it FAILED (AQ516).
 // With `--arguments` it times each math function natively at its candidate arguments, warmed, in two passes and a
 // confirmation of the five slowest, and prints the confirmed worst and the fastest (`_worst_arguments`), which the
 // math kinds run; it times, so it runs alone as the measure does.
@@ -179,8 +179,9 @@ namespace
         source->length = strlen(source->data);
     }
 
-    // Each kind's steps an iteration, exact, from its constant run at its two counts (`constant_kind_steps`): what a
-    // constant pays for an iteration today. 0 when a program did not compile.
+    // Each kind's steps an iteration, exact, from its constant run at one more than each of its two counts
+    // (`constant_kind_steps`): what a constant pays for an iteration today. The one more is the first, whose owed work
+    // is rounded down with its setup's (07/06). 0 when a program did not compile.
     uint64_t _steps_an_iteration(_source_t *source, const constant_kind_t &kind)
     {
         _program(source, kind, 0, true); // its room, which the counts fit
@@ -190,8 +191,8 @@ namespace
             fprintf(stderr, "constant_measure: no compiler\n");
             exit(2);
         }
-        uint64_t first = constant_kind_steps(compiler, kind, kind.first, false, source->data, source->room);
-        uint64_t second = constant_kind_steps(compiler, kind, kind.second, false, source->data, source->room);
+        uint64_t first = constant_kind_steps(compiler, kind, kind.first + 1, false, source->data, source->room);
+        uint64_t second = constant_kind_steps(compiler, kind, kind.second + 1, false, source->data, source->room);
         if (second == UINT64_MAX)
         {
             // What refused it, so a kind written wrong says why.
@@ -214,10 +215,11 @@ namespace
         {
             const constant_charge_t &charge = kind.charges[index];
             printf(" + %u x %llu %s at %llu", charge.times, static_cast<unsigned long long>(charge.units), charge.rate->unit, static_cast<unsigned long long>(charge.rate->per_1024));
-            if (charge.blocks != 0)
+            if (charge.beside != 0)
             {
-                // Owed in one sum with the turns (AQ517), so the two rounded down apart may be a step less.
-                printf(" + %u x %u %s at %llu", charge.times, charge.blocks, constant_rates::BLOCK_MADE.unit, static_cast<unsigned long long>(constant_rates::BLOCK_MADE.per_1024));
+                // Owed in one sum (AQ517), so the two rounded down apart may be a step less.
+                const constant_rate_t &other = charge.rate == &constant_rates::BLOCK_MADE ? constant_rates::COUNTED_VISIT : constant_rates::BLOCK_MADE;
+                printf(" + %u x %u %s at %llu", charge.times, charge.beside, other.unit, static_cast<unsigned long long>(other.per_1024));
             }
         }
         printf(" = %llu, the rest %lld", static_cast<unsigned long long>(kind.instructions + check.charged), static_cast<long long>(check.rest));
@@ -344,7 +346,7 @@ namespace
         {
             uint64_t made = one_pass ? index : _collision_probes(index);
             probes += made;
-            *steps += vm::compile_time::steps_of(made, vm::compile_time::STEPS_PER_1024_PROBE);
+            *steps += bytecode::steps_of(made, bytecode::CHARGES.probe);
         }
         return probes;
     }
@@ -368,20 +370,20 @@ namespace
         return held && refused;
     }
 
-    // ---- the header's rates (AQ516) ------------------------------------------------------------------------------
+    // ---- the table's rates (AQ516) -------------------------------------------------------------------------------
 
-    // Every rate of vm_compile_time.h decided by a kind, printed, and the self-test's plants: a constant added to the
-    // header's text, and each rate's deciding kinds passed over, each of which must be named alone. False when a rate
-    // is decided by no kind, the header is not read or holds none, or a plant is not seen.
+    // Every rate of charges.cpp decided by a kind, printed, and the self-test's plants: a rate added to the file's
+    // text, and each rate's deciding kinds passed over, each of which must be named alone. False when a rate is decided
+    // by no kind, the file is not read or holds none, or a plant is not seen.
     bool _rates_decided()
     {
-        _source_t header = {};
-        _append(&header, "", 0);
-        FILE *file = fopen(PYCO_SCRIPT_RATES_HEADER, "rb");
+        _source_t figures = {};
+        _append(&figures, "", 0);
+        FILE *file = fopen(PYCO_SCRIPT_RATES_FILE, "rb");
         char block[4096];
         for (size_t count = 0; file != nullptr && (count = fread(block, 1, sizeof block, file)) > 0;)
         {
-            _append(&header, block, count);
+            _append(&figures, block, count);
         }
         if (file != nullptr)
         {
@@ -389,8 +391,8 @@ namespace
         }
         char names[1024];
         uint32_t constants = 0;
-        uint32_t undecided = constant_undecided_rates(header.data, nullptr, names, sizeof names, &constants);
-        printf("constant_measure: %u rates in vm_compile_time.h, decided by no kind: %s\n", constants, undecided == 0 ? "none" : names);
+        uint32_t undecided = constant_undecided_rates(figures.data, nullptr, names, sizeof names, &constants);
+        printf("constant_measure: %u rates in charges.cpp, decided by no kind: %s\n", constants, undecided == 0 ? "none" : names);
         uint32_t unseen = 0;
         uint32_t plants = 0;
         for (const constant_kind_t &kind : CONSTANT_KINDS)
@@ -405,18 +407,18 @@ namespace
             {
                 uint32_t read = 0;
                 plants++;
-                uint32_t seen = constant_undecided_rates(header.data, rate, names, sizeof names, &read);
+                uint32_t seen = constant_undecided_rates(figures.data, rate, names, sizeof names, &read);
                 bool alone = undecided != 0 || (seen == 1 && strcmp(names, rate->constant) == 0);
                 unseen += seen == undecided + 1 && alone ? 0 : 1;
             }
         }
-        _line(&header, "constexpr uint64_t STEPS_PER_1024_PLANTED = 1;");
+        _line(&figures, "                .planted = 1,");
         uint32_t read = 0;
         plants++;
-        uint32_t seen = constant_undecided_rates(header.data, nullptr, names, sizeof names, &read);
-        unseen += seen == undecided + 1 && read == constants + 1 && strstr(names, "STEPS_PER_1024_PLANTED") != nullptr ? 0 : 1;
+        uint32_t seen = constant_undecided_rates(figures.data, nullptr, names, sizeof names, &read);
+        unseen += seen == undecided + 1 && read == constants + 1 && strstr(names, "planted") != nullptr ? 0 : 1;
         printf("constant_measure: %u of %u planted rates without a kind seen\n", plants - unseen, plants);
-        free(header.data);
+        free(figures.data);
         return constants > 0 && undecided == 0 && unseen == 0;
     }
 

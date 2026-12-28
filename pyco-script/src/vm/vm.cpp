@@ -34,14 +34,13 @@
 
 // The second list's forms (R24, R25), each charge made before its work, against the live count, its units evaluated
 // once:
-// - PYCO_SCRIPT_VM_CHARGE(units) in a handler: `units` steps more, or `_budget_trapped` past the budget. At any handler
-//   `steps <= budget` holds, since the step and call rows trap past it, so the subtraction cannot wrap.
+// - PYCO_SCRIPT_VM_CHARGE(units) in a handler: `units` steps more, or `_budget_trapped` past the budget, or past it
+//   already.
 // - PYCO_SCRIPT_VM_STEPS_PARAMETERS and PYCO_SCRIPT_VM_STEPS_ARGUMENTS on a routine whose work is decided inside it,
 //   which charges through PYCO_SCRIPT_VM_ROUTINE_CHARGE(units, trap), returning `trap` past the budget, or past it
 //   already.
 // - PYCO_SCRIPT_VM_VALUE_CHARGE(units, result) in a routine that holds the count by value and returns it in its
 //   result (a call's entry, `_enter_value` and `_enter_member`): as ROUTINE_CHARGE, returning `result` past the budget.
-//   It follows the entry's own step test, so the count is within the budget there.
 // - PYCO_SCRIPT_VM_STEPS_PASSED: the steps and the budget passed on from a routine that has them to one it calls.
 // - PYCO_SCRIPT_VM_OPERATION_UNITS(name): an operation's running count of one unit, from none, where its units are
 //   known only as it goes (a walk, a lookup's probes, a map row's keys hashed and compared), with the part of it
@@ -59,32 +58,41 @@
 //   sort cannot stop (R28's charge after: a sort reads at most 2 x ceil(log2 n) x its strings' bytes, 18's memory
 //   times 31). PYCO_SCRIPT_VM_ENTRY_HOLD(count, trap) in the row's out-of-line entry ends it: past the budget, the
 //   row's trap is `budget_exhausted`.
-// - PYCO_SCRIPT_VM_INSTRUCTION(name) at each row's handler, before its body: at compile time a step is an instruction
-//   executed (R30), so each instruction spends its one step and its row's fixed charge (`_charge_instruction`) at
-//   dispatch, as CHARGE does, before the row's own checks and work; the vector rows after a run's first spend theirs
-//   in `_vector_rows`, by ROUTINE_CHARGE. The `extended` row is the first word of its page's instruction and spends
-//   nothing.
-// - PYCO_SCRIPT_VM_STEP_GIVEN_BACK before a `step` row's or a call's own `++steps`: that step is its instruction's,
-//   already spent at dispatch (R30), so the compile-time VM gives it back first and the row's test reads the count as
-//   it stands. Dispatch spent at least one, so the count does not wrap.
+// - PYCO_SCRIPT_VM_STRETCHES in `_execute`, and PYCO_SCRIPT_VM_ARRIVED wherever a run comes to a row but by going past
+//   the one before it: at the entry's first, a branch's either way, a jump's and a switch's target, a callee's first
+//   and the row after a call. At compile time a step is an instruction executed (R30), and what a straight stretch of
+//   them costs, each one's step and its row's fixed charge, is summed ahead of the run (`stretch_steps`,
+//   plans/007-boundary 06 G5) and counted whole as it is entered. So the count may stand past the budget between two
+//   places that hold it to one: a CHARGE, a HELD, a `step` row, a call, and the end.
+// - PYCO_SCRIPT_VM_HELD at a `step` row and a call, VALUE_HELD(result) in a call's entry by value, and END_HELD at a
+//   return, of the entry's frame alone, so a run returns exactly where its whole count is within its budget: what data
+//   owes is taken up (`_charge_owed`) and the count is held to the budget.
+// - PYCO_SCRIPT_VM_STEP_GIVEN_BACK before a `step` row's or a call's own `++steps`: that step is in its stretch's sum,
+//   counted already, so the compile-time VM gives it back first and the row's test reads the count as it stands. The
+//   stretch counted at least one, so the count does not wrap.
 // - PYCO_SCRIPT_VM_OWED_UNITS(name) and PYCO_SCRIPT_VM_OWE(name, per_1024) in a routine that has no steps to charge and
 //   that any row may reach (`_walk_counts`, a record's counts retained or released): its units, added by UNITS_ADD, are
-//   owed once at its end, into the count the next dispatch charges with the blocks made (AQ517). Its work is bounded
+//   owed once at its end, into the count the next HELD charges with the blocks made (AQ517). Its work is bounded
 //   by 18's memory, whose words it walks, as kind C's is. A record that is itself one counted value is counted where it
 //   stands, with no walk, and owes one unit there (`_count_record`, AQ660).
 // - PYCO_SCRIPT_VM_OWED_BEFORE(name) and PYCO_SCRIPT_VM_OWED_CHARGED(name, element) around the counts a routine makes
 //   of elements charged by their number already: what each count made where it stands owes is taken back, so none is
 //   paid twice.
 // In the run's VM each is empty and its arguments are never evaluated.
+// PYCO_SCRIPT_VM_ARRIVAL_COUNT(steps) is a test's own (tests/differential/each_row.cpp), beside its own
+// PYCO_SCRIPT_VM_COUNT, and empty in the library.
+#if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)
+#define PYCO_SCRIPT_VM_ARRIVAL_COUNT(steps)
+#endif
 #if PYCO_SCRIPT_VM_COMPILE_TIME
 #define PYCO_SCRIPT_VM_CHARGE(units)                       \
     {                                                      \
-        uint64_t pyco_script_charged_steps = (units);                  \
-        if (pyco_script_charged_steps > budget - steps) [[unlikely]]   \
+        uint64_t pyco_script_charged_steps = (units);                                  \
+        if (steps > budget || pyco_script_charged_steps > budget - steps) [[unlikely]] \
         {                                                  \
             goto _budget_trapped;                          \
         }                                                  \
-        steps += pyco_script_charged_steps;                            \
+        steps += pyco_script_charged_steps;                                            \
     }
 #define PYCO_SCRIPT_VM_STEPS_PARAMETERS , uint64_t *steps, uint64_t budget
 #define PYCO_SCRIPT_VM_STEPS_ARGUMENTS , &steps, budget
@@ -118,8 +126,8 @@
     *(order)->steps = saturated_sum(*(order)->steps, steps_added(&(order)->bytes, (units), (per_1024)));
 #define PYCO_SCRIPT_VM_VALUE_CHARGE(units, result)                   \
     {                                                                 \
-        uint64_t pyco_script_charged_steps = (units);                 \
-        if (pyco_script_charged_steps > budget - steps) [[unlikely]]  \
+        uint64_t pyco_script_charged_steps = (units);                                  \
+        if (steps > budget || pyco_script_charged_steps > budget - steps) [[unlikely]] \
         {                                                             \
             return result;                                            \
         }                                                             \
@@ -130,7 +138,17 @@
     {                                                      \
         trap = bytecode::trap_t::budget_exhausted;         \
     }
-#define PYCO_SCRIPT_VM_INSTRUCTION(name) PYCO_SCRIPT_VM_CHARGE(saturated_sum(_charge_instruction(opcode_t::name, word, pc), _charge_owed(context)))
+#define PYCO_SCRIPT_VM_STRETCHES const uintptr_t stretches = bytecode::stretch_bias(context->program);
+#define PYCO_SCRIPT_VM_ARRIVED                      \
+    steps += bytecode::stretch_steps(stretches, pc); \
+    PYCO_SCRIPT_VM_ARRIVAL_COUNT(bytecode::stretch_steps(stretches, pc))
+#define PYCO_SCRIPT_VM_HELD PYCO_SCRIPT_VM_CHARGE(_charge_owed(context))
+#define PYCO_SCRIPT_VM_VALUE_HELD(result) PYCO_SCRIPT_VM_VALUE_CHARGE(_charge_owed(context), result)
+#define PYCO_SCRIPT_VM_END_HELD    \
+    if (frame->call == nullptr)    \
+    {                              \
+        PYCO_SCRIPT_VM_HELD        \
+    }
 #define PYCO_SCRIPT_VM_STEP_GIVEN_BACK --steps;
 #define PYCO_SCRIPT_VM_OWED_UNITS(name) uint64_t name = 0;
 #define PYCO_SCRIPT_VM_OWE(name, per_1024) _owe(context->counter, name, (per_1024));
@@ -161,7 +179,11 @@
 #define PYCO_SCRIPT_VM_ORDER_COUNT(order, units, per_1024)
 #define PYCO_SCRIPT_VM_VALUE_CHARGE(units, result)
 #define PYCO_SCRIPT_VM_ENTRY_HOLD(count, trap)
-#define PYCO_SCRIPT_VM_INSTRUCTION(name)
+#define PYCO_SCRIPT_VM_STRETCHES
+#define PYCO_SCRIPT_VM_ARRIVED
+#define PYCO_SCRIPT_VM_HELD
+#define PYCO_SCRIPT_VM_VALUE_HELD(result)
+#define PYCO_SCRIPT_VM_END_HELD
 #define PYCO_SCRIPT_VM_STEP_GIVEN_BACK
 #define PYCO_SCRIPT_VM_OWED_UNITS(name)
 #define PYCO_SCRIPT_VM_OWE(name, per_1024)
@@ -1129,11 +1151,11 @@ namespace pyco_script
         }
 
 #if PYCO_SCRIPT_VM_COMPILE_TIME
-        // What the run owes since its last dispatch (AQ517), in 1024ths of a step: `units` at `per_1024` more. Its one
-        // writer but `run`, which sets it to none, `_charge_owed`, which settles it, and `_owed_charged`.
+        // What the run owes since it was last settled (AQ517), in 1024ths of a step: `units` at `per_1024` more. Its
+        // one writer but `run`, which sets it to none, `_charge_owed`, which settles it, and `_owed_charged`.
         static void _owe(vm::counter_t *counter, uint64_t units, uint64_t per_1024)
         {
-            counter->owed = saturated_sum(counter->owed, units > UINT64_MAX / per_1024 ? UINT64_MAX : units * per_1024);
+            counter->owed = saturated_sum(counter->owed, saturated_product(units, per_1024));
         }
 
         // Whether a record is itself one counted value, a string, an array, a map or an interface, which
@@ -1172,7 +1194,7 @@ namespace pyco_script
         // through `storing`, whose functions count nothing more. A slice's header, 32 bytes, counts here by its own.
         static void _block_made(vm::counter_t *counter)
         {
-            _owe(counter, 1, STEPS_PER_1024_BLOCK_MADE);
+            _owe(counter, 1, CHARGES.block_made);
         }
 
         static void *_storing_allocate(void *user_data, size_t size, size_t alignment)
@@ -2073,7 +2095,7 @@ namespace pyco_script
                     }
                     if (map_queue == nullptr)
                     {
-                        PYCO_SCRIPT_VM_OWE(turns, STEPS_PER_1024_COUNTED_VISIT)
+                        PYCO_SCRIPT_VM_OWE(turns, CHARGES.counted_visit)
                         return;
                     }
                     map = map_queue;
@@ -2210,7 +2232,7 @@ namespace pyco_script
         // record holding them walked (R26).
         static void _count_record(const context_t *context, uint32_t record, uint8_t *base, _counting_t counting)
         {
-            PYCO_SCRIPT_VM_OWE(_charge_standing(context, record), STEPS_PER_1024_COUNTED_VISIT)
+            PYCO_SCRIPT_VM_OWE(_charge_standing(context, record), CHARGES.counted_visit)
             switch (bytecode::record_counting(context->program, record))
             {
             case bytecode::counting_t::none:
@@ -2502,62 +2524,11 @@ namespace pyco_script
             uint64_t stride = _stride(context->program, element);
             return room > _most_elements(stride) ? 0 : room * stride;
         }
-        // An instruction's steps at compile time (R30): one, an instruction executed, and its row's fixed charge, the
-        // instructions its own work costs past that one at its worst argument, selected by every operand that selects
-        // the work (the math function, the matrix operation, the strings function); none for the `extended` row, the
-        // first word of an instruction whose own row spends them. Each fixed charge's kind is in 006-04-3's reading.
-        // The operand a table is read by is the verifier's to hold in range (each row's format), asserted here.
-        static uint64_t _charge_instruction(opcode_t opcode, uint32_t word, const uint32_t *pc)
-        {
-            PYCO_SCRIPT_UNUSED(word);
-            uint32_t at = 0;
-            const uint32_t *table = nullptr;
-            uint32_t count = 0;
-            switch (opcode)
-            {
-            case opcode_t::extended:
-                return 0;
-            case opcode_t::math_float32:
-            case opcode_t::math_float64:
-                at = (pc[1] >> 16) & 0xFF;
-                table = opcode == opcode_t::math_float32 ? FIXED_MATH_FLOAT32 : FIXED_MATH_FLOAT64;
-                count = core::MATH_FUNCTION_COUNT;
-                break;
-            case opcode_t::vector_math:
-                at = pc[1] >> 24;
-                table = FIXED_VECTOR_MATH;
-                count = core::MATH_FUNCTION_COUNT;
-                break;
-            case opcode_t::matrix_math:
-            case opcode_t::matrix_determinant:
-                at = pc[1] >> 24;
-                table = FIXED_MATRIX;
-                count = core::MATRIX_FUNCTION_COUNT;
-                break;
-            case opcode_t::string_call:
-                at = pc[1] & 0xFF;
-                table = FIXED_STRINGS;
-                count = bytecode::BUILT_IN_COUNT;
-                break;
-            case opcode_t::array_call:
-                at = pc[1] & 0xFF;
-                table = FIXED_ARRAY;
-                count = bytecode::ARRAY_METHOD_COUNT;
-                break;
-            default:
-                return 1 + fixed_row(opcode);
-            }
-            PYCO_SCRIPT_ASSERT(at < count, "a selecting operand in its table's range (the verifier's, by the row's format)");
-            PYCO_SCRIPT_UNUSED(count);
-            return 1 + table[at];
-        }
-
-        // What the row before owes, the blocks it made (R30's block made, counted by the run's counting allocator) and
-        // the turns its counting walks took (AQ517), charged as one operation's units, floor(their sum / 1024) (R26),
-        // the rest dropped, so no operation's steps depend on the one before, and set back to none: the count's one
-        // settle, at each instruction's dispatch. A normal end is the entry's return, a row, whose dispatch settles
-        // what the row before it owes; the return makes no block, and its own frame's walk is the one no dispatch
-        // follows, once a run. A run that traps leaves it unsettled, so a row's own trap stands.
+        // What the rows owe since the count was last held to its budget: the blocks they made (R30's block made, by the
+        // run's counting allocator) and the turns their counting walks took (AQ517), charged as one operation's units,
+        // floor(their sum / 1024) (R26), the rest dropped, and set back to none: the count's one settle. The entry's
+        // return settles before its own frame's walk, which nothing follows, once a run. A run that traps leaves it
+        // unsettled, so a row's own trap stands.
         static uint64_t _charge_owed(const context_t *context)
         {
             uint64_t owed = context->counter->owed;
@@ -2943,7 +2914,7 @@ namespace pyco_script
                 float32_t value = 0;
                 PYCO_SCRIPT_VM_OPERATION_UNITS(places)
                 parsed = core::parse_float32(text, &value PYCO_SCRIPT_VM_UNITS_ARGUMENT(&places));
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(places, STEPS_PER_1024_EXACT_PLACE, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(places, CHARGES.exact_place, bytecode::trap_t::budget_exhausted)
                 uint32_t narrow = 0;
                 memcpy(&narrow, &value, sizeof(narrow));
                 bits = narrow;
@@ -2953,7 +2924,7 @@ namespace pyco_script
                 float64_t value = 0;
                 PYCO_SCRIPT_VM_OPERATION_UNITS(places)
                 parsed = core::parse_float64(text, &value PYCO_SCRIPT_VM_UNITS_ARGUMENT(&places));
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(places, STEPS_PER_1024_EXACT_PLACE, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(places, CHARGES.exact_place, bytecode::trap_t::budget_exhausted)
                 memcpy(&bits, &value, sizeof(bits));
             }
             else
@@ -3119,7 +3090,7 @@ namespace pyco_script
             {
             case bytecode::built_in_t::text:
             {
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_exact_places(bytecode::program(context->program), second >> 8, registers[b]), STEPS_PER_1024_EXACT_PLACE), bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_exact_places(bytecode::program(context->program), second >> 8, registers[b]), CHARGES.exact_place), bytecode::trap_t::budget_exhausted)
                 uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
                 core::string_builder_t written = {.bytes = {.allocator = context->run_allocator}};
                 uint64_t room = bytecode::STRING_BYTES_MAXIMUM - _text_length(_word_at(to));
@@ -3129,7 +3100,7 @@ namespace pyco_script
                 // each piece, so it passes it by one piece at most (text_writer.cpp), and a form past the steps' room
                 // traps by the budget, past the string's by its memory.
                 uint64_t left = budget - *steps;
-                uint64_t bought = left >= UINT64_MAX / 1024 - 1 ? UINT64_MAX : ((left + 1) * 1024 - 1) / STEPS_PER_1024_WRITTEN_BYTE;
+                uint64_t bought = left >= UINT64_MAX / 1024 - 1 ? UINT64_MAX : ((left + 1) * 1024 - 1) / CHARGES.written_byte;
                 bool bounded = bought < room;
                 room = bounded ? bought : room;
 #endif
@@ -3140,7 +3111,7 @@ namespace pyco_script
                     core::destroy(&written);
                     return bytecode::trap_t::budget_exhausted;
                 }
-                *steps += made == bytecode::text_written_t::written ? steps_of(written.bytes.count, STEPS_PER_1024_WRITTEN_BYTE) : 0;
+                *steps += made == bytecode::text_written_t::written ? steps_of(written.bytes.count, CHARGES.written_byte) : 0;
 #endif
                 bool appended = made == bytecode::text_written_t::written && _append_bytes(context, to, reinterpret_cast<const uint8_t *>(written.bytes.data), written.bytes.count, 0);
                 core::destroy(&written);
@@ -3316,7 +3287,7 @@ namespace pyco_script
             {
                 return bytecode::trap_t::index_out_of_bounds;
             }
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(shape.stride, STEPS_PER_1024_BYTE), bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(shape.stride, CHARGES.byte), bytecode::trap_t::budget_exhausted)
             uint32_t element = shape.element - bytecode::RECORD_BASE;
             uint64_t size = shape.stride;
             uint8_t *from = const_cast<uint8_t *>(fixed) + index * size;
@@ -3345,15 +3316,15 @@ namespace pyco_script
                 {
                     bytecode::record_t map = bytecode::record(bytecode::program(context->program), record);
                     PYCO_SCRIPT_VM_OPERATION_UNITS(probes)
-                    PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_own_map_bytes(context, container, map.fields.data[0], map.fields.data[1], false), STEPS_PER_1024_BYTE) + steps_of(_charge_own_map_entries(context, container, map.fields.data[0], map.fields.data[1], false), STEPS_PER_1024_ENTRY) + steps_of(_charge_own_map_visits(context, container, map.fields.data[0], false), STEPS_PER_1024_KEY_VISIT) +
-                                                      steps_of(_charge_own_map_counted(context, container, map.fields.data[0], map.fields.data[1], false), STEPS_PER_1024_ELEMENT),
+                    PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_own_map_bytes(context, container, map.fields.data[0], map.fields.data[1], false), CHARGES.byte) + steps_of(_charge_own_map_entries(context, container, map.fields.data[0], map.fields.data[1], false), CHARGES.entry) + steps_of(_charge_own_map_visits(context, container, map.fields.data[0], false), CHARGES.key_visit) +
+                                                      steps_of(_charge_own_map_counted(context, container, map.fields.data[0], map.fields.data[1], false), CHARGES.element),
                                                   bytecode::trap_t::budget_exhausted)
                     if (_own_map(context, container, map.fields.data[0], map.fields.data[1], false PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes)) == nullptr)
                     {
-                        PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+                        PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
                         return bytecode::trap_t::out_of_memory;
                     }
-                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
                 }
                 uint64_t word = _word_at(container);
                 uint8_t *entry = _live_entry(word, index);
@@ -3383,8 +3354,8 @@ namespace pyco_script
             uint64_t size = bytecode::record_layout(context->program, record).size;
             if (code == bytecode::CODE<opcode_t::array_element_mutable>)
             {
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, container, bytecode::RECORD_BASE + record, length), STEPS_PER_1024_BYTE) +
-                                                  steps_of(_charge_unique_counted(context, container, bytecode::RECORD_BASE + record, length), STEPS_PER_1024_ELEMENT),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, container, bytecode::RECORD_BASE + record, length), CHARGES.byte) +
+                                                  steps_of(_charge_unique_counted(context, container, bytecode::RECORD_BASE + record, length), CHARGES.element),
                                               bytecode::trap_t::budget_exhausted)
                 bytecode::array_header_t *header = _unique(context, container, bytecode::RECORD_BASE + record, length);
                 if (header == nullptr)
@@ -3478,7 +3449,7 @@ namespace pyco_script
             {
                 return bytecode::trap_t::index_out_of_bounds;
             }
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(shape.stride, STEPS_PER_1024_BYTE), bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(shape.stride, CHARGES.byte), bytecode::trap_t::budget_exhausted)
             uint32_t element = shape.element - bytecode::RECORD_BASE;
             uint64_t size = shape.stride;
             uint8_t *to = fixed + index * size;
@@ -3520,8 +3491,8 @@ namespace pyco_script
             {
                 return bytecode::trap_t::index_out_of_bounds;
             }
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of((end - first) * shape.stride, STEPS_PER_1024_BYTE) +
-                                              steps_of(_element_counted(context->program, shape.element) ? end - first : 0, STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of((end - first) * shape.stride, CHARGES.byte) +
+                                              steps_of(_element_counted(context->program, shape.element) ? end - first : 0, CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
             uint64_t made = 0;
             if (end > first)
@@ -3551,7 +3522,7 @@ namespace pyco_script
             {
                 return bytecode::trap_t::index_out_of_bounds;
             }
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(bytecode::record_layout(context->program, record).size, STEPS_PER_1024_BYTE), bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(bytecode::record_layout(context->program, record).size, CHARGES.byte), bytecode::trap_t::budget_exhausted)
             uint64_t size = bytecode::record_layout(context->program, record).size;
             bytecode::array_header_t *header = _array(from);
             uint8_t *element = header->elements + index * size;
@@ -3580,8 +3551,8 @@ namespace pyco_script
             {
                 return bytecode::trap_t::index_out_of_bounds;
             }
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, length) + bytecode::record_layout(context->program, record).size, STEPS_PER_1024_BYTE) +
-                                              steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, length), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, length) + bytecode::record_layout(context->program, record).size, CHARGES.byte) +
+                                              steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, length), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
             bytecode::array_header_t *header = _unique(context, slot, bytecode::RECORD_BASE + record, length);
             if (header == nullptr)
@@ -3602,8 +3573,8 @@ namespace pyco_script
         static bytecode::trap_t _push_element(const context_t *context, uint8_t *slot, const uint8_t *from, uint32_t record PYCO_SCRIPT_VM_STEPS_PARAMETERS)
         {
             uint32_t length = _array_length(_word_at(slot));
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1) + bytecode::record_layout(context->program, record).size, STEPS_PER_1024_BYTE) +
-                                              steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1) + bytecode::record_layout(context->program, record).size, CHARGES.byte) +
+                                              steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
             bytecode::array_header_t *header = _unique(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1);
             if (header == nullptr)
@@ -3629,8 +3600,8 @@ namespace pyco_script
             {
                 return bytecode::trap_t::array_empty;
             }
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, length) + bytecode::record_layout(context->program, record).size, STEPS_PER_1024_BYTE) +
-                                              steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, length), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, length) + bytecode::record_layout(context->program, record).size, CHARGES.byte) +
+                                              steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, length), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
             bytecode::array_header_t *header = _unique(context, slot, bytecode::RECORD_BASE + record, length);
             if (header == nullptr)
@@ -3671,7 +3642,7 @@ namespace pyco_script
                 pieces++;
             }
             // Its pieces' blocks are counted as the allocator makes them (R30's block made), the bytes read here.
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(whole.length, STEPS_PER_1024_BYTE), bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(whole.length, CHARGES.byte), bytecode::trap_t::budget_exhausted)
             bytecode::array_header_t *made = _new_storage(context, bytecode::RECORD_BASE + string, 0, pieces);
             if (made == nullptr)
             {
@@ -3835,7 +3806,7 @@ namespace pyco_script
             PYCO_SCRIPT_VM_OPERATION_UNITS(key_visits)
             while (walk->count > 0)
             {
-                PYCO_SCRIPT_VM_ROUTINE_COUNT(visits, 1, STEPS_PER_1024_VISIT, _equality_t::exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_COUNT(visits, 1, CHARGES.visit, _equality_t::exhausted)
                 _equal_entry_t &top = walk->entries[walk->count - 1];
                 if (top.type & _WALK_MAP_PAIRS)
                 {
@@ -3846,7 +3817,7 @@ namespace pyco_script
                     auto *right = reinterpret_cast<bytecode::map_header_t *>(const_cast<uint8_t *>(top.right));
                     while (top.next < left->used && _stored_hash(_map_entry(left, top.next)) == bytecode::MAP_DEAD)
                     {
-                        PYCO_SCRIPT_VM_ROUTINE_COUNT(dead_entries, 1, STEPS_PER_1024_DEAD_ENTRY, _equality_t::exhausted)
+                        PYCO_SCRIPT_VM_ROUTINE_COUNT(dead_entries, 1, CHARGES.dead_entry, _equality_t::exhausted)
                         top.next++;
                     }
                     if (top.next == left->used)
@@ -3860,13 +3831,13 @@ namespace pyco_script
                     }
                     uint8_t *entry = _map_entry(left, top.next++);
                     const uint8_t *key = _entry_key(entry);
-                    PYCO_SCRIPT_VM_ROUTINE_CHARGE(fixed_row(opcode_t::map_find), _equality_t::exhausted)
-                    PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_bytes, bytecode::map_key_size(verified, right->key, key).bytes, STEPS_PER_1024_BYTE, _equality_t::exhausted)
-                    PYCO_SCRIPT_VM_ROUTINE_COUNT(key_visits, bytecode::map_key_size(verified, right->key, key).visits, STEPS_PER_1024_KEY_VISIT, _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_CHARGE(CHARGES.rows[static_cast<uint32_t>(opcode_t::map_find)], _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_bytes, bytecode::map_key_size(verified, right->key, key).bytes, CHARGES.byte, _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_COUNT(key_visits, bytecode::map_key_size(verified, right->key, key).visits, CHARGES.key_visit, _equality_t::exhausted)
                     uint32_t found = _map_find(context, right, key, bytecode::map_hash(verified, right->key, key, right->seed) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&compared_bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&key_visits));
-                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, _equality_t::exhausted)
-                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(compared_bytes, STEPS_PER_1024_BYTE, _equality_t::exhausted)
-                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(key_visits, STEPS_PER_1024_KEY_VISIT, _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(compared_bytes, CHARGES.byte, _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(key_visits, CHARGES.key_visit, _equality_t::exhausted)
                     if (found == UINT32_MAX)
                     {
                         return _equality_t::unequal;
@@ -3923,7 +3894,7 @@ namespace pyco_script
                 }
                 if (bytecode::record_plain(verified, top.type))
                 {
-                    PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_bytes, 2 * bytecode::record_layout(verified, top.type).size, STEPS_PER_1024_BYTE, _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_bytes, 2 * bytecode::record_layout(verified, top.type).size, CHARGES.byte, _equality_t::exhausted)
                     if (memcmp(top.left, top.right, bytecode::record_layout(verified, top.type).size) != 0)
                     {
                         return _equality_t::unequal;
@@ -3935,7 +3906,7 @@ namespace pyco_script
                 if (row.kind == bytecode::record_kind_t::string)
                 {
                     // By its bytes (plans/005-data 05 R4).
-                    PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_bytes, _charge_order(_word_at(top.left), _word_at(top.right)), STEPS_PER_1024_BYTE, _equality_t::exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_bytes, _charge_order(_word_at(top.left), _word_at(top.right)), CHARGES.byte, _equality_t::exhausted)
                     if (_text_order(_word_at(top.left), _word_at(top.right)) != 0)
                     {
                         return _equality_t::unequal;
@@ -4203,9 +4174,9 @@ namespace pyco_script
                 {
                     return _equality_t::exhausted;
                 }
-                PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_elements, elements.counted ? 0 : 1, STEPS_PER_1024_ELEMENT, _equality_t::exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_COUNT(pairs, elements.counted && elements.element < bytecode::TYPE_COUNT ? 1 : 0, STEPS_PER_1024_PAIR, _equality_t::exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(elements.element < bytecode::TYPE_COUNT ? 0 : fixed_row(opcode_t::equal_records), _equality_t::exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_COUNT(compared_elements, elements.counted ? 0 : 1, CHARGES.element, _equality_t::exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_COUNT(pairs, elements.counted && elements.element < bytecode::TYPE_COUNT ? 1 : 0, CHARGES.pair, _equality_t::exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(elements.element < bytecode::TYPE_COUNT ? 0 : CHARGES.rows[static_cast<uint32_t>(opcode_t::equal_records)], _equality_t::exhausted)
                 const uint8_t *at = elements.at + index * elements.stride;
                 _equality_t equality = _equality_t::unequal;
                 if (elements.element < bytecode::TYPE_COUNT)
@@ -4320,7 +4291,7 @@ namespace pyco_script
         static bool _sorts_before(const T &first, const T &second, void *user_data)
         {
             _sort_order_t *order = static_cast<_sort_order_t *>(user_data);
-            PYCO_SCRIPT_VM_ORDER_COUNT(order, _charge_sorted_pair(reinterpret_cast<const uint8_t *>(&first), reinterpret_cast<const uint8_t *>(&second), order->element), STEPS_PER_1024_BYTE)
+            PYCO_SCRIPT_VM_ORDER_COUNT(order, _charge_sorted_pair(reinterpret_cast<const uint8_t *>(&first), reinterpret_cast<const uint8_t *>(&second), order->element), CHARGES.byte)
             return _ordered_before(reinterpret_cast<const uint8_t *>(&first), reinterpret_cast<const uint8_t *>(&second), order->element);
         }
 
@@ -4339,7 +4310,7 @@ namespace pyco_script
             {
                 levels++;
             }
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(uint64_t{elements.length} * levels, STEPS_PER_1024_PAIR), false)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(uint64_t{elements.length} * levels, CHARGES.pair), false)
             *steps += uint64_t{elements.length} * levels;
             return *steps <= budget && !_interrupted(context);
         }
@@ -4367,7 +4338,7 @@ namespace pyco_script
         static bool _key_before(uint32_t first, uint32_t second, void *user_data)
         {
             _sort_order_t *keys = static_cast<_sort_order_t *>(user_data);
-            PYCO_SCRIPT_VM_ORDER_COUNT(keys, _charge_sorted_pair(keys->at + first * keys->stride, keys->at + second * keys->stride, keys->element), STEPS_PER_1024_BYTE)
+            PYCO_SCRIPT_VM_ORDER_COUNT(keys, _charge_sorted_pair(keys->at + first * keys->stride, keys->at + second * keys->stride, keys->element), CHARGES.byte)
             return _ordered_before(keys->at + first * keys->stride, keys->at + second * keys->stride, keys->element);
         }
 
@@ -4487,7 +4458,7 @@ namespace pyco_script
             {
             case bytecode::array_method_t::last:
                 // The optional's record written whole, the element copied into it (AQ502).
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(bytecode::record_layout(context->program, second >> 8).size, STEPS_PER_1024_BYTE), bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(bytecode::record_layout(context->program, second >> 8).size, CHARGES.byte), bytecode::trap_t::budget_exhausted)
                 _write_last(context, reinterpret_cast<uint8_t *>(registers[a]), second >> 8, _word_at(reinterpret_cast<const uint8_t *>(registers[b])));
                 return bytecode::trap_t::none;
             case bytecode::array_method_t::contains:
@@ -4517,9 +4488,9 @@ namespace pyco_script
             }
             case bytecode::array_method_t::reversed:
                 // Every element copied, each holding a count retained.
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_elements_bytes(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))), STEPS_PER_1024_BYTE) +
-                                                  steps_of(_charge_elements_moved(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))), STEPS_PER_1024_MOVED_ELEMENT) +
-                                                  steps_of(_charge_elements_counted(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))), STEPS_PER_1024_ELEMENT),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_elements_bytes(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))), CHARGES.byte) +
+                                                  steps_of(_charge_elements_moved(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))), CHARGES.moved_element) +
+                                                  steps_of(_charge_elements_counted(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))), CHARGES.element),
                                               bytecode::trap_t::budget_exhausted)
                 return _reverse_array(context, reinterpret_cast<uint8_t *>(registers[a]), _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))));
             default:
@@ -4562,7 +4533,7 @@ namespace pyco_script
                 {
                     return bytecode::trap_t::budget_exhausted;
                 }
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_sort_moved(elements), STEPS_PER_1024_BYTE) + steps_of(_charge_sort_moved_elements(elements), STEPS_PER_1024_MOVED_ELEMENT),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_sort_moved(elements), CHARGES.byte) + steps_of(_charge_sort_moved_elements(elements), CHARGES.moved_element),
                                               bytecode::trap_t::budget_exhausted)
                 break;
             case bytecode::array_method_t::clear:
@@ -4592,9 +4563,9 @@ namespace pyco_script
             }
             // The array made its own, and what a method moves: `remove`'s elements after the index, closed up, with a
             // record's moved out; `swap`'s two.
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, elements.element, elements.length) + _charge_array_moved(second, registers[c], elements.length, elements.stride), STEPS_PER_1024_BYTE) +
-                                              steps_of(_charge_array_swapped(second, elements.stride), STEPS_PER_1024_SWAPPED_BYTE) +
-                                              steps_of(_charge_unique_counted(context, slot, elements.element, elements.length), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, elements.element, elements.length) + _charge_array_moved(second, registers[c], elements.length, elements.stride), CHARGES.byte) +
+                                              steps_of(_charge_array_swapped(second, elements.stride), CHARGES.swapped_byte) +
+                                              steps_of(_charge_unique_counted(context, slot, elements.element, elements.length), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
             bytecode::array_header_t *header = _unique(context, slot, elements.element, elements.length);
             if (header == nullptr)
@@ -4663,8 +4634,8 @@ namespace pyco_script
                 return bytecode::trap_t::index_out_of_bounds;
             }
             // The array made its own, the elements from the index moved up one and the value written.
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, element, uint64_t{length} + 1) + (length - index + 1) * _stride(context->program, element), STEPS_PER_1024_BYTE) +
-                                              steps_of(_charge_unique_counted(context, slot, element, uint64_t{length} + 1), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, element, uint64_t{length} + 1) + (length - index + 1) * _stride(context->program, element), CHARGES.byte) +
+                                              steps_of(_charge_unique_counted(context, slot, element, uint64_t{length} + 1), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
             bytecode::array_header_t *header = _unique(context, slot, element, uint64_t{length} + 1);
             if (header == nullptr)
@@ -4706,9 +4677,9 @@ namespace pyco_script
             // takes what it is asked, so a constant's count of it is the count written. The elements it moves are
             // charged, and its room's bytes at their own rate, since the measure shows its cost grows with them
             // (R27), whether or not the array has the room already.
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_reserve_room(context, element, room), STEPS_PER_1024_ROOM_BYTE) +
-                                              steps_of(_charge_unique(context, slot, element, room), STEPS_PER_1024_BYTE) +
-                                              steps_of(_charge_unique_counted(context, slot, element, room), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_reserve_room(context, element, room), CHARGES.room_byte) +
+                                              steps_of(_charge_unique(context, slot, element, room), CHARGES.byte) +
+                                              steps_of(_charge_unique_counted(context, slot, element, room), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
             return _unique(context, slot, element, room, true) == nullptr ? bytecode::trap_t::out_of_memory : bytecode::trap_t::none;
         }
@@ -4842,33 +4813,33 @@ namespace pyco_script
             PYCO_SCRIPT_VM_OPERATION_UNITS(bytes)
             PYCO_SCRIPT_VM_OPERATION_UNITS(visits)
             bool present = _map_entry_of(context, _word_at(slot), types.key, key PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&visits)) != UINT32_MAX;
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_own_map_bytes(context, slot, types.key, types.value, !present), STEPS_PER_1024_BYTE) + steps_of(_charge_own_map_entries(context, slot, types.key, types.value, !present), STEPS_PER_1024_ENTRY) + steps_of(_charge_own_map_visits(context, slot, types.key, !present), STEPS_PER_1024_KEY_VISIT) +
-                                                  steps_of(_charge_own_map_counted(context, slot, types.key, types.value, !present), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_own_map_bytes(context, slot, types.key, types.value, !present), CHARGES.byte) + steps_of(_charge_own_map_entries(context, slot, types.key, types.value, !present), CHARGES.entry) + steps_of(_charge_own_map_visits(context, slot, types.key, !present), CHARGES.key_visit) +
+                                                  steps_of(_charge_own_map_counted(context, slot, types.key, types.value, !present), CHARGES.element),
                                               bytecode::trap_t::budget_exhausted)
             bytecode::map_header_t *header = _own_map(context, slot, types.key, types.value, !present PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes));
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
             if (header == nullptr)
             {
                 return bytecode::trap_t::out_of_memory;
             }
-            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, bytecode::map_key_size(context->program, types.key, key).bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_COUNT(visits, bytecode::map_key_size(context->program, types.key, key).visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, bytecode::map_key_size(context->program, types.key, key).bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(visits, bytecode::map_key_size(context->program, types.key, key).visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
             uint64_t hash = bytecode::map_hash(context->program, types.key, key, header->seed);
             if (present)
             {
                 // Found again, since a copy moves its entries.
                 uint32_t at = _map_find(context, header, key, hash PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&visits));
                 PYCO_SCRIPT_ASSERT(at != UINT32_MAX, "a present key found in the map made its own");
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _stride(context->program, types.value), STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _stride(context->program, types.value), CHARGES.byte, bytecode::trap_t::budget_exhausted)
                 _put_part(context, types.value, _entry_value(header, _map_entry(header, at)), value, true);
                 return bytecode::trap_t::none;
             }
-            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _stride(context->program, types.key) + _stride(context->program, types.value), STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _stride(context->program, types.key) + _stride(context->program, types.value), CHARGES.byte, bytecode::trap_t::budget_exhausted)
             uint32_t at = header->used;
             uint8_t *entry = _map_entry(header, at);
             uint64_t stored = hash | 1;
@@ -4878,7 +4849,7 @@ namespace pyco_script
             _map_place(header, at, stored PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes));
             header->used++;
             header->length++;
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
             return bytecode::trap_t::none;
         }
 
@@ -4896,31 +4867,31 @@ namespace pyco_script
             PYCO_SCRIPT_VM_OPERATION_UNITS(visits)
             if (_map_entry_of(context, _word_at(slot), types.key, key PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&visits)) == UINT32_MAX)
             {
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
                 _write_found(context, to, nullptr, UINT32_MAX, types.value);
                 return bytecode::trap_t::none;
             }
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_own_map_bytes(context, slot, types.key, types.value, false), STEPS_PER_1024_BYTE) + steps_of(_charge_own_map_entries(context, slot, types.key, types.value, false), STEPS_PER_1024_ENTRY) + steps_of(_charge_own_map_visits(context, slot, types.key, false), STEPS_PER_1024_KEY_VISIT) +
-                                                  steps_of(_charge_own_map_counted(context, slot, types.key, types.value, false), STEPS_PER_1024_ELEMENT),
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_own_map_bytes(context, slot, types.key, types.value, false), CHARGES.byte) + steps_of(_charge_own_map_entries(context, slot, types.key, types.value, false), CHARGES.entry) + steps_of(_charge_own_map_visits(context, slot, types.key, false), CHARGES.key_visit) +
+                                                  steps_of(_charge_own_map_counted(context, slot, types.key, types.value, false), CHARGES.element),
                                               bytecode::trap_t::budget_exhausted)
             bytecode::map_header_t *header = _own_map(context, slot, types.key, types.value, false PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes));
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
             if (header == nullptr)
             {
                 return bytecode::trap_t::out_of_memory;
             }
-            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, bytecode::map_key_size(context->program, types.key, key).bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_COUNT(visits, bytecode::map_key_size(context->program, types.key, key).visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, bytecode::map_key_size(context->program, types.key, key).bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(visits, bytecode::map_key_size(context->program, types.key, key).visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
             uint32_t at = _map_find(context, header, key, bytecode::map_hash(context->program, types.key, key, header->seed) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&visits));
             PYCO_SCRIPT_ASSERT(at != UINT32_MAX, "a present key found in the map made its own");
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _stride(context->program, types.value) + header->entry_bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _stride(context->program, types.value) + header->entry_bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
             uint8_t *entry = _map_entry(header, at);
             // The value moved out, its counts with it; the key released; the entry dead, its bytes zero.
             bytecode::layout_t value_layout = types.value < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(types.value)) : bytecode::record_layout(context->program, types.value - bytecode::RECORD_BASE);
@@ -4939,13 +4910,13 @@ namespace pyco_script
             }
             memset(entry, 0, header->entry_bytes);
             header->length--;
-            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _map_compacts(header->used, header->length) ? _charge_compaction(header) : 0, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_map_compacts(header->used, header->length) ? header->used : 0, STEPS_PER_1024_ENTRY), bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _map_compacts(header->used, header->length) ? _charge_compaction(header) : 0, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_map_compacts(header->used, header->length) ? header->used : 0, CHARGES.entry), bytecode::trap_t::budget_exhausted)
             if (_map_compacts(header->used, header->length))
             {
                 _compact_map(header PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes));
             }
-            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
             return bytecode::trap_t::none;
         }
 
@@ -5174,17 +5145,17 @@ namespace pyco_script
             switch (opcode)
             {
             case opcode_t::map_lookup:
-                PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _charge_map_part(context, false, record), STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_COUNT(bytes, _charge_map_part(context, false, record), CHARGES.byte, bytecode::trap_t::budget_exhausted)
                 _map_lookup(context, reinterpret_cast<uint8_t *>(registers[a]), _word_at(reinterpret_cast<const uint8_t *>(registers[b])), registers[c], record PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&visits));
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
                 return bytecode::trap_t::none;
             case opcode_t::map_insert:
                 return _map_insert(context, reinterpret_cast<uint8_t *>(registers[a]), registers[b], registers[c], record PYCO_SCRIPT_VM_STEPS_PASSED);
             case opcode_t::map_next:
                 registers[a] = _map_next(_word_at(reinterpret_cast<const uint8_t *>(registers[b])), registers[c] PYCO_SCRIPT_VM_UNITS_ARGUMENT(&dead));
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(dead, STEPS_PER_1024_DEAD_ENTRY, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(dead, CHARGES.dead_entry, bytecode::trap_t::budget_exhausted)
                 return bytecode::trap_t::none;
             case opcode_t::map_length:
                 registers[a] = _map_length(_word_at(reinterpret_cast<const uint8_t *>(registers[b])));
@@ -5194,9 +5165,9 @@ namespace pyco_script
                 _map_types_t types = _map_types(context, record);
                 uint8_t buffer[8] = {};
                 registers[a] = _map_entry_of(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])), types.key, _part_bytes(types.key, registers[c], buffer) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&visits)) != UINT32_MAX ? 1 : 0;
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
                 return bytecode::trap_t::none;
             }
             case opcode_t::map_find:
@@ -5206,24 +5177,24 @@ namespace pyco_script
                 uint8_t buffer[8] = {};
                 uint32_t entry = _map_entry_of(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])), types.key, _part_bytes(types.key, registers[c], buffer) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&bytes) PYCO_SCRIPT_VM_UNITS_ARGUMENT(&visits));
                 registers[a] = entry != UINT32_MAX ? entry : UINT64_MAX; // -1, an int32's canonical bits
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, STEPS_PER_1024_BYTE, bytecode::trap_t::budget_exhausted)
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, STEPS_PER_1024_KEY_VISIT, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(bytes, CHARGES.byte, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(visits, CHARGES.key_visit, bytecode::trap_t::budget_exhausted)
                 return bytecode::trap_t::none;
             }
             case opcode_t::map_remove:
                 return _map_remove(context, reinterpret_cast<uint8_t *>(registers[a]), reinterpret_cast<uint8_t *>(registers[b]), registers[c], record PYCO_SCRIPT_VM_STEPS_PASSED);
             case opcode_t::map_clear:
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_map_clear_bytes(reinterpret_cast<const uint8_t *>(registers[a])), STEPS_PER_1024_BYTE) +
-                                                  steps_of(_charge_map_clear_dead(reinterpret_cast<const uint8_t *>(registers[a])), STEPS_PER_1024_DEAD_ENTRY),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_map_clear_bytes(reinterpret_cast<const uint8_t *>(registers[a])), CHARGES.byte) +
+                                                  steps_of(_charge_map_clear_dead(reinterpret_cast<const uint8_t *>(registers[a])), CHARGES.dead_entry),
                                               bytecode::trap_t::budget_exhausted)
                 _map_clear(context, reinterpret_cast<uint8_t *>(registers[a]));
                 return bytecode::trap_t::none;
             case opcode_t::map_keys:
             case opcode_t::map_values:
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_map_parts_bytes(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])), opcode == opcode_t::map_keys, record), STEPS_PER_1024_BYTE) +
-                                                  steps_of(_charge_map_parts_made(_word_at(reinterpret_cast<const uint8_t *>(registers[b]))), STEPS_PER_1024_ELEMENT) +
-                                                  steps_of(_charge_map_parts_dead(_word_at(reinterpret_cast<const uint8_t *>(registers[b]))), STEPS_PER_1024_DEAD_ENTRY),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_map_parts_bytes(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])), opcode == opcode_t::map_keys, record), CHARGES.byte) +
+                                                  steps_of(_charge_map_parts_made(_word_at(reinterpret_cast<const uint8_t *>(registers[b]))), CHARGES.element) +
+                                                  steps_of(_charge_map_parts_dead(_word_at(reinterpret_cast<const uint8_t *>(registers[b]))), CHARGES.dead_entry),
                                               bytecode::trap_t::budget_exhausted)
                 return _map_parts(context, reinterpret_cast<uint8_t *>(registers[a]), _word_at(reinterpret_cast<const uint8_t *>(registers[b])), opcode == opcode_t::map_keys, record);
             case opcode_t::map_key_at:
@@ -5242,7 +5213,7 @@ namespace pyco_script
             }
             case opcode_t::map_key_at_record:
             case opcode_t::map_value_at_record:
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_map_part(context, opcode == opcode_t::map_key_at_record, record), STEPS_PER_1024_BYTE), bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_map_part(context, opcode == opcode_t::map_key_at_record, record), CHARGES.byte), bytecode::trap_t::budget_exhausted)
                 return _map_part_at(context, reinterpret_cast<uint8_t *>(registers[a]), _word_at(reinterpret_cast<const uint8_t *>(registers[b])), registers[c], opcode == opcode_t::map_key_at_record, record);
             case opcode_t::map_own:
             case opcode_t::map_value_store:
@@ -5251,15 +5222,15 @@ namespace pyco_script
                 // position b found in the block it owns, none `index_out_of_bounds`, its scalar value c written.
                 uint8_t *slot = reinterpret_cast<uint8_t *>(registers[a]);
                 _map_types_t types = _map_types(context, record);
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_word_at(slot) == 0 ? 0 : _charge_own_map_bytes(context, slot, types.key, types.value, false), STEPS_PER_1024_BYTE) + steps_of(_charge_own_map_entries(context, slot, types.key, types.value, false), STEPS_PER_1024_ENTRY) + steps_of(_charge_own_map_visits(context, slot, types.key, false), STEPS_PER_1024_KEY_VISIT) +
-                                  steps_of(_charge_own_map_counted(context, slot, types.key, types.value, false), STEPS_PER_1024_ELEMENT),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_word_at(slot) == 0 ? 0 : _charge_own_map_bytes(context, slot, types.key, types.value, false), CHARGES.byte) + steps_of(_charge_own_map_entries(context, slot, types.key, types.value, false), CHARGES.entry) + steps_of(_charge_own_map_visits(context, slot, types.key, false), CHARGES.key_visit) +
+                                  steps_of(_charge_own_map_counted(context, slot, types.key, types.value, false), CHARGES.element),
                               bytecode::trap_t::budget_exhausted)
                 if (_word_at(slot) != 0 && _own_map(context, slot, types.key, types.value, false PYCO_SCRIPT_VM_UNITS_ARGUMENT(&probes)) == nullptr)
                 {
-                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+                    PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
                     return bytecode::trap_t::out_of_memory;
                 }
-                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, STEPS_PER_1024_PROBE, bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_SETTLE(probes, CHARGES.probe, bytecode::trap_t::budget_exhausted)
                 if (opcode == opcode_t::map_own)
                 {
                     return bytecode::trap_t::none;
@@ -5342,10 +5313,10 @@ namespace pyco_script
                 return elements.length < 2 || _sort_elements(context, elements PYCO_SCRIPT_VM_UNITS_ARGUMENT(steps)) ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
             }
             case opcode_t::fixed_reversed:
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_fixed_reversed_bytes(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), STEPS_PER_1024_BYTE) +
-                                                  steps_of(_charge_fixed_reversed_moved(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), STEPS_PER_1024_MOVED_ELEMENT) +
-                                                  steps_of(_charge_fixed_reversed_counted(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), STEPS_PER_1024_ELEMENT) +
-                                                  steps_of(_charge_fixed_reversed_swapped(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), STEPS_PER_1024_SWAPPED_BYTE),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_fixed_reversed_bytes(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), CHARGES.byte) +
+                                                  steps_of(_charge_fixed_reversed_moved(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), CHARGES.moved_element) +
+                                                  steps_of(_charge_fixed_reversed_counted(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), CHARGES.element) +
+                                                  steps_of(_charge_fixed_reversed_swapped(context, reinterpret_cast<const uint8_t *>(registers[a]), reinterpret_cast<const uint8_t *>(registers[b]), record), CHARGES.swapped_byte),
                                               bytecode::trap_t::budget_exhausted)
                 _reverse_fixed(context, reinterpret_cast<uint8_t *>(registers[a]), _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[b]), record), record);
                 return bytecode::trap_t::none;
@@ -5362,7 +5333,7 @@ namespace pyco_script
                 {
                     return bytecode::trap_t::budget_exhausted;
                 }
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_sort_moved(elements), STEPS_PER_1024_BYTE) + steps_of(_charge_sort_moved_elements(elements), STEPS_PER_1024_MOVED_ELEMENT),
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_sort_moved(elements), CHARGES.byte) + steps_of(_charge_sort_moved_elements(elements), CHARGES.moved_element),
                                               bytecode::trap_t::budget_exhausted)
                 return _sort_elements_by(context, elements, keys PYCO_SCRIPT_VM_UNITS_ARGUMENT(steps)) ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
             }
@@ -5373,7 +5344,7 @@ namespace pyco_script
                 {
                     return bytecode::trap_t::index_out_of_bounds;
                 }
-                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_fixed_swapped(context, record), STEPS_PER_1024_SWAPPED_BYTE), bytecode::trap_t::budget_exhausted)
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_fixed_swapped(context, record), CHARGES.swapped_byte), bytecode::trap_t::budget_exhausted)
                 _swap_elements(elements, registers[b], registers[c]);
                 return bytecode::trap_t::none;
             }
@@ -6267,7 +6238,10 @@ namespace pyco_script
 
         // Each row's dispatches counted, in the coverage preset alone (plans/003 10 R5): every context's, bumped
         // relaxed (core/atomic.h), since contexts may run on several threads; built otherwise, the count is no code.
-#if PYCO_SCRIPT_COVERAGE
+#if defined(PYCO_SCRIPT_VM_COUNT)
+        // Another count of its own (tests/differential/each_row.cpp), which holds the stretches' sums to the rows a run
+        // executes.
+#elif PYCO_SCRIPT_COVERAGE
         static uint64_t _code_counts[PYCO_SCRIPT_COUNT_OF(bytecode::_PAGES)];
 
         core::view_t<const uint64_t> code_counts()
@@ -6305,6 +6279,7 @@ namespace pyco_script
     {                                                                                                                        \
         _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);                                  \
         pc = _branch<format_t::format, type_class_t::operands, _evaluations::evaluation, _kinds::kind>(word, pc, registers); \
+        PYCO_SCRIPT_VM_ARRIVED                                                                                               \
         PYCO_SCRIPT_VM_NEXT();                                                                                               \
     }
 #define PYCO_SCRIPT_VM_BODY_abc PYCO_SCRIPT_VM_VALUE
@@ -6324,6 +6299,7 @@ namespace pyco_script
     {                                                                                     \
         _check<format_t::jump, page_t::primary, type_class_t::none>(net, pc, registers);  \
         pc = _target(pc, _WORDS<format_t::jump, page_t::primary>, pc[1]);                 \
+        PYCO_SCRIPT_VM_ARRIVED                                                            \
         PYCO_SCRIPT_VM_NEXT();                                                            \
     }
 // A step spends one of the budget, or traps with budget_exhausted, as does an interrupt. R1's 11 puts a step or a call
@@ -6331,6 +6307,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_step(format, page, result, operands, evaluation, kind, other) \
     {                                                                                     \
         _check<format_t::step, page_t::primary, type_class_t::none>(net, pc, registers);  \
+        PYCO_SCRIPT_VM_HELD                                                               \
         PYCO_SCRIPT_VM_STEP_GIVEN_BACK                                                    \
         if (++steps > budget || _interrupted(context)) [[unlikely]]                       \
         {                                                                                 \
@@ -6364,7 +6341,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_interface_make(format, page, result, operands, evaluation, kind, other)                                                     \
     {                                                                                                                                                  \
         _check<format_t::interface_make, page_t::extended, type_class_t::none>(net, pc, registers);                                                    \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_interface_bytes(context, pc[1]), STEPS_PER_1024_BYTE))                                                                   \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_interface_bytes(context, pc[1]), CHARGES.byte))                                                                   \
         if (!_make_interface(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), 0, pc[1])) [[unlikely]] \
         {                                                                                                                                              \
             trap = bytecode::trap_t::out_of_memory;                                                                                                    \
@@ -6376,7 +6353,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_interface_make_scalar(format, page, result, operands, evaluation, kind, other)                                      \
     {                                                                                                                                         \
         _check<format_t::interface_make_scalar, page_t::extended, type_class_t::none>(net, pc, registers);                                     \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_interface_bytes(context, pc[1]), STEPS_PER_1024_BYTE))                                         \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_interface_bytes(context, pc[1]), CHARGES.byte))                                         \
         if (!_make_interface(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), nullptr, registers[_b(word)], pc[1])) [[unlikely]]    \
         {                                                                                                                                     \
             trap = bytecode::trap_t::out_of_memory;                                                                                           \
@@ -6452,8 +6429,8 @@ namespace pyco_script
         }                                                                                                          \
         if constexpr (row_opcode == opcode_t::span_make || row_opcode == opcode_t::span_make_mutable)              \
         {                                                                                                          \
-            PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_span_bytes(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8, row_opcode == opcode_t::span_make_mutable), STEPS_PER_1024_BYTE) + \
-                                  steps_of(_charge_span_counted(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8, row_opcode == opcode_t::span_make_mutable), STEPS_PER_1024_ELEMENT)) \
+            PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_span_bytes(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8, row_opcode == opcode_t::span_make_mutable), CHARGES.byte) + \
+                                  steps_of(_charge_span_counted(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8, row_opcode == opcode_t::span_make_mutable), CHARGES.element)) \
             if (!_make_span(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<uint8_t *>(registers[_b(word)]), pc[1] >> 8, \
                            row_opcode == opcode_t::span_make_mutable)) [[unlikely]]                                  \
             {                                                                                                      \
@@ -6462,7 +6439,7 @@ namespace pyco_script
             pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                 \
             PYCO_SCRIPT_VM_NEXT();                                                                                 \
         }                                                                                                          \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_copied(context, word >> 24, pc[1] >> 8), STEPS_PER_1024_BYTE)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_copied(context, word >> 24, pc[1] >> 8), CHARGES.byte)) \
         uint32_t record = pc[1] >> 8;                                                                              \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                            \
         uint8_t *from = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                          \
@@ -6501,7 +6478,7 @@ namespace pyco_script
         }                                                                                                     \
         bytecode::memory_constant_t constant = bytecode::memory_constant(context->program, pc[1]);            \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_constant_bytes(context, pc[1]), STEPS_PER_1024_BYTE))          \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_constant_bytes(context, pc[1]), CHARGES.byte))          \
         bool counted = _counted(context, constant.record);                                                    \
         if (counted)                                                                                          \
         {                                                                                                     \
@@ -6531,7 +6508,7 @@ namespace pyco_script
         {                                                                                                     \
             _check_places<format_t::memory_zero>(context, pc, registers);                                     \
         }                                                                                                     \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_bytes(context, pc[1] >> 8), STEPS_PER_1024_BYTE))       \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_bytes(context, pc[1] >> 8), CHARGES.byte))       \
         uint32_t record = pc[1] >> 8;                                                                         \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
         if (_counted(context, record))                                                                        \
@@ -6557,7 +6534,7 @@ namespace pyco_script
         {                                                                                                                                            \
             _check_places<format_t::memory_case>(context, pc, registers);                                                                            \
         }                                                                                                                                            \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_case_bytes(context, pc[1] >> 8), STEPS_PER_1024_BYTE))                                                \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_case_bytes(context, pc[1] >> 8), CHARGES.byte))                                                \
         uint32_t payload = pc[1] >> 8;                                                                                                               \
         uint32_t enumeration = bytecode::payload_enumeration(context->program, payload);                                                             \
         uint32_t which = bytecode::payload_case(context->program, payload);                                                                          \
@@ -6666,7 +6643,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_string_pair(format, page, result, operands, evaluation, kind, other)                               \
     {                                                                                                                         \
         _check<format_t::string_pair, page_t::extended, type_class_t::none>(net, pc, registers);                              \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_append(reinterpret_cast<const uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]))), STEPS_PER_1024_BYTE)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_append(reinterpret_cast<const uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]))), CHARGES.byte)) \
         if (!_append_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])))) [[unlikely]] \
         {                                                                                                                     \
             trap = bytecode::trap_t::out_of_memory;                                                                           \
@@ -6680,7 +6657,7 @@ namespace pyco_script
         _check<format_t::string_join, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
         uint64_t left = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                        \
         uint64_t right = _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_join, page_t::extended>(word, pc)]));          \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_text_join(left, right), STEPS_PER_1024_BYTE))                                                          \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_text_join(left, right), CHARGES.byte))                                                          \
         if (!_join_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), left, right)) [[unlikely]]                                    \
         {                                                                                                                                        \
             trap = bytecode::trap_t::out_of_memory;                                                                                              \
@@ -6694,7 +6671,7 @@ namespace pyco_script
         _check<format_t::string_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                              \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_order(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])),                           \
                                                      _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_compare, page_t::extended>(word, pc)]))), \
-                                       STEPS_PER_1024_BYTE))                                                                                    \
+                                       CHARGES.byte))                                                                                    \
         int32_t order = _text_order(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])),                                            \
                                     _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_compare, page_t::extended>(word, pc)]))); \
         bytecode::string_condition_t condition = static_cast<bytecode::string_condition_t>(pc[1] >> 8);                                          \
@@ -6749,7 +6726,7 @@ namespace pyco_script
         uint32_t second = pc[1];                                                                                                                  \
         uint64_t slice_source = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                         \
         uint64_t slice_end = 0;                                                                                                                            \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_text_slice(slice_source, registers[second & 0xFF], registers[(second >> 8) & 0xFF], second), STEPS_PER_1024_BYTE)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_text_slice(slice_source, registers[second & 0xFF], registers[(second >> 8) & 0xFF], second), CHARGES.byte)) \
         trap = _slice_range(registers[second & 0xFF], registers[(second >> 8) & 0xFF], (second & bytecode::SLICE_INCLUSIVE) != 0,                 \
                             (second & bytecode::SLICE_UNSIGNED) != 0, _text_length(slice_source), &slice_end)                                                 \
                    ? _slice_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), slice_source, registers[second & 0xFF], slice_end)                \
@@ -6798,7 +6775,7 @@ namespace pyco_script
             trap = bytecode::trap_t::index_out_of_bounds;                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, length), STEPS_PER_1024_BYTE) + steps_of(_charge_unique_counted(context, slot, type, length), STEPS_PER_1024_ELEMENT)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, length), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, length), CHARGES.element)) \
         bytecode::array_header_t *header = _unique(context, slot, type, length);                                                       \
         if (header == nullptr) [[unlikely]]                                                                                           \
         {                                                                                                                             \
@@ -6815,7 +6792,7 @@ namespace pyco_script
         uint8_t *slot = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                              \
         uint8_t type = static_cast<uint8_t>(word >> 24);                                                                               \
         uint32_t length = _array_length(_word_at(slot));                                                                               \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, uint64_t{length} + 1), STEPS_PER_1024_BYTE) + steps_of(_charge_unique_counted(context, slot, type, uint64_t{length} + 1), STEPS_PER_1024_ELEMENT)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, uint64_t{length} + 1), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, uint64_t{length} + 1), CHARGES.element)) \
         bytecode::array_header_t *header = _unique(context, slot, type, uint64_t{length} + 1);                                         \
         if (header == nullptr) [[unlikely]]                                                                                           \
         {                                                                                                                             \
@@ -6838,7 +6815,7 @@ namespace pyco_script
             trap = bytecode::trap_t::array_empty;                                                                                     \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, length), STEPS_PER_1024_BYTE) + steps_of(_charge_unique_counted(context, slot, type, length), STEPS_PER_1024_ELEMENT)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, length), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, length), CHARGES.element)) \
         bytecode::array_header_t *header = _unique(context, slot, type, length);                                                       \
         if (header == nullptr) [[unlikely]]                                                                                           \
         {                                                                                                                             \
@@ -6986,7 +6963,7 @@ namespace pyco_script
         _check<format_t::fixed_fill, page_t::extended, type_class_t::none>(net, pc, registers);                                       \
         uint8_t *filled = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                            \
         uint8_t type = static_cast<uint8_t>(pc[1]);                                                                                    \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_fill_bytes(context, pc[1] >> 8), STEPS_PER_1024_BYTE) + steps_of(_charge_fill_elements(context, pc[1] >> 8), STEPS_PER_1024_MOVED_ELEMENT)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_fill_bytes(context, pc[1] >> 8), CHARGES.byte) + steps_of(_charge_fill_elements(context, pc[1] >> 8), CHARGES.moved_element)) \
         uint64_t size = bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size;                                             \
         uint32_t length = bytecode::fixed_shape(context->program, pc[1] >> 8).length;                                                    \
         for (uint64_t element = 0; element < length; element++)                                                                       \
@@ -6999,8 +6976,8 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_fixed_record_fill(format, page, result, operands, evaluation, kind, other)                                        \
     {                                                                                                                                 \
         _check<format_t::fixed_record_fill, page_t::extended, type_class_t::none>(net, pc, registers);                                       \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_fill_bytes(context, pc[1] >> 8), STEPS_PER_1024_BYTE) + steps_of(_charge_fill_elements(context, pc[1] >> 8), STEPS_PER_1024_MOVED_ELEMENT) + \
-                              steps_of(_charge_fill_counted(context, pc[1] >> 8), STEPS_PER_1024_ELEMENT))                                     \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_fill_bytes(context, pc[1] >> 8), CHARGES.byte) + steps_of(_charge_fill_elements(context, pc[1] >> 8), CHARGES.moved_element) + \
+                              steps_of(_charge_fill_counted(context, pc[1] >> 8), CHARGES.element))                                     \
         _fill_fixed(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8); \
         pc += _WORDS<format_t::fixed_record_fill, page_t::extended>;                                                                          \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
@@ -7044,7 +7021,7 @@ namespace pyco_script
         _check<format_t::array_split, page_t::extended, type_class_t::none>(net, pc, registers);                                      \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_split(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])),                \
                                                      _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::array_split, page_t::extended>(word, pc)]))), \
-                                       STEPS_PER_1024_SEARCHED_BYTE))                                                                    \
+                                       CHARGES.searched_byte))                                                                    \
         trap = _split_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), \
                            _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::array_split, page_t::extended>(word, pc)])), pc[1] >> 8 PYCO_SCRIPT_VM_STEPS_ARGUMENTS); \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
@@ -7163,11 +7140,11 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_string_call(format, page, result, operands, evaluation, kind, other)                                                   \
     {                                                                                                                                             \
         _check<format_t::string_call, page_t::extended, type_class_t::none>(net, pc, registers);                                                  \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_built_in_searched(pc[1], registers, _b(word)), STEPS_PER_1024_SEARCHED_BYTE) +                     \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_built_in_searched(pc[1], registers, _b(word)), CHARGES.searched_byte) +                     \
                               steps_of(_charge_built_in_compared(pc[1], registers, _b(word)) + _charge_built_in_made(pc[1], registers, _b(word)),  \
-                                       STEPS_PER_1024_BYTE) +                                                                                     \
-                              steps_of(_charge_built_in_scanned(pc[1], registers, _b(word)), STEPS_PER_1024_SCANNED_BYTE) +                       \
-                              steps_of(_charge_built_in_parts(pc[1], registers, _b(word)), STEPS_PER_1024_ELEMENT))                                \
+                                       CHARGES.byte) +                                                                                     \
+                              steps_of(_charge_built_in_scanned(pc[1], registers, _b(word)), CHARGES.scanned_byte) +                       \
+                              steps_of(_charge_built_in_parts(pc[1], registers, _b(word)), CHARGES.element))                                \
         trap = _call_built_in(context, pc[1], registers, _a(word), _b(word) PYCO_SCRIPT_VM_STEPS_ARGUMENTS);                                      \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                                          \
         {                                                                                                                                         \
@@ -7323,8 +7300,6 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_VECTOR_CASE_primary(name, format)
 #define PYCO_SCRIPT_VM_VECTOR_CASE_extended(name, format)                                               \
     case bytecode::CODE<opcode_t::name>:                                                             \
-        PYCO_SCRIPT_VM_ROUTINE_CHARGE(first ? 0 : _charge_instruction(opcode_t::name, word, pc),        \
-                                      (context->trap = bytecode::trap_t::budget_exhausted, pc))         \
         if (!_vector_case<opcode_t::name, format_t::format>(net, registers, pc, word, &trap))            \
         {                                                                                               \
             return pc;                                                                                  \
@@ -7334,11 +7309,11 @@ namespace pyco_script
             PYCO_SCRIPT_VM_COUNT(name)                                                                  \
         }                                                                                               \
         break;
-        PYCO_SCRIPT_NOINLINE static const uint32_t *_vector_rows(context_t *context, const _net_t &net, uint64_t *registers, const uint32_t *pc PYCO_SCRIPT_VM_STEPS_PARAMETERS)
+        PYCO_SCRIPT_NOINLINE static const uint32_t *_vector_rows(context_t *context, const _net_t &net, uint64_t *registers, const uint32_t *pc)
         {
             constexpr uint32_t EXTENDED = bytecode::CODE<opcode_t::extended>;
-            // The row its handler counted (coverage alone) is the first; each after it is counted here, and at compile
-            // time spends its instruction's steps here (R30), past the budget its trap the context's at its pc.
+            // The row its handler counted (coverage alone) is the first; each after it is counted here. At compile time
+            // their steps are in the sum of the stretch they stand in.
             [[maybe_unused]] bool first = true;
             for (;; first = false)
             {
@@ -7395,6 +7370,7 @@ namespace pyco_script
             {
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
             }
+            PYCO_SCRIPT_VM_VALUE_HELD((_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
             PYCO_SCRIPT_VM_STEP_GIVEN_BACK
             if (++steps > budget || _interrupted(context)) [[unlikely]]
             {
@@ -7403,7 +7379,7 @@ namespace pyco_script
             const bytecode::function_slot_t *slot = reinterpret_cast<const bytecode::function_slot_t *>(context->registers[frame->base + static_cast<uint8_t>(pc[1])]);
             uint32_t entered = slot->function;
             const bytecode::callee_t &callee = bytecode::callee(context->program, entered);
-            PYCO_SCRIPT_VM_VALUE_CHARGE(steps_of(callee.counted_bytes / 8, STEPS_PER_1024_FRAME_WORD), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
+            PYCO_SCRIPT_VM_VALUE_CHARGE(steps_of(callee.counted_bytes / 8, CHARGES.frame_word), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
             uint32_t base = frame->base + _a(word);
             uint32_t needed = callee.frame_size > _b(word) ? callee.frame_size : _b(word) + 1u;
             uint32_t value_end = frame->base + static_cast<uint8_t>(pc[1]) + 1u;
@@ -7455,6 +7431,7 @@ namespace pyco_script
             {
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
             }
+            PYCO_SCRIPT_VM_VALUE_HELD((_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
             PYCO_SCRIPT_VM_STEP_GIVEN_BACK
             if (++steps > budget || _interrupted(context)) [[unlikely]]
             {
@@ -7462,7 +7439,7 @@ namespace pyco_script
             }
             if (writes && !_held_alone(&held.block->count))
             {
-                PYCO_SCRIPT_VM_VALUE_CHARGE(steps_of(_interface_block_bytes(context->program, held.block->held), STEPS_PER_1024_BYTE), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
+                PYCO_SCRIPT_VM_VALUE_CHARGE(steps_of(_interface_block_bytes(context->program, held.block->held), CHARGES.byte), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
                 if (!_unique_interface(context, slot)) [[unlikely]]
                 {
                     return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
@@ -7471,7 +7448,7 @@ namespace pyco_script
             }
             uint32_t entered = held.table[(pc[1] >> 8) & 0xFF];
             const bytecode::callee_t &callee = bytecode::callee(context->program, entered);
-            PYCO_SCRIPT_VM_VALUE_CHARGE(steps_of(callee.counted_bytes / 8, STEPS_PER_1024_FRAME_WORD), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
+            PYCO_SCRIPT_VM_VALUE_CHARGE(steps_of(callee.counted_bytes / 8, CHARGES.frame_word), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
             uint32_t base = frame->base + _a(word);
             uint32_t needed = callee.frame_size > _b(word) ? callee.frame_size : _b(word);
             uint32_t value_end = frame->base + static_cast<uint8_t>(pc[1]) + 1u;
@@ -7821,6 +7798,8 @@ namespace pyco_script
             // and the loop kernels 21 to 49% slower).
             uint64_t steps = context->steps;
             uint64_t budget = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
+            PYCO_SCRIPT_VM_STRETCHES
+            PYCO_SCRIPT_VM_ARRIVED
             uint32_t word = 0;
             core::scalar_trap_t scalar = core::scalar_trap_t::none;
             bytecode::trap_t trap = bytecode::trap_t::none;
@@ -7835,7 +7814,7 @@ namespace pyco_script
             switch (code)
             {
 #define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) \
-    PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_INSTRUCTION(name) PYCO_SCRIPT_VM_ROW(name, format, page, result, operands, evaluation, kind, other)
+    PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_ROW(name, format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
             default:
@@ -7848,7 +7827,7 @@ namespace pyco_script
 #else
             PYCO_SCRIPT_VM_NEXT();
 #define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) \
-    PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_INSTRUCTION(name) PYCO_SCRIPT_VM_ROW(name, format, page, result, operands, evaluation, kind, other)
+    PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_ROW(name, format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
 #endif
@@ -7862,6 +7841,7 @@ namespace pyco_script
             uint64_t index = registers[_a(word)] - table.low;
             int32_t offset = index < table.count ? table.offsets[index] : table.default_offset;
             pc = _target(pc, _WORDS<format_t::switch_table, page_t::primary>, static_cast<uint32_t>(offset));
+            PYCO_SCRIPT_VM_ARRIVED
             PYCO_SCRIPT_VM_NEXT();
         }
 
@@ -7877,6 +7857,7 @@ namespace pyco_script
                 trap = bytecode::trap_t::stack_overflow;
                 goto _trapped;
             }
+            PYCO_SCRIPT_VM_HELD
             PYCO_SCRIPT_VM_STEP_GIVEN_BACK
             if (++steps > budget || _interrupted(context)) [[unlikely]]
             {
@@ -7884,7 +7865,7 @@ namespace pyco_script
             }
             uint32_t index = pc[1];
             const bytecode::callee_t &callee = bytecode::callee(context->program, index);
-            PYCO_SCRIPT_VM_CHARGE(steps_of(callee.counted_bytes / 8, STEPS_PER_1024_FRAME_WORD))
+            PYCO_SCRIPT_VM_CHARGE(steps_of(callee.counted_bytes / 8, CHARGES.frame_word))
             uint32_t base = frame->base + _a(word);
             bool held = _hold_registers(context, uint64_t(base) + callee.frame_size, base + _b(word)) && _hold_frames(context);
             // Either may have moved its stack: no pointer into one outlives a call, so `frame` and `registers` are
@@ -7926,6 +7907,7 @@ namespace pyco_script
             _poison(registers, callee.parameter_count, callee.frame_size);
             _watch(&net, program, index);
             pc = callee.code;
+            PYCO_SCRIPT_VM_ARRIVED
             constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
@@ -7955,6 +7937,7 @@ namespace pyco_script
             registers = made.registers;
             _watch(&net, program, frame->function);
             pc = made.code;
+            PYCO_SCRIPT_VM_ARRIVED
             constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
@@ -7979,6 +7962,7 @@ namespace pyco_script
             registers = made.registers;
             _watch(&net, program, frame->function);
             pc = made.code;
+            PYCO_SCRIPT_VM_ARRIVED
             constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
@@ -8001,6 +7985,7 @@ namespace pyco_script
             registers = made.registers;
             _watch(&net, program, frame->function);
             pc = made.code;
+            PYCO_SCRIPT_VM_ARRIVED
             constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
@@ -8031,6 +8016,7 @@ namespace pyco_script
         _return:
         {
             _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
+            PYCO_SCRIPT_VM_END_HELD
             uint32_t first = _a(word);
             uint32_t count = _b(word);
             // A frame of no memory took none, and every call it made gave back what that call took, so the memory
@@ -8073,6 +8059,7 @@ namespace pyco_script
             }
             // The call is two words (bytecode::_fields), and its caller goes on after it.
             pc = frame->call + _WORDS<format_t::call, page_t::primary>;
+            PYCO_SCRIPT_VM_ARRIVED
             context->frame_count--;
             frame = &context->frames[context->frame_count - 1];
             registers = context->registers + frame->base;
@@ -8097,7 +8084,7 @@ namespace pyco_script
             // The trap `_vector_rows` leaves is read as this run's: none may stand before it (AQ302), as `run` clears
             // it and only a trap's end writes it otherwise.
             PYCO_SCRIPT_ASSERT(context->trap == bytecode::trap_t::none, "no trap standing when the vector rows run (AQ302)");
-            pc = _vector_rows(context, net, registers, pc PYCO_SCRIPT_VM_STEPS_ARGUMENTS);
+            pc = _vector_rows(context, net, registers, pc);
             if (context->trap != bytecode::trap_t::none) [[unlikely]]
             {
                 trap = context->trap;

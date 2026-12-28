@@ -2,6 +2,7 @@
 
 #include "differential.h"
 
+#include "each_row.h"
 #include "host_bridge.h"
 
 #include <string.h>
@@ -118,7 +119,7 @@ namespace pyco_script
             return _trap(out, trap, range, function) && core::append(out, core::text(" offset ")) && core::append_unsigned(out, offset);
         }
 
-        bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference)
+        bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference, bool charging)
         {
             bool trapped = ran == vm::ran_t::trapped;
             bool alike = trapped == (bytecode->trap != bytecode::trap_t::none);
@@ -167,7 +168,7 @@ namespace pyco_script
                     return false;
                 }
             }
-            if (bytecode->steps != context->steps || bytecode->deepest != context->deepest)
+            if ((!charging && bytecode->steps != context->steps) || bytecode->deepest != context->deepest)
             {
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the counts differ: the evaluator's ")) && core::append_unsigned(difference, bytecode->steps) && core::append(difference, core::text(" steps at depth ")) &&
                                    core::append_unsigned(difference, bytecode->deepest) && core::append(difference, core::text(", the VM's ")) && core::append_unsigned(difference, context->steps) &&
@@ -523,6 +524,11 @@ namespace pyco_script
                    (trap != bytecode::trap_t::host_breach || (one.breach == other.breach && one.breach_value == other.breach_value));
         }
 
+        static core::string_view_t _mode_text(uint32_t mode)
+        {
+            return mode == 0 ? core::text("") : mode == 1 ? core::text(" (moving the stacks at every call)") : core::text(" (the VM that charges)");
+        }
+
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
                             size_t expected_peak, core::string_builder_t *difference, input_work_t *work, uint64_t expected_made, compared_host_t *hosted)
         {
@@ -574,7 +580,11 @@ namespace pyco_script
             {
                 compared = compared_t::refused;
             }
-            for (uint32_t mode = 0; mode < 2 && compared == compared_t::alike; mode++)
+            // A third run, by the VM that charges, its stretches held to the rows it executes (each_row.h): where they
+            // are summed, for a program that calls no host's function, and not one its budget ends, since that VM
+            // charges more.
+            const uint32_t modes = program->_stretch_steps != nullptr && program->_host_callee_count == 0 && expected->trap != bytecode::trap_t::budget_exhausted ? 3 : 2;
+            for (uint32_t mode = 0; mode < modes && compared == compared_t::alike; mode++)
             {
                 memset(areas, 0, static_cast<size_t>(size));
                 for (uint32_t index = 0, address = 0; index < function.parameters.count; index++)
@@ -600,7 +610,9 @@ namespace pyco_script
                                          .register_capacity = mode == 1 ? 1u : 0u,
                                          .relocate_at_every_call = mode == 1,
                                          .map_seed = map_seed};
-                if (!vm::create(options, &context))
+                const bool charging = mode == 2;
+                vm::each_row::counts_t counts = {};
+                if (!(charging ? vm::each_row::create(options, &context) : vm::create(options, &context)))
                 {
                     core::destroy(&stacks);
                     compared = compared_t::refused;
@@ -609,10 +621,11 @@ namespace pyco_script
                 // N16: the run's strings from a tracker of its own, capped, so an input holds no more than
                 // RUN_BYTES_MOST and leaves none.
                 // AQ200: and through the input's VM side, when it has one.
-                work_allocator_t vm_work = {.parent = allocator, .work = work == nullptr ? nullptr : &work->vm, .view = {}};
+                work_allocator_t vm_work = {.parent = allocator, .work = work == nullptr || charging ? nullptr : &work->vm, .view = {}};
                 core::tracking_allocator_t run = {.parent = working(&vm_work), .limit_bytes = RUN_BYTES_MOST};
                 uint64_t made_before = work == nullptr ? 0 : work->vm.made;
-                vm::ran_t ran = vm::run(&context, program, entry, {.data = passed.data, .count = passed.count}, results.data, core::allocator_of(&run));
+                const core::view_t<const uint64_t> given = {.data = passed.data, .count = passed.count};
+                vm::ran_t ran = charging ? vm::each_row::run_counted(&context, &counts, program, entry, given, results.data, core::allocator_of(&run)) : vm::run(&context, program, entry, given, results.data, core::allocator_of(&run));
                 // AQ293: this run's bytes made against the evaluator's run of it, each mode alone.
                 uint64_t run_made = work == nullptr ? 0 : work->vm.made - made_before;
                 if (work != nullptr && expected_made >= WORK_RATIO_FLOOR)
@@ -633,7 +646,7 @@ namespace pyco_script
                     {
                         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run passed the cap at ")) && core::append_unsigned(difference, core::peak_bytes(&run)) &&
                                            core::append(difference, core::text(" bytes live, the evaluator's peak ")) && core::append_unsigned(difference, expected_peak) &&
-                                           core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                                           core::append(difference, _mode_text(mode)));
                     }
                 }
                 else if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && core::refused_count(&run) > 0 && work != nullptr && work->vm.refused)
@@ -645,7 +658,7 @@ namespace pyco_script
                     {
                         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run made ")) && core::append_unsigned(difference, run_made) && core::append(difference, core::text(" bytes at the work cap, past ")) &&
                                            core::append_unsigned(difference, WORK_RUN_TIMES) && core::append(difference, core::text(" times the evaluator's run's ")) && core::append_unsigned(difference, expected_made) &&
-                                           core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                                           core::append(difference, _mode_text(mode)));
                     }
                 }
                 else if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && (core::refused_count(&run) > 0 || core::refused_count(&stacks) > 0))
@@ -658,12 +671,19 @@ namespace pyco_script
                     // evaluator's run of it made, a difference.
                     PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run made ")) && core::append_unsigned(difference, run_made) && core::append(difference, core::text(" bytes, past ")) &&
                                        core::append_unsigned(difference, WORK_RUN_TIMES) && core::append(difference, core::text(" times the evaluator's run's ")) && core::append_unsigned(difference, expected_made) &&
-                                       core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                                       core::append(difference, _mode_text(mode)));
                     compared = compared_t::different;
                 }
-                else if (!same(expected, ran, &context, results.data, difference))
+                else if (!same(expected, ran, &context, results.data, difference, charging))
                 {
-                    PYCO_SCRIPT_UNUSED(core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, _mode_text(mode)));
+                    compared = compared_t::different;
+                }
+                else if (charging && counts.arrived != counts.rows + vm::each_row::not_reached(&context, ran))
+                {
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the charging VM's stretches add ")) && core::append_unsigned(difference, counts.arrived) && core::append(difference, core::text(" steps, its rows ")) &&
+                                       core::append_unsigned(difference, counts.rows) && core::append(difference, core::text(" and ")) && core::append_unsigned(difference, vm::each_row::not_reached(&context, ran)) &&
+                                       core::append(difference, core::text(" not reached")));
                     compared = compared_t::different;
                 }
                 else if (hosted != nullptr && ran == vm::ran_t::trapped &&
@@ -701,19 +721,19 @@ namespace pyco_script
                     }
                     else if (!alike)
                     {
-                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the struct results differ: the evaluator's and the VM's")) && core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the struct results differ: the evaluator's and the VM's")) && core::append(difference, _mode_text(mode)));
                         compared = compared_t::different;
                     }
                 }
                 // The areas' strings are the host's once the run ends, returned or trapped (005/05 R3).
                 for (uint32_t area = 0; area < area_first.count; area++)
                 {
-                    vm::release_area(&context, area_record.data[area], areas + area_first.data[area]);
+                    charging ? vm::each_row::release_area(&context, area_record.data[area], areas + area_first.data[area]) : vm::release_area(&context, area_record.data[area], areas + area_first.data[area]);
                 }
-                vm::destroy(&context);
+                charging ? vm::each_row::destroy(&context) : vm::destroy(&context);
                 if (compared != compared_t::refused && (core::live_count(&run) != 0 || core::error_count(&run) != 0))
                 {
-                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run left a string of its allocator's, or misused it")) && core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run left a string of its allocator's, or misused it")) && core::append(difference, _mode_text(mode)));
                     compared = compared_t::different;
                 }
                 core::destroy(&run);
@@ -817,7 +837,7 @@ namespace pyco_script
             // The caller's copy, on its own allocator, is the same bytes again.
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
+                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain}), difference);
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(program), bytecode::program(&first)))
             {

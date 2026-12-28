@@ -5,8 +5,8 @@
 // A case runs `work(on, ...)` twice on each VM, once doing its operation and once not, so everything else cancels:
 // E = S(on) - S(off), S a run's steps with no budget. Two arguments (or two programs) whose operation differs only in
 // the lent count then differ in E by exactly that count's steps, counted here by hand from the rates
-// (vm_compile_time.h); on the run's VM, which charges nothing, they do not differ. At its own steps a run returns, and
-// at one fewer it traps `budget_exhausted`, on both objects.
+// (bytecode/charges.h), or by a step more or fewer where the rows owe them; on the run's VM, which charges nothing,
+// they do not differ. At its own steps a run returns, and at one fewer it traps `budget_exhausted`, on both objects.
 //
 // The keys are int64s chosen through the inverse of the VM's integer key hash (`core::mix64`, seed 0), each held here
 // to `bytecode::map_hash`: keys of one place share the hash's high 32 bits, so they share a home slot at every size
@@ -15,12 +15,16 @@
 
 #include "cases.h"
 
+#include "differential/each_row.h"
+
 #include <pyco-script/src/vm/vm_compile_time.h>
 
 #include <stdio.h>
 #include <string.h>
 
 using namespace pyco_script;
+using bytecode::CHARGES;
+using bytecode::steps_of;
 namespace charges = pyco_script::vm::compile_time;
 
 namespace
@@ -114,7 +118,7 @@ namespace
         bytecode::trap_t trap;
         uint64_t steps;
         uint32_t offset;  // the trapping instruction's word offset
-        uint64_t pending; // what the compile-time VM's last row owes, not settled at the run's end (R30, AQ517)
+        uint64_t pending; // what the compile-time VM's last rows owe, not settled at the run's end (R30, AQ517)
     };
 
     // `function` of `program` run once on the compile-time VM or the run's, with `budget`: 0 none, every step counted;
@@ -232,7 +236,9 @@ namespace
     }
 
     // Two programs' E apart at `given`, on the compile-time VM, is `expected`, on the run's 0; and the edge holds for
-    // the first, on both.
+    // the first, on both. A step more or fewer is `expected` too: what rows owe is one sum with all owed since the
+    // count was last held to its budget, rounded down once (07/06), so the same units may make a step more in one
+    // program than in the other. The least unit owed, a visit, is 9.
     void _apart(test::context_t *context, const bytecode::verified_program_t program[2], const uint32_t function[2], const uint64_t *given, uint32_t count, uint64_t expected, const char *name)
     {
         uint64_t arguments[4] = {};
@@ -248,7 +254,7 @@ namespace
         }
         bool ran = found[0][0].held && found[0][1].held && found[1][0].held && found[1][1].held;
         uint64_t charged = found[0][0].operation - found[0][1].operation;
-        bool counted = ran && found[0][0].operation >= found[0][1].operation && charged == expected && found[1][0].operation == found[1][1].operation;
+        bool counted = ran && found[0][0].operation >= found[0][1].operation && charged + 1 >= expected && charged <= expected + 1 && found[1][0].operation == found[1][1].operation;
         printf("pyco-script-vm-tests: %s: the compile-time VM %llu steps apart, by hand %llu; the run's VM %llu and %llu\n", name, static_cast<unsigned long long>(charged), static_cast<unsigned long long>(expected),
                static_cast<unsigned long long>(found[1][0].operation), static_cast<unsigned long long>(found[1][1].operation));
         PYCO_SCRIPT_CHECK(context, counted);
@@ -390,7 +396,7 @@ namespace
 
     uint64_t _probes(uint64_t count)
     {
-        return charges::steps_of(count, charges::STEPS_PER_1024_PROBE);
+        return steps_of(count, CHARGES.probe);
     }
 }
 
@@ -408,7 +414,7 @@ void a_struct_keys_bytes_are_its_parts(test::context_t *context)
                              "main :: function() int {\n    return work(false, 0)\n}\n";
     const uint64_t LONG[2] = {0, 5000};
     const uint64_t EMPTY[2] = {0, 0};
-    uint64_t expected = charges::steps_of(8 + 3 * (8 + 5000), charges::STEPS_PER_1024_BYTE) - charges::steps_of(8 + 3 * 8, charges::STEPS_PER_1024_BYTE);
+    uint64_t expected = steps_of(8 + 3 * (8 + 5000), CHARGES.byte) - steps_of(8 + 3 * 8, CHARGES.byte);
     PYCO_SCRIPT_CHECK(context, expected == 674);
     _counted(context, TEXT, LONG, EMPTY, 2, expected, "a struct key of an int and 5,000 bytes looked up");
 }
@@ -429,7 +435,7 @@ void a_lone_counted_value_owes_its_count(test::context_t *context)
         {"a map written over a map", "", "[int: int]{}", 0},
         {"an interface value written over one", SHAPES, "sized(box { .side = 3 })", 1},
     };
-    uint64_t expected = charges::steps_of(2, charges::STEPS_PER_1024_COUNTED_VISIT);
+    uint64_t expected = steps_of(2, CHARGES.counted_visit);
     PYCO_SCRIPT_CHECK(context, expected == 18);
     for (const _lone_value_t &value : VALUES)
     {
@@ -457,10 +463,10 @@ void elements_charged_by_their_number_owe_no_count(test::context_t *context)
     // same key each: 14 - 4 = 10 steps. A string's 16 bytes are what the struct's two ints count as a key. A struct of
     // an int and a string is walked, a turn for each field and one that ends the walk, which its element's charge does
     // not cover: nine turns, owed in one sum with the copy's block, floor((66359 + 9 x 9603) / 1024) - 64 = 85 more.
-    const uint64_t THREE = charges::steps_of(3, charges::STEPS_PER_1024_ELEMENT);
-    const uint64_t TWO_MORE = THREE - charges::steps_of(1, charges::STEPS_PER_1024_ELEMENT);
-    const uint64_t WALKED = charges::steps_of(4, charges::STEPS_PER_1024_COUNTED_VISIT);
-    const uint64_t HELD = (charges::STEPS_PER_1024_BLOCK_MADE + 9 * charges::STEPS_PER_1024_COUNTED_VISIT) / 1024 - charges::STEPS_PER_1024_BLOCK_MADE / 1024;
+    const uint64_t THREE = steps_of(3, CHARGES.element);
+    const uint64_t TWO_MORE = THREE - steps_of(1, CHARGES.element);
+    const uint64_t WALKED = steps_of(4, CHARGES.counted_visit);
+    const uint64_t HELD = (uint64_t{CHARGES.block_made} + 9 * CHARGES.counted_visit) / 1024 - CHARGES.block_made / 1024;
     PYCO_SCRIPT_CHECK(context, THREE == 14 && TWO_MORE == 10 && WALKED == 37 && HELD == 85);
     const _copy_form_t FORMS[9] = {
         {false, "a list of strings made its own", "    names := []", "{}\n    for at in 0 ..< 3 {\n        names.push(made(at))\n    }\n    if on {\n        changed := names\n        changed.swap(0, 1)\n        return changed.length() + names.length()\n    }\n", THREE},
@@ -642,7 +648,7 @@ void a_walk_past_dead_entries_is_charged_them(test::context_t *context)
     destroy(&built);
     const uint64_t FIRST_HALF[2] = {0, 0};
     const uint64_t LAST_HALF[2] = {0, 512};
-    uint64_t expected = charges::steps_of(512, charges::STEPS_PER_1024_DEAD_ENTRY);
+    uint64_t expected = steps_of(512, CHARGES.dead_entry);
     PYCO_SCRIPT_CHECK(context, expected == 290);
     _counted(context, text, FIRST_HALF, LAST_HALF, 2, expected, "a walk's first entry after 512 dead");
 }
@@ -729,8 +735,8 @@ void a_reversal_in_place_is_charged_its_swapped_bytes(test::context_t *context)
     // none. At its own steps `on` returns and at one fewer traps by the budget, on both.
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, IN_PLACE_FUNCTIONS, 2, false, &program, &IN_PLACE_MEMORY));
-    uint64_t expected = charges::steps_of(uint64_t{IN_PLACE_LENGTH / 2} * 1, charges::STEPS_PER_1024_SWAPPED_BYTE);
-    expected += 1 + charges::fixed_row(opcode_t::fixed_reversed);
+    uint64_t expected = steps_of(uint64_t{IN_PLACE_LENGTH / 2} * 1, CHARGES.swapped_byte);
+    expected += 1 + CHARGES.rows[static_cast<uint32_t>(opcode_t::fixed_reversed)];
     PYCO_SCRIPT_CHECK(context, expected == 46);
     _ran_t ran[2][2] = {};
     for (uint32_t object = 0; object < 2; object++)
@@ -779,80 +785,285 @@ namespace
     };
 }
 
-void a_rows_step_is_spent_before_its_own_trap(test::context_t *context)
+namespace
 {
-    // R30's order (18, the auditor's condition): at compile time an instruction's step, its fixed charge with it, is
-    // spent at its dispatch, before its own work, so a division by zero reached with the budget spent ends by the
-    // budget, and reached within it by its own trap. Counted whole: the entry's step and the division's,
-    // with its fixed charge (AQ660), then its trap.
+    // Where a run comes to a row but by going past the one before it (plans/007-boundary 06 G5).
+    enum class _arrival_t : uint32_t
+    {
+        none = 0,
+        entry,         // the entry's first row
+        branch_taken,  // a branch's target
+        branch_passed, // the row after a branch
+        jump,
+        switched, // a switch's case, or its default
+        callee,   // a callee's first row
+        resumed,  // the row after a call
+    };
+    const char *const ARRIVALS[] = {"no arrival", "the entry", "a branch taken", "a branch passed", "a jump", "a switch", "a callee", "a call's return"};
+
+    // Which arrival each word of the program's code is, by the rows that lead there, `entry` the function run.
+    bool _find_arrivals(const bytecode::verified_program_t *program, uint32_t entry, core::array_t<_arrival_t> *arrivals)
+    {
+        const bytecode::program_t *block = bytecode::program(program);
+        const uint32_t *base = program->_stretch_code;
+        bool kept = core::resize(arrivals, program->_stretch_room);
+        for (uint32_t word = 0; word < arrivals->count; word++)
+        {
+            arrivals->data[word] = _arrival_t::none;
+        }
+        for (uint32_t index = 0; index < bytecode::function_count(block) && kept; index++)
+        {
+            const core::view_t<const uint32_t> code = bytecode::function(block, index).code;
+            _arrival_t *own = arrivals->data + (code.data - base);
+            own[0] = index == entry ? _arrival_t::entry : _arrival_t::callee;
+            uint32_t words = 0;
+            for (uint32_t at = 0; at < code.count && kept; at += words)
+            {
+                bytecode::instruction_t row = {};
+                kept = bytecode::decode(code.data, code.count, at, &row, &words);
+                const uint32_t after = at + words;
+                const bytecode::format_t format = bytecode::opcode_info(row.opcode).format;
+                if (format == bytecode::format_t::branch_registers || format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_bool ||
+                    format == bytecode::format_t::branch_bool_unless)
+                {
+                    own[after] = own[after] == _arrival_t::none ? _arrival_t::branch_passed : own[after];
+                    own[bytecode::target_of(at, words, row.word)] = _arrival_t::branch_taken;
+                }
+                else if (format == bytecode::format_t::jump)
+                {
+                    own[bytecode::target_of(at, words, row.word)] = _arrival_t::jump;
+                }
+                else if (format == bytecode::format_t::switch_table)
+                {
+                    const bytecode::table_t table = bytecode::table(block, index, row.word);
+                    own[static_cast<int64_t>(after) + table.default_offset] = _arrival_t::switched;
+                    for (uint32_t each = 0; each < table.count; each++)
+                    {
+                        own[static_cast<int64_t>(after) + table.offsets[each]] = _arrival_t::switched;
+                    }
+                }
+                else if (format == bytecode::format_t::call || format == bytecode::format_t::call_function || format == bytecode::format_t::member_call)
+                {
+                    own[after] = _arrival_t::resumed;
+                }
+            }
+        }
+        return kept;
+    }
+
+    const char *const ARRIVING = R"(
+turning :: interface {
+    turned :: function() int,
+    grow :: mutable function(more int),
+}
+
+wheel :: struct { size int }
+
+wheel.turned :: function() int {
+    return this.size * 3
+}
+
+wheel.grow :: mutable function(more int) {
+    this.size += more
+}
+
+rolled :: function(given turning, more int) int {
+    held := given
+    held.grow(more)
+    return held.turned()
+}
+
+twice :: function(n int) int {
+    return n * 2
+}
+
+chosen :: function(way int) int {
+    match way {
+        0 => { return 5 }
+        1 => { return 11 }
+        2 => { return twice(way) }
+        3 => { return 23 }
+        4 => { return 31 }
+        _ => { return 47 }
+    }
+}
+
+through :: function(call function(int) int, n int) int {
+    return call(n) + 1
+}
+
+work :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        if index % 3 == 1 {
+            total += chosen(index)
+        } else {
+            total += through(twice, index)
+        }
+        total += rolled(wheel { .size = index }, 1)
+    }
+    return total
+}
+
+main :: function() int {
+    return work(1)
+}
+)";
+} // namespace
+
+void every_arrival_counts_its_stretch(test::context_t *context)
+{
+    // The sums held from the other side (07/06 G5): a run of the VM that counts each row it executes adds as much where
+    // it arrives, and one step planted in a stretch's sum is seen exactly where a run arrives, by every kind of
+    // arrival, and nowhere else. The same count for every program the differential compares (each_row.h).
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, ARRIVING, false, false, &built, &program));
+    const uint32_t function = function_named(&program, "work");
+    PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+    core::array_t<_arrival_t> arrivals = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, _find_arrivals(&program, function, &arrivals));
+    vm::options_t options = {.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = 0, .first_chunk = false};
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, vm::each_row::create(options, &machine));
+    const uint64_t arguments[1] = {9};
+    uint64_t result[1] = {};
+    vm::each_row::counts_t counts = {};
+    bool returned = vm::each_row::run_counted(&machine, &counts, &program, function, {arguments, 1}, result) == vm::ran_t::returned;
+    printf("pyco-script-vm-tests: a program of every arrival: %llu steps by its stretches, %llu by its rows, giving %lld\n", static_cast<unsigned long long>(counts.arrived), static_cast<unsigned long long>(counts.rows),
+           static_cast<long long>(result[0]));
+    PYCO_SCRIPT_CHECK(context, returned && counts.arrived == counts.rows && counts.rows > 0);
+    uint32_t seen[PYCO_SCRIPT_COUNT_OF(ARRIVALS)] = {};
+    uint32_t planted = 0;
+    for (uint32_t word = 0; word < arrivals.count; word++)
+    {
+        if (program._stretch_steps[word] == 0)
+        {
+            continue; // no instruction begins there
+        }
+        program._stretch_steps[word]++;
+        const bool ended = vm::each_row::run_counted(&machine, &counts, &program, function, {arguments, 1}, result) == vm::ran_t::returned;
+        program._stretch_steps[word]--;
+        const bool differs = counts.arrived != counts.rows;
+        planted++;
+        seen[static_cast<uint32_t>(arrivals.data[word])] += differs ? 1 : 0;
+        PYCO_SCRIPT_CHECK(context, ended && counts.arrived >= counts.rows && (!differs || arrivals.data[word] != _arrival_t::none));
+    }
+    printf("pyco-script-vm-tests: a step planted at each of %u rows:", planted);
+    for (uint32_t kind = 0; kind < PYCO_SCRIPT_COUNT_OF(ARRIVALS); kind++)
+    {
+        printf("%s %u seen at %s", kind == 0 ? "" : ",", seen[kind], ARRIVALS[kind]);
+        PYCO_SCRIPT_CHECK(context, (seen[kind] > 0) == (kind != 0));
+    }
+    printf("\n");
+    vm::each_row::destroy(&machine);
+    core::destroy(&arrivals);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+void a_stretch_is_counted_where_it_is_entered(test::context_t *context)
+{
+    // What 18 says of a trap inside a stretch: the operations of a straight stretch are counted together as it is
+    // entered, and the count is held to its budget where the stretch says, so a division by zero ends by its own trap
+    // whatever the budget, the whole stretch counted: the entry's step, the division's and its fixed charge of 2, and
+    // the return's, 5 by hand. The same division by 1 returns with 5 and at 4 ends by the budget, at its return.
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, DIVIDING_FUNCTIONS, 1, false, &program));
-    const uint64_t arguments[2] = {5, 0};
-    _ran_t whole = _run(context, &program, 0, arguments, 2, true, 0);
-    uint64_t steps = whole.steps;
-    _ran_t at = _run(context, &program, 0, arguments, 2, true, steps);
-    _ran_t under = _run(context, &program, 0, arguments, 2, true, steps - 1);
-    core::string_view_t at_name = bytecode::trap_name(at.trap);
-    core::string_view_t under_name = bytecode::trap_name(under.trap);
-    printf("pyco-script-vm-tests: a division by zero, %llu steps: at them %.*s, at one fewer %.*s\n", static_cast<unsigned long long>(steps), static_cast<int>(at_name.length), at_name.data,
-           static_cast<int>(under_name.length), under_name.data);
-    PYCO_SCRIPT_CHECK(context, whole.made && !whole.returned && whole.trap == bytecode::trap_t::division_by_zero && steps == 2 + charges::fixed_row(opcode_t::divide_int32));
-    PYCO_SCRIPT_CHECK(context, !at.returned && at.trap == bytecode::trap_t::division_by_zero);
-    PYCO_SCRIPT_CHECK(context, !under.returned && under.trap == bytecode::trap_t::budget_exhausted);
+    const uint64_t by_zero[2] = {5, 0};
+    const uint64_t by_one[2] = {5, 1};
+    PYCO_SCRIPT_CHECK(context, CHARGES.rows[static_cast<uint32_t>(opcode_t::divide_int32)] == 2);
+    for (uint64_t budget = 0; budget <= 6; budget++)
+    {
+        const _ran_t ran = _run(context, &program, 0, by_zero, 2, true, budget);
+        PYCO_SCRIPT_CHECK(context, ran.made && !ran.returned && ran.trap == bytecode::trap_t::division_by_zero && ran.steps == 5 && ran.offset == 0);
+        const _ran_t other = _run(context, &program, 0, by_one, 2, true, budget);
+        const bool within = budget == 0 || budget >= 5;
+        PYCO_SCRIPT_CHECK(context, other.made && other.returned == within && other.steps == 5 && (within || (other.trap == bytecode::trap_t::budget_exhausted && other.offset == 1)));
+    }
     bytecode::destroy(&program);
 }
 
-void a_block_made_is_charged_at_the_next_row(test::context_t *context)
+void a_run_counts_the_same_again(test::context_t *context)
 {
-    // R30's block made: the blocks a row allocates are charged at the next row's dispatch, as one operation's units,
-    // floor(1 x 66359 / 1024) = 64 for one. So the row after a join spends 1 + 64 steps at its dispatch: 65 budgets
-    // in a row, from the run's own steps down, end by the budget at that row, and the join's own dispatch one budget
-    // past them. On the compile-time VM, over enough budgets to hold that run and the join before it.
-    constexpr uint32_t BUDGETS = 128;
-    const char *text = "import strings\n\nwork :: function(on int) int {\n    text := strings.repeat(\"x\", 2 + on)\n    word := strings.repeat(\"y\", 2)\n"
-                       "    made := text + word\n    return made.length() + on\n}\n\nmain :: function() int {\n    return work(0)\n}\n";
+    // The whole count, what data costs with it (07/06): one program's run counts the same steps again on its context,
+    // and on another whose stacks begin at one register and move at every call, as no step may turn on where a run's
+    // memory stands or on what a run before it left.
+    const char *text = "import strings\n\npart :: struct {\n    name string,\n    marks []int\n}\n\nwork :: function(n int) int {\n    held := [string: part]{}\n    for index in 0 ..< n {\n"
+                       "        name := strings.repeat(\"k\", index % 7 + 1)\n        one := held[name] ?? part { .name = name, .marks = [index] }\n        one.marks.push(index * 31 % 17)\n        one.marks.sort()\n"
+                       "        held[name] = one\n    }\n    total := 0\n    for name, one in held {\n        total += \"{name}{one.marks}\".length() + one.marks[0]\n    }\n    return total\n}\n\n"
+                       "main :: function() int {\n    return work(1)\n}\n";
     built_program_t built = {};
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, false, false, &built, &program));
-    uint32_t function = function_named(&program, "work");
+    const uint32_t function = function_named(&program, "work");
+    PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+    const uint64_t arguments[1] = {60};
+    uint64_t steps[4] = {};
+    uint64_t results[4] = {};
+    for (uint32_t place = 0; place < 2; place++)
+    {
+        vm::options_t options = {.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = place == 0 ? 0u : 1u, .relocate_at_every_call = place == 1, .map_seed = 0, .memory_chunk_size = 0, .first_chunk = place == 1};
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, charges::create(options, &machine));
+        for (uint32_t run = 0; run < 2; run++)
+        {
+            vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = UINT64_MAX, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+            machine.counter = &counter;
+            PYCO_SCRIPT_CHECK(context, charges::run(&machine, &program, function, {arguments, 1}, &results[2 * place + run]) == vm::ran_t::returned);
+            steps[2 * place + run] = machine.steps;
+        }
+        charges::destroy(&machine);
+    }
+    printf("pyco-script-vm-tests: one program four times, on two contexts: %llu, %llu, %llu and %llu steps, giving %lld\n", static_cast<unsigned long long>(steps[0]), static_cast<unsigned long long>(steps[1]),
+           static_cast<unsigned long long>(steps[2]), static_cast<unsigned long long>(steps[3]), static_cast<long long>(results[0]));
+    for (uint32_t run = 1; run < 4; run++)
+    {
+        PYCO_SCRIPT_CHECK(context, steps[run] == steps[0] && results[run] == results[0]);
+    }
+    PYCO_SCRIPT_CHECK(context, steps[0] > 60);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+void a_block_made_is_charged_where_the_count_is_held(test::context_t *context)
+{
+    // R30's block made, 07/06's G5: the blocks that rows allocate are charged where the count is next held to its
+    // budget, a step row, a call or the run's end, all since the last such place as one operation's units. Here none
+    // stands before the function's return. Three lists each let go of what stood in their slot, a count, and make a
+    // block, floor(3 x (9603 + 66359) / 1024) = 222: so 222 budgets in a row, from the
+    // run's own steps down, end at that return, and one fewer ends at the first row that charges its data, since the
+    // whole stretch is counted by then. On the compile-time VM.
+    constexpr uint32_t BUDGETS = 230;
+    const char *text = "work :: function(on int) int {\n    one := [on]\n    two := [on]\n    three := [on]\n    return one.length() + two.length() + three.length()\n}\n\nmain :: function() int {\n    return work(0)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, false, false, &built, &program));
+    const uint32_t function = function_named(&program, "work");
     PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
     const uint64_t arguments[1] = {0};
-    _ran_t whole = _run(context, &program, function, arguments, 1, true, 0);
+    const _ran_t whole = _run(context, &program, function, arguments, 1, true, 0);
     PYCO_SCRIPT_REQUIRE(context, whole.returned && whole.steps > BUDGETS);
-    uint64_t block = charges::steps_of(1, charges::STEPS_PER_1024_BLOCK_MADE);
-    PYCO_SCRIPT_CHECK(context, block == 64);
-    // Each budget's trapping row, from the run's steps less one down: the rows' dispatches from the last back.
-    uint32_t offsets[BUDGETS] = {};
+    const uint64_t owed = 3 * (uint64_t{CHARGES.counted_visit} + CHARGES.block_made) / 1024;
+    PYCO_SCRIPT_CHECK(context, owed == 222);
+    const core::view_t<const uint32_t> code = bytecode::function(bytecode::program(&program), function).code;
+    uint32_t at_return = 0; // the budgets in a row, from one fewer than the run's steps, that end at its return
+    uint32_t next = 0;      // where the one after them ends
     for (uint32_t less = 1; less <= BUDGETS; less++)
     {
-        _ran_t under = _run(context, &program, function, arguments, 1, true, whole.steps - less);
+        const _ran_t under = _run(context, &program, function, arguments, 1, true, whole.steps - less);
         PYCO_SCRIPT_CHECK(context, !under.returned && under.trap == bytecode::trap_t::budget_exhausted);
-        offsets[less - 1] = under.offset;
+        bytecode::instruction_t row = {};
+        uint32_t words = 0;
+        PYCO_SCRIPT_REQUIRE(context, bytecode::decode(code.data, code.count, under.offset, &row, &words));
+        const bool returning = row.opcode == opcode_t::return_values;
+        at_return += returning && at_return + 1 == less ? 1 : 0;
+        next = !returning && at_return + 1 == less ? under.offset : next;
+        PYCO_SCRIPT_CHECK(context, returning == (less <= owed) && (returning || under.offset == next));
     }
-    // The join's row: the one whose run of budgets comes right after the run of 65.
-    uint32_t longest = 0;
-    uint32_t at = 0;
-    for (uint32_t first = 0; first < BUDGETS;)
-    {
-        uint32_t last = first;
-        while (last + 1 < BUDGETS && offsets[last + 1] == offsets[first])
-        {
-            last++;
-        }
-        if (last - first + 1 > longest && last + 1 < BUDGETS)
-        {
-            longest = last - first + 1;
-            at = last + 1;
-        }
-        first = last + 1;
-    }
-    bytecode::function_t code = bytecode::function(bytecode::program(&program), function);
-    bytecode::instruction_t row = {};
-    uint32_t words = 0;
-    bool joined = at < BUDGETS && bytecode::decode(code.code.data, code.code.count, offsets[at], &row, &words) && row.opcode == bytecode::opcode_t::string_join;
-    printf("pyco-script-vm-tests: a join's block: %llu steps; the longest run of budgets ending at one row %u (1 + %llu), the row before it %s\n", static_cast<unsigned long long>(whole.steps), longest,
-           static_cast<unsigned long long>(block), joined ? "the join" : "NOT THE JOIN");
-    PYCO_SCRIPT_CHECK(context, longest == 1 + block && joined);
+    printf("pyco-script-vm-tests: three blocks made: %llu steps; %u budgets under them end at the return (%llu), the next at word %u\n", static_cast<unsigned long long>(whole.steps), at_return,
+           static_cast<unsigned long long>(owed), next);
+    PYCO_SCRIPT_CHECK(context, at_return == owed);
     bytecode::destroy(&program);
     destroy(&built);
 }
@@ -871,7 +1082,7 @@ void a_rows_own_trap_stands_over_its_blocks_made(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
     const uint64_t arguments[1] = {0};
     // The least limit at which the split runs out of memory with at least two of its blocks made.
-    constexpr uint64_t BLOCKS = 2 * charges::STEPS_PER_1024_BLOCK_MADE;
+    const uint64_t BLOCKS = 2 * uint64_t{CHARGES.block_made};
     _ran_t out = {};
     uint64_t limit = 0;
     for (; limit < 4096 && !(out.trap == bytecode::trap_t::out_of_memory && out.pending >= BLOCKS); limit++)
@@ -882,7 +1093,7 @@ void a_rows_own_trap_stands_over_its_blocks_made(test::context_t *context)
     _ran_t at = _run_limited(context, &program, function, arguments, 1, true, out.steps, limit - 1);
     core::string_view_t name = bytecode::trap_name(at.trap);
     printf("pyco-script-vm-tests: a split out of memory at a count of %llu: %llu steps, %llu blocks made and not settled; at its own steps %.*s\n", static_cast<unsigned long long>(limit - 1),
-           static_cast<unsigned long long>(out.steps), static_cast<unsigned long long>(out.pending / charges::STEPS_PER_1024_BLOCK_MADE), static_cast<int>(name.length), name.data);
+           static_cast<unsigned long long>(out.steps), static_cast<unsigned long long>(out.pending / CHARGES.block_made), static_cast<int>(name.length), name.data);
     PYCO_SCRIPT_CHECK(context, !at.returned && at.trap == bytecode::trap_t::out_of_memory && at.steps == out.steps && at.pending == out.pending);
     bytecode::destroy(&program);
     destroy(&built);

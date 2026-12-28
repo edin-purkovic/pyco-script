@@ -101,7 +101,7 @@ namespace pyco_script
         // Whether a VM run, which `ran` and `context`'s report and `results` give, ended as an evaluator's run of the
         // same entry did: the same trap in the same function at the same offset and range, or the same results, after
         // as many steps and at the same depth. Else the first difference is appended to `difference`.
-        bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference);
+        bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference, bool charging = false);
 
         // A struct's scalars in field order from its bytes, laid out by its record in `program`, appended to `leaves`,
         // each its field's canonical bits, as the IR's interpreter holds them: an enum's tag and then every case's
@@ -249,6 +249,7 @@ namespace pyco_script
         // the evaluator does, and held to `expected`, the evaluator's run of it: once as a host would run it, and once
         // with both stacks moved at every call (09 R2's test mode), so a pointer one kept past a call is a use after
         // free on `sanitize`. That run starts from one register, so its calls grow the stacks too (plans/003 09 AQ16).
+        // A third run is the VM's that charges, where the program's stretches are summed (each_row.h).
         // Each run's strings and arrays come from a run allocator capped at RUN_BYTES_MOST, which a run leaves holding
         // nothing; a run the cap ends is `capped`, unless `expected_peak`, the evaluator's run's peak live bytes,
         // stayed below CAPPED_PEAK_LEAST, a difference. A VM context refused is `refused`.

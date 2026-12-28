@@ -160,8 +160,8 @@ _dispatch() {
         echo "unbuilt"
         return
     fi
-    local entries='^pyco-script-dispatch-check$'
-    [ "$4" != release ] || entries='^pyco-script-(dispatch|handler)-check$'
+    local entries='^pyco-script-(charging-)?dispatch-check$'
+    [ "$4" != release ] || entries='^pyco-script-((charging-)?dispatch|handler)-check$'
     (cd "$1/build/$4" && perl -e 'alarm 120; exec @ARGV' ctest -V -R "$entries" > "$3_check_$4.log" 2>&1)
     local figure count handlers past
     figure=$(grep -oE '[0-9]+ of [0-9]+ dispatches through a copy of pc' "$3_check_$4.log" | head -1)
@@ -181,6 +181,10 @@ _dispatch() {
     local aligned
     aligned=$(grep -oE '_execute at 0x[0-9a-f]+, its section [0-9]+-aligned' "$3_check_$4.log" | head -1)
     [ -z "$aligned" ] || figure="$figure; $aligned"
+    # The VM that charges, held by its own entry (plans/007-boundary 06; a HEAD before it has none).
+    local charging
+    charging=$(grep -E 'the VM that charges: ' "$3_check_$4.log" | grep -oE '[0-9]+ of [0-9]+ dispatches through a copy of pc' | head -1)
+    [ -z "$charging" ] || figure="$figure; the VM that charges: $charging"
     if [ "$4" = release ] && [ -z "$handlers" ] && grep -q 'pyco-script-handler-check' "$3_check_$4.log"; then
         past="?"
     fi

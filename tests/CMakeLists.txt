@@ -47,7 +47,7 @@ pyco_script_configure_target(pyco-script-test-host)
 
 # pyco-script-differential: bytecode held to the IR (plans/003 07 R7, R8, R10), codegen's output run by the evaluator
 # against the interpreter, which the spec and codegen suites share; refused in libpyco_script.a as the oracles are.
-add_library(pyco-script-differential STATIC differential/differential.cpp differential/drawn_layouts.cpp differential/refusals.cpp differential/host_bridge.cpp differential/drawn_host.cpp differential/tested_host.cpp)
+add_library(pyco-script-differential STATIC differential/differential.cpp differential/drawn_layouts.cpp differential/refusals.cpp differential/host_bridge.cpp differential/drawn_host.cpp differential/tested_host.cpp differential/each_row.cpp)
 target_include_directories(pyco-script-differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-script-differential PUBLIC pyco-script-interpreter pyco-script-evaluator pyco-script-test-host)
 pyco_script_configure_target(pyco-script-differential)
@@ -139,7 +139,7 @@ pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.
 pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp optional_step_tests.cpp value_form_tests.cpp step_tests.cpp map_tests.cpp charge_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp host_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through
 # pyco-script/pyco_script.h.
-pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp host_tests.cpp function_tests.cpp typed_tests.cpp nested_tests.cpp entry_tests.cpp keeping_tests.cpp crossing_tests.cpp program_tests.cpp range_tests.cpp own_tests.cpp expected_tests.cpp scripted_tests.cpp batch_tests.cpp given_tests.cpp each_tests.cpp event_tests.cpp annotation_tests.cpp reflection_tests.cpp across_tests.cpp host_layout_tests.cpp fuzz_tests.cpp LIBRARIES pyco-script-evaluator pyco-script-test-host)
+pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp host_tests.cpp function_tests.cpp typed_tests.cpp nested_tests.cpp entry_tests.cpp keeping_tests.cpp crossing_tests.cpp program_tests.cpp range_tests.cpp own_tests.cpp seed_tests.cpp expected_tests.cpp scripted_tests.cpp batch_tests.cpp given_tests.cpp each_tests.cpp event_tests.cpp annotation_tests.cpp reflection_tests.cpp across_tests.cpp host_layout_tests.cpp fuzz_tests.cpp LIBRARIES pyco-script-evaluator pyco-script-test-host)
 # The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.
@@ -222,7 +222,16 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
         DEPENDS pyco-script-vm "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
         COMMENT "Stamping the VM's object for the dispatch check"
         VERBATIM)
-    add_custom_target(pyco-script-vm-stamp ALL DEPENDS "${PYCO_SCRIPT_VM_STAMP}")
+    # The VM that charges is held alike (plans/007-boundary 06), its count apart, which its charges keep in the frame.
+    set(PYCO_SCRIPT_CHARGING_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_script_vm_compile_time_object.stamp")
+    add_custom_command(
+        OUTPUT "${PYCO_SCRIPT_CHARGING_STAMP}"
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py" --write-stamp
+            "$<TARGET_OBJECTS:pyco-script-vm-compile-time>" "${PYCO_SCRIPT_CHARGING_STAMP}"
+        DEPENDS pyco-script-vm-compile-time "$<TARGET_OBJECTS:pyco-script-vm-compile-time>" "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
+        COMMENT "Stamping the compile-time VM's object for the dispatch check"
+        VERBATIM)
+    add_custom_target(pyco-script-vm-stamp ALL DEPENDS "${PYCO_SCRIPT_VM_STAMP}" "${PYCO_SCRIPT_CHARGING_STAMP}")
     # On release the dispatches through a copy of pc are bounded (08 R20, AQ272): 9 at dd85112 and at 08-1, 245 when a
     # handler's edge moved the register allocator; 24 holds the first and refuses the second by a wide margin.
     set(PYCO_SCRIPT_COPIED_MOST "")
@@ -232,6 +241,9 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
     add_test(NAME pyco-script-dispatch-check
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
             "--stamp=${PYCO_SCRIPT_VM_STAMP}" ${PYCO_SCRIPT_COPIED_MOST} "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
+    add_test(NAME pyco-script-charging-dispatch-check
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
+            "--stamp=${PYCO_SCRIPT_CHARGING_STAMP}" ${PYCO_SCRIPT_CHARGING_COPIED_MOST} "$<TARGET_OBJECTS:pyco-script-vm-compile-time>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
     # The hot handlers' calls, stack accesses and adrps held to dd85112's figures (AQ301,
     # tools/verification/handler_check.py, its table handler_table.txt). Release alone: dev's handlers hold its asserts'
     # code, whose figures move with any assert added.
@@ -633,8 +645,8 @@ pyco_script_configure_target(pyco-script-kernel-listing)
 # level 1, by hand, through tools/verification/charge_measure.py (006/05 R15); never in ctest.
 add_executable(pyco-script-constant-measure "${PROJECT_SOURCE_DIR}/tools/constant_measure.cpp")
 target_link_libraries(pyco-script-constant-measure PRIVATE pyco_script)
-# The header whose rates it holds each to a kind, by its text (AQ516).
-target_compile_definitions(pyco-script-constant-measure PRIVATE "PYCO_SCRIPT_RATES_HEADER=\"${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm_compile_time.h\"")
+# The file whose rates it holds each to a kind, by its text (AQ516).
+target_compile_definitions(pyco-script-constant-measure PRIVATE "PYCO_SCRIPT_RATES_FILE=\"${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/charges.cpp\"")
 pyco_script_configure_target(pyco-script-constant-measure)
 
 # pyco-script-reference-check: the reference held to a file of results written apart from it, the auditor's format

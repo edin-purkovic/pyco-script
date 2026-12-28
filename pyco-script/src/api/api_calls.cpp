@@ -99,7 +99,7 @@ namespace pyco_script
             return nullptr;
         }
         *context = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = options.user_data, .refusal = {}, .refusal_length = 0};
-        vm::options_t machine = {.allocator = allocator, .recursion_limit = options.recursion_limit, .step_budget = options.step_budget, .register_capacity = options.register_capacity, .relocate_at_every_call = false};
+        vm::options_t machine = {.allocator = allocator, .recursion_limit = options.recursion_limit, .step_budget = options.step_budget, .register_capacity = options.register_capacity, .relocate_at_every_call = false, .map_seed = options.hash_seed};
         if (!vm::create(machine, &context->machine))
         {
             core::free(allocator, context, sizeof(context_t), alignof(context_t));

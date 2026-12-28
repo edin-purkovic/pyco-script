@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # tools/verification/charge_measure.py: the measure behind what a constant's work is charged (006/04 R24, R27, R30;
-# 006/05 R15): the rates and the fixed charges of vm_compile_time.h and the step limit of compile_time.h, which are
+# 006/05 R15): the rates and the fixed charges of bytecode/charges.cpp and the step limit of compile_time.h, which are
 # figures of one VM's code on one machine. A milestone that changes the VM's rows records them again; the final check
 # says whether it must. The kinds are tools/constant_kinds.inc's, timed by pyco-script-constant-measure.
 #   build <directory> [<tree>]     freezes the tree (this one unless given), builds its release tool through the gate,
@@ -13,11 +13,9 @@
 #                                  limit, and what would run again; figures.txt only when nothing stands in the way
 #   record <directory> <tree> [own]    writes figures.txt into the tree, and restates its kinds and rows from the trace;
 #                                  `own`: the kinds alone, at the figures the tree holds (a kind added or rewritten)
-#   check <directory> [beside:<measure>] [until:<HH:MM>]    the final check, on a build of the recorded bytes: every
-#                                  kind once against what it is charged, one outside at two more places; its last line
-#                                  is the verdict. `beside`: the measure the figures come from (AQ671), as every check
-#                                  after a recording gives it
-#   verdict <directory> [beside:<measure>]    the same verdict on the runs a check has made, no run made
+#   check <directory> [until:<HH:MM>]    the final check, on a build of the recorded bytes: every kind once against
+#                                  what it is charged, one outside at two more places; its last line is the verdict
+#   verdict <directory>            the same verdict on the runs a check has made, no run made
 #   self-test <tree>               on written output, and the trace's edits and the recorder against <tree>
 #
 # How a figure is taken:
@@ -62,12 +60,10 @@
 #   (AQ525: charges recorded before a kind stated all it pays held another row's cost too). Three honest runs of one
 #   code differed by up to 13% of that cost (2026-12-24). A unit's rate is its dearest kind's by design, so nothing
 #   holds it from above.
-# - **The check reads a second program** (AQ671): the charges are numbers in the code they were timed in, so recording
-#   them moves it, and a loop's or a chain's time moves with where its code stands. On 2026-12-26 the loop itself was 5%
-#   slower in the recorded program, single chains 0.63 to 1.70 of their time in the measure's, and 787 kinds alike at the
-#   median. So beside its measure a kind's fixed charges are held against the larger of its costs in the two programs: a
-#   charge one of them needs is not past its rows' cost, and one that holds another row's cost is past both. And a chain
-#   is held by the time its steps take, never by its charge, which says nothing in a program that stands elsewhere.
+# - **The program timed is the program recorded** (AQ671, 007/06 G11): the charges are data the VM and the verifier read,
+#   so recording them moves no code. While they were numbers in it, the recorded program's loop was 5% slower than the
+#   measure's and its chains 0.63 to 1.70 of their time there (2026-12-26). A chain is held by the time its steps take,
+#   since any later change of the VM's code moves it so.
 # - **The sum is judged, never one charge.** A row at 1 or under owes none, so one that crosses 1 between two runs moves
 #   what the solver gives every row beside it, though no kind's cost moved: `zero` read 3.5 past its instruction, then
 #   2.2, while 3 was free, so `fixed_load` went from 0 to 4 and `fixed-mix-f32`'s own row from 13 to 0 (2026-12-25). Their sum stays.
@@ -89,12 +85,12 @@ PLACE_BYTES = 1024    # of environment, from one run's place on the stack to the
 BATCH = 20
 RUNS = 8              # a kind that eight runs leave unsettled is read by a person
 TOOL = "pyco-script-constant-measure"
-KINDS, ROWS, HEADER = "tools/constant_kinds.inc", "tools/constant_rows.inc", "pyco-script/src/vm/vm_compile_time.h"
+KINDS, ROWS, FIGURES, HEADER = "tools/constant_kinds.inc", "tools/constant_rows.inc", "pyco-script/src/bytecode/charges.cpp", "pyco-script/src/bytecode/charges.h"
 STEPS_HEADER, CHAPTER = "pyco-script/src/compile_time/compile_time.h", "docs/language/18-compile-time-evaluation.md"
 OPCODES, VM, MEASURE = "pyco-script/src/bytecode/opcodes.inc", "pyco-script/src/vm/vm.cpp", "tools/constant_measure.cpp"
-TABLES = {"FIXED_MATH_FLOAT32": ("CONSTANT_MATH_FLOAT32_ROWS", ("math_float32",)), "FIXED_MATH_FLOAT64": ("CONSTANT_MATH_FLOAT64_ROWS", ("math_float64",)),
-          "FIXED_VECTOR_MATH": ("CONSTANT_VECTOR_MATH_ROWS", ("vector_math",)), "FIXED_MATRIX": ("CONSTANT_MATRIX_ROWS", ("matrix_math", "matrix_determinant")),
-          "FIXED_STRINGS": ("CONSTANT_STRINGS_ROWS", ("string_call",)), "FIXED_ARRAY": ("CONSTANT_ARRAY_ROWS", ("array_call",))}
+TABLES = {"math_float32": ("CONSTANT_MATH_FLOAT32_ROWS", ("math_float32",)), "math_float64": ("CONSTANT_MATH_FLOAT64_ROWS", ("math_float64",)),
+          "vector_math": ("CONSTANT_VECTOR_MATH_ROWS", ("vector_math",)), "matrix": ("CONSTANT_MATRIX_ROWS", ("matrix_math", "matrix_determinant")),
+          "strings": ("CONSTANT_STRINGS_ROWS", ("string_call",)), "array": ("CONSTANT_ARRAY_ROWS", ("array_call",))}
 TABLE_OF = {opcode: table for table, (_, opcodes) in TABLES.items() for opcode in opcodes}
 
 
@@ -109,12 +105,13 @@ def text_of(tree, path):
 
 # ---- what the tree states ------------------------------------------------------------------------------------------
 
-MACRO = r"CONSTANT_(CHARGE|OWED|FIXED_ROW|FIXED_ENTRY)\(([^()]*)\)"
+MACRO = r"CONSTANT_(CHARGE|OWED_BLOCKS|OWED|FIXED_ROW|FIXED_ENTRY)\(([^()]*)\)"
 STATEMENT = re.compile(r", (\d+),\s*\{((?:CONSTANT_\w+\([^()]*\)(?:,\s*)?)*)\}, (\d+)\},")
 
 # A charge: `times` alike of `units` of `place`, a rate's name ("BYTE"), an opcode's fixed charge ("copy"), a table's
-# entry ("FIXED_MATRIX[3]") or a pair's step; `blocks` made and owed in one sum with COUNTED_VISIT units.
-Charge = collections.namedtuple("Charge", "times units place blocks")
+# entry ("matrix[3]") or a pair's step; `beside`: units of the other thing rows owe, in one sum with these (007/06),
+# blocks made beside COUNTED_VISIT turns, and turns beside the blocks of a kind that decides BLOCK_MADE.
+Charge = collections.namedtuple("Charge", "times units place beside")
 Kind = collections.namedtuple("Kind", "name instructions charges probed chained", defaults=(frozenset(),))  # chained: the places it pays whose charge is a wait it does not have, a chain's or a fork's (`kinds_of`)
 
 
@@ -136,6 +133,7 @@ def statement_of(name, piece):
     for macro, given in re.findall(MACRO, found[2]):
         a = [word.strip() for word in given.split(",")]
         charges.append(Charge(int(a[0]), int(a[1]), a[2], 0) if macro == "CHARGE" else Charge(int(a[0]), int(a[1]), "COUNTED_VISIT", int(a[2])) if macro == "OWED"
+                       else Charge(int(a[0]), int(a[1]), "BLOCK_MADE", int(a[2])) if macro == "OWED_BLOCKS"
                        else Charge(int(a[0]), 1, a[1], 0) if macro == "FIXED_ROW" else Charge(int(a[0]), 1, f"{a[1]}[{a[2]}]", 0))
     return Kind(name, int(found[1]), charges, int(found[3])), found
 
@@ -172,21 +170,22 @@ def deciding(kind):
     return tuple(dict.fromkeys(spelled))
 
 
-def rates_of(header):
-    return {name: int(value) for name, value in re.findall(r"constexpr uint64_t STEPS_PER_1024_(\w+) = (\d+);", header)}
+def rates_of(figures):
+    """Each rate by its field of charges_t, written as the kinds write it: BYTE."""
+    return {name.upper(): int(value) for name, value in re.findall(r"^ {16}\.(\w+) = (\d+),$", figures, re.M)}
 
 
-def tables_of(header):
-    """Every fixed charge recorded: {place: steps}, a table's entries and `fixed_row`'s."""
+def tables_of(text):
+    """Every fixed charge recorded: {place: steps}, a table's entries and `_fixed_row`'s."""
     recorded = {}
     for table in TABLES:
-        body = re.search(rf"constexpr uint32_t {table}\[[^\]]+\] = \{{(.*?)\}};", header, re.S)
+        body = re.search(rf"^ {{16}}\.{table} = \{{(.*?)\}},$", text, re.S | re.M)
         if not body:
-            raise Refused(f"no table {table} in {HEADER}")
+            raise Refused(f"no table {table} in {FIGURES}")
         recorded.update({f"{table}[{at}]": int(value) for at, value in enumerate(re.findall(r"^\s*(\d+),", body[1], re.M))})
     waiting = []
-    for line in fixed_switch(header)[2].split("\n"):
-        if found := re.search(r"case bytecode::opcode_t::(\w+):", line):
+    for line in fixed_switch(text)[2].split("\n"):
+        if found := re.search(r"case opcode_t::(\w+):", line):
             waiting.append(found[1])
         elif found := re.search(r"return (\d+);", line):
             recorded.update({name: int(found[1]) for name in waiting})
@@ -194,10 +193,10 @@ def tables_of(header):
     return recorded
 
 
-def fixed_switch(header):
-    found = re.search(r"(constexpr uint32_t fixed_row\(bytecode::opcode_t opcode\)\n\s+\{\n\s+switch \(opcode\)\n\s+\{\n)(.*?)(                default:\n)", header, re.S)
+def fixed_switch(text):
+    found = re.search(r"(static constexpr uint32_t _fixed_row\(opcode_t opcode\)\n\s+\{\n\s+switch \(opcode\)\n\s+\{\n)(.*?)(            default:\n)", text, re.S)
     if not found:
-        raise Refused(f"no fixed_row in {HEADER}")
+        raise Refused(f"no _fixed_row in {FIGURES}")
     return found
 
 
@@ -214,7 +213,7 @@ def steps_of(charge, figures):
         return charge.times * charge.units
     if is_fixed(charge.place):
         return charge.times * figures.get(charge.place, 0)
-    owed = charge.blocks * figures["BLOCK_MADE"] if charge.blocks else 0
+    owed = charge.beside * figures["COUNTED_VISIT" if charge.place == "BLOCK_MADE" else "BLOCK_MADE"] if charge.beside else 0
     return charge.times * ((charge.units * figures[charge.place] + owed) // 1024)
 
 
@@ -243,7 +242,7 @@ def read_batch(text, name=""):
     status = re.search(r"exited with status = (\d+) ", text)
     if "constant_measure: 0 kinds failed" not in text:
         faults.append(f'{name}: no "0 kinds failed"')
-    if not re.search(r"^constant_measure: [1-9]\d* rates in vm_compile_time\.h, decided by no kind: none$", text, re.M):
+    if not re.search(r"^constant_measure: [1-9]\d* rates in charges\.cpp, decided by no kind: none$", text, re.M):
         faults.append(f"{name}: its rates are not all decided by a kind")
     planted = re.search(r"^constant_measure: (\d+) of (\d+) planted rates without a kind seen$", text, re.M)
     if not planted or planted[1] != planted[2]:
@@ -307,7 +306,8 @@ def taken(values):
 
 def past(kind, cost, figures, own):
     """What a kind costs past its instructions and every charge but those of the places `own` and those whose wait it does not have."""
-    return cost - kind.instructions - sum(steps_of(c, figures) for c in kind.charges if c.place not in own and c.place not in kind.chained)
+    beside = sum(steps_of(c._replace(units=0), figures) for c in kind.charges if c.place in own and c.beside)
+    return cost - kind.instructions - beside - sum(steps_of(c, figures) for c in kind.charges if c.place not in own and c.place not in kind.chained)
 
 
 def own_times(kind):
@@ -477,29 +477,8 @@ def overcharged(kinds, figures, costs):
     return found
 
 
-def costs_beside(directory, tree):
-    """Each kind's cost in the measure in `directory`, whose figures the tree holds: {kind: the figure two of its runs
-    agree on}. Refused where the tree's figures are not that measure's, or its kinds are not the tree's programs."""
-    figures, power = read_figures(text_of(directory, "figures.txt"))
-    header = text_of(tree, HEADER)
-    own = {**rates_of(header), **tables_of(header)}
-    apart = sorted(place for place in {*figures, *own} if figures.get(place, 0) != own.get(place, 0))
-    apart += [f"the step limit 2^{power}"] if power != step_limit_of(text_of(tree, STEPS_HEADER)) else []
-    if apart:
-        raise Refused(f"the tree's figures are not those of the measure beside it: {', '.join(apart[:8])}")
-    # A kind's own program, whatever it is stated to pay, which the recording restates.
-    timed, checked = ({name: STATEMENT.sub("", piece, count=1) for name, piece in chunks_of(text_of(where, KINDS)) if name} for where in (os.path.join(directory, "tree"), tree))
-    if other := sorted(name for name in {*timed, *checked} if timed.get(name) != checked.get(name)):
-        raise Refused(f"the kinds are not those of the measure beside it: {', '.join(other[:8])}")
-    runs = runs_of(directory, "run")
-    refuse_mixed(runs)
-    agreed = {name: taken([run.kinds[name][0] for run in runs if name in run.kinds]) for name in timed if name != "loop"}
-    return {name: cost for name, cost in agreed.items() if cost is not None}
-
-
-def check(kinds, figures, power, runs, beside=None):
-    """The verdict on one run and up to two more of the kinds outside: (its last line, the kinds to run again, lines).
-    `beside`: each kind's cost in the program the figures were taken in (`costs_beside`)."""
+def check(kinds, figures, power, runs):
+    """The verdict on one run and up to two more of the kinds outside: (its last line, the kinds to run again, lines)."""
     refuse_mixed(runs)
     faults = [fault for run in runs for fault in run.faults]
     missing = [name for name in kinds if name not in runs[0].kinds]
@@ -545,7 +524,7 @@ def check(kinds, figures, power, runs, beside=None):
         return "NOT HELD: the tool's own checks", [], lines
     # The other side, once the first is settled, at the largest of a kind's figures: a low one is its own place's too.
     figure_of = {name: [run.kinds[name][0] for run in runs if name in run.kinds] for name in kinds if name != "loop"}
-    over = [] if again else overcharged(kinds, figures, {name: max(*found, (beside or {}).get(name, 0)) for name, found in figure_of.items()})
+    over = [] if again else overcharged(kinds, figures, {name: max(found, default=0) for name, found in figure_of.items()})
     again += [name for name in kinds if name in {o[0] for o in over} and len(figure_of[name]) < 3]
     if again:
         return "to run again: " + ", ".join(again), again, lines
@@ -776,14 +755,14 @@ def measure(driver, kinds, rates, read=None):
     return read(runs_of(driver.directory, "run"))
 
 
-def final_check(driver, kinds, figures, power, beside=None):
+def final_check(driver, kinds, figures, power):
     driver.run("check-1", batches_of(kinds, ("collisions", "depth")))
     number = 1
     while True:
         # The kinds past their charge run at two more places, then those charged past their cost: check-5 at the most.
         number += 1
         runs = [run for run in runs_of(driver.directory, "check") if int(run.name.split("-")[1]) < number]
-        verdict, again, lines = check(kinds, figures, power, runs, beside)
+        verdict, again, lines = check(kinds, figures, power, runs)
         if not again:
             return verdict, lines
         driver.say(f"check-{number}: {', '.join(again)}")
@@ -825,16 +804,17 @@ def edited(path, text, edits):
 
 
 def traced(tree):
-    """The three files of the tree that the trace changes, edited: {path: text}."""
-    header, rates = text_of(tree, HEADER), rates_of(text_of(tree, HEADER))
+    """The four files of the tree that the trace changes, edited: {path: text}."""
+    header, table = text_of(tree, HEADER), text_of(tree, FIGURES)
+    rates = rates_of(table)
     own = distinct(rates)
-    evaluated = "                if (!__builtin_is_constant_evaluated())\n                {\n                    ::pyco_script_trace_%s;\n                }\n"
-    opened = "            constexpr uint64_t steps_of(uint64_t units, uint64_t per_1024)\n            {\n"
-    added = "            constexpr uint64_t steps_added(uint64_t *counted, uint64_t units, uint64_t per_1024)\n            {\n"
+    evaluated = "            if (!__builtin_is_constant_evaluated())\n            {\n                ::pyco_script_trace_%s;\n            }\n"
+    opened = "        constexpr uint64_t steps_of(uint64_t units, uint64_t per_1024)\n        {\n"
+    added = "        constexpr uint64_t steps_added(uint64_t *counted, uint64_t units, uint64_t per_1024)\n        {\n"
     if header.count(opened) != 1:
         raise Refused(f"steps_of is not once in {HEADER}")
-    body = header.split(opened)[1].split("\n            }\n")[0] + "\n            }\n"
-    declared = ("extern uint64_t pyco_script_trace_counts[512][257];\nvoid pyco_script_trace_charge(uint64_t units, uint64_t per_1024);\n"
+    body = header.split(opened)[1].split("\n        }\n")[0] + "\n        }\n"
+    declared = ("void pyco_script_trace_row(uint32_t opcode, const uint32_t *entry);\nvoid pyco_script_trace_charge(uint64_t units, uint64_t per_1024);\n"
                 "void pyco_script_trace_added(uint64_t before, uint64_t units, uint64_t per_1024);\nuint32_t pyco_script_trace_group();\n"
                 "void pyco_script_trace_grouped(uint32_t group, uint64_t units, uint64_t per_1024);\nvoid pyco_script_trace_owe(uint64_t units, uint64_t per_1024);\n"
                 "void pyco_script_trace_owed_back(uint64_t units);\n"
@@ -845,32 +825,30 @@ def traced(tree):
         ("return steps_of(*counted, per_1024) - steps_of(before, per_1024);", "return steps_quiet(*counted, per_1024) - steps_quiet(before, per_1024);")])
     header = header.replace("namespace pyco_script\n{", declared + "namespace pyco_script\n{", 1)
     for name, value in own.items():
-        header = edited(HEADER, header, [(f"STEPS_PER_1024_{name} = {rates[name]};", f"STEPS_PER_1024_{name} = {value};")])
-    paid = "::pyco_script_trace_fixed(static_cast<uint32_t>(opcode_t::%s)) + fixed_row(opcode_t::%s), "
+        table = edited(FIGURES, table, [(f"                .{name.lower()} = {rates[name]},\n", f"                .{name.lower()} = {value},\n")])
+    paid = "::pyco_script_trace_fixed(static_cast<uint32_t>(opcode_t::%s)) + CHARGES.rows[static_cast<uint32_t>(opcode_t::%s)], "
     vm = edited(VM, text_of(tree, VM), [
-        ("            default:\n                return 1 + fixed_row(opcode);\n",
-         "            default:\n                ::pyco_script_trace_counts[static_cast<uint32_t>(opcode)][256]++;\n                return 1 + fixed_row(opcode);\n"),
-        ("            PYCO_SCRIPT_UNUSED(count);\n            return 1 + table[at];\n",
-         "            PYCO_SCRIPT_UNUSED(count);\n            ::pyco_script_trace_counts[static_cast<uint32_t>(opcode)][at]++;\n            return 1 + table[at];\n"),
+        ("#if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)\n",
+         "#if PYCO_SCRIPT_VM_COMPILE_TIME\n#define PYCO_SCRIPT_VM_COUNT(name) ::pyco_script_trace_row(static_cast<uint32_t>(opcode_t::name), bytecode::fixed_charge(opcode_t::name, pc));\n#endif\n#if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)\n"),
         ("    uint64_t name = 0;                       \\\n    uint64_t pyco_script_settled_##name = 0;\n",
          "    uint64_t name = 0;                       \\\n    uint32_t pyco_script_group_##name = ::pyco_script_trace_group(); \\\n    uint64_t pyco_script_settled_##name = 0;\n"),
         ("    PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(name, (per_1024)) - steps_of(pyco_script_settled_##name, (per_1024)), trap) \\\n",
          "    ::pyco_script_trace_grouped(pyco_script_group_##name, name - pyco_script_settled_##name, (per_1024)); \\\n"
-         "    PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_quiet(name, (per_1024)) - steps_quiet(pyco_script_settled_##name, (per_1024)), trap) \\\n"),
+         "    PYCO_SCRIPT_VM_ROUTINE_CHARGE(bytecode::steps_quiet(name, (per_1024)) - bytecode::steps_quiet(pyco_script_settled_##name, (per_1024)), trap) \\\n"),
         ("            counter->owed = saturated_sum(counter->owed,", "            ::pyco_script_trace_owe(units, per_1024);\n            counter->owed = saturated_sum(counter->owed,"),
-        ("                context->counter->owed = before;\n", "                ::pyco_script_trace_owed_back((context->counter->owed - before) / STEPS_PER_1024_COUNTED_VISIT);\n                context->counter->owed = before;\n"),
-        ("PYCO_SCRIPT_VM_ROUTINE_CHARGE(fixed_row(opcode_t::map_find), ", "PYCO_SCRIPT_VM_ROUTINE_CHARGE(" + paid % ("map_find", "map_find")),
-        ("PYCO_SCRIPT_VM_ROUTINE_CHARGE(elements.element < bytecode::TYPE_COUNT ? 0 : fixed_row(opcode_t::equal_records), ",
+        ("                context->counter->owed = before;\n", "                ::pyco_script_trace_owed_back((context->counter->owed - before) / CHARGES.counted_visit);\n                context->counter->owed = before;\n"),
+        ("PYCO_SCRIPT_VM_ROUTINE_CHARGE(CHARGES.rows[static_cast<uint32_t>(opcode_t::map_find)], ", "PYCO_SCRIPT_VM_ROUTINE_CHARGE(" + paid % ("map_find", "map_find")),
+        ("PYCO_SCRIPT_VM_ROUTINE_CHARGE(elements.element < bytecode::TYPE_COUNT ? 0 : CHARGES.rows[static_cast<uint32_t>(opcode_t::equal_records)], ",
          "PYCO_SCRIPT_VM_ROUTINE_CHARGE(elements.element < bytecode::TYPE_COUNT ? 0 : " + paid % ("equal_records", "equal_records")),
         ("            uint64_t owed = context->counter->owed;\n", "            ::pyco_script_trace_settle();\n            uint64_t owed = context->counter->owed;\n")])
     named = ", ".join(f'{{{value}, "{name}"}}' for name, value in own.items())
     tool = edited(MEASURE, text_of(tree, MEASURE), [
         ('#include "constant_kinds.inc"\n', '#include "constant_kinds.inc"\n\n' + f"struct trace_rate_t\n{{\n    uint64_t rate;\n    const char *name;\n}};\nstatic const trace_rate_t TRACE_RATES[] = {{{named}}};\n" + '#include "charge_trace.inc"\n'),
-        ("constant_kind_steps(compiler, kind, kind.first, false, source->data, source->room);\n", "traced_steps(compiler, kind, 2, source->data, source->room);\n"),
-        ("constant_kind_steps(compiler, kind, kind.second, false, source->data, source->room);\n", "traced_steps(compiler, kind, 3, source->data, source->room);\n"),
+        ("constant_kind_steps(compiler, kind, kind.first + 1, false, source->data, source->room);\n", "traced_steps(compiler, kind, 2, source->data, source->room);\n"),
+        ("constant_kind_steps(compiler, kind, kind.second + 1, false, source->data, source->room);\n", "traced_steps(compiler, kind, 3, source->data, source->room);\n"),
         ("second >= first && (second - first) % (kind.second - kind.first) == 0;\n        return counted ? (second - first) / (kind.second - kind.first) : 0;",
          "second >= first;\n        return counted ? second - first : 0;")])
-    return {HEADER: header, VM: vm, MEASURE: tool}
+    return {HEADER: header, VM: vm, MEASURE: tool, **({FIGURES: table} if own != rates else {})}
 
 
 Trace = collections.namedtuple("Trace", "rows paid units steps")
@@ -916,26 +894,26 @@ def names_of(rows, listed):
 
 
 def recorded(header, rows, figures):
-    """vm_compile_time.h with the figures: every rate, every table, `fixed_row`'s cases gathered by their value."""
+    """charges.cpp with the figures: every rate, every table, `_fixed_row`'s cases gathered by their value."""
     rates = {name for name in figures if not is_fixed(name)}
     if rates != set(rates_of(header)):
-        raise Refused(f"rates given apart from the header's: {', '.join(sorted(rates ^ set(rates_of(header))))}")
+        raise Refused(f"rates given apart from the table's: {', '.join(sorted(rates ^ set(rates_of(header))))}")
     left = {place: value for place, value in figures.items() if is_fixed(place) and value}
     for name in rates:
-        header = once(header, rf"(constexpr uint64_t STEPS_PER_1024_{name} = )\d+;", rf"\g<1>{figures[name]};", name)
+        header = once(header, rf"(?m)^( {{16}}\.{name.lower()} = )\d+,$", rf"\g<1>{figures[name]},", name)
     for table, (listed, _) in TABLES.items():
         names = [name for _, name in names_of(rows, listed)[2]]
         values = [left.pop(f"{table}[{at}]", 0) for at in range(len(names))]
-        body = "".join(f"{' ' * 16}{str(value) + ',':<6} // {name}\n" for value, name in zip(values, names))
-        whole = "{\n" + body + " " * 12 + "};" if any(values) else "{};"
-        header = once(header, rf"(constexpr uint32_t {table}\[[^\]]+\] = )\{{[^}}]*\}};", lambda found: found[1] + whole, table)
+        body = "".join(f"{' ' * 20}{str(value) + ',':<6} // {name}\n" for value, name in zip(values, names))
+        whole = "{\n" + body + " " * 16 + "}," if any(values) else "{},"
+        header = once(header, rf"(?m)^( {{16}}\.{table} = )\{{[^}}]*\}},$", lambda found: found[1] + whole, table)
     order = [name for _, name in names_of(rows, "CONSTANT_OPCODE_ROWS")[2]]
     if unknown := [place for place in left if place not in order]:
         raise Refused(f"no such fixed charge: {', '.join(unknown)}")
     grouped = collections.defaultdict(list)
     for name in sorted(left, key=order.index):
         grouped[left[name]].append(name)
-    cases = "".join("".join(f"{' ' * 16}case bytecode::opcode_t::{name}:\n" for name in names) + f"{' ' * 20}return {value};\n" for value, names in sorted(grouped.items()))
+    cases = "".join("".join(f"{' ' * 12}case opcode_t::{name}:\n" for name in names) + f"{' ' * 16}return {value};\n" for value, names in sorted(grouped.items()))
     switch = fixed_switch(header)
     return header[:switch.start(2)] + cases + header[switch.start(3):]
 
@@ -970,12 +948,12 @@ def restated(kinds_text, trace, before, after):
         fixed = [c._replace(times=pays[c.place]) for c in kind.charges if is_fixed(c.place)]
         wrong += [f"{name}: {c.place} never runs" for c in fixed if c.times == 0]
         fixed += [Charge(times, 1, place, 0) for place, times in sorted(pays.items()) if after.get(place, 0) and place not in {c.place for c in fixed}]
-        units = [Charge(times, count, rate, blocks) for (rate, count, blocks), times in ran.units.items()]
+        first = kind.charges[0].place if kind.charges else None
+        units = [Charge(times, blocks, "BLOCK_MADE", count) if first == "BLOCK_MADE" and blocks else Charge(times, count, rate, blocks) for (rate, count, blocks), times in ran.units.items()]
         pairs = ran.steps - instructions - sum(steps_of(c, made_at) for c in units) - sum(times * before.get(place, 0) for place, times in pays.items())
         # Not stated: a charge that makes no step at four times its rate, and an ordinary map's probes, held apart.
-        shown = [c for c in units if (c.blocks or c.units * after[c.place] * 4 >= 1024) and not (c.place == "PROBE" and kind.probed)]
-        shown.sort(key=lambda c: (-steps_of(c, after), c.place, c.units, c.blocks))
-        first = kind.charges[0].place if kind.charges else None
+        shown = [c for c in units if (c.beside or c.units * after[c.place] * 4 >= 1024) and not (c.place == "PROBE" and kind.probed)]
+        shown.sort(key=lambda c: (-steps_of(c, after), c.place, c.units, c.beside))
         lead = []
         if first and first != "PAIR_STEP" and not is_fixed(first):
             lead = [c for c in shown if c.place == first][:1]
@@ -983,7 +961,7 @@ def restated(kinds_text, trace, before, after):
         charges = lead + fixed + [c for c in shown if c not in lead] + ([Charge(1, pairs, "PAIR_STEP", 0)] if pairs else [])
         wrong += [f"{name}: {ran.steps} steps, less than its instructions and charges"] if pairs < 0 else []
         wrong += [f"{name}: {len(charges)} charges, past CONSTANT_CHARGES"] if len(charges) > room else []
-        tiny = {c for c in kind.charges if c.place in after and not is_fixed(c.place) and not c.blocks and c.units * after[c.place] * 4 < 1024}
+        tiny = {c for c in kind.charges if c.place in after and not is_fixed(c.place) and not c.beside and c.units * after[c.place] * 4 < 1024}
         if kind.instructions != instructions or sorted(c for c in kind.charges if c not in tiny) != sorted(charges):
             changed.append(name)
             piece = f"{piece[:found.start()]}, {instructions}, {{{', '.join(charge_text(c) for c in charges)}}}, {kind.probed}}},{piece[found.end():]}"
@@ -994,8 +972,10 @@ def restated(kinds_text, trace, before, after):
 
 
 def charge_text(charge):
+    if charge.place == "BLOCK_MADE" and charge.beside:
+        return f"CONSTANT_OWED_BLOCKS({charge.times}, {charge.units}, {charge.beside})"
     if charge.place == "COUNTED_VISIT":
-        return f"CONSTANT_OWED({charge.times}, {charge.units}, {charge.blocks})"
+        return f"CONSTANT_OWED({charge.times}, {charge.units}, {charge.beside})"
     if entry := re.fullmatch(r"(\w+)\[(\d+)\]", charge.place):
         return f"CONSTANT_FIXED_ENTRY({charge.times}, {entry[1]}, {entry[2]})"
     return f"CONSTANT_FIXED_ROW({charge.times}, {charge.place})" if is_fixed(charge.place) else f"CONSTANT_CHARGE({charge.times}, {charge.units}, {charge.place})"
@@ -1027,12 +1007,12 @@ def renamed(rows, kinds_text):
 
 def record(tree, figures, power, trace_text):
     """The figures in the tree's files, {path: text}, and what changed."""
-    header, rows = text_of(tree, HEADER), text_of(tree, ROWS)
+    header, rows = text_of(tree, FIGURES), text_of(tree, ROWS)
     before = {**rates_of(header), **tables_of(header)}
     opcodes = re.findall(r"^PYCO_SCRIPT_OPCODE\((\w+),", text_of(tree, OPCODES), re.M)
     kinds, changed, left = restated(text_of(tree, KINDS), read_trace(trace_text, opcodes), before, figures)
     rows, named = renamed(rows, kinds)
-    texts = {HEADER: recorded(header, rows, figures), KINDS: kinds, ROWS: rows,
+    texts = {FIGURES: recorded(header, rows, figures), KINDS: kinds, ROWS: rows,
              STEPS_HEADER: once(text_of(tree, STEPS_HEADER), r"(constexpr uint64_t STEPS = uint64_t\{1\} << )\d+;", rf"\g<1>{power};", "the step limit"),
              CHAPTER: once(text_of(tree, CHAPTER), r"\*\*Steps: [\d,]+ \(2\^\d+\),\*\*", f"**Steps: {2 ** power:,} (2^{power}),**", "the chapter's step limit")}
     different = [path for path, text in texts.items() if text != text_of(tree, path)]
@@ -1117,7 +1097,7 @@ def same_bytes(directory, tree):
     """The files a recording changes or reads, held to the bytes the measure was made on."""
     with open(os.path.join(directory, "manifest.txt")) as file:
         frozen_as = dict(reversed(line.rstrip("\n").split("  ", 1)) for line in file)
-    for path in (HEADER, KINDS, ROWS, STEPS_HEADER, VM, OPCODES, MEASURE):
+    for path in (FIGURES, HEADER, KINDS, ROWS, STEPS_HEADER, VM, OPCODES, MEASURE):
         with open(os.path.join(tree, path), "rb") as file:
             if hashlib.sha256(file.read()).hexdigest() != frozen_as.get(path):
                 raise Refused(f"{path} is not the one the measure was made on")
@@ -1143,7 +1123,7 @@ def planted_output(kinds, costs, instruction=1.0, status=0, faults=""):
         lines.append(f"{name}  planted: 1 iterations 0.001 s, 2 iterations 0.300 s; 0.000000001 s an iteration ({ns:.4f} ns), 5 steps an iteration, 0.000000001 s a step\r")
         if name == "loop":
             lines.append(f"                  {instruction:.4f} ns an instruction, the loop's iteration over its 5\r")
-    lines += ["constant_measure: 0 kinds failed\r", "constant_measure: 2 rates in vm_compile_time.h, decided by no kind: none\r", "constant_measure: 2 of 2 planted rates without a kind seen\r", faults,
+    lines += ["constant_measure: 0 kinds failed\r", "constant_measure: 2 rates in charges.cpp, decided by no kind: none\r", "constant_measure: 2 of 2 planted rates without a kind seen\r", faults,
               f"Process 1 exited with status = {status} (0x0000000{status}) \r"]
     return "\n".join(lines) + "\n"
 
@@ -1348,12 +1328,6 @@ constexpr uint32_t CONSTANT_CHARGES = 2;
     held("the check: fixed charges past their rows' cost", verdict({**charged, "row-push-pop": 21.0}), "to run again: row-push-pop")
     held("the check: at two more places too", verdict({**charged, "row-push-pop": 21.0}, {"row-push-pop": 20.8}, {"row-push-pop": 20.9}),
          "NOT HELD: charged past the rows' cost, to be recorded: row-push-pop 21 for 11.0 (pop 8 for 3.0, push 8 for 3.0)")
-    # Beside the measure (AQ671): the program the figures were taken in needs what this one does not, or neither does and
-    # the charge holds another row's cost (AQ525).
-    twice = [run_as(f"check-{at + 1}", c) for at, c in enumerate(({**charged, "row-push-pop": 21.0}, {"row-push-pop": 20.8}, {"row-push-pop": 20.9}))]
-    held("the check: a charge the measure's program needs", check(kinds, figures, power, twice, {"row-push-pop": charged["row-push-pop"]})[0], "HOLDS")
-    held("the check: a charge neither program needs", check(kinds, figures, power, twice, {"row-push-pop": 21.5})[0],
-         "NOT HELD: charged past the rows' cost, to be recorded: row-push-pop 21 for 11.5 (pop 8 for 3.2, push 8 for 3.2)")
     both = [run_as(f"check-{at + 1}", c) for at, c in enumerate(({**charged, "row-push-pop": 21.0, "bytes": 140}, {"row-push-pop": 20.8, "bytes": 139}, {"row-push-pop": 20.9, "bytes": 140}))]
     held("the check: both sides in one verdict", check(kinds, figures, power, both)[0],
          "NOT HELD: a higher figure stands, to be recorded: bytes; and charged past the rows' cost, to be recorded: row-push-pop 21 for 11.0 (pop 8 for 3.0, push 8 for 3.0)")
@@ -1457,7 +1431,7 @@ def _self_test_tree(tree, held, refused):
     """The trace's edits and the recorder on the tree's own files."""
     texts = traced(tree)
     held("the trace's edits", [path for path, text in texts.items() if text == text_of(tree, path)], [])
-    header, kinds, rows = text_of(tree, HEADER), kinds_of(text_of(tree, KINDS)), text_of(tree, ROWS)
+    header, kinds, rows = text_of(tree, FIGURES), kinds_of(text_of(tree, KINDS)), text_of(tree, ROWS)
     now, power = {**rates_of(header), **tables_of(header)}, step_limit_of(text_of(tree, STEPS_HEADER))
     decided = {place for kind in kinds.values() for place in deciding(kind)}
     held("the rates no kind decides", [name for name in rates_of(header) if name not in decided], [])
@@ -1466,31 +1440,10 @@ def _self_test_tree(tree, held, refused):
     # The figures the tree holds, recorded again, change no byte; one changed changes its own line.
     held("the tree's own figures recorded", recorded(header, rows, now) == header, True)
     changed = recorded(header, rows, {**now, "BYTE": now["BYTE"] + 1})
-    held("one rate recorded", changed == header.replace(f"STEPS_PER_1024_BYTE = {now['BYTE']};", f"STEPS_PER_1024_BYTE = {now['BYTE'] + 1};"), True)
-    refused("a rate the header has not", lambda: recorded(header, rows, {**now, "PLANTED": 1}), "PLANTED")
+    held("one rate recorded", changed == header.replace(f"                .byte = {now['BYTE']},\n", f"                .byte = {now['BYTE'] + 1},\n"), True)
+    refused("a rate the table has not", lambda: recorded(header, rows, {**now, "PLANTED": 1}), "PLANTED")
     refused("a fixed charge of no row", lambda: recorded(header, rows, {**now, "planted": 1}), "planted")
     held("the rows' kinds named again", renamed(rows, text_of(tree, KINDS)) == (rows, 0), True)
-    # The measure beside a check (AQ671): the tree's own figures and kinds, refused where one is another's.
-    beside = tempfile.mkdtemp(prefix="charge_measure_beside_")
-    try:
-        def left_there(path, text):
-            os.makedirs(os.path.dirname(os.path.join(beside, path)), exist_ok=True)
-            with open(os.path.join(beside, path), "w") as file:
-                file.write(text)
-        figures = "".join(f"{'entry' if is_fixed(p) else 'rate'} {p} {v}\n" for p, v in now.items() if v or not is_fixed(p)) + f"steps {power}\n"
-        left_there(os.path.join("tree", KINDS), text_of(tree, KINDS))
-        left_there("figures.txt", figures)
-        for number, cost in ((1, 20.0), (2, 20.4)):
-            for name, text in (("binary", "one"), ("place", str((number - 1) * PLACE_BYTES)), ("batch-01.out", planted_output(["loop", "string-copy"], {"string-copy": cost}))):
-                left_there(os.path.join(f"run-{number}", name), text)
-        held("the costs of the measure beside", costs_beside(beside, tree), {"string-copy": 20.4})
-        left_there("figures.txt", figures.replace(f"rate BYTE {now['BYTE']}\n", f"rate BYTE {now['BYTE'] + 1}\n"))
-        refused("a measure of other figures", lambda: costs_beside(beside, tree), "the measure beside it: BYTE")
-        left_there("figures.txt", figures)
-        left_there(os.path.join("tree", KINDS), text_of(tree, KINDS).replace('{"string-copy", "', '{"string-copy", "x', 1))
-        refused("a measure of other kinds", lambda: costs_beside(beside, tree), "the measure beside it: string-copy")
-    finally:
-        shutil.rmtree(beside)
     # A trace written from what every kind states, but for one that pays a row's fixed charge once more.
     opcodes = re.findall(r"^PYCO_SCRIPT_OPCODE\((\w+),", text_of(tree, OPCODES), re.M)
     made_at = {**now, **distinct(rates_of(header))}
@@ -1517,7 +1470,8 @@ def _self_test_tree(tree, held, refused):
         for turn in (2, 3):
             lines += [f"COUNT {name} {turn} {opcodes.index(op)} {at} {times * turn}" for (op, at), times in rows_run.items() if times]
             lines += [f"FIXED {name} {turn} {opcodes.index(op)} {times * turn}" for op, times in paid.items()]
-            lines += [f"UNITS {name} {turn} {c.place} {c.units} {c.blocks} {c.times * turn}" for c in units]
+            units = [c._replace(place="COUNTED_VISIT", units=c.beside, beside=c.units) if c.place == "BLOCK_MADE" and c.beside else c for c in units]
+            lines += [f"UNITS {name} {turn} {c.place} {c.units} {c.beside} {c.times * turn}" for c in units]
         lines.append(f"{name}  {steps} steps an iteration")
     counted = read_trace("\n".join(lines), opcodes)
     text, changed, left = restated(text_of(tree, KINDS), counted, now, now)
@@ -1536,7 +1490,7 @@ def main(arguments):
         return self_test(given[0] if given else None)
     if mode not in ("build", "run", "read", "trace", "record", "check", "verdict") or not given or (mode == "record" and given[2:] not in ([], ["own"])) or (mode == "record" and len(given) < 2):
         print("usage: charge_measure.py build <directory> [<tree>] | trace <directory> | run <directory> [until:<HH:MM>] | read <directory> | record <directory> <tree> [own] | "
-              "check <directory> [beside:<measure>] [until:<HH:MM>] | verdict <directory> [beside:<measure>] | self-test <tree>")
+              "check <directory> [until:<HH:MM>] | verdict <directory> | self-test <tree>")
         return 2
     directory = os.path.abspath(given[0])
 
@@ -1551,7 +1505,7 @@ def main(arguments):
             trace(directory, say)
             return 0
         tree = os.path.join(directory, "tree")
-        header = text_of(tree, HEADER)
+        header = text_of(tree, FIGURES)
         kinds, rates = kinds_of(text_of(tree, KINDS)), list(rates_of(header))
         written = os.path.join(directory, "figures.txt")
 
@@ -1574,9 +1528,8 @@ def main(arguments):
             print(said)
             print("owed next: the preflight, the semantic and VM suites (they state figures by hand), then `build` and `check` on the recorded bytes")
             return 0
-        beside = next((costs_beside(os.path.abspath(a[len("beside:"):]), tree) for a in given[1:] if a.startswith("beside:")), None) if mode in ("check", "verdict") else None
         if mode == "verdict":
-            verdict, again, lines = check(kinds, {**rates_of(header), **tables_of(header)}, step_limit_of(text_of(tree, STEPS_HEADER)), runs_of(directory, "check"), beside)
+            verdict, again, lines = check(kinds, {**rates_of(header), **tables_of(header)}, step_limit_of(text_of(tree, STEPS_HEADER)), runs_of(directory, "check"))
             print("\n".join([*lines, verdict]))
             return 0 if verdict == "HOLDS" else 1
         if mode == "read":
@@ -1594,7 +1547,7 @@ def main(arguments):
             try:
                 driver = Driver(directory, machine, say, end)
                 if mode == "check":
-                    verdict, lines = final_check(driver, kinds, {**rates_of(header), **tables_of(header)}, step_limit_of(text_of(tree, STEPS_HEADER)), beside)
+                    verdict, lines = final_check(driver, kinds, {**rates_of(header), **tables_of(header)}, step_limit_of(text_of(tree, STEPS_HEADER)))
                     print("\n".join([*lines, verdict]))
                     say(f"RUN ENDED: the final check: {verdict}")
                     return 0 if verdict == "HOLDS" else 1

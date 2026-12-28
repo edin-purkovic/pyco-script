@@ -152,8 +152,8 @@ namespace pyco_script
         // handlers; a run's context at run time has none.
         // The last four are the compile-time object's alone (R30's block made, AQ517): `owed` is what a row's work
         // owes that has no steps to charge, in 1024ths of a step, each block made and each turn of a counting walk
-        // at its rate; the next instruction's dispatch charges it and sets it back to none, the entry's return's at a
-        // normal end. A constant's run allocates through `counting`, which forwards to `inner`, the run's allocator,
+        // at its rate; where the count is next held to its budget it is charged and set back to none, the entry's
+        // return last. A constant's run allocates through `counting`, which forwards to `inner`, the run's allocator,
         // and owes each block it gives and counts its bytes, so a block made anywhere a run's allocator reaches
         // (vm.cpp, maps.cpp, the text writer, core's scratch) is counted; a value's block, whose site has counted it
         // in the language's terms, through `storing`, which owes it and counts no more.

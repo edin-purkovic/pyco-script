@@ -2412,6 +2412,9 @@ namespace pyco_script
             // instructions can trap by the budget (04 R30). Set only by `verify_resumable` and the suites' cases; a
             // host's block keeps an entry for each instruction that can trap and none for another.
             bool every_row;
+            // Each stretch of the code summed (`verified_program_t`), which a run that charges reads.
+            // `verify_resumable` always sums them, since only a constant's run reads its program.
+            bool stretches;
             // Null, or where an accepted function's slots and its references' targets are counted together, by its
             // index: what SLOTS_MAXIMUM bounds, so a case holds codegen's count for E9917 to it (006/05 AQ622).
             uint32_t *places;
@@ -2643,6 +2646,15 @@ namespace pyco_script
             // Each text form's as its host asks for it (05-3), by the form: `host::keep_types` keeps them.
             core::array_t<form_type_t> _form_types;
             core::array_t<char> _form_names;
+            // Each word of the code's that begins an instruction: the steps from it to the end of its stretch, which
+            // the VM that charges adds where a run arrives (plans/007-boundary 06 G5). A stretch ends with the row that
+            // leaves the straight line, itself in it: a branch, a jump, a switch, a call of a script's function, a
+            // return, a trap; a host's function is called inside one. Each row's cost is `instruction_steps`; a sum
+            // past 2^32 - 1, more than any constant may take, counts as that many. Null for a program verified without
+            // `stretches`. `_stretch_code` is the word the table's first stands for, the first function's first.
+            uint32_t *_stretch_steps;
+            const uint32_t *_stretch_code;
+            uint32_t _stretch_room;
         };
 
         inline void hold(const verified_program_t *verified)
@@ -2759,10 +2771,21 @@ namespace pyco_script
         uint8_t *grown_block(verified_program_t *verified);
         // Whether two verified programs of one block, one verified from nothing and one grown to it, hold the same
         // tables (plans/006-abstraction 04 R19's equality): every record's layout, offsets, marks, counting, shape and
-        // payloads, every function's call record, and every array, map and constant's place as the run reads them, each
-        // word that names a program's array or map compared by the one it names. On a difference its text is in
-        // `message`.
+        // payloads, every function's call record and stretches, and every array, map and constant's place as the run
+        // reads them, each word that names a program's array or map compared by the one it names. On a difference its
+        // text is in `message`.
         [[nodiscard]] bool verified_alike(const verified_program_t *whole, const verified_program_t *grown, core::string_builder_t *message);
+        // Where the steps of a stretch stand, from where its first instruction does (`stretch_steps`): one number, so a
+        // run keeps one register for the table. A growth moves the table, never a run's.
+        inline uintptr_t stretch_bias(const verified_program_t *verified)
+        {
+            PYCO_SCRIPT_ASSERT(verified->_stretch_steps != nullptr, "a program whose stretches are summed (verify_options_t)");
+            return reinterpret_cast<uintptr_t>(verified->_stretch_steps) - reinterpret_cast<uintptr_t>(verified->_stretch_code);
+        }
+        inline uint32_t stretch_steps(uintptr_t bias, const uint32_t *code)
+        {
+            return *reinterpret_cast<const uint32_t *>(bias + reinterpret_cast<uintptr_t>(code));
+        }
         // The verified program's block, which the accessors above read.
         const program_t *program(const verified_program_t *verified);
         // A record's layout from the verified program's own table, inline, since every whole write asks (06 R27).

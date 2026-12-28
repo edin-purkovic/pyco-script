@@ -40,6 +40,9 @@ import subprocess
 import sys
 import tempfile
 
+# The mangled scope of the VM that charges (vm_compile_time.cpp), whose object the check reads too (007/06): the same
+# rules but the step row's count, which its charges take the address of.
+CHARGING = "vm12compile_time"
 # The formats whose body is a `goto` into shared code (vm.cpp's PYCO_SCRIPT_VM_BODY_* of one line).
 EXEMPT_FORMATS = {"switch_table", "call", "return_values", "trap"}
 # _execute's start (the VM's -falign-functions=64 in CMakeLists.txt, AQ340): a cache line.
@@ -73,10 +76,17 @@ def _table(path):
     raise SystemExit("dispatch_check: no section holds the _PRIMARY table")
 
 
+def scope_of(path):
+    """Which VM the object holds, by its `_execute`'s mangled scope: the run's `vm`, or the one that charges."""
+    names = _run(["xcrun", "llvm-nm", path])
+    return CHARGING if f"{CHARGING}L8_executeE" in names else "vm"
+
+
 def _code(path):
     """_execute's instructions by address, and its start."""
+    scope = scope_of(path)
     lines = _run(["xcrun", "llvm-objdump", "-d", "--no-show-raw-insn", path]).split("\n")
-    first = next(i for i, line in enumerate(lines) if "vmL8_executeE" in line and line.endswith(">:") and "cold" not in line)
+    first = next(i for i, line in enumerate(lines) if f"{scope}L8_executeE" in line and line.endswith(">:") and "cold" not in line)
     start = int(lines[first].split()[0], 16)
     code = {}
     for line in lines[first + 1:]:
@@ -121,12 +131,12 @@ def alignment(start, section, linked):
     return problems
 
 
-def helper_starts(path):
+def helper_starts(path, scope="vm"):
     """Each helper's start, its internal-linkage symbol's address in the object or binary, or None when absent."""
     names = _run(["xcrun", "llvm-nm", path])
     starts = {}
     for name in HELPERS:
-        match = re.search(rf"^([0-9a-f]+) t \S*vmL\d+{name}E\S*$", names, re.M)
+        match = re.search(rf"^([0-9a-f]+) t \S*{scope}L\d+{name}E\S*$", names, re.M)
         starts[name] = int(match.group(1), 16) if match else None
     return starts
 
@@ -269,11 +279,12 @@ def _dispatches(straight):
     return False
 
 
-def check(found, exempt):
+def check(found, exempt, charging=False):
     """The violations of the rules, as lines; none when all hold. A row's dispatch is the `br` its straight-line path
     reaches, which must be a dispatch and which no other row's may share; a row whose straight line reaches none (a
     handler with loops of its own inline) needs one `br` among those it reaches at all that no other row reaches. No two
-    rows may share a label, since they would share their dispatch."""
+    rows may share a label, since they would share their dispatch. `charging`: the VM that charges, whose charges are
+    handed its count's address, so no rule keeps that count in a register."""
     problems = []
     for names in found.get("", ([], None, set(), []))[3]:
         problems.append(f"rows on one label, so on one dispatch: {', '.join(names)}")
@@ -303,7 +314,7 @@ def check(found, exempt):
     loaded = {re.match(r"ld\w*\t(x\d+)", i).group(1) for i in step if re.match(r"ld\w*\tx\d+, ", i)}
     stored = {r for i in step if re.match(r"st\w*\t", i) for r in re.findall(r"(x\d+)", i.split("[")[0])}
     counts = [re.match(r"add\t(x\d+),", i).group(1) for i in step if re.match(r"add\t(x\d+), \1, #0x1$", i)]
-    if not any(r not in loaded and r not in stored for r in counts):
+    if not charging and not any(r not in loaded and r not in stored for r in counts):
         problems.append("step: `steps` is not bumped in a register it neither loads nor stores: " + " | ".join(step[:8]))
     return problems
 
@@ -460,10 +471,11 @@ def main(arguments):
     rows = primary_rows(opcodes)
     exempt = {name for name, is_exempt in rows if is_exempt}
     found = handlers(path, rows)
-    problems = check(found, exempt)
+    scope = scope_of(path)
+    problems = check(found, exempt, scope == CHARGING)
     _code_found, start = _code(path)
     problems += alignment(start, _section_alignment(path, start), None)
-    problems += helper_alignment(helper_starts(path))
+    problems += helper_alignment(helper_starts(path, scope))
     pages = pages_references(_relocations(path))
     if pages:
         problems.append(f"{len(pages)} relocations to `_PAGES`, a row's code read at run time (AQ413): first {pages[0]}")
@@ -473,8 +485,8 @@ def main(arguments):
         problems.append(f"{copied} of {loads} dispatches through a copy of pc, past the bound {bounds[0]} (08 R20)")
     for problem in problems:
         print(f"dispatch_check: {problem}")
-    print(f"dispatch_check: {checked} primary rows' handlers, each its own dispatch, the step row's "
-          f"count in a register, and _execute at 0x{start:x}, its section {_section_alignment(path, start)}-aligned: "
+    print(f"dispatch_check: {'the VM that charges: ' if scope == CHARGING else ''}{checked} primary rows' handlers, each its own dispatch, "
+          f"{'' if scope == CHARGING else "the step row's count in a register, "}and _execute at 0x{start:x}, its section {_section_alignment(path, start)}-aligned: "
           f"{'held' if not problems else 'NOT HELD'}; {copied} of {loads} dispatches through a copy "
           f"of pc (AQ195, {'at most ' + str(bounds[0]) + ', a rule' if bounds else 'not a rule'})")
     return 0 if not problems and self_test() else 1

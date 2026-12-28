@@ -426,7 +426,7 @@ def self_test(tree, scratch):
     _copy(tree, base)
     text = open(os.path.join(base, VM), encoding="utf-8").read()
     assert_line = re.search(r"\n( *)PYCO_SCRIPT_ASSERT\(", text)
-    form = re.search(r"PYCO_SCRIPT_VM_ROUTINE_CHARGE\(steps_of\(shape\.stride, STEPS_PER_1024_BYTE\)", text)
+    form = re.search(r"PYCO_SCRIPT_VM_ROUTINE_CHARGE\(steps_of\(shape\.stride, CHARGES\.byte\)", text)
     sort = re.search(r"\n        static bool _sort_elements\(", text)
     if not assert_line or not form or not sort:
         sys.exit("self-test: an anchor of the plants is not in vm.cpp")
@@ -450,7 +450,7 @@ def self_test(tree, scratch):
     plant("nothing changed", True, [])
     plant("the tree at another root", True, [], other_root=True)
     plant("a line added above an assert", True, [(first_assert, "\n// a line added above an assert" + first_assert)])
-    plant("a form's argument changed", True, [(form.group(0), "PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(shape.stride + 1, STEPS_PER_1024_BYTE)")])
+    plant("a form's argument changed", True, [(form.group(0), "PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(shape.stride + 1, CHARGES.byte)")])
     plant("a token changed outside the forms", False, [("return bytecode::trap_t::none;", "return bytecode::trap_t::out_of_memory;")])
     sort_edit = [(sort.group(0), "\n        static bool _sort_elements([[maybe_unused]] int planted, ")]
     called = re.search(r"_sort_elements\(context, elements", text)

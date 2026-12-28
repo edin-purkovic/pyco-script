@@ -1,5 +1,5 @@
 // tools/charge_trace.inc - what the compile-time VM charges, counted: the definitions behind the calls that
-// tools/verification/charge_measure.py's `trace` puts into a copy of vm.cpp and vm_compile_time.h, included there by
+// tools/verification/charge_measure.py's `trace` puts into a copy of vm.cpp and bytecode/charges.h, included there by
 // the copy of constant_measure.cpp. For each kind, at 2 iterations and at 3, it prints:
 // - every row its constant's run executes, with the operand that selects its fixed charge
 //   ("COUNT <kind> <iterations> <opcode> <operand or -> <times>");
@@ -21,7 +21,7 @@ constexpr uint32_t TRACE_OPCODES = 512;
 constexpr uint32_t TRACE_NO_OPERAND = 256;
 constexpr uint32_t TRACE_KEPT = 1 << 16;
 
-uint64_t pyco_script_trace_counts[TRACE_OPCODES][TRACE_NO_OPERAND + 1];
+static uint64_t trace_counts[TRACE_OPCODES][TRACE_NO_OPERAND + 1];
 
 static uint64_t trace_fixed[TRACE_OPCODES];
 static trace_t trace_kept[TRACE_KEPT];
@@ -49,6 +49,26 @@ static void trace_keep(uint64_t rate, uint64_t units, uint64_t blocks)
             return;
         }
     }
+}
+
+// A row executed, by the entry of CHARGES its fixed charge is: none for the `extended` row, which is no instruction.
+void pyco_script_trace_row(uint32_t opcode, const uint32_t *entry)
+{
+    using pyco_script::bytecode::CHARGES;
+    if (!trace_on || entry == nullptr)
+    {
+        return;
+    }
+    const uint32_t *const tables[] = {CHARGES.math_float32, CHARGES.math_float64, CHARGES.vector_math, CHARGES.matrix, CHARGES.strings, CHARGES.array};
+    const uint32_t counts[] = {PYCO_SCRIPT_COUNT_OF(CHARGES.math_float32), PYCO_SCRIPT_COUNT_OF(CHARGES.math_float64), PYCO_SCRIPT_COUNT_OF(CHARGES.vector_math), PYCO_SCRIPT_COUNT_OF(CHARGES.matrix), PYCO_SCRIPT_COUNT_OF(CHARGES.strings), PYCO_SCRIPT_COUNT_OF(CHARGES.array)};
+    uint32_t at = TRACE_NO_OPERAND;
+    for (uint32_t table = 0; table < PYCO_SCRIPT_COUNT_OF(tables); table++)
+    {
+        const uintptr_t first = reinterpret_cast<uintptr_t>(tables[table]);
+        const uintptr_t place = reinterpret_cast<uintptr_t>(entry);
+        at = place >= first && place < first + counts[table] * sizeof(uint32_t) ? static_cast<uint32_t>((place - first) / sizeof(uint32_t)) : at;
+    }
+    trace_counts[opcode][at]++;
 }
 
 void pyco_script_trace_charge(uint64_t units, uint64_t per_1024)
@@ -139,7 +159,7 @@ uint64_t pyco_script_trace_fixed(uint32_t opcode)
 static uint64_t traced_steps(pyco_script::compiler_t *compiler, const constant_kind_t &kind, uint32_t steps, char *source, size_t room)
 {
     const char *name = kind.name;
-    memset(pyco_script_trace_counts, 0, sizeof(pyco_script_trace_counts));
+    memset(trace_counts, 0, sizeof(trace_counts));
     memset(trace_fixed, 0, sizeof(trace_fixed));
     memset(trace_kept, 0, sizeof(trace_kept));
     trace_group_count = 0;
@@ -152,7 +172,7 @@ static uint64_t traced_steps(pyco_script::compiler_t *compiler, const constant_k
     {
         for (uint32_t at = 0; at <= TRACE_NO_OPERAND; at++)
         {
-            unsigned long long times = pyco_script_trace_counts[opcode][at];
+            unsigned long long times = trace_counts[opcode][at];
             if (times != 0 && at == TRACE_NO_OPERAND)
             {
                 printf("COUNT %s %u %u - %llu\n", name, steps, opcode, times);

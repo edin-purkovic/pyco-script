@@ -1257,6 +1257,11 @@ namespace pyco_script
         uint64_t step_budget;         // 0 = none: an entry runs until it returns, traps or is interrupted
         uint32_t register_capacity;   // the first registers: 0 = VM_REGISTER_CAPACITY; one that holds all the limit lets a run use never grows
         void *user_data;              // the host's own, which `user_data` gives each of its functions a script calls
+        // What the maps of the context's entries place their keys under. Nothing a script sees turns on it but the work
+        // a lookup takes: a program that knows it can choose keys that all fall on one place. So a host that runs
+        // scripts it doesn't trust sets a random one. A map keeps the seed it was made under, in any context, and a
+        // constant's was made under 0.
+        uint64_t hash_seed;
     };
 
     struct context_t; // an execution context, one thread's (D8)

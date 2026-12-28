@@ -16,8 +16,8 @@
 #   - each form where it may stand (FORMS' places): a handler's CHARGE in a row's body or `_execute`, a routine's
 #     charge in a routine given the steps and the budget, VALUE_CHARGE in a call's entry, ENTRY_HOLD in a row's
 #     out-of-line entry, ORDER_COUNT in a comparator, the order's members and fields in the sort's order alone,
-#     INSTRUCTION at the dispatch alone (each row's handler as `_execute` makes it), STEP_GIVEN_BACK in a handler or a
-#     call's entry (R30), OWED_UNITS and OWE in a routine given no steps (AQ517), OWED_BEFORE and OWED_CHARGED around
+#     STRETCHES, ARRIVED, HELD and END_HELD in a handler or `_execute`, VALUE_HELD in a call's entry, STEP_GIVEN_BACK in
+#     either (R30, plans/007-boundary 06 G5), OWED_UNITS and OWE in a routine given no steps (AQ517), OWED_BEFORE and OWED_CHARGED around
 #     the counts of elements a routine or its caller has charged by their number (AQ660);
 #   - AQ664's counts and the allocator of a counted block in a routine, each the run's own expression in the run's VM;
 #   - the forms' own locals (`pyco_script_charged_steps`, `pyco_script_settled_<name>`) named outside the forms'
@@ -72,10 +72,15 @@ FORMS = {
     'PYCO_SCRIPT_VM_ORDER_COUNT': {'comparator'},
     'PYCO_SCRIPT_VM_VALUE_CHARGE': {'call-entry'},
     'PYCO_SCRIPT_VM_ENTRY_HOLD': {'counted-entry'},
-    # R30: an instruction's steps at its handler's dispatch, and a step row's or a call's own step given back.
-    'PYCO_SCRIPT_VM_INSTRUCTION': {'dispatch'},
+    # R30, 007/06 G5: a stretch's steps where a run arrives, the count held to its budget, and a step row's or a call's
+    # own step given back.
+    'PYCO_SCRIPT_VM_STRETCHES': {'handler'},
+    'PYCO_SCRIPT_VM_ARRIVED': {'handler'},
+    'PYCO_SCRIPT_VM_HELD': {'handler'},
+    'PYCO_SCRIPT_VM_VALUE_HELD': {'call-entry'},
+    'PYCO_SCRIPT_VM_END_HELD': {'handler'},
     'PYCO_SCRIPT_VM_STEP_GIVEN_BACK': {'handler', 'call-entry'},
-    # AQ517: what a routine with no steps owes the next dispatch.
+    # AQ517: what a routine with no steps owes where the count is next held.
     'PYCO_SCRIPT_VM_OWED_UNITS': {'unstepped'},
     'PYCO_SCRIPT_VM_OWE': {'unstepped'},
     # AQ660: the counts of elements charged by their number, owed no second time.
@@ -88,7 +93,7 @@ FORMS = {
     'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR': {'routine', 'unstepped'},
 }
 # The forms that declare and do not run (`--coverage`), and those that stand among a call's arguments.
-DECLARING = ('PYCO_SCRIPT_VM_STEPS_PARAMETERS', 'PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS')
+DECLARING = ('PYCO_SCRIPT_VM_STEPS_PARAMETERS', 'PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS', 'PYCO_SCRIPT_VM_STRETCHES')
 AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_STEPS_ARGUMENTS', 'PYCO_SCRIPT_VM_STEPS_PASSED', 'PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS',
                    'PYCO_SCRIPT_VM_STRING_COUNT', 'PYCO_SCRIPT_VM_ARRAY_COUNT', 'PYCO_SCRIPT_VM_MAP_COUNT', 'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR')
 # The compile-time object's namespace in a mangled name.
@@ -96,10 +101,9 @@ COMPILE_TIME_RECORD = 'N11pyco_script2vm12compile_time'
 # llvm-cov's region: its start's line and column, its end's, its count, its file's index in the record's files, the
 # file it expands to, and its kind, 0 code and 1 an expansion.
 CODE_REGION, EXPANSION_REGION = 0, 1
-# The macros whose lines stand elsewhere than where they are defined: each with the place it expands in. A row's
-# handler is made in `_execute` by `PYCO_SCRIPT_OPCODE`'s definition there, the dispatch; the vector rows' cases, by
-# `PYCO_SCRIPT_VM_VECTOR_CASE_extended`, in `_vector_rows`, a routine given the steps and the budget.
-MACRO_PLACES = {('PYCO_SCRIPT_OPCODE', '_execute'): ('dispatch', '_execute'), ('PYCO_SCRIPT_VM_VECTOR_CASE_extended', None): ('routine', '_vector_rows')}
+# The macros whose lines stand elsewhere than where they are defined: each with the place it expands in. The branches'
+# handlers, a body their five formats share (a macro named PYCO_SCRIPT_VM_BODY_<format> is a handler by its name).
+MACRO_PLACES = {('PYCO_SCRIPT_VM_BRANCH', None): ('handler', 'PYCO_SCRIPT_VM_BRANCH')}
 # The forms whose arguments may name a helper.
 CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_COUNT', 'PYCO_SCRIPT_VM_VALUE_CHARGE', 'PYCO_SCRIPT_VM_UNITS_ADD',
             'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE')
@@ -799,7 +803,7 @@ def self_test(tree=None):
         run(source[:at] + '\n            PYCO_SCRIPT_VM_UNITS_ADD(*a, 1)\n' + source[at:], 'UNITS_ADD in a stepped routine', 'where it may not stand')
         run(source[:at] + '\n            PYCO_SCRIPT_VM_ORDER_FIELDS(steps)\n' + source[at:], 'ORDER_FIELDS in a stepped routine', 'where it may not stand')
         run(source[:at] + '\n            PYCO_SCRIPT_VM_CHARGE(1)\n' + source[at:], 'CHARGE in a stepped routine', 'where it may not stand')
-        run(source[:at] + '\n            PYCO_SCRIPT_VM_INSTRUCTION(move)\n' + source[at:], 'INSTRUCTION in a stepped routine', 'where it may not stand')
+        run(source[:at] + '\n            PYCO_SCRIPT_VM_ARRIVED\n' + source[at:], 'ARRIVED in a stepped routine', 'where it may not stand')
         run(source[:at] + '\n            PYCO_SCRIPT_VM_STEP_GIVEN_BACK\n' + source[at:], 'STEP_GIVEN_BACK in a stepped routine', 'where it may not stand')
         plant('#if !PYCO_SCRIPT_VM_COMPILE_TIME\n        core::string_view_t dispatch_name()', '#if !PYCO_SCRIPT_VM_COMPILE_TIME\n        static uint32_t _run_only_extra = 0;\n        core::string_view_t dispatch_name()', 'a run-only block with another definition', 'run-only block')
         plant('#if PYCO_SCRIPT_VM_COMPILE_TIME\n                // The text form\'s room', '                // The text form\'s room', 'an unbalanced block (control of the next plant)', None)
@@ -815,7 +819,7 @@ def self_test(tree=None):
         # not see, and another function in its block.
         give = '            if (context->counter != nullptr && !_charge(context->counter, units, kept))'
         plant(give, '            context->counter->owed += 1;\n' + give, 'a write to the count outside its three places', 'which R30 does not allow')
-        increment = '            counter->owed = saturated_sum(counter->owed, units > UINT64_MAX / per_1024 ? UINT64_MAX : units * per_1024);'
+        increment = '            counter->owed = saturated_sum(counter->owed, saturated_product(units, per_1024));'
         plant(increment, increment + '\n            counter->owed = saturated_sum(counter->owed, units);', 'a second increment', 'written 2 times')
         plant('core::allocate(context->run_allocator, sizeof(_equal_entry_t) * capacity', 'core::allocate(nullptr, sizeof(_equal_entry_t) * capacity', 'an allocation from the heap in vm.cpp',
               'which the counting allocator does not see')

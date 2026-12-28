@@ -95,17 +95,17 @@ static void _fail(_rows_t *rows, const char *row, const char *how, const uint64_
 }
 
 // A row's fixed charge at compile time (plans/006-abstraction 04 R30), stated here apart from the VM's selection by
-// its operands: the math rows by their function's table, every other row by its opcode (vm_compile_time.h).
+// its operands: the math rows by their function's table, every other row by its opcode (bytecode/charges.h).
 static uint64_t _row_fixed(const instruction_t &row)
 {
     switch (row.opcode)
     {
     case opcode_t::math_float32:
-        return vm::compile_time::FIXED_MATH_FLOAT32[(row.word >> 16) & 0xFF];
+        return bytecode::CHARGES.math_float32[(row.word >> 16) & 0xFF];
     case opcode_t::math_float64:
-        return vm::compile_time::FIXED_MATH_FLOAT64[(row.word >> 16) & 0xFF];
+        return bytecode::CHARGES.math_float64[(row.word >> 16) & 0xFF];
     default:
-        return vm::compile_time::fixed_row(row.opcode);
+        return bytecode::CHARGES.rows[static_cast<uint32_t>(row.opcode)];
     }
 }
 
@@ -160,10 +160,10 @@ static void _run(_rows_t *rows, const char *row, const type_t *parameters, uint3
                 vm::ran_t compile_time_ran = vm::compile_time::run(&rows->compile_time, &program, 0, {arguments, parameter_count}, compile_time_results);
                 core::clear(&difference);
                 // The compile-time VM's steps are the evaluator's and each instruction executed, the row's fixed
-                // charge with it (R30): the row alone when it traps, else the row and the return, or with a branch the
-                // row, a load and the return.
+                // charge with it (R30): the row and the return, one stretch counted as it is entered, so a row that
+                // traps counts it whole (007/06 G5); or with a branch the row, a load and the return.
                 uint64_t evaluated = outcome.steps;
-                uint64_t executed = outcome.trap != bytecode::trap_t::none ? 1 : (code.count == 2 ? 2 : 3);
+                uint64_t executed = code.count == 2 ? 2 : 3;
                 outcome.steps = evaluated + executed + _row_fixed(code.data[0]);
                 bool compile_time_alike = differential::same(&outcome, compile_time_ran, &rows->compile_time, compile_time_results, &difference);
                 outcome.steps = evaluated;

@@ -1,5 +1,10 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-05-4 (plans/007-boundary 05): a value of the host's made anew in another program
-cut 007-05-4
-copy_across
+# 007-06-1 (plans/007-boundary 06): the stretches' sums in a verified program, the option that asks for them and what
+# reads them, which the run's VM never calls; and the seed a host gives its context
+cut 007-06-1
+verified_program_t
+verify_options_t
+stretch_bias
+stretch_steps
+context_options_t

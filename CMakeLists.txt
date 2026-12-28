@@ -145,6 +145,7 @@ pyco_script_add_module(bytecode
     pyco-script/src/bytecode/text_writer.cpp
     pyco-script/src/bytecode/host_values.cpp
     pyco-script/src/bytecode/declared.cpp
+    pyco-script/src/bytecode/charges.cpp
     pyco-script/src/bytecode/bytecode_verifier.cpp)
 pyco_script_add_module(host
     pyco-script/src/host/host.cpp
@@ -153,8 +154,17 @@ pyco_script_add_module(host
     pyco-script/src/host/type_text.cpp)
 pyco_script_add_module(vm
     pyco-script/src/vm/vm.cpp)
-# The VM dispatches by computed goto, labels as values being a GNU extension that clang and gcc have and MSVC lacks;
-# the switch is D8's fallback, which MSVC always builds and the debug-switch preset builds here (plans/003 09 R1).
+# The VM that charges, the compile-time VM (plans/006-abstraction 04 R25): vm.cpp built a second time by its wrapper,
+# every definition in `vm::compile_time`, which compile_time alone calls. It is the vm module's second part, its symbols
+# in `vm::`, so every list of the modules' objects (both archives, the layering check) takes it with vm's. It dispatches
+# as the run's does (plans/007-boundary 06): each dispatch check reads its object, and the handler check the run's
+# alone, whose rows the kernels run. One object serves both archives on release.
+pyco_script_add_module(vm-compile-time
+    pyco-script/src/vm/vm_compile_time.cpp)
+set(PYCO_SCRIPT_PARTS_vm vm-compile-time)
+# Each of the two dispatches by computed goto, labels as values being a GNU extension that clang and gcc have and MSVC
+# lacks; the switch is D8's fallback, which MSVC always builds and the debug-switch preset builds here (plans/003 09
+# R1).
 # vm.cpp marks each use of the extension with `__extension__`, so it builds under -Wpedantic as every file does.
 # Computed goto's one flag (AQ194): each row's handler ends in a dispatch of its own, an indirect branch the predictor
 # learns per row. The compiler's tail merging folds those identical tails into one shared branch when the interpreter's
@@ -162,14 +172,17 @@ pyco_script_add_module(vm
 # hash 25 to 35% slower, and 06-2b's had it back. Tail merging is off for this file, clang's and gcc's spelling alike.
 if(PYCO_SCRIPT_VM_SWITCH_DISPATCH OR MSVC)
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
+    target_compile_definitions(pyco-script-vm-compile-time PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
 else()
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=0)
+    target_compile_definitions(pyco-script-vm-compile-time PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=0)
     # Every function of the VM's object on a 64-byte boundary, a cache line (006-01-2c), so its code's place by 64 is
     # fixed by the code alone, whatever is added before it. `_execute`'s handlers were 6 to 13% slower with their
     # instructions unchanged once the code linked ahead of it had grown by 56 bytes (005/10, AQ340), and calls_16 10%
     # by `_release_counted`'s start alone (8 to 52 mod 64). dispatch_check.py holds the starts, `_execute`'s and the
     # helpers', in the object and in the benchmark runner.
     target_compile_options(pyco-script-vm PRIVATE -falign-functions=64)
+    target_compile_options(pyco-script-vm-compile-time PRIVATE -falign-functions=64)
     # The option is the compiler's own (clang's an internal LLVM one), so the configure step asks whether the compiler
     # takes it; where it does not, nothing is applied and the dispatch guard is what fails (tests/CMakeLists.txt).
     include(CheckCXXCompilerFlag)
@@ -185,20 +198,11 @@ else()
     endif()
     if(PYCO_SCRIPT_TAKES_NO_TAIL_MERGE)
         target_compile_options(pyco-script-vm PRIVATE "SHELL:${PYCO_SCRIPT_NO_TAIL_MERGE}")
+        target_compile_options(pyco-script-vm-compile-time PRIVATE "SHELL:${PYCO_SCRIPT_NO_TAIL_MERGE}")
     else()
         message(STATUS "pyco-script: the compiler takes no option against tail merging, so the dispatch guard will fail")
     endif()
 endif()
-# The compile-time VM (plans/006-abstraction 04 R25): vm.cpp built a second time by its wrapper, every definition in
-# `vm::compile_time`, which compile_time alone calls. It dispatches by the switch on every preset, so its code is the
-# same shape whatever the run's VM takes, and it carries none of the run's VM's placement flags, which hold the run's
-# kernels alone. It is the vm module's second part, its symbols in `vm::`, so every list of the modules' objects (both
-# archives, the layering check) takes it with vm's, and the dispatch and handler checks, which read the run's VM by
-# its target, never see it. One object serves both archives on release.
-pyco_script_add_module(vm-compile-time
-    pyco-script/src/vm/vm_compile_time.cpp)
-target_compile_definitions(pyco-script-vm-compile-time PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
-set(PYCO_SCRIPT_PARTS_vm vm-compile-time)
 pyco_script_add_module(syntax
     pyco-script/src/syntax/lexer.cpp
     pyco-script/src/syntax/tree.cpp

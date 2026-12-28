@@ -75,7 +75,7 @@ namespace pyco_script
 
         bool _fold_compared(_checker_t *checker, uint64_t bytes, source::range_t range)
         {
-            uint64_t steps = vm::compile_time::steps_added(&checker->folded_compared, bytes, vm::compile_time::STEPS_PER_1024_BYTE);
+            uint64_t steps = bytecode::steps_added(&checker->folded_compared, bytes, bytecode::CHARGES.byte);
             return steps == 0 || _fold_within(checker, _fold_limit_t::steps, steps, range);
         }
 

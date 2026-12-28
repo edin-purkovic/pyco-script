@@ -129,8 +129,10 @@ static const test::case_t CASES[] = {
     {"a_compactions_placements_are_charged_their_probes", a_compactions_placements_are_charged_their_probes},
     {"a_growths_placements_are_charged_their_probes", a_growths_placements_are_charged_their_probes},
     {"a_reversal_in_place_is_charged_its_swapped_bytes", a_reversal_in_place_is_charged_its_swapped_bytes},
-    {"a_rows_step_is_spent_before_its_own_trap", a_rows_step_is_spent_before_its_own_trap},
-    {"a_block_made_is_charged_at_the_next_row", a_block_made_is_charged_at_the_next_row},
+    {"every_arrival_counts_its_stretch", every_arrival_counts_its_stretch},
+    {"a_stretch_is_counted_where_it_is_entered", a_stretch_is_counted_where_it_is_entered},
+    {"a_run_counts_the_same_again", a_run_counts_the_same_again},
+    {"a_block_made_is_charged_where_the_count_is_held", a_block_made_is_charged_where_the_count_is_held},
     {"a_rows_own_trap_stands_over_its_blocks_made", a_rows_own_trap_stands_over_its_blocks_made},
 };
 

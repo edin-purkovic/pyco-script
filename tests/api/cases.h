@@ -129,6 +129,9 @@ void bytes_of_no_value_change_no_answer(pyco_script::test::context_t *context);
 void every_type_crosses_by_every_mode(pyco_script::test::context_t *context);
 void drawn_types_cross_by_every_mode(pyco_script::test::context_t *context);
 
+// seed_tests.cpp: the seed a host gives its context's maps.
+void a_hosts_seed_changes_no_output(pyco_script::test::context_t *context);
+void a_hosts_key_holds_no_secret_of_the_hashs(pyco_script::test::context_t *context);
 // own_tests.cpp: values of a script's types in the host's own memory.
 void a_hosts_own_values_are_what_was_done_to_them(pyco_script::test::context_t *context);
 void a_hosts_own_value_begins_as_its_fields_do(pyco_script::test::context_t *context);

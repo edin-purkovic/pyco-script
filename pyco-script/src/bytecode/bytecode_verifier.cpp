@@ -8,6 +8,7 @@
 // bound bytecode.h gives (R19).
 
 #include "block.h"
+#include "charges.h"
 
 namespace pyco_script
 {
@@ -10451,12 +10452,67 @@ namespace pyco_script
             uint32_t maps;
         };
 
+        // Whether the straight line of a function's code ends with a row of `format`: a run goes on from it at an
+        // arrival, whose own stretch is counted there, or not at all.
+        static bool _ends_stretch(format_t format)
+        {
+            return (_ends_block(format) && format != format_t::host_call) || format == format_t::return_values || format == format_t::trap || format == format_t::trap_message;
+        }
+
+        // The stretches of the functions from `from` on (`verified_program_t`), after those before it. Two passes over
+        // each function's words: each instruction's own steps at its first word, marked where a stretch ends with it,
+        // and then from the last word back, each instruction's sum. A word that begins none holds 0, and every
+        // instruction is one step at least. False when refused.
+        static bool _sum_stretches(verified_program_t *verified, uint32_t from)
+        {
+            constexpr uint32_t ENDS = 1u << 31;
+            const program_t *program = &verified->_program;
+            const uint32_t functions = verified->_function_count;
+            if (functions == from)
+            {
+                return true;
+            }
+            const uint32_t *code = function(program, 0).code.data;
+            const function_t last = function(program, functions - 1);
+            const uint32_t kept = static_cast<uint32_t>(function(program, from).code.data - code);
+            const uint32_t words = static_cast<uint32_t>(last.code.data + last.code.count - code);
+            if (!_table_grown(verified->_allocator, &verified->_stretch_steps, &verified->_stretch_room, kept, words))
+            {
+                return false;
+            }
+            verified->_stretch_code = code;
+            for (uint32_t index = from; index < functions; index++)
+            {
+                const core::view_t<const uint32_t> own = function(program, index).code;
+                uint32_t *steps = verified->_stretch_steps + (own.data - code);
+                memset(steps, 0, sizeof(uint32_t) * own.count);
+                uint32_t length = 0;
+                for (uint32_t at = 0; at < own.count; at += length)
+                {
+                    instruction_t row = {};
+                    PYCO_SCRIPT_UNUSED(decode(own.data, own.count, at, &row, &length));
+                    steps[at] = instruction_steps(row.opcode, own.data + at) | (_ends_stretch(opcode_info(row.opcode).format) ? ENDS : 0);
+                }
+                uint64_t standing = 0;
+                for (uint32_t at = own.count; at-- > 0;)
+                {
+                    if (steps[at] != 0)
+                    {
+                        standing = (steps[at] & ~ENDS) + ((steps[at] & ENDS) != 0 ? 0 : standing);
+                        standing = standing > UINT32_MAX ? UINT32_MAX : standing;
+                        steps[at] = static_cast<uint32_t>(standing);
+                    }
+                }
+            }
+            return true;
+        }
+
         // The verified program's own tables, from what they held (`from`) to the block's counts (R6): each record's
         // layout, offsets, shape, marks and payloads, each function's call record, then the arrays, the maps and the
         // constants' places as the run reads them. `hashes` the strings' hashes a growth's maps order their keys by, or
         // null for the ranks; `named` the constants whose places the code verified reads (`_make_places`). False when
         // refused, the verified program then to be destroyed.
-        static bool _derive(const allocator_t *allocator, verified_program_t *verified, const _derived_t &from, const uint64_t *hashes, core::view_t<const uint32_t> named)
+        static bool _derive(const allocator_t *allocator, verified_program_t *verified, const _derived_t &from, const uint64_t *hashes, core::view_t<const uint32_t> named, bool stretches)
         {
             program_t *program = &verified->_program;
             uint32_t records = record_count(program);
@@ -10600,7 +10656,7 @@ namespace pyco_script
                                              .counted_place = place,
                                              .counted_bytes = static_cast<uint32_t>(end - place)};
             }
-            if (!_make_host_callees(verified))
+            if (!_make_host_callees(verified) || (stretches && !_sum_stretches(verified, from.functions)))
             {
                 return false;
             }
@@ -10623,7 +10679,7 @@ namespace pyco_script
             // The program's own tables (R6), from the program's allocator, which owns its block: the verifier has held
             // every size below 2^31, so each offset is 32 bits.
             *verified = {._program = *program, ._allocator = program->allocator, ._grown_blocks = {.allocator = program->allocator}};
-            bool derived = _derive(allocator, verified, {}, nullptr, {.data = named.data, .count = named.count});
+            bool derived = _derive(allocator, verified, {}, nullptr, {.data = named.data, .count = named.count}, options.stretches);
             core::destroy(&named);
             if (!derived)
             {
@@ -10672,7 +10728,7 @@ namespace pyco_script
             held->verifier = _make_verifier(allocator, &verified->_program, rejection, {.audit_pins = false, .room = true, .every_row = true});
             verified_t outcome = _verify_pass(&held->verifier);
             const core::array_t<uint32_t> &named = held->verifier.named_constants;
-            if (outcome == verified_t::accepted && !_derive(allocator, verified, {}, nullptr, {.data = named.data, .count = named.count}))
+            if (outcome == verified_t::accepted && !_derive(allocator, verified, {}, nullptr, {.data = named.data, .count = named.count}, true))
             {
                 outcome = verified_t::refused;
             }
@@ -10688,7 +10744,7 @@ namespace pyco_script
             verifier->resuming = true;
             core::clear(&verifier->named_constants);
             verified_t outcome = _verify_pass(verifier);
-            if (outcome == verified_t::accepted && !_derive(resumable->allocator, verified, resumable->derived, verifier->string_hashes.data, {.data = verifier->named_constants.data, .count = verifier->named_constants.count}))
+            if (outcome == verified_t::accepted && !_derive(resumable->allocator, verified, resumable->derived, verifier->string_hashes.data, {.data = verifier->named_constants.data, .count = verifier->named_constants.count}, true))
             {
                 outcome = verified_t::refused;
             }
@@ -10769,6 +10825,7 @@ namespace pyco_script
             core::free(verified->_allocator, verified->_offsets, sizeof(uint32_t) * verified->_field_room, alignof(uint32_t));
             core::free(verified->_allocator, verified->_callees, sizeof(callee_t) * verified->_function_room, alignof(callee_t));
             _free_host_callees(verified);
+            core::free(verified->_allocator, verified->_stretch_steps, sizeof(uint32_t) * verified->_stretch_room, alignof(uint32_t));
             core::free(verified->_allocator, verified->_array_headers, sizeof(array_header_t *) * verified->_array_room, alignof(array_header_t *));
             core::free(verified->_allocator, verified->_arrays, static_cast<size_t>(verified->_array_bytes), PLACE_ALIGNMENT);
             core::free(verified->_allocator, verified->_map_words, sizeof(uint64_t) * verified->_map_room, alignof(uint64_t));
@@ -10837,7 +10894,8 @@ namespace pyco_script
         bool verified_alike(const verified_program_t *whole, const verified_program_t *grown, core::string_builder_t *message)
         {
             if (whole->_program.block != grown->_program.block || whole->_record_count != grown->_record_count || whole->_field_count != grown->_field_count || whole->_function_count != grown->_function_count ||
-                whole->_constant_count != grown->_constant_count || whole->_string_count != grown->_string_count || whole->_array_count != grown->_array_count || whole->_map_count != grown->_map_count)
+                whole->_constant_count != grown->_constant_count || whole->_string_count != grown->_string_count || whole->_array_count != grown->_array_count || whole->_map_count != grown->_map_count ||
+                (whole->_stretch_steps == nullptr) != (grown->_stretch_steps == nullptr))
             {
                 return _unlike(message, "count of a table", 0);
             }
@@ -10869,6 +10927,14 @@ namespace pyco_script
                     one.counted_count != other.counted_count || one.counted_slots != other.counted_slots || one.counted_place != other.counted_place || one.counted_bytes != other.counted_bytes)
                 {
                     return _unlike(message, "function", index);
+                }
+                const uint64_t first = whole->_stretch_steps != nullptr ? static_cast<uint64_t>(one.code - whole->_stretch_code) : 0;
+                for (uint32_t word = 0; whole->_stretch_steps != nullptr && word < function(&whole->_program, index).code.count; word++)
+                {
+                    if (whole->_stretch_steps[first + word] != grown->_stretch_steps[first + word])
+                    {
+                        return _unlike(message, "stretch of a function", index);
+                    }
                 }
             }
             const allocator_t *allocator = whole->_allocator;

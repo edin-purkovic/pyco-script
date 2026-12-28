@@ -1,7 +1,7 @@
 // tools/constant_rows.inc - R30's reading in code (plans/006-abstraction 04 R30, AQ515): every row a compile-time run
 // dispatches, and every operand that selects a fixed table's entry, with the kinds of tools/constant_kinds.inc that
 // measure it, by name, or the reason it costs at most 2 instructions, a few words. A kind measures a row when its
-// charges name the row's fixed charge (`fixed_row(opcode)`, or the table's entry), so the fourth measure sets that
+// charges name the row's fixed charge (its row's in CHARGES, or its table's entry), so the fourth measure sets that
 // charge from its time. A row with a reason has no fixed charge: one machine operation, a move, a row whose work its
 // units already charge, or a family measured by its costliest row's kind, named in the reason.
 //

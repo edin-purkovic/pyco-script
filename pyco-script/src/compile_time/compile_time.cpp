@@ -461,7 +461,7 @@ namespace pyco_script
             uint64_t results[bytecode::RESULTS_MAXIMUM] = {};
             state->recording.refused = false;
             vm::ran_t ran = vm::compile_time::run(&state->machine, verified, index, {.data = &argument, .count = area.bytes != nullptr ? 1u : 0u}, results, &state->recording._view);
-            state->steps_run = vm::compile_time::saturated_sum(state->steps_run, state->machine.steps);
+            state->steps_run = bytecode::saturated_sum(state->steps_run, state->machine.steps);
             semantic::run_end_t end = semantic::run_end_t::ran;
             if (ran == vm::ran_t::trapped)
             {

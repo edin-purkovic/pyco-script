@@ -131,7 +131,7 @@ if(NOT result EQUAL 0)
 endif()
 
 # Sums by module of pyco-script/src, in the library's order (CMakeLists.txt's PYCO_SCRIPT_MODULES).
-set(modules core source diagnostics bytecode vm syntax semantic ir codegen compile_time api)
+set(modules core source diagnostics bytecode host vm syntax semantic ir codegen compile_time api)
 foreach(module IN LISTS modules)
     foreach(what IN ITEMS lines_count lines_covered branches_count branches_covered)
         set(${module}_${what} 0)

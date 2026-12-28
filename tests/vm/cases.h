@@ -44,6 +44,7 @@ void string_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t
 void array_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void a_bound_decides_its_trap_before_a_copy(pyco_script::test::context_t *context);
 void text_forms_write_as_the_evaluator_writes_them(pyco_script::test::context_t *context);
+void a_hosts_types_write_and_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void a_distinct_types_form_in_a_cycle_of_forms_writes_and_is_held(pyco_script::test::context_t *context);
 void a_trap_message_is_copied_out_as_the_evaluator_reads_it(pyco_script::test::context_t *context);
 void strings_are_released_at_every_exit(pyco_script::test::context_t *context);

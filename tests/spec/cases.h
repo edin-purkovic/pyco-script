@@ -67,6 +67,10 @@ void generics_end_refused_at_any_allocation(pyco_script::test::context_t *contex
 void compile_time_runs_end_refused_at_any_allocation(pyco_script::test::context_t *context);
 void mutated_examples_end_refused_at_any_allocation(pyco_script::test::context_t *context);
 void compilations_are_the_same_under_any_map_seed(pyco_script::test::context_t *context);
+void every_program_ends_alike_over_drawn_layouts(pyco_script::test::context_t *context);
+void every_place_holds_a_type_aligned_to_16(pyco_script::test::context_t *context);
+void a_refusal_over_given_layouts_ends_clean(pyco_script::test::context_t *context);
+void two_threads_count_one_value(pyco_script::test::context_t *context);
 void a_functions_places_are_counted_as_the_verifier_counts_them(pyco_script::test::context_t *context);
 void ir_survives_mutated_programs(pyco_script::test::context_t *context);
 // The source target of the coverage-guided fuzzer (plans/003 10 R20), a fuzzer::target_t whose `user_data` is the

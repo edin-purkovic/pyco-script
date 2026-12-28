@@ -735,6 +735,39 @@ namespace pyco_script
 
         // ---- memory (plans/005-data 01 R17) ------------------------------------------------------------------------
 
+        // Whether a struct's words of its host's layout (plans/007-boundary 01) are the section's and the block's.
+        static bool _declared_inside(const _machine_t *machine, const bytecode::record_t &row)
+        {
+            uint64_t words = bytecode::declared_layout_words(machine->program);
+            uint64_t last = uint64_t{row.length} + 1 + row.fields.count; // its size, its alignment, then one a field
+            return last <= words && _inside(machine, bytecode::declared_layout(machine->program, row).data, (last - row.length + 1) * sizeof(uint32_t));
+        }
+
+        // Whether record `index` is laid out so that every access of it is as C++ makes it, whoever laid it out: each
+        // field at a multiple of its own alignment, the struct's a multiple of each field's and of at most 16, the size
+        // a multiple of that; and no byte of it two fields', each field ending where the next one starts at the latest.
+        // A record a program lays out itself holds this by how it is placed, so it is held for a host's struct alone.
+        static bool _declared_held(const _machine_t *machine, uint32_t index)
+        {
+            bytecode::record_t row = bytecode::record(machine->program, index);
+            if (row.kind != bytecode::record_kind_t::structure || row.length == 0)
+            {
+                return true;
+            }
+            const bytecode::layout_t &whole = machine->layouts.data[index];
+            const uint64_t *places = machine->offsets.data + machine->field_first.data[index];
+            bool power = whole.alignment == 1 || whole.alignment == 2 || whole.alignment == 4 || whole.alignment == 8 || whole.alignment == 16;
+            bool held = power && whole.size >= whole.alignment && whole.size % whole.alignment == 0;
+            for (uint32_t field = row.fields.count; field > 0 && held; field--)
+            {
+                uint32_t type = row.fields.data[field - 1];
+                bytecode::layout_t own = type < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(type)) : machine->layouts.data[type - bytecode::RECORD_BASE];
+                uint64_t limit = field == row.fields.count ? whole.size : places[field];
+                held = own.alignment > 0 && whole.alignment % own.alignment == 0 && places[field - 1] % own.alignment == 0 && places[field - 1] + own.size <= limit;
+            }
+            return held;
+        }
+
         // The records inside the block, each of a kind, each field a scalar or an earlier record (R1's 1 and the memory
         // assumption), an enum's each an earlier struct record no other case or enum lists, from 1 to CASES_MAXIMUM of
         // them (005/03 C6), then laid out, each below MEMORY_BYTES_MAXIMUM. False when the allocator refused; a broken
@@ -778,7 +811,10 @@ namespace pyco_script
                 if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1) ||
                     !_assumed(machine, assumption_t::memory, !string || types.count == 0) || !_assumed(machine, assumption_t::memory, !array || types.count == 1) ||
                     !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::fixed || types.count == 1) ||
-                    !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.kind == bytecode::record_kind_t::function || row.length == 0) ||
+                    !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.kind == bytecode::record_kind_t::function || row.kind == bytecode::record_kind_t::structure || row.length == 0) ||
+                    // A struct's length says where its host's layout of it is (plans/007-boundary 01): the words inside
+                    // the block, before anything reads them. `_declared_held` holds what they say.
+                    !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::structure || row.length == 0 || _declared_inside(machine, row)) ||
                     !_assumed(machine, assumption_t::memory, !span || types.count == 1) ||
                     // A function value's (006/01 R1): no field, and a signature of the block's in its length.
                     !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::function || (types.count == 0 && row.length < bytecode::signature_count(program))))
@@ -843,7 +879,7 @@ namespace pyco_script
                     if (enumeration || optional)
                     {
                         uint32_t payload = type - bytecode::RECORD_BASE;
-                        if (!_assumed(machine, assumption_t::memory, bytecode::record(program, payload).kind == bytecode::record_kind_t::structure && machine->payload_enumerations.data[payload] == bytecode::NO_RECORD))
+                        if (!_assumed(machine, assumption_t::memory, bytecode::record(program, payload).kind == bytecode::record_kind_t::structure && bytecode::record(program, payload).length == 0 && machine->payload_enumerations.data[payload] == bytecode::NO_RECORD))
                         {
                             return true;
                         }
@@ -865,6 +901,7 @@ namespace pyco_script
                 first += bytecode::record(program, index).fields.count;
                 const bytecode::layout_t &layout = machine->layouts.data[index];
                 PYCO_SCRIPT_UNUSED(_assumed(machine, assumption_t::memory, layout.size <= bytecode::MEMORY_BYTES_MAXIMUM && layout.depth <= bytecode::RECORD_DEPTH_MAXIMUM));
+                PYCO_SCRIPT_UNUSED(_assumed(machine, assumption_t::memory, _declared_held(machine, index)));
             }
             return true;
         }
@@ -6015,7 +6052,7 @@ namespace pyco_script
             {
                 return false;
             }
-            bool scalar = form.kind == bytecode::text_kind_t::scalar || form.kind == bytecode::text_kind_t::enumeration;
+            bool scalar = form.kind == bytecode::text_kind_t::scalar || form.kind == bytecode::text_kind_t::enumeration || form.kind == bytecode::text_kind_t::handle;
             *type = scalar ? form.operand : bytecode::RECORD_BASE + form.operand;
             return true;
         }
@@ -6170,6 +6207,24 @@ namespace pyco_script
                         }
                     }
                     return _text_scalar(writer, type, value, nullptr) && _text_close(writer, closings);
+                }
+                case bytecode::text_kind_t::handle:
+                {
+                    // Its name, then its 64 bits, four at a time from the highest, never by a specifier's.
+                    bool plain = specifier == nullptr || (specifier->letter == core::specifier_letter_t::none && !specifier->zero_pad && !specifier->has_width && !specifier->has_precision);
+                    writer->broken = writer->broken || !_assumed(machine, assumption_t::memory, plain && form.operand == static_cast<uint32_t>(bytecode::type_t::uint64));
+                    if (writer->broken)
+                    {
+                        return false;
+                    }
+                    uint64_t value = top ? bits : _field_bits(at, form.operand);
+                    bool written = _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("(0x"));
+                    for (uint32_t taken = 0; taken < 64 && written; taken += 4)
+                    {
+                        const char digit = "0123456789abcdef"[value << taken >> 60];
+                        written = _text_write(writer, {.data = &digit, .length = 1});
+                    }
+                    return written && _text_write(writer, core::text(")")) && _text_close(writer, closings);
                 }
                 case bytecode::text_kind_t::string:
                 {

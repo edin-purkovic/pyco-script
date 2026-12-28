@@ -230,6 +230,13 @@ namespace pyco_script
                     // A tag of no case (R25), which only bytecode made by hand holds: its integer.
                     return _write_scalar(writer, type, bits, nullptr) && _write_closings(writer, closings);
                 }
+                case text_kind_t::handle:
+                {
+                    // Its 64 bits, sixteen digits (20), whatever the specifier: its form takes none (`_check_format`).
+                    const core::format_specifier_t digits = {.zero_pad = true, .has_width = true, .letter = core::specifier_letter_t::hexadecimal, .width = 16};
+                    return _write_name(writer, form.name_first, form.name_length) && _write(writer, core::text("(0x")) &&
+                           _write_scalar(writer, type_t::uint64, top ? register_bits : _scalar_at(type_t::uint64, at), &digits) && _write(writer, core::text(")")) && _write_closings(writer, closings);
+                }
                 case text_kind_t::string:
                 {
                     uint64_t word = 0;

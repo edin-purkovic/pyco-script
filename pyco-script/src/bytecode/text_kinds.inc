@@ -20,3 +20,4 @@ PYCO_SCRIPT_TEXT_KIND(fixed, "fixed") // 005/06 R12: its elements in place, its 
 PYCO_SCRIPT_TEXT_KIND(map, "map")     // 005/07: its entries in order, `key: value`; children its key's, its value's
 PYCO_SCRIPT_TEXT_KIND(span, "span")   // 005/07 R23, R26: an array's, its elements where its storage holds them; empty `[]T{}`
 PYCO_SCRIPT_TEXT_KIND(vector, "vector") // 005/08 Q11: `vec3(1.0, 2.0, 3.0)`, its name, its components its children
+PYCO_SCRIPT_TEXT_KIND(handle, "handle") // 007/01: `test.object(0x0000000000000002)`, a host's handle, its name and its 64 bits

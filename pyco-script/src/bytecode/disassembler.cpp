@@ -107,7 +107,7 @@ namespace pyco_script
                     _text(disassembly, core::text(" "));
                     _text_name(disassembly, form.name_first, form.name_length);
                 }
-                if (form.kind == text_kind_t::scalar || form.kind == text_kind_t::enumeration)
+                if (form.kind == text_kind_t::scalar || form.kind == text_kind_t::enumeration || form.kind == text_kind_t::handle)
                 {
                     _text(disassembly, core::text(" "));
                     _text(disassembly, form.operand < TYPE_COUNT ? type_name(static_cast<type_t>(form.operand)) : core::text("?"));
@@ -1076,6 +1076,33 @@ namespace pyco_script
             return true;
         }
 
+        // A struct's layout as its host declares it (plans/007-boundary 01 H5): `; declared: 48 bytes, aligned to 16,
+        // its fields at 4, 8, 16`; or where its words should be, for one past the section's end, which only a block no
+        // verifier took has.
+        static void _declared_layout(_disassembly_t *disassembly, const record_t &row)
+        {
+            if (row.kind != record_kind_t::structure || row.length == 0)
+            {
+                return;
+            }
+            if (uint64_t{row.length} - 1 + DECLARED_LAYOUT_WORDS + row.fields.count > declared_layout_words(disassembly->program))
+            {
+                _text(disassembly, core::text("; declared at "));
+                _unsigned(disassembly, row.length - 1);
+                return;
+            }
+            core::view_t<const uint32_t> declared = declared_layout(disassembly->program, row);
+            _text(disassembly, core::text("; declared: "));
+            _unsigned(disassembly, declared.data[0]);
+            _text(disassembly, core::text(" bytes, aligned to "));
+            _unsigned(disassembly, declared.data[1]);
+            for (uint32_t field = DECLARED_LAYOUT_WORDS; field < declared.count; field++)
+            {
+                _text(disassembly, core::text(field == DECLARED_LAYOUT_WORDS ? ", its fields at " : ", "));
+                _unsigned(disassembly, declared.data[field]);
+            }
+        }
+
         // The records and the struct constants (plans/005-data 01 R17): `record 1: record 0, float64, bool`, an enum's
         // `record 3: enum of record 0, record 1` (03 R9), and `struct constant 0: record 0, 01 00 00 00 02 00 00 00`.
         static void _records(_disassembly_t *disassembly)
@@ -1140,6 +1167,7 @@ namespace pyco_script
                         _unsigned(disassembly, type);
                     }
                 }
+                _declared_layout(disassembly, row);
                 _text(disassembly, core::text("\n"));
             }
             // The signatures (006/01 R3): `signature 0: (& int32, address) -> (int32); slots parameter record 4 at 0`.
@@ -1289,7 +1317,7 @@ namespace pyco_script
                     _text(disassembly, core::text(" "));
                     _text_name(disassembly, form.name_first, form.name_length);
                 }
-                bool typed = form.kind == text_kind_t::scalar || form.kind == text_kind_t::enumeration;
+                bool typed = form.kind == text_kind_t::scalar || form.kind == text_kind_t::enumeration || form.kind == text_kind_t::handle;
                 _text(disassembly, core::text(", "));
                 if (typed && form.operand < TYPE_COUNT)
                 {
@@ -1334,6 +1362,37 @@ namespace pyco_script
                 _text(disassembly, core::text(": form "));
                 _unsigned(disassembly, format.form);
                 _specifier(disassembly, format);
+                _text(disassembly, core::text("\n"));
+            }
+            // What the program uses of its host (plans/007-boundary 01): `host type: form 3`, and `host constant
+            // test.LIMIT: form 0, 10`, a scalar's value by its type, an enum's `case 2`, a string's `string 1`, any
+            // other's `constant 4`.
+            for (uint32_t index = 0; index < host_type_count(program); index++)
+            {
+                _text(disassembly, core::text("host type: form "));
+                _unsigned(disassembly, host_type(program, index));
+                _text(disassembly, core::text("\n"));
+            }
+            for (uint32_t index = 0; index < host_constant_count(program); index++)
+            {
+                const host_constant_t constant = host_constant(program, index);
+                const text_form_t *form = constant.form < text_form_count(program) ? &text_form(program, constant.form) : nullptr;
+                _text(disassembly, core::text("host constant "));
+                disassembly->kept = disassembly->kept && core::append_escaped(disassembly->out, constant.name);
+                _text(disassembly, core::text(": form "));
+                _unsigned(disassembly, constant.form);
+                _text(disassembly, core::text(", "));
+                if (form != nullptr && form->kind == text_kind_t::scalar && form->operand < TYPE_COUNT)
+                {
+                    _value(disassembly, static_cast<type_t>(form->operand), constant.value);
+                }
+                else
+                {
+                    bool enumeration = form != nullptr && form->kind == text_kind_t::enumeration;
+                    bool string = form != nullptr && form->kind == text_kind_t::string;
+                    _text(disassembly, core::text(enumeration ? "case " : string ? "string " : "constant "));
+                    _unsigned(disassembly, constant.value);
+                }
                 _text(disassembly, core::text("\n"));
             }
         }

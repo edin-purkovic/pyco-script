@@ -263,6 +263,7 @@ namespace pyco_script
             core::destroy(&model->conversion_methods);
             core::destroy(&model->constraint_interfaces);
             core::destroy(&model->string_bytes);
+            core::destroy(&model->layout_words);
             for (uint32_t table = 0; table < model->files.count + model->instance_tables.count; table++)
             {
                 file_model_t &side = table < model->files.count ? core::at(&model->files, table) : core::at(&model->instance_tables, table - model->files.count);

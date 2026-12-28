@@ -430,7 +430,7 @@ namespace pyco_script
             uint64_t argument = 0;
             if (area.size > 0)
             {
-                area.bytes = static_cast<uint8_t *>(core::allocate(state->allocator, area.size, 8));
+                area.bytes = static_cast<uint8_t *>(core::allocate(state->allocator, area.size, bytecode::PLACE_ALIGNMENT));
                 if (area.bytes == nullptr)
                 {
                     return semantic::run_end_t::refused;
@@ -487,7 +487,7 @@ namespace pyco_script
             if (area.bytes != nullptr)
             {
                 vm::compile_time::release_area(&state->machine, area.record, area.bytes);
-                core::free(state->allocator, area.bytes, area.size, 8);
+                core::free(state->allocator, area.bytes, area.size, bytecode::PLACE_ALIGNMENT);
             }
             PYCO_SCRIPT_ASSERT(state->counter.used == 0, "a run gives back all it held, returned or trapped (R6)");
             // Every run starts alike (AQ476): the stacks and the frames' memory a run grew given back, and the count

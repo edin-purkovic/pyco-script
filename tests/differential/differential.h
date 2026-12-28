@@ -110,6 +110,13 @@ namespace pyco_script
         // interpreter gives one (005/05); an array's elements' leaves go into `elements`, together, after each
         // element's own arrays, its leaf their first there above its length (005/06). False when the allocator refused.
         [[nodiscard]] bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements);
+        // Bytes at a multiple of 16, of which a run's areas for its entry's structs are made: an area's record may ask
+        // for as much (plans/007-boundary 01 H6).
+        struct place_t
+        {
+            alignas(bytecode::PLACE_ALIGNMENT) uint8_t bytes[bytecode::PLACE_ALIGNMENT];
+        };
+
         // The entry's arguments as a host gives them when it passes none: a zero for each of its bytecode parameters,
         // a struct parameter's or result's address among them, which the runs replace with an area of their own (01-3,
         // R10). False when the allocator refused.

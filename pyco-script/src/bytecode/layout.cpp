@@ -219,14 +219,22 @@ namespace pyco_script
                 case record_kind_t::quaternion:
                 case record_kind_t::matrix:
                 {
-                    // Its fields in order, each at its alignment.
+                    // Its fields in order, each at its alignment; or, a host's struct, as its host declares it, its
+                    // fields' types giving its depth alone (plans/007-boundary 01 H5).
+                    core::view_t<const uint32_t> declared = declared_layout(program, row);
                     _placing_t placing = {.size = 0, .alignment = 1, .depth = 0};
-                    for (uint32_t field = 0; field < row.fields.count; field++)
+                    for (uint32_t field = 0; field < row.fields.count; field++, at++)
                     {
                         uint32_t type = row.fields.data[field];
-                        offsets[at++] = _place(&placing, type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)) : layouts[type - RECORD_BASE]);
+                        offsets[at] = _place(&placing, type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)) : layouts[type - RECORD_BASE]);
+                        offsets[at] = declared.count > 0 ? declared.data[DECLARED_LAYOUT_WORDS + field] : offsets[at];
                     }
                     layouts[index] = _finish(placing, row.fields.count);
+                    if (declared.count > 0)
+                    {
+                        layouts[index].size = declared.data[0];
+                        layouts[index].alignment = declared.data[1];
+                    }
                     break;
                 }
                 }

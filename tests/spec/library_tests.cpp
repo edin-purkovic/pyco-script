@@ -6,11 +6,13 @@
 #include "cases.h"
 
 #include "differential/differential.h"
+#include "differential/drawn_layouts.h"
 #include "fuzzer/fuzzer.h"
 #include "generator/generator.h"
 
 #include <pyco-script/pyco_script.h>
 #include <pyco-script/src/compile_time/compile_time.h>
+#include <pyco-script/src/core/atomic.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -725,8 +727,9 @@ static bool _places_counted(const allocator_t *allocator, const ir::program_t *i
 // `seed` and everything allocated from `allocator`: resolved, checked with `main` required, built, each function
 // verified as built (api/compiler.cpp), generated with debug info, then optimized and generated again. False when an
 // allocator refused, or when the verifier refused a function, its message printed, so codegen never reads a program
-// the API would not give it (AQ113). With `places`, its functions' places are held to the verifier's count.
-static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out, _places_t *places)
+// the API would not give it (AQ113). With `places`, its functions' places are held to the verifier's count; with
+// `layouts`, its structs are given theirs.
+static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out, _places_t *places, semantic::layout_giver_t layouts = {})
 {
     _mutated_example_t files = {.specification = specification, .example = example, .mutated_file = UINT32_MAX, .mutated_text = {}};
     semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
@@ -741,7 +744,7 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
     compile_time::state_t running = compile_time::state(allocator, &program, &registry, seed, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     bool kept = semantic::resolve(source, specification->files.data[example->first_file].path, &registry, &interner, &list, &program, {.map_seed = seed}) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed, .runner = compile_time::runner(&running)});
+                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed, .runner = compile_time::runner(&running), .layouts = layouts});
     compile_time::destroy(&running);
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
     kept = kept && !model.run_faulted && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}) == ir::built_t::built);
@@ -818,6 +821,603 @@ static bool _add_own(spec::specification_t *specification, const _own_file_t *fi
         kept = core::push(&specification->files, spec::example_file_t{.example = example, .path = core::text(files[file].path), .text = core::text(files[file].text), .offset = 0});
     }
     return kept && core::push(&specification->examples, spec::example_t{.fence = 0, .bytes = false, .anchor = core::text("the case's own"), .text = core::text(files[0].text), .hash = 0, .first_file = first_file, .file_count = count, .first_tag = 0, .tag_count = 0, .first_line_start = 0, .line_start_count = 0});
+}
+
+template <typename T>
+static bool _alike(const core::array_t<T> &first, const core::array_t<T> &second)
+{
+    return first.count == second.count && (first.count == 0 || memcmp(first.data, second.data, sizeof(T) * first.count) == 0);
+}
+
+// Whether a compile reported a limit counted in bytes, which a larger layout may pass where the plain one did not: a
+// compile's memory (E9903), a program's bytes and forms (E9913), a struct's bytes (E9915) or a frame's (E9916).
+static bool _past_bytes(const spec::compiled_t &compiled)
+{
+    bool past = false;
+    for (uint32_t index = 0; index < compiled.reported.count; index++)
+    {
+        diagnostics::code_t code = compiled.reported.data[index].code;
+        past = past || code == diagnostics::code_t::e9903 || code == diagnostics::code_t::e9913 || code == diagnostics::code_t::e9915 || code == diagnostics::code_t::e9916;
+    }
+    return past;
+}
+
+void every_program_ends_alike_over_drawn_layouts(test::context_t *context)
+{
+    // plans/007-boundary 01 H5, H6, H11: a struct's layout may be given to it, with bytes of no field and at an
+    // alignment past its fields', and changes nothing a program observes. Every example of docs/language that runs and
+    // 40 generated programs, compiled once more with a layout drawn for each struct: `spec::compile` holds the
+    // interpreter's run, which knows no layout, the evaluator's and the VM's alike, as built and optimized, and the
+    // VM's results, trap and message are those of the program with the layouts of its fields' types. A program whose
+    // larger structs pass a limit counted in bytes is counted apart; any other difference fails.
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    test::random_t random = {.state = test::seed(context)};
+    core::array_t<generator::program_t> generated = {.allocator = context->allocator};
+    core::array_t<uint32_t> added = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
+    uint32_t ran = 0;
+    uint32_t over = 0;   // those with a struct given a layout
+    uint32_t past = 0;   // those past a limit counted in bytes
+    uint32_t differ = 0;
+    uint32_t held = 0; // those whose bytecode holds a declared layout, so the draws reach what runs
+    differential::layout_draw_t draws = {};
+    for (uint32_t index = 0; index < specification.examples.count; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        if (example.file_count == 0)
+        {
+            continue;
+        }
+        spec::compiled_t plain = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, index, &plain));
+        if (plain.ran && plain.internal.bytes.count == 0)
+        {
+            ran++;
+            differential::layout_draw_t draw = {.seed = test::next(&random), .left = {.allocator = context->allocator}, .drawn = 0, .raised = 0, .plain = 0};
+            spec::compiled_t drawn = {.allocator = context->allocator, .layouts = differential::drawn_layouts(&draw)};
+            PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, index, &drawn));
+            bool alike = drawn.ran && drawn.internal.bytes.count == 0 && drawn.vm_trap == plain.vm_trap && drawn.vm_has_message == plain.vm_has_message && _alike(drawn.vm_results, plain.vm_results) &&
+                         _alike(drawn.vm_text, plain.vm_text) && _alike(drawn.vm_elements, plain.vm_elements) && _alike(drawn.vm_message, plain.vm_message);
+            if (!drawn.ran && drawn.internal.bytes.count == 0 && _past_bytes(drawn))
+            {
+                past++;
+            }
+            else if (!alike)
+            {
+                differ++;
+                core::string_view_t shown = example.text;
+                printf("example %u (#%.*s) ends otherwise over the layouts of draw %llu (ran %u, trap %u and %u): %.*s\n%.*s\n", index, static_cast<int>(example.anchor.length), example.anchor.data, static_cast<unsigned long long>(draw.seed), drawn.ran ? 1u : 0u,
+                       static_cast<uint32_t>(plain.vm_trap), static_cast<uint32_t>(drawn.vm_trap), static_cast<int>(drawn.internal.bytes.count), drawn.internal.bytes.data, static_cast<int>(shown.length), shown.data);
+            }
+            over += draw.drawn > 0 ? 1 : 0;
+            held += bytecode::program(&drawn.bytecode)->block != nullptr && bytecode::declared_layout_words(bytecode::program(&drawn.bytecode)) > 0 ? 1 : 0;
+            draws.drawn += draw.drawn;
+            draws.raised += draw.raised;
+            draws.plain += draw.plain;
+            differential::destroy(&draw);
+            spec::destroy(&drawn);
+        }
+        spec::destroy(&plain);
+    }
+    printf("pyco-script-spec-tests: %u programs run, %u of them over drawn layouts: %u structs given one of their own, %u of them aligned to 16 by it alone, and %u the one their fields give; %u programs hold a declared layout; %u past a limit in bytes, %u ended otherwise\n", ran, over, draws.drawn, draws.raised, draws.plain, held, past, differ);
+    PYCO_SCRIPT_CHECK(context, differ == 0 && over > 40 && held > 40 && draws.raised > 20 && draws.plain > 20);
+    core::destroy(&added);
+    _destroy_generated(&generated);
+    spec::destroy(&specification);
+}
+
+// An allocator that aligns a block as it is asked to and no more, over `user_data`'s: a place that holds a record at 16
+// and asks for 8 is wrong at every run, where the heap's blocks would hide it.
+static void *_exact_allocate(void *user_data, size_t size, size_t alignment)
+{
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(static_cast<const allocator_t *>(user_data), size + alignment, 2 * alignment));
+    return block == nullptr ? nullptr : block + alignment;
+}
+
+static void _exact_free(void *user_data, void *pointer, size_t size, size_t alignment)
+{
+    core::free(static_cast<const allocator_t *>(user_data), static_cast<uint8_t *>(pointer) - alignment, size + alignment, 2 * alignment);
+}
+
+static void _print_reported(test::context_t *context, const spec::compiled_t &compiled)
+{
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    if (diagnostics::render_text(&compiled.diagnostics, &compiled.registry, &out))
+    {
+        printf("%.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    core::destroy(&out);
+}
+
+// Every struct aligned to 16, its fields 4 bytes apart at least.
+static bool _give_sixteen(void *, const semantic::model_t *, semantic::symbol_t, core::view_t<const bytecode::layout_t> fields, core::array_t<uint32_t> *words)
+{
+    uint32_t first = words->count;
+    bool kept = core::push(words, 0u) && core::push(words, static_cast<uint32_t>(bytecode::PLACE_ALIGNMENT));
+    uint64_t end = 0;
+    for (uint32_t field = 0; field < fields.count && kept; field++)
+    {
+        uint64_t alignment = fields.data[field].alignment;
+        uint64_t offset = (end + alignment - 1) / alignment * alignment;
+        kept = core::push(words, static_cast<uint32_t>(offset));
+        end = offset + fields.data[field].size + 4;
+    }
+    if (kept)
+    {
+        words->data[first] = static_cast<uint32_t>(bytecode::place_aligned(end));
+    }
+    return kept;
+}
+
+namespace
+{
+    struct _placed_t
+    {
+        const char *name;
+        const char *text; // after `wide`, below
+        int64_t results[4];
+        uint32_t count;
+    };
+
+    const char _WIDE[] = "wide :: struct { x int, y int64 }\n\n";
+    // Each place of the table of 007/01 H6, by a program that ends as worked out here by hand.
+    const _placed_t _PLACES[] = {
+        {"frames, their memory and their arguments", R"pyco(deeper :: function(held wide, left int) wide {
+    mine := wide { .x = held.x + 1, .y = held.y * 2 }
+    if left == 0 {
+        return mine
+    }
+    return deeper(mine, left - 1)
+}
+
+main :: function() (int, int64) {
+    ended := deeper(wide { .x = 1, .y = 1 }, 9)
+    return ended.x, ended.y
+}
+)pyco", {11, 1024}, 2},
+        {"a frame after one whose bytes are no multiple of 16", R"pyco(grow :: function(&mutable held wide) {
+    held.x += 1
+}
+
+raise :: function(&mutable count int) int64 {
+    mine := wide { .x = count * 2, .y = 5 }
+    grow(&mutable mine)
+    kept := mine
+    grow(&mutable kept)
+    count += kept.x
+    return mine.y + int64(kept.x)
+}
+
+counted :: function(from int) (int, int64) {
+    count := from
+    held := [from, from]
+    high := raise(&mutable count)
+    held.push(count)
+    return held[2] + held.length(), high
+}
+
+main :: function() (int, int64) {
+    count, high := counted(4)
+    return count, high
+}
+)pyco", {17, 15}, 2},
+        {"a host's areas for an entry's structs", R"pyco(main :: function() (wide, int, wide) {
+    return wide { .x = 5, .y = 6 }, 7, wide { .x = 8, .y = 9 }
+}
+)pyco", {5, 6, 7, 8}, 4}, // the last's y after them
+        {"an array's block", R"pyco(main :: function() (int, int64) {
+    held := []wide{}
+    for index in 0 ..< 20 {
+        held.push(wide { .x = index, .y = 3 })
+    }
+    shared := held
+    shared[4] = wide { .x = 100, .y = 1 }
+    held.insert(0, wide { .x = 1, .y = 1 })
+    total := 0
+    high := int64(0)
+    for item in held {
+        total += item.x
+        high += item.y
+    }
+    for &item in shared {
+        total += item.x
+        high += item.y
+    }
+    return total, high
+}
+)pyco", {477, 119}, 2},
+        {"an interface value's block", R"pyco(summed :: interface { sum :: function() int64 }
+
+wide.sum :: function() int64 {
+    return int64(this.x) + this.y
+}
+
+main :: function() int64 {
+    first := summed(wide { .x = 1, .y = 2 })
+    all := []summed{}
+    all.push(first)
+    all.push(wide { .x = 3, .y = 4 })
+    total := first.sum()
+    for item in all {
+        total += item.sum()
+    }
+    return total
+}
+)pyco", {13}, 1},
+        {"a map's block, its keys and its values", R"pyco(main :: function() (int, int64, int) {
+    held := [int: wide]{}
+    keyed := [wide: int]{}
+    for index in 0 ..< 20 {
+        held[index] = wide { .x = index, .y = 2 }
+        keyed[wide { .x = index, .y = 1 }] = index * 2
+    }
+    total := 0
+    if item := held.remove(3) {
+        total += item.x * 1000
+    }
+    if &mutable value := held[5] {
+        value.x = 50
+    }
+    high := int64(0)
+    for value in held {
+        total += value.x
+        high += value.y
+    }
+    for key, value in keyed {
+        total += key.x + value
+    }
+    return total, high, keyed[wide { .x = 7, .y = 1 }] ?? -1
+}
+)pyco", {3802, 38, 14}, 3},
+        {"constants read in place, their copies and the loader's", R"pyco(named :: struct { x int, label string, spot wide }
+
+# Each of these takes a multiple of 8 bytes and not of 16, whichever the loader makes first: the next needs its rounding.
+FEW :: [7]
+LAST :: [8]
+FEW_BY :: [1: 3]
+LAST_BY :: [1: 4]
+START :: wide { .x = 5, .y = 6 }
+ALL :: [wide { .x = 1, .y = 2 }, wide { .x = 3, .y = 4 }]
+BY_NUMBER :: [1: wide { .x = 7, .y = 8 }, 2: wide { .x = 9, .y = 10 }]
+NAMED :: [named { .x = 1, .label = "ab", .spot = START }, named { .x = 2, .label = "cde", .spot = wide { .x = 2, .y = 2 } }]
+
+sum :: function(&held wide) int64 {
+    return int64(held.x) + held.y
+}
+
+main :: function() (int64, int) {
+    total := sum(START)
+    for item in FEW {
+        total += int64(item)
+    }
+    for item in FEW_BY {
+        total += int64(item)
+    }
+    for &item in ALL {
+        copied := item
+        copied.x += 1
+        total += sum(copied)
+    }
+    if &item := BY_NUMBER[2] {
+        copied := item
+        copied.x += 1
+        total += sum(copied)
+    }
+    for &item in NAMED {
+        total += sum(item.spot)
+    }
+    for item in LAST {
+        total += int64(item)
+    }
+    for item in LAST_BY {
+        total += int64(item)
+    }
+    held := NAMED
+    held.push(named { .x = 3, .label = "c", .spot = START })
+    return total, held.length() * 10 + held[1].label.length()
+}
+)pyco", {80, 33}, 2},
+        {"sort_by's elements while they move", R"pyco(last_first :: function(&item wide) int {
+    return -item.x
+}
+
+main :: function() (int64, int64) {
+    held := [wide { .x = 3, .y = 1 }, wide { .x = 1, .y = 2 }, wide { .x = 2, .y = 3 }]
+    held.sort_by(last_first)
+    fixed := [3]wide{}
+    fixed[0] = wide { .x = 1, .y = 4 }
+    fixed[1] = wide { .x = 3, .y = 5 }
+    fixed[2] = wide { .x = 2, .y = 6 }
+    fixed.sort_by(last_first)
+    return held[0].y * 100 + held[1].y * 10 + held[2].y, fixed[0].y * 100 + fixed[1].y * 10 + fixed[2].y
+}
+)pyco", {132, 564}, 2},
+        {"a compile-time run's area", R"pyco(made :: function(count int) wide {
+    held := []wide{}
+    for index in 0 ..< count {
+        held.push(wide { .x = index, .y = 1 })
+    }
+    by_number := [int: wide]{}
+    for item in held {
+        by_number[item.x] = item
+    }
+    total := wide{}
+    for item in by_number {
+        total.x += item.x
+        total.y += item.y
+    }
+    return total
+}
+
+MADE :: made(10)
+
+main :: function() (int, int64) {
+    return MADE.x, MADE.y
+}
+)pyco", {45, 10}, 2},
+        {"a value inside another", R"pyco(shape :: enum { empty, at(spot wide), between(first wide, last wide) }
+held :: struct { flag bool, maybe ?wide, pair [2]wide, shown shape }
+
+main :: function() (int, int, int64) {
+    value := held { .flag = true, .maybe = wide { .x = 1, .y = 2 }, .shown = shape.between(wide { .x = 3, .y = 4 }, wide { .x = 5, .y = 6 }) }
+    value.pair[1] = wide { .x = 7, .y = 8 }
+    copied := value
+    copied.pair[0] = copied.pair[1]
+    total := copied.pair[0].x * 10 + value.pair[0].x
+    inside := 0
+    high := int64(0)
+    if spot := copied.maybe {
+        inside += spot.x
+        high += spot.y
+    }
+    match copied.shown {
+        .empty => inside = -1
+        .at(spot) => inside = spot.x
+        .between(first, last) => {
+            inside += first.x * 10 + last.x * 100
+            high += first.y * 10 + last.y * 100
+        }
+    }
+    return total, inside, high
+}
+)pyco", {70, 531, 642}, 3},
+    };
+} // namespace
+
+void every_place_holds_a_type_aligned_to_16(test::context_t *context)
+{
+    // plans/007-boundary 01 H6: every struct of these programs aligned to 16, as a host's may be, over blocks aligned
+    // as they were asked to be and no more, and each program ends as worked out by hand. A build with asserts holds
+    // each record the VM copies, zeroes or fills to its alignment, and the undefined behaviour sanitizer each header.
+    const allocator_t exact = {.allocate = _exact_allocate, .reallocate = nullptr, .free = _exact_free, .user_data = const_cast<allocator_t *>(context->allocator)};
+    char text[4096];
+    for (const _placed_t &placed : _PLACES)
+    {
+        int length = snprintf(text, sizeof(text), "%s%s", _WIDE, placed.text);
+        PYCO_SCRIPT_REQUIRE(context, length > 0 && static_cast<size_t>(length) < sizeof(text));
+        spec::specification_t specification = {.allocator = context->allocator};
+        const _own_file_t files[] = {{"main.pyco", text}};
+        PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, files, 1));
+        spec::compiled_t compiled = {.allocator = &exact, .layouts = {.user_data = nullptr, .give = _give_sixteen}};
+        PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+        bool ended = compiled.ran && compiled.internal.bytes.count == 0 && compiled.vm_trap == bytecode::trap_t::none && compiled.vm_results.count >= placed.count && bytecode::declared_layout_words(bytecode::program(&compiled.bytecode)) > 0;
+        for (uint32_t result = 0; result < placed.count && ended; result++)
+        {
+            ended = compiled.vm_results.data[result] == static_cast<uint64_t>(placed.results[result]);
+        }
+        if (!ended)
+        {
+            printf("%s: ran %u, trap %u, %u results: %.*s\n", placed.name, compiled.ran ? 1u : 0u, static_cast<uint32_t>(compiled.vm_trap), compiled.vm_results.count, static_cast<int>(compiled.internal.bytes.count), compiled.internal.bytes.data);
+            for (uint32_t result = 0; result < compiled.vm_results.count; result++)
+            {
+                printf("  %lld\n", static_cast<long long>(compiled.vm_results.data[result]));
+            }
+            _print_reported(context, compiled);
+        }
+        PYCO_SCRIPT_CHECK(context, ended);
+        spec::destroy(&compiled);
+        spec::destroy(&specification);
+    }
+}
+
+void a_refusal_over_given_layouts_ends_clean(test::context_t *context)
+{
+    // plans/007-boundary 01: a compile whose structs are given their layouts, its constants run at compile time among
+    // them, refused at allocations spread over the whole of it, ends refused with nothing left.
+    char text[4096];
+    const _placed_t *placed = nullptr;
+    for (const _placed_t &each : _PLACES)
+    {
+        placed = strcmp(each.name, "a compile-time run's area") == 0 ? &each : placed;
+    }
+    PYCO_SCRIPT_REQUIRE(context, placed != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, snprintf(text, sizeof(text), "%s%s", _WIDE, placed->text) > 0);
+    spec::specification_t specification = {.allocator = context->allocator};
+    const _own_file_t files[] = {{"main.pyco", text}};
+    PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, files, 1));
+    test::random_t random = {.state = test::seed(context)};
+    uint64_t made = 0;
+    uint64_t stride = 1;
+    uint32_t refusals = 0;
+    bool clean = true;
+    uint64_t refused = 0; // none at first, which counts them
+    while (clean && refused <= made)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+        const allocator_t *allocator = core::allocator_of(&tracking);
+        _seeded_t out = {.text = {.bytes = {.allocator = allocator}}, .json = {.bytes = {.allocator = allocator}}, .built = {.bytes = {.allocator = allocator}}, .optimized = {.bytes = {.allocator = allocator}}};
+        bool kept = _compile_seeded(&specification, &specification.examples.data[0], allocator, 0, &out, nullptr, {.user_data = nullptr, .give = _give_sixteen});
+        bool generated = out.optimized.bytes.count > 0;
+        _destroy_seeded(&out);
+        clean = (refused == 0 ? kept && generated : !kept) && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        if (!clean)
+        {
+            printf("refusing allocation %llu: kept %u, %llu live\n", static_cast<unsigned long long>(refused), kept ? 1u : 0u, static_cast<unsigned long long>(core::live_count(&tracking)));
+        }
+        if (refused == 0)
+        {
+            made = core::allocation_count(&tracking);
+            stride = 1 + made / 400;
+        }
+        refused = refused == 0 ? 1 + test::below(&random, static_cast<uint32_t>(stride)) : refused + stride;
+        refusals++;
+        core::destroy(&tracking);
+    }
+    printf("pyco-script-spec-tests: a compile over given layouts refused at %u of its %llu allocations\n", refusals - 1, static_cast<unsigned long long>(made));
+    PYCO_SCRIPT_CHECK(context, clean && refusals > 200);
+    spec::destroy(&specification);
+}
+
+// A heap two threads may share, which counts the blocks live.
+static void *_counted_heap_allocate(void *user_data, size_t size, size_t alignment)
+{
+    void *block = core::allocate(heap_allocator(), size, alignment);
+    core::add_relaxed(static_cast<uint32_t *>(user_data), block == nullptr ? 0u : 1u);
+    return block;
+}
+
+static void _counted_heap_free(void *user_data, void *pointer, size_t size, size_t alignment)
+{
+    core::subtract_ordered(static_cast<uint32_t *>(user_data), 1);
+    core::free(heap_allocator(), pointer, size, alignment);
+}
+
+namespace
+{
+    struct _sharer_t
+    {
+        const bytecode::verified_program_t *program;
+        uint32_t function;
+        uint8_t *held; // the shared value's area
+        const allocator_t *run;
+        uint64_t result;
+        bool returned;
+    };
+} // namespace
+
+static void _share(void *argument)
+{
+    _sharer_t *sharer = static_cast<_sharer_t *>(argument);
+    vm::context_t machine = {};
+    if (vm::create({.allocator = nullptr, .recursion_limit = 0, .step_budget = 1ull << 40, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
+    {
+        const uint64_t passed[] = {reinterpret_cast<uint64_t>(sharer->held)};
+        sharer->returned = vm::run(&machine, sharer->program, sharer->function, {passed, 1}, &sharer->result, sharer->run) == vm::ran_t::returned;
+        vm::destroy(&machine);
+    }
+}
+
+void two_threads_count_one_value(test::context_t *context)
+{
+    // plans/007-boundary U8: one string, one array and what its elements hold, one map and one interface value, made by
+    // one run and then copied, written and dropped by two threads at once, each in a context of its own, 40,000 times
+    // over: each write goes to a copy of a block the other thread holds and counts. Every count is 1 again at the end,
+    // each block is freed once, and none is left. A count kept without atomics loses some of its changes.
+    static const char TEXT[] = R"pyco(numbered :: interface { number :: function() int, raise :: mutable function() }
+
+one :: struct { value int, label string }
+
+one.number :: function() int {
+    return this.value
+}
+
+one.raise :: mutable function() {
+    this.value += 1
+}
+
+bundle :: struct { label string, items []string, by_name [string: []int], shown numbered }
+
+use :: function(held bundle) int {
+    total := 0
+    for turn in 0 ..< 40000 {
+        copied := held
+        others := [copied, held]
+        copied.label = "other"
+        copied.items.push("one more")
+        copied.by_name["one more"] = []int{}
+        copied.shown.raise()
+        total += others[1].items.length() + others[0].label.length() + copied.shown.number() + copied.by_name.length()
+    }
+    return total
+}
+
+made :: function(count int) bundle {
+    items := []string{}
+    by_name := [string: []int]{}
+    for index in 0 ..< count {
+        items.push("item {index}")
+        by_name["name {index}"] = [index, index + 1]
+    }
+    return bundle { .label = "label {count}", .items = items, .by_name = by_name, .shown = one { .value = count, .label = "one {count}" } }
+}
+
+main :: function() (bundle, int) {
+    return made(5), use(made(2))
+}
+)pyco";
+    spec::specification_t specification = {.allocator = context->allocator};
+    const _own_file_t files[] = {{"main.pyco", TEXT}};
+    PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, files, 1));
+    spec::compiled_t compiled = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    if (!compiled.ran || compiled.internal.bytes.count > 0)
+    {
+        printf("ran %u, trap %u: %.*s\n", compiled.ran ? 1u : 0u, static_cast<uint32_t>(compiled.vm_trap), static_cast<int>(compiled.internal.bytes.count), compiled.internal.bytes.data);
+        _print_reported(context, compiled);
+    }
+    PYCO_SCRIPT_REQUIRE(context, compiled.ran && compiled.internal.bytes.count == 0);
+    const bytecode::program_t *program = bytecode::program(&compiled.bytecode);
+    uint32_t main_index = static_cast<uint32_t>(compiled.ir.entry);
+    uint32_t use_index = 0;
+    while (use_index < bytecode::function_count(program) && !core::equal(bytecode::function(program, use_index).name, core::text("use")))
+    {
+        use_index++;
+    }
+    PYCO_SCRIPT_REQUIRE(context, use_index < bytecode::function_count(program));
+
+    uint32_t live = 0;
+    const allocator_t shared = {.allocate = _counted_heap_allocate, .reallocate = nullptr, .free = _counted_heap_free, .user_data = &live};
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 1ull << 40, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    uint64_t held[8] = {}; // the bundle's area: a string's word, an array's, a map's and an interface value's
+    const uint64_t passed[] = {reinterpret_cast<uint64_t>(held)};
+    uint64_t alone = 0;
+    PYCO_SCRIPT_REQUIRE(context, vm::run(&machine, &compiled.bytecode, main_index, {passed, 1}, &alone, &shared) == vm::ran_t::returned);
+    uint32_t made = core::load_relaxed(&live);
+    PYCO_SCRIPT_CHECK(context, made > 10 && alone == 40000u * (2 + 7 + 3 + 3));
+
+    _sharer_t sharers[2] = {};
+    test::thread_t threads[2] = {};
+    for (uint32_t index = 0; index < 2; index++)
+    {
+        sharers[index] = {.program = &compiled.bytecode, .function = use_index, .held = reinterpret_cast<uint8_t *>(held), .run = &shared, .result = 0, .returned = false};
+        PYCO_SCRIPT_REQUIRE(context, test::start_thread(&threads[index], _share, &sharers[index]));
+    }
+    for (uint32_t index = 0; index < 2; index++)
+    {
+        test::join_thread(&threads[index]);
+        PYCO_SCRIPT_CHECK(context, sharers[index].returned && sharers[index].result == 40000u * (5 + 7 + 6 + 6));
+    }
+    // Each word of the value's a block whose first word counts who holds it.
+    for (uint32_t word = 0; word < 3; word++)
+    {
+        PYCO_SCRIPT_CHECK(context, *reinterpret_cast<const uint32_t *>(held[word]) == 1);
+    }
+    PYCO_SCRIPT_CHECK(context, core::load_relaxed(&live) == made);
+    const bytecode::function_t shown = bytecode::function(program, main_index);
+    uint32_t area = 0;
+    while (area < shown.slots.count && shown.slots.data[area].kind != bytecode::slot_kind_t::result)
+    {
+        area++;
+    }
+    PYCO_SCRIPT_REQUIRE(context, area < shown.slots.count);
+    machine.run_allocator = &shared;
+    vm::release_area(&machine, shown.slots.data[area].record, reinterpret_cast<uint8_t *>(held));
+    PYCO_SCRIPT_CHECK(context, core::load_relaxed(&live) == 0);
+    vm::destroy(&machine);
+    spec::destroy(&compiled);
+    spec::destroy(&specification);
 }
 
 void compilations_are_the_same_under_any_map_seed(test::context_t *context)

@@ -15,6 +15,7 @@
 // feature in program order (features.inc, 05 R9), and checking goes on past it with the construct in error, so every
 // other error is still found (04 R5); a compilation that ends so reports no warning.
 
+#include "../bytecode/bytecode.h"
 #include "../syntax/syntax.h"
 
 namespace pyco_script
@@ -516,6 +517,7 @@ namespace pyco_script
             uint32_t field_count;   // a struct's: its fields, whose symbols follow its own in declaration order; an enum's: its cases, likewise; a case's: its payload's fields
             uint32_t first_field;   // a case's: its payload's first field, every case's fields after all the cases, in order (005/03 R1); an enum's: its first case's
             uint32_t constraints;   // a constraint's bits, or a type parameter's built-in constraints' (CONSTRAINT_*, 03 R6)
+            uint32_t declared;      // a struct's whose layout is given to it (plans/007-boundary 01 H5): 1 plus its first word in the model's `layout_words`, 0 for one laid out by its fields' types
         };
 
         // The built-in constraints (14, plans/006-abstraction 03 R6, R7, R15), each a bit, each with the ones it
@@ -873,6 +875,9 @@ namespace pyco_script
             const core::array_t<file_model_t *> *instance_boxes;
             core::array_t<char> instance_names; // each instance's name, a run for each (AQ453)
             core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
+            // The layouts structs are given (plans/007-boundary 01 H5), a run for each: its size, its alignment and its
+            // fields' offsets, as bytecode's declared layouts hold them.
+            core::array_t<uint32_t> layout_words;
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
             // A constant's run broke on a fault of ours: the check is `faulted`, whatever else was reported or met
@@ -1008,6 +1013,17 @@ namespace pyco_script
             run_end_t (*run)(void *user_data, const model_t *model, const run_request_t &request, run_values_t *value, run_report_t *report);
         };
 
+        // A test's door to a declared layout (plans/007-boundary 01), which otherwise a host's struct alone has: asked
+        // for a script's struct as it is laid out, with its fields' layouts, `give` pushes the struct's size, its
+        // alignment and each field's offset, or nothing for the one its fields' types give. What it gives keeps the
+        // rule of a host's (rising, aligned, inside, none over another) and is asked for once; a struct it gave
+        // nothing may be asked about again, and gets nothing again. False when an allocator refuses.
+        struct layout_giver_t
+        {
+            void *user_data;
+            bool (*give)(void *user_data, const model_t *model, symbol_t record, core::view_t<const bytecode::layout_t> fields, core::array_t<uint32_t> *words);
+        };
+
         // What the host asks of a compilation. M3's one registration is a required entry point (20 "Entry points", K5):
         // a function of the root module with this name, no parameters and any results, which the example runner gives
         // as `main`. A missing one is E2006, and one of another signature E2007. M5 grows this into the host's
@@ -1022,6 +1038,7 @@ namespace pyco_script
             bool plant_instance_report;
             // A constant's run (plans/006-abstraction 04 R18): every driver of `check` passes one.
             runner_t runner;
+            layout_giver_t layouts; // a test's; null `give`: every struct by its fields' types
         };
 
         // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. It reads

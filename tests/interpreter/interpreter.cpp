@@ -3374,6 +3374,18 @@ namespace pyco_script
                     }
                     return _text_scalar(writer, type->type, value, nullptr) && _text_close(writer, closings);
                 }
+                case ir::text_kind_t::handle:
+                {
+                    // A host's handle (plans/007-boundary 01): its name, and its 64 bits as sixteen digits, the highest
+                    // first.
+                    char digits[19] = {'(', '0', 'x'};
+                    uint64_t left = top ? bits : leaves[at];
+                    for (uint32_t digit = 18; digit > 2; digit--, left /= 16)
+                    {
+                        digits[digit] = "0123456789abcdef"[left % 16];
+                    }
+                    return _text_name(writer, type->name_first, type->name_length) && _text_write(writer, {.data = digits, .length = 19}) && _text_write(writer, core::text(")")) && _text_close(writer, closings);
+                }
                 case ir::text_kind_t::string:
                     return _text_string(writer, leaves[at], direct) && _text_close(writer, closings);
                 case ir::text_kind_t::vector:

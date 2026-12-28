@@ -1,9 +1,10 @@
 #pragma once
-// core/atomic.h - relaxed atomic loads, stores, adds and raises on 32- and 64-bit unsigned integers, the one place
-// their platform branches are written: a value another thread writes, which must be seen and needs no order with
-// anything else, such as the VM's interrupt flag (plans/003 09 R9). Each is __atomic_* under clang and gcc, and under
-// MSVC a volatile read or the _Interlocked* family. MSVC's branch is written from the reading and not yet built
-// (docs/claude/verification.md, by hand).
+// core/atomic.h - atomic loads, stores, adds and raises on 32- and 64-bit unsigned integers, the one place their
+// platform branches are written. The relaxed ones are for a value another thread writes, which must be seen and needs
+// no order with anything else, such as the VM's interrupt flag (plans/003 09 R9). The ordered two are for a count of
+// the values that hold a block (plans/007-boundary 01), where the last holder must see all that the others did. Each
+// is __atomic_* under clang and gcc, and under MSVC a volatile read or the _Interlocked* family. MSVC's branch is
+// written from the reading and not yet built (docs/claude/verification.md, by hand).
 //
 // A volatile read of an aligned uint64_t is single-copy atomic only on a 64-bit target. Pyco Script builds only for
 // arm64 and x86-64, as core/float_environment.h requires; a 32-bit x86 target would need
@@ -71,6 +72,33 @@ namespace pyco_script
             return static_cast<uint64_t>(_InterlockedExchangeAdd64(reinterpret_cast<volatile long long *>(value), static_cast<long long>(amount)));
 #else
             return __atomic_fetch_add(value, amount, __ATOMIC_RELAXED);
+#endif
+        }
+
+        // Reads the value with acquire: what another thread did before the `subtract_ordered` this reads is seen after
+        // it.
+        inline uint32_t load_acquire(const uint32_t *value)
+        {
+#if defined(_MSC_VER) && defined(_M_ARM64)
+            return __ldar32(reinterpret_cast<const volatile unsigned __int32 *>(value));
+#elif defined(_MSC_VER)
+            uint32_t loaded = static_cast<uint32_t>(*reinterpret_cast<const volatile long *>(value));
+            _ReadWriteBarrier(); // x86-64 orders its loads itself, so the compiler alone is held
+            return loaded;
+#else
+            return __atomic_load_n(value, __ATOMIC_ACQUIRE);
+#endif
+        }
+
+        // Takes `amount` off, wrapping, and returns the value before it, with release and acquire: what this thread did
+        // before is seen by whoever reads the result with acquire, and what those who took off before it did is seen
+        // here.
+        inline uint32_t subtract_ordered(uint32_t *value, uint32_t amount)
+        {
+#if defined(_MSC_VER)
+            return static_cast<uint32_t>(_InterlockedExchangeAdd(reinterpret_cast<volatile long *>(value), -static_cast<long>(amount)));
+#else
+            return __atomic_fetch_sub(value, amount, __ATOMIC_ACQ_REL);
 #endif
         }
 

@@ -111,10 +111,21 @@ def seconds_of(text, case):
 def runs_of(indices, size):
     return [indices[first:first + size] for first in range(0, len(indices), size)]
 
+# A process's slot given back the moment it ends, by a thread that waits for it alone: the driver may then be waiting
+# for the next process's slot, and gives a run's back only once every one of them is started (2026-12-27: a process
+# ended at 10:09 and its slot stood taken until 10:59; under `long-limit 1` the next would have waited for ever).
+def give_back_at_its_end(process, give_back):
+    def watch():
+        process.wait()
+        give_back()
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    return watcher
+
 # A run of processes, each `(k, seed)`, to its end, each again with its own seed while it ends at the hold (AQ305):
-# `start(k, seed)` claims its slot and starts it, `finish(k, process)` waits and gives the slot back, giving its exit
-# status; `together`, a lock held while a run's processes are started, so they claim their slots together. Returns how
-# many runs were ended at the hold.
+# `start(k, seed)` claims its slot and starts it, `finish(k, process)` waits for its end and gives its exit status;
+# `together`, a lock held while a run's processes are started, so they claim their slots together. Returns how many
+# runs were ended at the hold.
 ENDED_AT_THE_HOLD = 3
 
 def run_whole(pairs, start, finish, say, together=None):
@@ -267,6 +278,20 @@ if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
         return exits[process].pop(0)
     if run_whole([(0, 11), (1, 12)], start, finish, said.append) != 1 or started != [(0, 11), (1, 12), (1, 12)] or len(said) != 1 or "seed 12" not in said[0]:
         failures.append(f"a process ended at the hold must rerun once, alone, with its seed: started {started}, said {said}")
+    # A run of two under a limit of 1: the second claims the slot the first gives back at its end, while it waits.
+    slot = threading.Semaphore(1)
+    watchers = {}
+    def start_in_the_slot(k, seed):
+        if not slot.acquire(timeout=20):
+            failures.append(f"process {k} never got the slot the one before it held")
+        process = subprocess.Popen(["sleep", "0.2"])
+        watchers[k] = give_back_at_its_end(process, slot.release)
+        return process
+    def finish_in_the_slot(k, process):
+        watchers[k].join()
+        return process.wait()
+    if run_whole([(0, 11), (1, 12)], start_in_the_slot, finish_in_the_slot, said.append) != 0:
+        failures.append("two processes that passed must not rerun")
     for failure in failures:
         print(f"long_fuzzes self-test: FAILED: {failure}")
     print("long_fuzzes self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
@@ -374,7 +399,7 @@ def group(preset, suite, case, total, limit):
     indices = [0] if unsized else OWED[(preset, case)]
     paths = {k: os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in indices}
     passed = 0
-    claims, finished = {}, set()
+    watchers, finished = {}, set()
     chapters = os.path.join(LOGS, f"chapter_{preset}")
     extra = [f"--corpus={chapters}"] if case == "bytecode_survives_mutated_programs" else []
     if case == "generated_programs_run_alike":
@@ -384,16 +409,18 @@ def group(preset, suite, case, total, limit):
         os.makedirs(failures, exist_ok=True)
         extra = [f"--corpus-out={failures}"]
     def start(k, seed):
-        claims[k] = processes.claim_unpaused(S, say, lambda: gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", gate.long_limit(LIMIT), os.getpid(), say), gate.release)
+        claim = processes.claim_unpaused(S, say, lambda: gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", gate.long_limit(LIMIT), os.getpid(), say), gate.release)
         if extra:
             write_chapter(preset, chapters)
         flight(add=[paths[k]])
         count = sizes["first"] if k == 0 else sizes["each"]
         say(f"{preset} {case}: process {k}{' of ' + str(sizes['size']) if not unsized else ', which sizes the rest'}, {count} inputs, seed {seed}, begins; {memory()}")
-        return subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), paths[k], f"--seed={seed}"] + extra, stdin=subprocess.DEVNULL)
+        process = subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), paths[k], f"--seed={seed}"] + extra, stdin=subprocess.DEVNULL)
+        watchers[k] = give_back_at_its_end(process, lambda: gate.release(claim))
+        return process
     def finish(k, process):
+        watchers.pop(k).join()
         status = process.wait()
-        gate.release(claims.pop(k))
         flight(remove=[paths[k]])
         if status != ENDED_AT_THE_HOLD:
             finished.add(k)

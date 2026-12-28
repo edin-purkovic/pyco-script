@@ -402,7 +402,7 @@ namespace pyco_script
         }
         bool map_block_holds(const verified_program_t *verified, const map_header_t *header)
         {
-            if (header->length > header->used || header->used > header->capacity || header->index_bits != map_index_bits(header->capacity) || header->reserved != 0)
+            if (header->length > header->used || header->used > header->capacity || header->index_bits != map_index_bits(header->capacity) || (header->reserved[0] | header->reserved[1] | header->reserved[2]) != 0)
             {
                 return false;
             }

@@ -3,22 +3,29 @@
 # perl's alarm in a process group of its own, anything of the binary left behind killed by its full path, our crash
 # reports counted before and after by our binaries' exact names. Its output goes to <label>.stdout, .stderr and .lldb in
 # the log directory, and one line of result to quick.log there, between RUN BEGINS and RUN ENDED, led by lldb's verdict
-# (lldb_verdict.sh, AQ118: under lldb a crash writes no report, so the verdict is read from lldb's own output).
+# (lldb_verdict.sh, AQ118: under lldb a crash writes no report, so the verdict is read from lldb's own output). It ends
+# with that verdict: 0 when the suite passed, 1 when it did not (AQ702: it ended with 0 either way, and a watch that read
+# the exit alone said that no suite had failed).
 # Usage: bash tools/verification/run_suite.sh <log directory> <label> <preset> <suite binary> [argument...]
 #   e.g. bash tools/verification/run_suite.sh /tmp/s/quick runner debug pyco-script-runner-tests
-# `bash tools/verification/run_suite.sh self-test` runs a planted trap and a passing program through it, each a binary of
-# its own given as RUN_SUITE_BINARY, and prints `run_suite self-test: passed` or what failed.
+# `bash tools/verification/run_suite.sh self-test` runs a planted trap, a program whose case fails and a passing one
+# through it, each a binary of its own given as RUN_SUITE_BINARY, holds each one's line and its exit, and prints
+# `run_suite self-test: passed` or what failed.
 source "$(dirname "$0")/lldb_verdict.sh"
 if [ "${1:-}" = self-test ]; then
     D=$(mktemp -d)
     failed=0
     printf '#include <stdio.h>\nint main(void) { printf("trap: 1 cases, 1 checks, 0 failed\\n"); __builtin_trap(); }\n' > $D/trap.c
+    printf '#include <stdio.h>\nint main(void) { printf("fail: 1 cases, 1 checks, 1 failed\\n"); return 1; }\n' > $D/fail.c
     printf '#include <stdio.h>\nint main(void) { printf("pass: 1 cases, 1 checks, 0 failed\\n"); return 0; }\n' > $D/pass.c
-    cc -o $D/trap $D/trap.c && cc -o $D/pass $D/pass.c || { echo "run_suite self-test: FAILED: the planted programs did not build"; exit 1; }
-    RUN_SUITE_BINARY=$D/trap bash "$0" $D/logs trap debug trap
-    RUN_SUITE_BINARY=$D/pass bash "$0" $D/logs pass debug pass
-    grep -qE ' trap: FAILED ' $D/logs/quick.log || { echo "run_suite self-test: FAILED: the planted trap was not FAILED: $(grep ' trap: ' $D/logs/quick.log)"; failed=1; }
-    grep -qE ' pass: passed ' $D/logs/quick.log || { echo "run_suite self-test: FAILED: the passing program was not passed: $(grep ' pass: ' $D/logs/quick.log)"; failed=1; }
+    cc -o $D/trap $D/trap.c && cc -o $D/fail $D/fail.c && cc -o $D/pass $D/pass.c || { echo "run_suite self-test: FAILED: the planted programs did not build"; exit 1; }
+    for planted in "trap FAILED 1" "fail FAILED 1" "pass passed 0"; do
+        read -r name verdict ends <<< "$planted"
+        RUN_SUITE_BINARY=$D/$name bash "$0" $D/logs $name debug $name
+        ended=$?
+        grep -qE " $name: $verdict " $D/logs/quick.log || { echo "run_suite self-test: FAILED: $name was not $verdict: $(grep " $name: " $D/logs/quick.log)"; failed=1; }
+        [ $ended = $ends ] || { echo "run_suite self-test: FAILED: $name ended with $ended, not $ends"; failed=1; }
+    done
     rm -rf $D
     [ $failed = 0 ] && echo "run_suite self-test: passed"
     exit $failed
@@ -41,6 +48,8 @@ rm -f $Q/$LABEL.stdout $Q/$LABEL.stderr $Q/$LABEL.lldb
 perl -e 'setpgrp(0,0); alarm 3600; exec @ARGV' lldb --batch -o "process launch -o $Q/$LABEL.stdout -e $Q/$LABEL.stderr" -k "bt 8" -k "process kill" -k quit -- $B "$@" < /dev/null > $Q/$LABEL.lldb 2>&1
 pkill -f "^$B( |$)" && echo "$(now) $LABEL: left behind, killed" >> $LOG
 cat $Q/$LABEL.stdout $Q/$LABEL.stderr $Q/$LABEL.lldb > $Q/$LABEL.all 2>/dev/null
-echo "$(now) $LABEL: $(lldb_verdict $Q/$LABEL.all $SUITE) $(grep -hE '^FAIL|cases,|: peak memory ' $Q/$LABEL.stdout $Q/$LABEL.stderr | cut -c1-300 | tr '\n' ' ') $(grep -E 'exited with status|stop reason' $Q/$LABEL.lldb)" >> $LOG
+VERDICT=$(lldb_verdict $Q/$LABEL.all $SUITE)
+echo "$(now) $LABEL: $VERDICT $(grep -hE '^FAIL|cases,|: peak memory ' $Q/$LABEL.stdout $Q/$LABEL.stderr | cut -c1-300 | tr '\n' ' ') $(grep -E 'exited with status|stop reason' $Q/$LABEL.lldb)" >> $LOG
 echo "$(now) crash reports (ours) after: $(ours)" >> $LOG
 echo "$(now) RUN ENDED" >> $LOG
+[ "$VERDICT" = passed ]

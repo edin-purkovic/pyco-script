@@ -589,6 +589,9 @@ namespace pyco_script
             uint32_t signature; // a function value's, its index in the program's `signatures` (006/01 R3), 0 for any other kind
             uint32_t first_member; // an interface's, in the program's `members` (006/02 R3), 0 for any other kind
             uint32_t member_count; // an interface's, at least one (R9); 0 for any other kind
+            // A struct's whose layout is given to it (plans/007-boundary 01 H5): 1 plus its first word in the program's
+            // `layout_words`; 0 for one laid out by its fields' types, and for any other kind.
+            uint32_t declared;
         };
 
         // An array the program holds (005/06 R1): its element's type, its length, and its elements' leaves from
@@ -758,6 +761,7 @@ namespace pyco_script
             core::array_t<bool> equatable;
             core::array_t<type_t> fields;                       // the structs' fields' types
             core::array_t<uint32_t> field_leaves;               // the scalars before each field in its struct
+            core::array_t<uint32_t> layout_words;               // the structs' given layouts, a run each: its size, its alignment, its fields' offsets
             core::array_t<structure_constant_t> constants;      // the struct constants the functions copy
             core::array_t<uint64_t> leaves;                     // their scalars
             core::array_t<constant_reference_t> constant_references; // their fields held apart (005/06 R36)
@@ -797,6 +801,10 @@ namespace pyco_script
             core::array_t<text_child_t> text_children;          // each text type's, a run
             core::array_t<char> text_names;                     // their names
             core::hash_map_t<uint64_t, uint32_t> _by_text;      // a checker's type, or a case's or a result's payload, to its text type
+            // The types of its host the program uses, by their text types (plans/007-boundary 01 Y3, D18): each struct
+            // whose layout is given, and each enum without payloads and each handle such a struct holds. The
+            // compile-time program has none.
+            core::array_t<uint32_t> host_types;
             // The distinct formats the built functions' text writes give, a text type's and a specifier each, as the
             // builder meets them (005/05 R27): a count no pass changes, which codegen holds E9913 to, so an
             // interpolation the optimizer removes changes no verdict (D19's AQ136 bullet).
@@ -912,6 +920,9 @@ namespace pyco_script
         type_t type_in(const program_t *program, semantic::type_t type);
         // A struct type's row, and the type of its field at `index`.
         const structure_t &structure(const program_t *program, type_t type);
+        // A struct's layout as it is given (plans/007-boundary 01): its size, its alignment, then each field's offset,
+        // as bytecode::declared_layout holds them; empty for one laid out by its fields' types.
+        core::view_t<const uint32_t> given_layout(const program_t *program, const structure_t &row);
         type_t field_type(const program_t *program, type_t type, uint32_t index);
         // A text type of the program's (005/05 R25), and its child at `index`.
         const text_type_t &text_type(const program_t *program, uint32_t index);

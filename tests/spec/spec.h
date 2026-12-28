@@ -233,6 +233,7 @@ namespace pyco_script
             core::array_t<uint8_t> vm_message; // its trap's message's bytes (005/05 R28), when vm_has_message
             bool vm_has_message;
             uint64_t map_seed; // the seed the VM's run hashes its maps' keys under (005/07 R21): 0, the judge's
+            semantic::layout_giver_t layouts; // what gives the program's structs their layouts (plans/007-boundary 01): none, the judge's
             interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
             bytecode::verified_program_t bytecode; // the entry's program's at O0, which the optimized one names alike (AQ10)
             // Each function's form as built, copied before the passes, as the compiler keeps it, `plain_count` of them:

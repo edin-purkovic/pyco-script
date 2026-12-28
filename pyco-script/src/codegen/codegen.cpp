@@ -489,10 +489,11 @@ namespace pyco_script
         }
 
         // A struct constant's node in the block, at most (005/06 R36, AQ653): five words and the bytes to the next
-        // multiple of 8, its own bytes, its record's less those of its parts held apart, and three words for each of
-        // those, a node or a run of zeros. By its type alone, since a part with no scalar has neither leaf nor
-        // reference in the IR; an enum's two parts are its own case's payload and what the union leaves past it, each
-        // its own bytes only within CONSTANT_INLINE_BYTES. A repeated one or one of zeros is never a node.
+        // multiple of its alignment, 16 at most, its own bytes, its record's less those of its parts held apart, and
+        // three words for each of those, a node or a run of zeros. By its type alone, since a part with no scalar has
+        // neither leaf nor reference in the IR; an enum's two parts are its own case's payload and what the union
+        // leaves past it, each its own bytes only within CONSTANT_INLINE_BYTES. A repeated one or one of zeros is never
+        // a node.
         static uint64_t _node_bytes_bound(const ir::program_t *ir, const ir::structure_constant_t &node)
         {
             if ((node.marks & (ir::CONSTANT_REPEATED | ir::CONSTANT_ZEROS)) != 0)
@@ -517,7 +518,7 @@ namespace pyco_script
                     parts += ir::held_apart(ir, held) ? times : 0;
                 }
             }
-            return 5 * sizeof(uint32_t) + 8 + own + 3 * sizeof(uint32_t) * parts;
+            return 5 * sizeof(uint32_t) + bytecode::PLACE_ALIGNMENT + own + 3 * sizeof(uint32_t) * parts;
         }
 
         uint64_t program_bytes_bound(const ir::program_t *ir, const source::registry_t *registry, bool debug)
@@ -545,6 +546,8 @@ namespace pyco_script
             // The text forms, their children and names, one for each of the IR's, and the formats (005/05 R27).
             bytes += sizeof(bytecode::text_form_t) * uint64_t{ir->text_types.count} + sizeof(bytecode::text_child_t) * uint64_t{ir->text_children.count} + ir->text_names.count +
                      sizeof(bytecode::text_format_t) * uint64_t{ir->format_count};
+            // The structs' given layouts and the host's types (plans/007-boundary 01).
+            bytes += sizeof(uint32_t) * (uint64_t{ir->layout_words.count} + ir->host_types.count);
             for (uint32_t file = 0; debug && registry != nullptr && file < source::file_count(registry); file++)
             {
                 bytes += 16 + source::file(registry, file).path.length;
@@ -652,16 +655,17 @@ namespace pyco_script
             return result;
         }
 
+        // How a generation ended whose state's last work was not kept.
+        static generated_t _state_ended(const _function_state_t *state)
+        {
+            return state->records_past ? generated_t::limited : (state->faulted ? generated_t::faulted : generated_t::refused);
+        }
+
         // A generation's interfaces first (plans/006-abstraction 02, the member call's encoding): their records, then
         // their members' signatures, before any function's.
         static generated_t _interfaces_first(_generation_t *generation)
         {
-            _function_state_t *state = &generation->state;
-            if (_intern_interfaces(state))
-            {
-                return generated_t::generated;
-            }
-            return state->records_past ? generated_t::limited : (state->faulted ? generated_t::faulted : generated_t::refused);
+            return _intern_interfaces(&generation->state) ? generated_t::generated : _state_ended(&generation->state);
         }
 
         // The plain program whole, every function emitted, into `built`: a generation of its own in `plain`'s place,
@@ -686,6 +690,10 @@ namespace pyco_script
                 {
                     return result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted);
                 }
+            }
+            if (!_add_host_types(&plain->state))
+            {
+                return _state_ended(&plain->state);
             }
             plain->builder.counted_bytes = _whole_bytes_left(&plain->state);
             bytecode::built_t finished = bytecode::finish(&plain->builder, built);
@@ -817,6 +825,14 @@ namespace pyco_script
                     diagnostics::report(diagnostics, diagnostics::code_t::e9913, entry);
                 }
                 plain_whole = true;
+            }
+            if (generated == generated_t::generated && !_add_host_types(&real.state))
+            {
+                generated = _state_ended(&real.state);
+                if (generated == generated_t::limited)
+                {
+                    diagnostics::report(diagnostics, diagnostics::code_t::e9913, entry);
+                }
             }
             if (generated == generated_t::generated)
             {
@@ -1036,7 +1052,7 @@ namespace pyco_script
             generated_t generated = generated_t::generated;
             if (!_intern_interfaces(state, open->structures))
             {
-                generated = state->records_past ? generated_t::limited : (state->faulted ? generated_t::faulted : generated_t::refused);
+                generated = _state_ended(state);
                 if (generated == generated_t::limited)
                 {
                     ir::report_limit(diagnostics, ir, entry, diagnostics::code_t::e9913);

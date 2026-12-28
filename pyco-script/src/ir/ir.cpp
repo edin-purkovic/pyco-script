@@ -333,6 +333,8 @@ namespace pyco_script
             core::destroy(&program->equatable);
             core::destroy(&program->fields);
             core::destroy(&program->field_leaves);
+            core::destroy(&program->layout_words);
+            core::destroy(&program->host_types);
             core::destroy(&program->constants);
             core::destroy(&program->leaves);
             core::destroy(&program->constant_references);
@@ -859,6 +861,17 @@ namespace pyco_script
         type_t optional_value(const program_t *program, type_t optional)
         {
             return field_type(program, optional_payload(optional), 0);
+        }
+
+        core::view_t<const uint32_t> given_layout(const program_t *program, const structure_t &row)
+        {
+            if (row.declared == 0)
+            {
+                return {};
+            }
+            uint32_t count = bytecode::DECLARED_LAYOUT_WORDS + row.field_count;
+            PYCO_SCRIPT_ASSERT(row.kind == structure_kind_t::structure && uint64_t{row.declared} - 1 + count <= program->layout_words.count, "a struct's given layout, a run of the program's");
+            return {.data = program->layout_words.data + row.declared - 1, .count = count};
         }
 
         uint32_t leaf_count(const program_t *program, type_t type)

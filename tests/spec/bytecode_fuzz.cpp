@@ -26,6 +26,7 @@
 #include "../bytecode/cases.h" // the hand-built struct program, a seed (plans/005-data 01 R20)
 
 #include "differential/differential.h"
+#include "differential/drawn_layouts.h"
 #include "evaluator/evaluator.h"
 #include "fuzzer/fuzzer.h"
 
@@ -90,6 +91,8 @@ enum class _mutation_t : uint32_t
                      // `mutable` bit, a make's table, a member call's signature, row or value (006/02 Q13, R13)
     constant,        // a constant read in place: a slot's address made one's, and one made another, of its record, of
                      // another, one held apart, or none (006/05 R16)
+    host,            // a declared layout's: its size, alignment, a field's offset, its record's place; a type or a constant of
+                     // the host's: its form, its place, its value, its name (plans/007-boundary 01)
     zeroed,          // a run of 2 to 16 bytes made zero, the block's length kept (003/10-3-3; 005/11 R7)
     replaced,        // a run of 2 to 16 bytes made bytes drawn at random, the block's length kept (005/11 R7)
     count,
@@ -99,7 +102,7 @@ static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a re
                                              "a map's length, keys, record, word, constant or value", "a span's make, slot, mode, record or element",
                                              "a vector row's operands, count or component", "a record's kind made another",
                                              "a function value's signature, record, make or call",
-                                             "an interface value's table, member, make or member call", "a constant read in place made another", "a run of bytes zeroed",
+                                             "an interface value's table, member, make or member call", "a constant read in place made another", "a declared layout's or a host's", "a run of bytes zeroed",
                                              "a run of bytes replaced"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
@@ -119,7 +122,7 @@ struct _copy_t
 static bool _copy(const uint8_t *block, uint32_t size, uint32_t offset, _copy_t *copy)
 {
     copy->allocated = size + offset;
-    copy->allocation = static_cast<uint8_t *>(core::allocate(HEAP, copy->allocated, 8));
+    copy->allocation = static_cast<uint8_t *>(core::allocate(HEAP, copy->allocated, bytecode::PLACE_ALIGNMENT));
     copy->program = {.allocator = nullptr, .block = copy->allocation == nullptr ? nullptr : copy->allocation + offset, .size = size};
     if (copy->allocation != nullptr)
     {
@@ -132,14 +135,14 @@ static bool _copy(const uint8_t *block, uint32_t size, uint32_t offset, _copy_t 
 static bool _blank(uint32_t size, _copy_t *copy)
 {
     copy->allocated = size;
-    copy->allocation = static_cast<uint8_t *>(core::allocate(HEAP, size, 8));
+    copy->allocation = static_cast<uint8_t *>(core::allocate(HEAP, size, bytecode::PLACE_ALIGNMENT));
     copy->program = {.allocator = nullptr, .block = copy->allocation, .size = size};
     return copy->allocation != nullptr;
 }
 
 static void _free_copy(_copy_t *copy)
 {
-    core::free(HEAP, copy->allocation, copy->allocated, 8);
+    core::free(HEAP, copy->allocation, copy->allocated, bytecode::PLACE_ALIGNMENT);
     *copy = {};
 }
 
@@ -168,6 +171,7 @@ struct _change_t
     uint32_t function_kind; // a function value's mutation's: which of the nine, from 1 (006/01 Q11)
     uint32_t interface_kind; // an interface value's mutation's: which of the twelve, from 1 (006/02 R13)
     uint32_t constant_kind;  // a constant's read in place, its mutation's: which of the five, from 1 (006/05 R16)
+    uint32_t host_kind;      // a declared layout's or a host's record's mutation's: which of the eleven, from 1 (007/01)
     // An aimed mutation whose rule must fall at its own row (AQ262), its function and the row's word: a hole there
     // could let the verifier refuse the mutant later by the same rule.
     bool expects_here;
@@ -186,6 +190,7 @@ constexpr uint32_t _SPAN_KINDS = 9;
 constexpr uint32_t _FUNCTION_KINDS = 9;
 constexpr uint32_t _INTERFACE_KINDS = 12;
 constexpr uint32_t _CONSTANT_KINDS = 5;
+constexpr uint32_t _HOST_KINDS = 11;
 constexpr uint32_t _VECTOR_KINDS = 10;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
@@ -1242,6 +1247,134 @@ static bool _mutate_constant(const bytecode::program_t *program, uint8_t *block,
     change->expects = kind >= 3;
     change->expects_here = kind >= 3;
     change->expected = kind == 3 ? bytecode::rule_t::constant_place : bytecode::rule_t::record_index;
+    return true;
+}
+
+// Whether a block has a declared layout or anything of its host's (plans/007-boundary 01).
+static bool _has_host(const bytecode::program_t *program)
+{
+    return bytecode::declared_layout_words(program) > 0 || bytecode::host_type_count(program) > 0 || bytecode::host_constant_count(program) > 0;
+}
+
+// The bytes `type` takes in a field.
+static uint64_t _field_size(const bytecode::verified_program_t *verified, uint32_t type)
+{
+    return type < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size : bytecode::record_layout(verified, type - bytecode::RECORD_BASE).size;
+}
+
+// A mutation of a declared layout or of what the program keeps of its host (plans/007-boundary 01), one of eleven: a
+// layout's size no multiple of its alignment, its alignment 0, 3 or 32, a field moved onto the one before it, a field
+// moved past the size, and its record naming a word later (record_layout); any word of the layouts moved, by a little,
+// by 16 or anywhere, which the verifier may accept where nothing reads the place, and the VM and the evaluator must
+// then run alike; a type of the host's past the forms, or the one before it again (host_type); and a constant's form
+// past the forms, its value no value of its type, and its name's first byte 0xFF (host_constant). False when the block
+// has nothing of the kind drawn.
+static bool _mutate_host(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    const bytecode::program_t *program = bytecode::program(verified);
+    const bytecode::_extent_t *sections = reinterpret_cast<const bytecode::_header_t *>(program->block)->sections;
+    uint32_t layouts = sections[static_cast<uint32_t>(bytecode::_section_t::record_layouts)].offset;
+    uint32_t types = sections[static_cast<uint32_t>(bytecode::_section_t::host_types)].offset;
+    uint32_t constants = sections[static_cast<uint32_t>(bytecode::_section_t::host_constants)].offset;
+    uint32_t kind = change->host_kind > 0 ? change->host_kind - 1 : test::below(random, _HOST_KINDS); // aimed, or drawn here
+    change->host_kind = kind + 1;
+    change->expects = kind != 5;
+    change->expected = kind < 5 ? bytecode::rule_t::record_layout : kind < 8 ? bytecode::rule_t::host_type : bytecode::rule_t::host_constant;
+    if (kind == 5)
+    {
+        uint32_t words = bytecode::declared_layout_words(program);
+        if (words == 0)
+        {
+            return false;
+        }
+        uint32_t offset = layouts + 4 * test::below(random, words);
+        uint32_t word = _word_at(block, offset);
+        _set_word(block, offset, test::below(random, 2) == 0 ? word + 16 : _nudged(random, word), change);
+        return true;
+    }
+    if (kind < 5)
+    {
+        // A struct's record with a declared layout, with two fields where a field is moved onto another, of any size.
+        uint32_t found = 0;
+        uint32_t chosen = UINT32_MAX;
+        for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+        {
+            const bytecode::record_t row = bytecode::record(program, index);
+            bool fits = bytecode::declared_layout(program, row).count > 0 && (kind != 2 || row.fields.count > 1) && (kind != 3 || row.fields.count > 0);
+            chosen = fits && test::below(random, ++found) == 0 ? index : chosen;
+        }
+        if (chosen == UINT32_MAX)
+        {
+            return false;
+        }
+        const bytecode::record_t row = bytecode::record(program, chosen);
+        core::view_t<const uint32_t> layout = bytecode::declared_layout(program, row);
+        uint32_t first = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(layout.data) - program->block);
+        constexpr uint32_t ALIGNMENTS[] = {0, 3, 32};
+        uint32_t field = kind == 2 ? 1 + test::below(random, row.fields.count - 1) : kind == 3 ? test::below(random, row.fields.count) : 0;
+        if ((kind == 2 && _field_size(verified, row.fields.data[field - 1]) == 0) || (kind == 3 && _field_size(verified, row.fields.data[field]) == 0))
+        {
+            return false; // a field of no byte stands anywhere
+        }
+        switch (kind)
+        {
+        case 0:
+            _set_word(block, first, layout.data[1] > 1 ? layout.data[0] + 1 : 0, change);
+            break;
+        case 1:
+            _set_word(block, first + 4, ALIGNMENTS[test::below(random, PYCO_SCRIPT_COUNT_OF(ALIGNMENTS))], change);
+            break;
+        case 2:
+            _set_word(block, first + 4 * (bytecode::DECLARED_LAYOUT_WORDS + field), layout.data[bytecode::DECLARED_LAYOUT_WORDS + field - 1], change);
+            break;
+        case 3:
+            _set_word(block, first + 4 * (bytecode::DECLARED_LAYOUT_WORDS + field), layout.data[0], change);
+            break;
+        default:
+            _set_word(block, sections[static_cast<uint32_t>(bytecode::_section_t::records)].offset + 4 * (bytecode::_RECORD_WORDS * chosen + 3), row.length + 1, change);
+            break;
+        }
+        return true;
+    }
+    if (kind < 8)
+    {
+        uint32_t count = bytecode::host_type_count(program);
+        if (count < (kind == 6 ? 1u : 2u))
+        {
+            return false;
+        }
+        uint32_t index = kind == 6 ? test::below(random, count) : 1 + test::below(random, count - 1);
+        _set_word(block, types + 4 * index, kind == 6 ? bytecode::text_form_count(program) + test::below(random, 3) : bytecode::host_type(program, index - 1), change);
+        return true;
+    }
+    uint32_t count = bytecode::host_constant_count(program);
+    if (count == 0)
+    {
+        return false;
+    }
+    uint32_t index = test::below(random, count);
+    const bytecode::host_constant_t constant = bytecode::host_constant(program, index);
+    uint32_t entry = constants + 4 * bytecode::_HOST_CONSTANT_WORDS * index;
+    if (kind == 8)
+    {
+        _set_word(block, entry + 8, bytecode::text_form_count(program) + test::below(random, 3), change);
+        return true;
+    }
+    if (kind == 10)
+    {
+        uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(constant.name.data) - program->block);
+        _set_byte(block, at & ~3u, at & 3u, 0xFF, change);
+        return true;
+    }
+    const bytecode::text_form_t &form = bytecode::text_form(program, constant.form);
+    bool scalar = form.kind == bytecode::text_kind_t::scalar;
+    if (scalar && bytecode::scalar_layout(static_cast<bytecode::type_t>(form.operand)).size == 8)
+    {
+        return false; // every value of 64 bits is one
+    }
+    uint32_t past = form.kind == bytecode::text_kind_t::enumeration ? form.child_count : form.kind == bytecode::text_kind_t::string ? bytecode::string_count(program) : bytecode::memory_constant_count(program);
+    // A scalar's high word made neither a sign nor zeros.
+    _set_word(block, entry + (scalar ? 16 : 12), scalar ? 1 : past + test::below(random, 3), change);
     return true;
 }
 
@@ -4081,36 +4214,39 @@ static bool _duplicate_call(const bytecode::program_t *program, test::random_t *
     }
     uint32_t entry_bytes = call_entry == UINT32_MAX ? 0 : static_cast<uint32_t>(sizeof(bytecode::debug_entry_t));
     uint32_t entry_byte = debug.offset + static_cast<uint32_t>(sizeof(bytecode::debug_entry_t)) * (records[function].debug_first + call_entry + 1);
+    // The sections as the builder lays them: the code longer by the copy's 8 bytes and the entries by its entry, each
+    // section where the one before it ends, at a multiple of 16.
+    bytecode::_header_t laid = *header;
+    uint64_t end_of_last = bytecode::place_aligned(sizeof(laid));
+    for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
+    {
+        bytecode::_extent_t &extent = laid.sections[section];
+        extent.size += section == static_cast<uint32_t>(bytecode::_section_t::code) ? 8 : section == static_cast<uint32_t>(bytecode::_section_t::debug) ? entry_bytes : 0;
+        extent.offset = static_cast<uint32_t>(end_of_last);
+        end_of_last = bytecode::place_aligned(end_of_last + extent.size);
+    }
     _copy_t grown = {};
-    if (!_blank(program->size + 8 + entry_bytes, &grown))
+    if (!_blank(static_cast<uint32_t>(end_of_last), &grown))
     {
         core::destroy(&offsets);
         return false;
     }
     uint8_t *block = grown.program.block;
-    memcpy(block, program->block, byte);
-    memcpy(block + byte, program->block + byte - 8, 8); // the call's two words, again
-    if (entry_bytes == 0)
-    {
-        memcpy(block + byte + 8, program->block + byte, program->size - byte);
-    }
-    else
-    {
-        memcpy(block + byte + 8, program->block + byte, entry_byte - byte);
-        memcpy(block + entry_byte + 8, program->block + entry_byte - entry_bytes, entry_bytes); // the call's entry, again
-        memcpy(block + entry_byte + 8 + entry_bytes, program->block + entry_byte, program->size - entry_byte);
-    }
-    // The header: every section from the code's end on moves by the copy's 8 bytes, and those after the debug entries'
-    // by the entry's too; the code and the entries grow by them.
-    bytecode::_header_t *moved_header = reinterpret_cast<bytecode::_header_t *>(block);
+    memset(block, 0, static_cast<size_t>(end_of_last));
+    memcpy(block, &laid, sizeof(laid));
+    const bytecode::_header_t *moved_header = reinterpret_cast<const bytecode::_header_t *>(block);
     for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
     {
-        bytecode::_extent_t &extent = moved_header->sections[section];
-        uint32_t was = extent.offset;
-        extent.offset += (was > code.offset ? 8 : 0) + (was > debug.offset ? entry_bytes : 0);
+        // Up to the copy as it was, the copy, which is the bytes just before it again, and the rest after it.
+        const bytecode::_extent_t &extent = header->sections[section];
+        uint32_t added = laid.sections[section].size - extent.size;
+        uint32_t before = added == 0 ? extent.size : (section == static_cast<uint32_t>(bytecode::_section_t::code) ? byte : entry_byte) - extent.offset;
+        uint8_t *to = block + laid.sections[section].offset;
+        const uint8_t *from = program->block + extent.offset;
+        memcpy(to, from, before);
+        memcpy(to + before, from + before - added, added);
+        memcpy(to + before + added, from + before, extent.size - before);
     }
-    moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::code)].size += 8;
-    moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::debug)].size += entry_bytes;
     // The records: the function's code two words longer and its entries one more, every later function's code two
     // words on and its entries one on.
     bytecode::_function_record_t *moved_records = reinterpret_cast<bytecode::_function_record_t *>(block + moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::functions)].offset);
@@ -4162,7 +4298,7 @@ static bool _duplicate_call(const bytecode::program_t *program, test::random_t *
             entries[entry].offset += entry == call_entry + 1 ? 2 : (entries[entry].offset >= inserted ? 2 : 0);
         }
     }
-    *change = {.mutation = _mutation_t::call_duplicated, .offset = byte, .before = program->size, .after = program->size + 8 + entry_bytes};
+    *change = {.mutation = _mutation_t::call_duplicated, .offset = byte, .before = program->size, .after = grown.program.size};
     _free_copy(mutant);
     *mutant = grown;
     core::destroy(&offsets);
@@ -4589,6 +4725,14 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         change->expects = false;
         change->rejects = false;
         change->expects_here = false;
+        break;
+    case _mutation_t::host:
+        if (_mutate_host(verified, block, random, change))
+        {
+            return;
+        }
+        change->host_kind = 0;
+        change->expects = false;
         break;
     case _mutation_t::vector:
         if (_mutate_vector(bytecode::program(verified), block, random, change))
@@ -5226,15 +5370,23 @@ static void _print_census(const core::array_t<_corpus_block_t> *blocks)
 // The corpus: each example that compiles, its bytecode at O0 as the spec's run made it, and at the optimized level,
 // generated again from the IR the run optimized in place, with its plain forms, as a host gets it (AQ286). False when
 // an allocator refused.
-static bool _gather(test::context_t *context, const spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks)
+// With `drawn` more than 0, a third of the first `drawn` examples, chosen by the run's seed, are compiled with a layout
+// drawn for each struct (differential/drawn_layouts.h), so mutants of declared layouts, their constants and the rows
+// that read them are met beside the plain ones.
+static bool _gather(test::context_t *context, const spec::specification_t *specification, uint32_t drawn, core::array_t<_corpus_block_t> *blocks)
 {
     bool kept = true;
+    uint32_t declared = 0;
     for (uint32_t example = 0; example < specification->examples.count && kept; example++)
     {
+        uint64_t draw_seed = core::mix64(test::seed(context) ^ core::mix64(example));
+        differential::layout_draw_t draw = {.seed = draw_seed, .left = {.allocator = context->allocator}, .drawn = 0, .raised = 0, .plain = 0};
         spec::compiled_t compiled = {.allocator = context->allocator};
+        compiled.layouts = example < drawn && draw_seed % 3 == 0 ? differential::drawn_layouts(&draw) : semantic::layout_giver_t{};
         kept = spec::compile(specification, example, &compiled);
         if (kept && bytecode::program(&compiled.bytecode)->block != nullptr && compiled.internal.bytes.count == 0)
         {
+            declared += draw.drawn + draw.plain > 0 ? 1 : 0;
             kept = core::push(blocks, _corpus_block_t{.example = example, .optimized = false, .program = compiled.bytecode});
             compiled.bytecode = {};
             diagnostics::list_t list = {.allocator = context->allocator};
@@ -5251,6 +5403,11 @@ static bool _gather(test::context_t *context, const spec::specification_t *speci
             diagnostics::destroy(&list);
         }
         spec::destroy(&compiled);
+        differential::destroy(&draw);
+    }
+    if (drawn > 0)
+    {
+        printf("pyco-script-spec-tests: %u of the corpus's programs hold a struct of a drawn layout\n", declared);
     }
     return kept;
 }
@@ -5401,7 +5558,7 @@ static bool _struct_areas(const allocator_t *allocator, const bytecode::verified
             }
         }
         offsets[parameter] = total;
-        total = (total + bytecode::record_layout(verified_program, records[parameter]).size + 7) & ~uint64_t{7};
+        total = bytecode::place_aligned(total + bytecode::record_layout(verified_program, records[parameter]).size);
     }
     *block = nullptr;
     *size = total;
@@ -5409,7 +5566,7 @@ static bool _struct_areas(const allocator_t *allocator, const bytecode::verified
     {
         return true;
     }
-    *block = static_cast<uint8_t *>(core::allocate(allocator, total, 8));
+    *block = static_cast<uint8_t *>(core::allocate(allocator, total, bytecode::PLACE_ALIGNMENT));
     if (*block == nullptr)
     {
         return false;
@@ -5549,7 +5706,7 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
         core::destroy(&evaluated);
         if (areas != nullptr)
         {
-            core::free(allocator, areas, areas_size, 8);
+            core::free(allocator, areas, areas_size, bytecode::PLACE_ALIGNMENT);
         }
     }
     return what;
@@ -5684,7 +5841,7 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
            _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY) && _add_seed(blocks, ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY) &&
            _add_seed(blocks, ARRAY_BOUNDS_FUNCTIONS, 1, &ARRAY_MEMORY) && _add_seed(blocks, FIXED_PINNED_FUNCTIONS, 1, &FIXED_PINNED_MEMORY) &&
            _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY) && _add_seed(blocks, FUNCTION_FUNCTIONS, 4, &FUNCTION_MEMORY) && _add_seed(blocks, SORT_BY_FUNCTIONS, 1, &SORT_BY_MEMORY) &&
-           _add_seed(blocks, INTERFACE_FUNCTIONS, 5, &INTERFACE_MEMORY);
+           _add_seed(blocks, INTERFACE_FUNCTIONS, 5, &INTERFACE_MEMORY) && _add_seed(blocks, HOST_FUNCTIONS, 1, &HOST_MEMORY);
 }
 
 // `--corpus=<directory>` (005/11 R7), or none.
@@ -5760,6 +5917,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     // The corpus directory's programs, the bytecode fuzz's alone (`directory_text` given), before the fuzz's own, so
     // those are counted as before.
     uint32_t first_directory = specification->examples.count;
+    uint32_t drawn = directory_text != nullptr ? first_directory : 0; // the bytecode fuzz's alone
     uint32_t directory_programs = 0;
     if (_corpus_directory != nullptr && directory_text != nullptr)
     {
@@ -5783,15 +5941,15 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     }
     own[own_count - 1] = {.data = spread->bytes.data, .length = spread->bytes.count};
     uint32_t first_own = specification->examples.count;
-    if (!_add_own(specification, own, own_count) || !_gather(context, specification, blocks) || blocks->count <= 100 || !_add_struct_seeds(blocks))
+    if (!_add_own(specification, own, own_count) || !_gather(context, specification, drawn, blocks) || blocks->count <= 100 || !_add_struct_seeds(blocks))
     {
         return false;
     }
     // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six, the enum's, 005/03 R11, the
     // optional's, 005/04 R10, the string's, 005/05 R10, the text forms', R27, the two array programs, 06 R15, and the
     // fixed array's pinned place, 06 R43, the case of a pinned payload, AQ214, 006/01's function value and `sort_by`
-    // programs, Q11, and 006/02's interface value program) at both, so a seed left out is seen whatever the mutants
-    // find (01-3b's table, FQ1).
+    // programs, Q11, 006/02's interface value program and 007/01's host program) at both, so a seed left out is seen
+    // whatever the mutants find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
     uint32_t seed_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
@@ -5799,7 +5957,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 34);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 36);
     // The directory's programs that gave a block at each level, and each that gave none, named by its first line.
     if (directory_programs > 0)
     {
@@ -6182,6 +6340,11 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     }
     core::array_t<uint32_t> interfaced_by[_INTERFACE_KINDS] = {};
     core::array_t<uint32_t> constanted_by[_CONSTANT_KINDS] = {};
+    core::array_t<uint32_t> hosted_by[_HOST_KINDS] = {};
+    for (core::array_t<uint32_t> &list : hosted_by)
+    {
+        list.allocator = context->allocator;
+    }
     for (core::array_t<uint32_t> &list : interfaced_by)
     {
         list.allocator = context->allocator;
@@ -6369,6 +6532,20 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             }
             PYCO_SCRIPT_REQUIRE(context, !made || core::push(&constanted_by[kind], index));
         }
+        for (uint32_t kind = 0; kind < _HOST_KINDS && _has_host(shown); kind++)
+        {
+            bool made = false;
+            for (uint32_t attempt = 0; attempt < 4 && !made; attempt++)
+            {
+                test::random_t tried = {.state = core::mix64(7919u * (index + 1) + kind) + attempt};
+                _change_t probed = {.mutation = _mutation_t::host};
+                probed.host_kind = kind + 1;
+                PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+                made = _mutate_host(&blocks.data[index].program, scratch.program.block, &tried, &probed);
+                _free_copy(&scratch);
+            }
+            PYCO_SCRIPT_REQUIRE(context, !made || core::push(&hosted_by[kind], index));
+        }
         PYCO_SCRIPT_REQUIRE(context, !_has_fitting_payload(shown) || core::push(&kinded, index));
         // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
         // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
@@ -6424,6 +6601,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, constanted_by[kind].count > 0);
     }
+    for (uint32_t kind = 0; kind < _HOST_KINDS; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, hosted_by[kind].count > 0);
+    }
     PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && messaged > 0 && structured.count > 0 && fielded.count > 0 && entried.count > 0 && enumerated.count > 0 && optionaled.count > 0 && stringed.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
@@ -6450,6 +6631,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t function_kinds[_FUNCTION_KINDS] = {}; // a function value's by kind (006/01 Q11)
     uint32_t interface_kinds[_INTERFACE_KINDS] = {}; // an interface value's by kind (006/02 R13)
     uint32_t constant_kinds[_CONSTANT_KINDS] = {};   // a constant's read in place by kind (006/05 R16)
+    uint32_t host_kinds[_HOST_KINDS] = {};           // a declared layout's or a host's by kind (007/01)
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
     uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     uint32_t drawings[static_cast<uint32_t>(_mutation_t::count)] = {}; // each mutation's drawings so far
@@ -6478,6 +6660,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                               : mutation == _mutation_t::function_value ? turn % _FUNCTION_KINDS
                               : mutation == _mutation_t::interface      ? turn % _INTERFACE_KINDS
                               : mutation == _mutation_t::constant       ? turn % _CONSTANT_KINDS
+                              : mutation == _mutation_t::host           ? turn % _HOST_KINDS
                                                                    : 0;
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
@@ -6495,6 +6678,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : mutation == _mutation_t::function_value  ? &functioned_by[kind_drawn]
                                                : mutation == _mutation_t::interface       ? &interfaced_by[kind_drawn]
                                                : mutation == _mutation_t::constant        ? &constanted_by[kind_drawn]
+                                               : mutation == _mutation_t::host            ? &hosted_by[kind_drawn]
                                                : mutation == _mutation_t::record_kind     ? &kinded
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
@@ -6518,12 +6702,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         change.function_kind = mutation == _mutation_t::function_value && aimed ? kind_drawn + 1 : 0;
         change.interface_kind = mutation == _mutation_t::interface && aimed ? kind_drawn + 1 : 0;
         change.constant_kind = mutation == _mutation_t::constant && aimed ? kind_drawn + 1 : 0;
+        change.host_kind = mutation == _mutation_t::host && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         // The kind's turn passes once it is made, or where no block holds it (not aimed), so each kind is the case's
         // own to reach, whatever its seed (AQ488).
         bool kind_made = change.mutation == mutation && (change.enum_kind | change.optional_kind | change.string_kind | change.text_kind | change.array_kind | change.element_kind | change.map_kind | change.span_kind |
-                                                         change.vector_kind | change.function_kind | change.interface_kind | change.constant_kind) != 0;
+                                                         change.vector_kind | change.function_kind | change.interface_kind | change.constant_kind | change.host_kind) != 0;
         drawings[static_cast<uint32_t>(mutation)] += kind_made || !aimed ? 1 : 0;
         trapping_pairs += change.trapping_pairs;
         enum_kinds[change.enum_kind > 0 ? change.enum_kind - 1 : 0] += change.mutation == _mutation_t::enumeration && change.enum_kind > 0 ? 1 : 0;
@@ -6539,6 +6724,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         function_kinds[change.function_kind > 0 ? change.function_kind - 1 : 0] += change.mutation == _mutation_t::function_value && change.function_kind > 0 ? 1 : 0;
         interface_kinds[change.interface_kind > 0 ? change.interface_kind - 1 : 0] += change.mutation == _mutation_t::interface && change.interface_kind > 0 ? 1 : 0;
         constant_kinds[change.constant_kind > 0 ? change.constant_kind - 1 : 0] += change.mutation == _mutation_t::constant && change.constant_kind > 0 ? 1 : 0;
+        host_kinds[change.host_kind > 0 ? change.host_kind - 1 : 0] += change.mutation == _mutation_t::host && change.host_kind > 0 ? 1 : 0;
         entries_moved += change.entry_moved ? 1 : 0;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
         moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
@@ -6714,6 +6900,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, constant_kinds[kind] > 0);
     }
+    printf("pyco-script-spec-tests: the bytecode fuzz's mutations of a declared layout or a host's record (007/01): its size %u, its alignment %u, a field onto another %u, past the size %u, its record's place %u, a word moved %u; "
+           "a type past the forms %u, one twice %u; a constant's form %u, value %u, name %u\n",
+           host_kinds[0], host_kinds[1], host_kinds[2], host_kinds[3], host_kinds[4], host_kinds[5], host_kinds[6], host_kinds[7], host_kinds[8], host_kinds[9], host_kinds[10]);
+    for (uint32_t kind = 0; kind < _HOST_KINDS && count >= 2000; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, host_kinds[kind] > 0);
+    }
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
     {
@@ -6805,6 +6998,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         core::destroy(&list);
     }
     for (core::array_t<uint32_t> &list : constanted_by)
+    {
+        core::destroy(&list);
+    }
+    for (core::array_t<uint32_t> &list : hosted_by)
     {
         core::destroy(&list);
     }

@@ -1244,14 +1244,15 @@ namespace pyco_script
 #endif
 
         // `bytes` of the run's allocator (the context's own when `kept`) for storage of `units`, charged; null when
-        // the count or the allocator refused.
-        PYCO_SCRIPT_NOINLINE static void *_counted_allocate(const context_t *context, uint64_t units, size_t bytes, size_t alignment, bool kept = false)
+        // the count or the allocator refused. Every block of a run stands at PLACE_ALIGNMENT, a string's too, whatever
+        // it holds: one rule, and no alignment to pass from the handlers to here.
+        PYCO_SCRIPT_NOINLINE static void *_counted_allocate(const context_t *context, uint64_t units, size_t bytes, bool kept = false)
         {
             if (context->counter != nullptr && !_charge(context->counter, units, kept))
             {
                 return nullptr;
             }
-            void *block = core::allocate(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), bytes, alignment);
+            void *block = core::allocate(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), bytes, bytecode::PLACE_ALIGNMENT);
             if (block == nullptr && context->counter != nullptr)
             {
                 _give_back(context->counter, units, kept);
@@ -1260,13 +1261,13 @@ namespace pyco_script
         }
 
         // A block grown by `units`, charged; null when the count or the allocator refused, the block as it was.
-        PYCO_SCRIPT_NOINLINE static void *_counted_reallocate(const context_t *context, uint64_t units, void *pointer, size_t old_bytes, size_t new_bytes, size_t alignment, bool kept = false)
+        PYCO_SCRIPT_NOINLINE static void *_counted_reallocate(const context_t *context, uint64_t units, void *pointer, size_t old_bytes, size_t new_bytes, bool kept = false)
         {
             if (context->counter != nullptr && !_charge(context->counter, units, kept))
             {
                 return nullptr;
             }
-            void *block = core::reallocate(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, old_bytes, new_bytes, alignment);
+            void *block = core::reallocate(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, old_bytes, new_bytes, bytecode::PLACE_ALIGNMENT);
             if (block == nullptr && context->counter != nullptr)
             {
                 _give_back(context->counter, units, kept);
@@ -1275,28 +1276,66 @@ namespace pyco_script
         }
 
         // A block of storage of `units` freed, given back.
-        PYCO_SCRIPT_NOINLINE static void _counted_free(const context_t *context, uint64_t units, void *pointer, size_t bytes, size_t alignment, bool kept = false)
+        PYCO_SCRIPT_NOINLINE static void _counted_free(const context_t *context, uint64_t units, void *pointer, size_t bytes, bool kept = false)
         {
             if (context->counter != nullptr)
             {
                 _give_back(context->counter, units, kept);
             }
-            core::free(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, bytes, alignment);
+            core::free(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, bytes, bytecode::PLACE_ALIGNMENT);
+        }
+
+        // ---- a block's count (plans/007-boundary 01, U8) ------------------------------------------------------------
+        //
+        // How many values hold a string's, an array's, a map's or an interface value's block. Values of two contexts
+        // may hold one block with nothing to show it, and each context may run on a thread of its own, so a count is
+        // atomic, always. Nothing else of a block is: a block of more than one holder is only read, and one holder
+        // alone writes it, moves it or frees it. A count of _PROGRAMS_COUNT is the program's block, which no thread
+        // ever writes.
+        constexpr uint32_t _PROGRAMS_COUNT = bytecode::STRING_PROGRAMS;
+        static_assert(bytecode::ARRAY_PROGRAMS == _PROGRAMS_COUNT && bytecode::MAP_PROGRAMS == _PROGRAMS_COUNT, "one count says a program's block, whatever its kind");
+
+        // One holder more. It needs no order: who raises a count copies a value that holds the block already.
+        static PYCO_SCRIPT_INLINE void _raise_count(uint32_t *count)
+        {
+            if (core::load_relaxed(count) != _PROGRAMS_COUNT)
+            {
+                PYCO_SCRIPT_UNUSED(core::add_relaxed(count, 1));
+            }
+        }
+
+        // One holder less: whether it was the last, so that the block is its to free, never so for a program's. The
+        // last holder writes no count, since no other thread has a value to raise or lower it by.
+        static PYCO_SCRIPT_INLINE bool _drop_count(uint32_t *count)
+        {
+            uint32_t holders = core::load_acquire(count);
+            if (holders == _PROGRAMS_COUNT)
+            {
+                return false;
+            }
+            return holders == 1 || core::subtract_ordered(count, 1) == 1;
+        }
+
+        // Whether one value alone holds the block, which may then be written in place: what every other holder read of
+        // it before it let go comes before that write.
+        static PYCO_SCRIPT_INLINE bool _held_alone(const uint32_t *count)
+        {
+            return core::load_acquire(count) == 1;
         }
 
         static void _retain_text(uint64_t word)
         {
-            if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS)
+            if (word != 0)
             {
-                _text(word)->count++;
+                _raise_count(&_text(word)->count);
             }
         }
 
         static void _release_text(const context_t *context, uint64_t word)
         {
-            if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS && --_text(word)->count == 0)
+            if (word != 0 && _drop_count(&_text(word)->count))
             {
-                _counted_free(context, PYCO_SCRIPT_VM_STRING_COUNT(_text(word)->capacity), _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
+                _counted_free(context, PYCO_SCRIPT_VM_STRING_COUNT(_text(word)->capacity), _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity);
             }
         }
 
@@ -1304,7 +1343,7 @@ namespace pyco_script
         // when it refused.
         static uint64_t _new_text(const context_t *context, uint32_t length, uint32_t capacity)
         {
-            auto *made = static_cast<bytecode::string_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_STRING_COUNT(capacity), sizeof(bytecode::string_header_t) + capacity, 8));
+            auto *made = static_cast<bytecode::string_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_STRING_COUNT(capacity), sizeof(bytecode::string_header_t) + capacity));
             if (made == nullptr)
             {
                 return 0;
@@ -1323,8 +1362,8 @@ namespace pyco_script
         // ---- arrays (plans/005-data 06 R1, R3, R5) ------------------------------------------------------------------
         //
         // An array's word points at its header, or is 0 for the empty array. The header names its element's type, so
-        // any word is released by its header alone: the count down, and at 0 a slice's header freed and its owner
-        // released, or an array's own storage's counted elements released, then freed. The program's arrays count
+        // any word is released by its header alone: the count down, and by its last holder a slice's header freed and
+        // its owner released, or an array's own storage's counted elements released, then freed. The program's count
         // ARRAY_PROGRAMS and are never counted. A write goes to an array only once it is its own (`_unique`).
 
         static bytecode::array_header_t *_array(uint64_t word)
@@ -1352,7 +1391,7 @@ namespace pyco_script
         {
             bool own = header->owner == nullptr && header->elements == reinterpret_cast<uint8_t *>(header + 1);
             uint64_t bytes = own ? sizeof(bytecode::array_header_t) + uint64_t{header->capacity} * _stride(context->program, header->element) : sizeof(bytecode::array_header_t);
-            _counted_free(context, own ? PYCO_SCRIPT_VM_ARRAY_COUNT(header->capacity, _stride(context->program, header->element)) : PYCO_SCRIPT_VM_ARRAY_COUNT(0, 0), header, static_cast<size_t>(bytes), 8);
+            _counted_free(context, own ? PYCO_SCRIPT_VM_ARRAY_COUNT(header->capacity, _stride(context->program, header->element)) : PYCO_SCRIPT_VM_ARRAY_COUNT(0, 0), header, static_cast<size_t>(bytes));
         }
 
         // A string's word at `at`, counted as `counting` says (05 R4).
@@ -1388,17 +1427,17 @@ namespace pyco_script
                 _set_word(at, word == 0 ? 0 : bytecode::array_word(verified, static_cast<uint32_t>(word - 1)));
                 return nullptr;
             }
-            if (word == 0 || _array(word)->count == bytecode::ARRAY_PROGRAMS)
+            if (word == 0)
             {
                 return nullptr;
             }
             bytecode::array_header_t *header = _array(word);
             if (counting == _counting_t::retain)
             {
-                header->count++;
+                _raise_count(&header->count);
                 return nullptr;
             }
-            if (--header->count > 0)
+            if (!_drop_count(&header->count))
             {
                 return nullptr;
             }
@@ -1406,7 +1445,7 @@ namespace pyco_script
             {
                 bytecode::array_header_t *owner = header->owner;
                 _free_storage(context, header);
-                if (owner->count == bytecode::ARRAY_PROGRAMS || --owner->count > 0)
+                if (!_drop_count(&owner->count))
                 {
                     return nullptr;
                 }
@@ -1457,7 +1496,7 @@ namespace pyco_script
 
         static void _free_map(const context_t *context, bytecode::map_header_t *header)
         {
-            _counted_free(context, PYCO_SCRIPT_VM_MAP_COUNT(header->capacity, header->key, header->value), header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)), 8);
+            _counted_free(context, PYCO_SCRIPT_VM_MAP_COUNT(header->capacity, header->key, header->value), header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)));
         }
 
         // An interface value's block (plans/006-abstraction 02 R1, R2): its header, then the value it holds.
@@ -1469,7 +1508,7 @@ namespace pyco_script
         static void _free_interface(const context_t *context, bytecode::interface_block_t *block)
         {
             uint64_t bytes = _interface_block_bytes(context->program, block->held);
-            _counted_free(context, bytes, block, static_cast<size_t>(bytes), 8);
+            _counted_free(context, bytes, block, static_cast<size_t>(bytes));
         }
 
         // An interface slot's block word at `at`, the slot's first, counted as `counting` says (R2, R7): a zero slot's
@@ -1487,10 +1526,10 @@ namespace pyco_script
             bytecode::interface_block_t *block = reinterpret_cast<bytecode::interface_block_t *>(static_cast<uintptr_t>(word));
             if (counting == _counting_t::retain)
             {
-                block->count++;
+                _raise_count(&block->count);
                 return nullptr;
             }
-            if (--block->count > 0)
+            if (!_drop_count(&block->count))
             {
                 return nullptr;
             }
@@ -1528,17 +1567,17 @@ namespace pyco_script
                 _set_word(at, word == 0 ? 0 : bytecode::map_word(context->program, static_cast<uint32_t>(word - 1)));
                 return nullptr;
             }
-            if (word == 0 || _map(word)->count == bytecode::MAP_PROGRAMS)
+            if (word == 0)
             {
                 return nullptr;
             }
             bytecode::map_header_t *header = _map(word);
             if (counting == _counting_t::retain)
             {
-                header->count++;
+                _raise_count(&header->count);
                 return nullptr;
             }
-            if (--header->count > 0)
+            if (!_drop_count(&header->count))
             {
                 return nullptr;
             }
@@ -1625,12 +1664,12 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            auto *made = static_cast<bytecode::map_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_MAP_COUNT(capacity, key, value), static_cast<size_t>(bytes), 8));
+            auto *made = static_cast<bytecode::map_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_MAP_COUNT(capacity, key, value), static_cast<size_t>(bytes)));
             if (made == nullptr)
             {
                 return nullptr;
             }
-            *made = {.count = 1, .length = 0, .used = 0, .capacity = static_cast<uint32_t>(capacity), .index_bits = bits, .key = key, .value = value, .entry_bytes = entry_bytes, .value_offset = value_offset, .reserved = 0, .seed = context->map_seed};
+            *made = {.count = 1, .length = 0, .used = 0, .capacity = static_cast<uint32_t>(capacity), .index_bits = bits, .key = key, .value = value, .entry_bytes = entry_bytes, .value_offset = value_offset, .reserved = {}, .seed = context->map_seed};
             memset(made + 1, 0, static_cast<size_t>(bytes - sizeof(bytecode::map_header_t)));
             return made;
         }
@@ -1682,7 +1721,7 @@ namespace pyco_script
         {
             uint64_t word = _word_at(slot);
             const bytecode::map_header_t *header = word == 0 ? nullptr : _map(word);
-            if (header == nullptr || header->count == 1 || (growing && uint64_t{header->length} + 1 > bytecode::MAP_LENGTH_MAXIMUM))
+            if (header == nullptr || _held_alone(&header->count) || (growing && uint64_t{header->length} + 1 > bytecode::MAP_LENGTH_MAXIMUM))
             {
                 return 0;
             }
@@ -1702,7 +1741,7 @@ namespace pyco_script
             {
                 return 0;
             }
-            if (header != nullptr && header->count == 1)
+            if (header != nullptr && _held_alone(&header->count))
             {
                 if (growing && header->used == header->capacity && _map_compacts(header->used, header->length))
                 {
@@ -1756,7 +1795,7 @@ namespace pyco_script
         {
             uint64_t word = _word_at(slot);
             const bytecode::map_header_t *header = word == 0 ? nullptr : _map(word);
-            if (header != nullptr && header->count == 1)
+            if (header != nullptr && _held_alone(&header->count))
             {
                 return _charge_own_map_bytes(context, slot, key, value, growing) == 0 ? 0 : header->used;
             }
@@ -1807,7 +1846,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            if (header != nullptr && header->count == 1)
+            if (header != nullptr && _held_alone(&header->count))
             {
                 if (growing && header->used == header->capacity && _map_compacts(header->used, header->length))
                 {
@@ -1924,7 +1963,7 @@ namespace pyco_script
         // The counts a record holds, walked from `first`: its counted fields as `==` walks a record, an optional's
         // value only when present, since an empty one's is zero, an enum's case's payload by its tag, and a storage's
         // elements when its last count is released. A storage whose last count a walk releases is not walked in place
-        // but queued through its header's `owner` word, free at count 0, and taken up once the record's walk is done,
+        // but queued through its header's `owner` word, free once none holds it, and taken up after the record's walk,
         // its elements each walked as a record and the storage then freed (06 R25): so the stack holds one record's
         // nesting, a dynamic array a leaf word, and a tree of any depth is released flat, in time its storages bound.
         //
@@ -1941,7 +1980,7 @@ namespace pyco_script
             bytecode::array_header_t *queue = nullptr;   // the storages released, each to walk and free
             bytecode::array_header_t *storage = nullptr; // the one whose elements are being walked
             uint32_t next = 0;                           // its next element
-            // The maps released likewise (005/07), queued through their `seed` word, free at count 0; the one whose
+            // The maps released likewise (005/07), queued through their `seed` word, free then; the one whose
             // entries are being walked, and its next part, twice an entry plus 1 for its value.
             bytecode::map_header_t *map_queue = nullptr;
             bytecode::map_header_t *map = nullptr;
@@ -2143,10 +2182,7 @@ namespace pyco_script
         // other elements with it, when the slot held it last. A program's array has no count to raise.
         static void _hold_storage(bytecode::array_header_t *header)
         {
-            if (header->count != bytecode::ARRAY_PROGRAMS)
-            {
-                header->count++;
-            }
+            _raise_count(&header->count);
         }
 
         static void _drop_storage(const context_t *context, bytecode::array_header_t *header)
@@ -2258,7 +2294,7 @@ namespace pyco_script
             const bytecode::verified_program_t *verified = context->program;
             bytecode::method_table_t made = bytecode::method_table(bytecode::program(verified), table);
             uint64_t bytes = _interface_block_bytes(verified, made.held);
-            auto *block = static_cast<bytecode::interface_block_t *>(_counted_allocate(context, bytes, static_cast<size_t>(bytes), 8));
+            auto *block = static_cast<bytecode::interface_block_t *>(_counted_allocate(context, bytes, static_cast<size_t>(bytes)));
             if (block == nullptr)
             {
                 return false;
@@ -2286,32 +2322,36 @@ namespace pyco_script
         }
 
         // The block of the interface slot at `slot` made its own before a `mutable` member changes it (02 R6): a block
-        // another slot holds too is copied, its held value with each count retained, the copy's count 1, the old one's
-        // lowered, and the slot's block word the copy's. False when the allocator refuses the copy, the slot as it was.
+        // another slot holds too is copied, its held value with each count retained, the copy's count 1, the slot's
+        // block word the copy's, and the old one released, which frees it where another thread let go of it meanwhile.
+        // False when the allocator refuses the copy, the slot as it was.
         static bool _unique_interface(const context_t *context, uint8_t *slot)
         {
             bytecode::interface_slot_t held = {};
             memcpy(&held, slot, sizeof(held));
-            if (held.block->count == 1)
+            if (_held_alone(&held.block->count))
             {
                 return true;
             }
             const bytecode::verified_program_t *verified = context->program;
             uint64_t bytes = _interface_block_bytes(verified, held.block->held);
-            auto *copy = static_cast<bytecode::interface_block_t *>(_counted_allocate(context, bytes, static_cast<size_t>(bytes), 8));
+            auto *copy = static_cast<bytecode::interface_block_t *>(_counted_allocate(context, bytes, static_cast<size_t>(bytes)));
             if (copy == nullptr)
             {
                 return false;
             }
-            memcpy(copy, held.block, static_cast<size_t>(bytes));
+            // The value alone: the old block's count is another thread's to change meanwhile.
+            memcpy(reinterpret_cast<uint8_t *>(copy) + bytecode::INTERFACE_VALUE_OFFSET, reinterpret_cast<const uint8_t *>(held.block) + bytecode::INTERFACE_VALUE_OFFSET, static_cast<size_t>(bytes - bytecode::INTERFACE_VALUE_OFFSET));
             *copy = {.count = 1, .held = held.block->held, .next = nullptr};
             if (_element_counted(verified, copy->held))
             {
                 _count_record(context, copy->held - bytecode::RECORD_BASE, reinterpret_cast<uint8_t *>(copy) + bytecode::INTERFACE_VALUE_OFFSET, _counting_t::retain);
             }
-            held.block->count--; // another holds it still, so it stays
+            uint8_t old[sizeof(held)];
+            memcpy(old, &held, sizeof(old));
             held.block = copy;
             memcpy(slot, &held, sizeof(held));
+            _release_interface(context, old);
             return true;
         }
 
@@ -2334,7 +2374,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            auto *made = static_cast<bytecode::array_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(capacity, _stride(context->program, element)), static_cast<size_t>(bytes), 8));
+            auto *made = static_cast<bytecode::array_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(capacity, _stride(context->program, element)), static_cast<size_t>(bytes)));
             if (made == nullptr)
             {
                 return nullptr;
@@ -2366,7 +2406,7 @@ namespace pyco_script
             uint64_t word = _word_at(slot);
             bytecode::array_header_t *header = word == 0 ? nullptr : _array(word);
             uint64_t stride = _stride(context->program, element);
-            if (header != nullptr && header->count == 1 && header->owner == nullptr)
+            if (header != nullptr && _held_alone(&header->count) && header->owner == nullptr)
             {
                 if (header->capacity >= room)
                 {
@@ -2378,7 +2418,7 @@ namespace pyco_script
                 {
                     return nullptr;
                 }
-                void *grown = _counted_reallocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(capacity, stride) - PYCO_SCRIPT_VM_ARRAY_COUNT(header->capacity, stride), header, sizeof(bytecode::array_header_t) + header->capacity * stride, static_cast<size_t>(bytes), 8);
+                void *grown = _counted_reallocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(capacity, stride) - PYCO_SCRIPT_VM_ARRAY_COUNT(header->capacity, stride), header, sizeof(bytecode::array_header_t) + header->capacity * stride, static_cast<size_t>(bytes));
                 if (grown == nullptr)
                 {
                     return nullptr;
@@ -2420,7 +2460,7 @@ namespace pyco_script
             {
                 return 0;
             }
-            bool own = header->count == 1 && header->owner == nullptr;
+            bool own = _held_alone(&header->count) && header->owner == nullptr;
             return own && header->capacity >= room ? 0 : uint64_t{header->length} * _stride(context->program, element);
         }
 
@@ -2447,7 +2487,7 @@ namespace pyco_script
         {
             uint64_t word = _word_at(slot);
             const bytecode::array_header_t *header = word == 0 ? nullptr : _array(word);
-            if (room > _most_elements(_stride(context->program, element)) || header == nullptr || (header->count == 1 && header->owner == nullptr) || !_element_counted(context->program, element))
+            if (room > _most_elements(_stride(context->program, element)) || header == nullptr || (_held_alone(&header->count) && header->owner == nullptr) || !_element_counted(context->program, element))
             {
                 return 0;
             }
@@ -2746,13 +2786,13 @@ namespace pyco_script
             {
                 return true;
             }
-            if (held != 0 && _text(held)->count == 1)
+            if (held != 0 && _held_alone(&_text(held)->count))
             {
                 bytecode::string_header_t *header = _text(held);
                 if (header->capacity < length)
                 {
                     uint32_t capacity = core::grown_capacity(header->capacity, length);
-                    void *grown = _counted_reallocate(context, PYCO_SCRIPT_VM_STRING_COUNT(capacity) - PYCO_SCRIPT_VM_STRING_COUNT(header->capacity), header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
+                    void *grown = _counted_reallocate(context, PYCO_SCRIPT_VM_STRING_COUNT(capacity) - PYCO_SCRIPT_VM_STRING_COUNT(header->capacity), header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity);
                     if (grown == nullptr)
                     {
                         return false;
@@ -3231,17 +3271,14 @@ namespace pyco_script
             {
                 bytecode::array_header_t *source = _array(from);
                 bytecode::array_header_t *owner = source->owner != nullptr ? source->owner : source;
-                auto *slice = static_cast<bytecode::array_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(0, 0), sizeof(bytecode::array_header_t), 8));
+                auto *slice = static_cast<bytecode::array_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_ARRAY_COUNT(0, 0), sizeof(bytecode::array_header_t)));
                 if (slice == nullptr)
                 {
                     return bytecode::trap_t::out_of_memory;
                 }
                 uint32_t taken = static_cast<uint32_t>(end - first);
                 *slice = {.count = 1, .length = taken, .capacity = taken, .element = source->element, .elements = source->elements + static_cast<uint64_t>(first) * _stride(context->program, source->element), .owner = owner};
-                if (owner->count != bytecode::ARRAY_PROGRAMS)
-                {
-                    owner->count++;
-                }
+                _raise_count(&owner->count);
                 made = reinterpret_cast<uintptr_t>(slice);
             }
             _release_array(context, to);
@@ -4334,7 +4371,7 @@ namespace pyco_script
                 return false;
             }
             uint32_t *order = static_cast<uint32_t *>(core::allocate(context->run_allocator, order_bytes, alignof(uint32_t)));
-            uint8_t *moved = order != nullptr ? static_cast<uint8_t *>(core::allocate(context->run_allocator, moved_bytes, 8)) : nullptr;
+            uint8_t *moved = order != nullptr ? static_cast<uint8_t *>(core::allocate(context->run_allocator, moved_bytes, bytecode::PLACE_ALIGNMENT)) : nullptr;
             _sort_order_t by = {.at = keys.at, .stride = keys.stride, .element = keys.element PYCO_SCRIPT_VM_ORDER_FIELDS(steps)};
             bool ordered = moved != nullptr && core::stable_order(order, elements.length, _key_before, &by, context->run_allocator);
             if (ordered)
@@ -4347,7 +4384,7 @@ namespace pyco_script
             }
             if (moved != nullptr)
             {
-                core::free(context->run_allocator, moved, moved_bytes, 8);
+                core::free(context->run_allocator, moved, moved_bytes, bytecode::PLACE_ALIGNMENT);
             }
             if (order != nullptr)
             {
@@ -4519,7 +4556,7 @@ namespace pyco_script
                     return bytecode::trap_t::none;
                 }
                 bytecode::array_header_t *header = _array(_word_at(slot));
-                if (header->count != 1 || header->owner != nullptr)
+                if (!_held_alone(&header->count) || header->owner != nullptr)
                 {
                     // Shared storage let go of; its own kept, with its capacity (09).
                     _release_array(context, slot);
@@ -4710,10 +4747,7 @@ namespace pyco_script
         // A block held across a release that may have held it last, as `_hold_storage` holds an array's.
         static void _hold_map(bytecode::map_header_t *header)
         {
-            if (header->count != bytecode::MAP_PROGRAMS)
-            {
-                header->count++;
-            }
+            _raise_count(&header->count);
         }
 
         static void _drop_map(const context_t *context, bytecode::map_header_t *header)
@@ -4909,7 +4943,7 @@ namespace pyco_script
                 return;
             }
             bytecode::map_header_t *header = _map(word);
-            if (header->count != 1)
+            if (!_held_alone(&header->count))
             {
                 _release_map(context, slot);
                 _set_word(slot, 0);
@@ -5074,7 +5108,7 @@ namespace pyco_script
         {
             uint64_t word = _word_at(slot);
             const bytecode::map_header_t *header = word == 0 ? nullptr : _map(word);
-            return header == nullptr || header->count != 1 ? 0 : uint64_t{header->used} * header->entry_bytes + (sizeof(uint64_t) << header->index_bits);
+            return header == nullptr || !_held_alone(&header->count) ? 0 : uint64_t{header->used} * header->entry_bytes + (sizeof(uint64_t) << header->index_bits);
         }
 
         // The removed entries a walk of a map of its own passes (`_map_clear`; AQ499).
@@ -5082,7 +5116,7 @@ namespace pyco_script
         {
             uint64_t word = _word_at(slot);
             const bytecode::map_header_t *header = word == 0 ? nullptr : _map(word);
-            return header == nullptr || header->count != 1 ? 0 : uint64_t{header->used} - header->length;
+            return header == nullptr || !_held_alone(&header->count) ? 0 : uint64_t{header->used} - header->length;
         }
 
         // `keys()` and `values()` (_map_parts): the parts' bytes copied into the array made, each part an element
@@ -5330,13 +5364,8 @@ namespace pyco_script
             }
         }
 
-        constexpr uint64_t _aligned_8(uint64_t size)
-        {
-            return (size + 7) & ~uint64_t{7};
-        }
-
         // In a build with the address sanitizer a chunk's bytes are poisoned but those a frame in use holds: its
-        // memory, to its last byte, from its call to its return (AQ586). A frame's room is rounded up to 8 and the
+        // memory, to its last byte, from its call to its return (AQ586). A frame's room is rounded up to 16 and the
         // frames stand side by side, so an access past a frame's last slot, or after its return, would not leave the
         // chunk. A trap leaves its frames open until the next run. Each place is its own `if constexpr`, so no other
         // build's object has a trace of it.
@@ -5359,7 +5388,7 @@ namespace pyco_script
             {
                 return true; // no slot, so nothing a reference could outlive, in either mode
             }
-            uint64_t needed = _aligned_8(size);
+            uint64_t needed = bytecode::place_aligned(size);
             bool fits = context->chunk < context->chunk_count && context->used + needed <= context->chunks[context->chunk].size;
             if (fits && !context->relocate_at_every_call) [[likely]]
             {
@@ -5390,7 +5419,7 @@ namespace pyco_script
                 {
                     core::unpoison(context->chunks[next].bytes, context->chunks[next].size);
                 }
-                _counted_free(context, context->chunks[next].size, context->chunks[next].bytes, context->chunks[next].size, 8, true);
+                _counted_free(context, context->chunks[next].size, context->chunks[next].bytes, context->chunks[next].size, true);
                 context->chunks[next] = {};
             }
             if (next >= context->chunk_capacity)
@@ -5411,7 +5440,7 @@ namespace pyco_script
             if (context->chunks[next].bytes == nullptr)
             {
                 uint64_t chunk = context->relocate_at_every_call || needed > context->memory_chunk_size ? needed : context->memory_chunk_size;
-                uint8_t *bytes = static_cast<uint8_t *>(_counted_allocate(context, chunk, chunk, 8, true));
+                uint8_t *bytes = static_cast<uint8_t *>(_counted_allocate(context, chunk, chunk, true));
                 if (!bytes)
                 {
                     return false;
@@ -5439,7 +5468,7 @@ namespace pyco_script
                 {
                     core::unpoison(frame->memory, context->chunks[context->chunk].size);
                 }
-                _counted_free(context, context->chunks[context->chunk].size, context->chunks[context->chunk].bytes, context->chunks[context->chunk].size, 8, true);
+                _counted_free(context, context->chunks[context->chunk].size, context->chunks[context->chunk].bytes, context->chunks[context->chunk].size, true);
                 context->chunks[context->chunk] = {};
                 context->chunk_count = context->chunk;
             }
@@ -5507,6 +5536,32 @@ namespace pyco_script
             else
             {
                 PYCO_SCRIPT_UNUSED(bits);
+            }
+        }
+
+        // The records a row copies, moves, zeroes or fills, each at its alignment, up to 16 where a host declares it
+        // (plans/007-boundary 01 H6). Called by builds with asserts alone, and out of line with its asserts, so that
+        // `_execute` keeps its registers.
+        template <format_t F>
+        PYCO_SCRIPT_NOINLINE static void _check_places(const context_t *context, const uint32_t *pc, const uint64_t *registers)
+        {
+            const bytecode::verified_program_t *verified = context->program;
+            uint32_t written = pc[1] >> 8;
+            uint32_t read = written;
+            if constexpr (F == format_t::memory_constant)
+            {
+                written = bytecode::memory_constant(verified, pc[1]).record;
+            }
+            else if constexpr (F == format_t::memory_case)
+            {
+                uint32_t enumeration = bytecode::payload_enumeration(verified, read);
+                bool making = _is_optional_record(verified, enumeration) || (pc[0] >> 24) == bytecode::CODE<opcode_t::make_case>;
+                (making ? written : read) = enumeration;
+            }
+            PYCO_SCRIPT_ASSERT(registers[_a(pc[0])] % bytecode::record_layout(verified, written).alignment == 0, "a record written at its alignment (007/01 H6)");
+            if constexpr (F == format_t::memory_copy || F == format_t::memory_case)
+            {
+                PYCO_SCRIPT_ASSERT(registers[_b(pc[0])] % bytecode::record_layout(verified, read).alignment == 0, "a record read at its alignment (007/01 H6)");
             }
         }
 
@@ -5914,7 +5969,7 @@ namespace pyco_script
             {
                 return 0;
             }
-            return uint64_t{_text_length(piece)} + (held != 0 && _text(held)->count != 1 ? _text_length(held) : 0);
+            return uint64_t{_text_length(piece)} + (held != 0 && !_held_alone(&_text(held)->count) ? _text_length(held) : 0);
         }
 
         // `a = b + c` (_join_text): both operands' bytes, none past R1's bound, where the join's own `out_of_memory`
@@ -6348,6 +6403,10 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_copy(format, page, result, operands, evaluation, kind, other)                     \
     {                                                                                                              \
         _check<format_t::memory_copy, page_t::extended, type_class_t::none>(net, pc, registers);                   \
+        if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                                    \
+        {                                                                                                          \
+            _check_places<format_t::memory_copy>(context, pc, registers);                                          \
+        }                                                                                                          \
         if constexpr (row_opcode == opcode_t::span_make || row_opcode == opcode_t::span_make_mutable)              \
         {                                                                                                          \
             PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_span_bytes(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8, row_opcode == opcode_t::span_make_mutable), STEPS_PER_1024_BYTE) + \
@@ -6393,6 +6452,10 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_constant(format, page, result, operands, evaluation, kind, other)           \
     {                                                                                                         \
         _check<format_t::memory_constant, page_t::extended, type_class_t::none>(net, pc, registers);          \
+        if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                               \
+        {                                                                                                     \
+            _check_places<format_t::memory_constant>(context, pc, registers);                                 \
+        }                                                                                                     \
         bytecode::memory_constant_t constant = bytecode::memory_constant(context->program, pc[1]);            \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_constant_bytes(context, pc[1]), STEPS_PER_1024_BYTE))          \
@@ -6421,6 +6484,10 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_zero(format, page, result, operands, evaluation, kind, other)              \
     {                                                                                                         \
         _check<format_t::memory_zero, page_t::extended, type_class_t::none>(net, pc, registers);              \
+        if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                               \
+        {                                                                                                     \
+            _check_places<format_t::memory_zero>(context, pc, registers);                                     \
+        }                                                                                                     \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_bytes(context, pc[1] >> 8), STEPS_PER_1024_BYTE))       \
         uint32_t record = pc[1] >> 8;                                                                         \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
@@ -6443,6 +6510,10 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_case(format, page, result, operands, evaluation, kind, other)                                                       \
     {                                                                                                                                                \
         _check<format_t::memory_case, page_t::extended, type_class_t::none>(net, pc, registers);                                                     \
+        if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                                                                      \
+        {                                                                                                                                            \
+            _check_places<format_t::memory_case>(context, pc, registers);                                                                            \
+        }                                                                                                                                            \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_case_bytes(context, pc[1] >> 8), STEPS_PER_1024_BYTE))                                                \
         uint32_t payload = pc[1] >> 8;                                                                                                               \
         uint32_t enumeration = bytecode::payload_enumeration(context->program, payload);                                                             \
@@ -7346,7 +7417,7 @@ namespace pyco_script
             {
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true};
             }
-            if (writes && held.block->count != 1)
+            if (writes && !_held_alone(&held.block->count))
             {
                 PYCO_SCRIPT_VM_VALUE_CHARGE(steps_of(_interface_block_bytes(context->program, held.block->held), STEPS_PER_1024_BYTE), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
                 if (!_unique_interface(context, slot)) [[unlikely]]
@@ -7790,7 +7861,7 @@ namespace pyco_script
                 {
                     context->chunks[index] = {};
                 }
-                uint8_t *bytes = static_cast<uint8_t *>(core::allocate(options.allocator, context->memory_chunk_size, 8));
+                uint8_t *bytes = static_cast<uint8_t *>(core::allocate(options.allocator, context->memory_chunk_size, bytecode::PLACE_ALIGNMENT));
                 if (bytes == nullptr)
                 {
                     destroy(context);
@@ -7822,7 +7893,7 @@ namespace pyco_script
                     {
                         core::unpoison(context->chunks[index].bytes, context->chunks[index].size);
                     }
-                    _counted_free(context, context->chunks[index].size, context->chunks[index].bytes, context->chunks[index].size, 8, true);
+                    _counted_free(context, context->chunks[index].size, context->chunks[index].bytes, context->chunks[index].size, true);
                     context->chunks[index] = {};
                 }
             }
@@ -7870,7 +7941,7 @@ namespace pyco_script
                 {
                     core::unpoison(context->chunks[index].bytes, context->chunks[index].size);
                 }
-                core::free(context->allocator, context->chunks[index].bytes, context->chunks[index].size, 8);
+                core::free(context->allocator, context->chunks[index].bytes, context->chunks[index].size, bytecode::PLACE_ALIGNMENT);
                 context->chunks[index] = {};
             }
             context->chunk_count = 0;
@@ -7899,6 +7970,26 @@ namespace pyco_script
             return ran_t::trapped;
         }
 
+        // Whether parameter `index`'s argument is one its function can take: a scalar's canonical bits, or the address
+        // of a struct at its record's alignment. The slots of the address parameters follow the memory slots in order.
+        [[maybe_unused]] static bool _argument_fits(const bytecode::verified_program_t *verified, const bytecode::function_t &entry, uint32_t index, uint64_t argument)
+        {
+            if (entry.parameters.data[index] != bytecode::type_t::address)
+            {
+                return bytecode::is_canonical(entry.parameters.data[index], argument);
+            }
+            uint32_t slot = 0;
+            while (slot < entry.slots.count && entry.slots.data[slot].kind == bytecode::slot_kind_t::memory)
+            {
+                slot++;
+            }
+            for (uint32_t before = 0; before < index; before++)
+            {
+                slot += entry.parameters.data[before] == bytecode::type_t::address ? 1 : 0;
+            }
+            return argument != 0 && argument % bytecode::record_layout(verified, entry.slots.data[slot].record).alignment == 0;
+        }
+
         ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator)
         {
             const bytecode::program_t *program = bytecode::program(verified);
@@ -7907,8 +7998,7 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(arguments.count == entry.parameters.count, "an argument for each parameter (V8: the API checks it)");
             for (uint32_t index = 0; index < arguments.count; index++)
             {
-                PYCO_SCRIPT_ASSERT(entry.parameters.data[index] == bytecode::type_t::address ? arguments.data[index] != 0 : bytecode::is_canonical(entry.parameters.data[index], arguments.data[index]),
-                                   "an argument canonical for its parameter, or a struct's address aligned to 8 (V8: the API checks it)");
+                PYCO_SCRIPT_ASSERT(_argument_fits(verified, entry, index, arguments.data[index]), "an argument canonical for its parameter, or a struct's address at its record's alignment (V8: the API checks it)");
             }
             context->program = verified;
             context->run_allocator = run_allocator != nullptr ? run_allocator : context->allocator;

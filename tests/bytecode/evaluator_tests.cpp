@@ -24,7 +24,7 @@ static const allocator_t *const HEAP = nullptr;
 // `program`'s block copied to a heap block of exactly its size, so a read or a write past it is ASan's to see.
 static bool _exact_copy(const bytecode::program_t *program, bytecode::program_t *copy)
 {
-    *copy = {.allocator = HEAP, .block = static_cast<uint8_t *>(core::allocate(HEAP, program->size, 8)), .size = program->size};
+    *copy = {.allocator = HEAP, .block = static_cast<uint8_t *>(core::allocate(HEAP, program->size, bytecode::PLACE_ALIGNMENT)), .size = program->size};
     if (copy->block != nullptr)
     {
         memcpy(copy->block, program->block, program->size);
@@ -579,7 +579,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
     const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(exact.block);
     _record(&exact, 1)->code_first = (exact.size - header->sections[static_cast<uint32_t>(bytecode::_section_t::code)].offset) / sizeof(uint32_t);
     PYCO_SCRIPT_CHECK(context, _breaks(context, &exact, 0, {}, evaluator::assumption_t::structure, "a callee's code past the block"));
-    core::free(HEAP, exact.block, exact.size, 8);
+    core::free(HEAP, exact.block, exact.size, bytecode::PLACE_ALIGNMENT);
     bytecode::destroy(&program);
     const hand_function_t swapped[] = {
         {.name = "one", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONE, 2}, .name_range = {}},
@@ -594,7 +594,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
     _record(&exact, 1)->code_count = first.code_count;
     const uint64_t two[] = {2};
     PYCO_SCRIPT_CHECK(context, _returned(context, &exact, 0, {}, LIMITS, {two, 1}, "function 1's code before function 0's"));
-    core::free(HEAP, exact.block, exact.size, 8);
+    core::free(HEAP, exact.block, exact.size, bytecode::PLACE_ALIGNMENT);
     bytecode::destroy(&program);
     // With debug info, a trapping instruction without its entry: the add's moved to the return (R1's 12).
     const hand_function_t adding = {.name = "adding", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TRAPS_ADDING, 2}, .name_range = {{1}, {2}}};

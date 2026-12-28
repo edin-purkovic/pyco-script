@@ -125,6 +125,20 @@ namespace pyco_script
             return {.fields = {.data = _section<uint32_t>(program, _section_t::record_fields) + entry[0], .count = entry[1]}, .kind = static_cast<record_kind_t>(entry[2]), .length = entry[3], .first = entry[0]};
         }
 
+        core::view_t<const uint32_t> declared_layout(const program_t *program, const record_t &row)
+        {
+            if (row.kind != record_kind_t::structure || row.length == 0)
+            {
+                return {};
+            }
+            return {.data = _section<uint32_t>(program, _section_t::record_layouts) + row.length - 1, .count = DECLARED_LAYOUT_WORDS + row.fields.count};
+        }
+
+        uint32_t declared_layout_words(const program_t *program)
+        {
+            return _header(program)->sections[static_cast<uint32_t>(_section_t::record_layouts)].size / static_cast<uint32_t>(sizeof(uint32_t));
+        }
+
         uint32_t memory_constant_count(const program_t *program)
         {
             return _words(program, _section_t::memory_constants) / 5;
@@ -219,6 +233,30 @@ namespace pyco_script
         uint32_t text_names_size(const program_t *program)
         {
             return _elements<char>(program, _section_t::text_names);
+        }
+
+        uint32_t host_type_count(const program_t *program)
+        {
+            return _elements<uint32_t>(program, _section_t::host_types);
+        }
+
+        uint32_t host_type(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < host_type_count(program), "a type of the program's host");
+            return _section<uint32_t>(program, _section_t::host_types)[index];
+        }
+
+        uint32_t host_constant_count(const program_t *program)
+        {
+            return _elements<uint32_t>(program, _section_t::host_constants) / _HOST_CONSTANT_WORDS;
+        }
+
+        host_constant_t host_constant(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < host_constant_count(program), "a constant of the program's host");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::host_constants) + _HOST_CONSTANT_WORDS * index;
+            bool named = uint64_t{entry[0]} + entry[1] <= _elements<char>(program, _section_t::host_names);
+            return {.name = {.data = _section<char>(program, _section_t::host_names) + (named ? entry[0] : 0), .length = named ? entry[1] : 0}, .form = entry[2], .value = uint64_t{entry[4]} << 32 | entry[3]};
         }
 
         uint32_t text_format_count(const program_t *program)
@@ -369,7 +407,7 @@ namespace pyco_script
         {
             if (program->block)
             {
-                core::free(program->allocator, program->block, program->size, 8);
+                core::free(program->allocator, program->block, program->size, PLACE_ALIGNMENT);
             }
             *program = {.allocator = program->allocator, .block = nullptr, .size = 0};
         }
@@ -595,8 +633,21 @@ namespace pyco_script
             {
                 return built_t::limited;
             }
+            // Its alignment, as lay_out_records finds it: its fields' largest where it holds them in place, or what its
+            // host declares.
+            uint32_t alignment = 8;
+            for (uint32_t field = 0; field < fields.count && record_holds_fields(record_shape(kind)); field++)
+            {
+                uint32_t own = fields.data[field] >= RECORD_BASE ? builder->record_alignments.data[fields.data[field] - RECORD_BASE] : 8;
+                alignment = own > alignment ? own : alignment;
+            }
+            if (kind == record_kind_t::structure && length != 0 && builder->record_layouts.data[length] > alignment)
+            {
+                alignment = builder->record_layouts.data[length];
+            }
             uint32_t first = builder->record_fields.count;
-            bool kept = core::push(&builder->records, first) && core::push(&builder->records, fields.count) && core::push(&builder->records, static_cast<uint32_t>(kind)) && core::push(&builder->records, length);
+            bool kept = core::push(&builder->records, first) && core::push(&builder->records, fields.count) && core::push(&builder->records, static_cast<uint32_t>(kind)) && core::push(&builder->records, length) &&
+                        core::push(&builder->record_alignments, alignment);
             for (uint32_t field = 0; field < fields.count && kept; field++)
             {
                 kept = core::push(&builder->record_fields, fields.data[field]);
@@ -605,6 +656,7 @@ namespace pyco_script
             {
                 builder->records.count = _RECORD_WORDS * count;
                 builder->record_fields.count = first;
+                builder->record_alignments.count = count;
                 return built_t::refused;
             }
             *index = count;
@@ -615,6 +667,23 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(kind != record_kind_t::fixed, "a fixed array's record by add_fixed_record");
             return _add_record(builder, kind, fields, 0, index);
+        }
+
+        built_t add_declared_record(builder_t *builder, core::view_t<const uint32_t> fields, core::view_t<const uint32_t> layout, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT(layout.count == DECLARED_LAYOUT_WORDS + fields.count, "a size, an alignment and an offset for each field");
+            uint32_t first = builder->record_layouts.count;
+            bool kept = true;
+            for (uint32_t word = 0; word < layout.count && kept; word++)
+            {
+                kept = core::push(&builder->record_layouts, layout.data[word]);
+            }
+            built_t built = kept ? _add_record(builder, record_kind_t::structure, fields, first + 1, index) : built_t::refused;
+            if (built != built_t::kept)
+            {
+                builder->record_layouts.count = first;
+            }
+            return built;
         }
 
         built_t add_fixed_record(builder_t *builder, uint32_t element, uint32_t length, uint32_t *index)
@@ -797,6 +866,7 @@ namespace pyco_script
             if (!core::insert(&builder->_function_records, signature, made))
             {
                 builder->records.count = _RECORD_WORDS * made; // the record pushed last, which nothing names yet
+                builder->record_alignments.count = made;
                 return built_t::refused;
             }
             *index = made;
@@ -879,7 +949,8 @@ namespace pyco_script
                 }
             }
             uint32_t bytes_before = builder->memory_bytes.count;
-            uint32_t first = (bytes_before + 7) & ~7u;
+            uint32_t alignment = builder->record_alignments.data[record];
+            uint32_t first = (bytes_before + alignment - 1) & ~(alignment - 1);
             bool kept = true;
             while (builder->memory_bytes.count < first && kept)
             {
@@ -938,6 +1009,8 @@ namespace pyco_script
                     .callable = {.allocator = allocator},
                     .records = {.allocator = allocator},
                     .record_fields = {.allocator = allocator},
+                    .record_alignments = {.allocator = allocator},
+                    .record_layouts = {.allocator = allocator},
                     .slots = {.allocator = allocator},
                     .memory_constants = {.allocator = allocator},
                     .constant_references = {.allocator = allocator},
@@ -952,6 +1025,9 @@ namespace pyco_script
                     .text_children = {.allocator = allocator},
                     .text_formats = {.allocator = allocator},
                     .text_names = {.allocator = allocator},
+                    .host_types = {.allocator = allocator},
+                    .host_constants = {.allocator = allocator},
+                    .host_names = {.allocator = allocator},
                     .signatures = {.allocator = allocator},
                     .signature_types = {.allocator = allocator},
                     .signature_modes = {.allocator = allocator},
@@ -1156,6 +1232,35 @@ namespace pyco_script
             builder->text_children.data[builder->text_forms.data[form].first_child + child].form = child_form;
         }
 
+        bool add_host_type(builder_t *builder, uint32_t form)
+        {
+            PYCO_SCRIPT_ASSERT(form < builder->text_forms.count && (builder->host_types.count == 0 || builder->host_types.data[builder->host_types.count - 1] < form), "a form of the program, after the one before it");
+            return core::push(&builder->host_types, form);
+        }
+
+        bool add_host_constant(builder_t *builder, const host_constant_t &constant)
+        {
+            PYCO_SCRIPT_ASSERT(constant.form < builder->text_forms.count, "a constant's type a form of the program");
+            uint32_t names = builder->host_names.count;
+            uint32_t words = builder->host_constants.count;
+            const uint32_t entry[_HOST_CONSTANT_WORDS] = {names, constant.name.length, constant.form, static_cast<uint32_t>(constant.value), static_cast<uint32_t>(constant.value >> 32)};
+            bool kept = true;
+            for (uint32_t at = 0; at < constant.name.length && kept; at++)
+            {
+                kept = core::push(&builder->host_names, constant.name.data[at]);
+            }
+            for (uint32_t word = 0; word < _HOST_CONSTANT_WORDS && kept; word++)
+            {
+                kept = core::push(&builder->host_constants, entry[word]);
+            }
+            if (!kept)
+            {
+                builder->host_names.count = names;
+                builder->host_constants.count = words;
+            }
+            return kept;
+        }
+
         built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index)
         {
             text_format_t format = text_format(form, specifier);
@@ -1245,14 +1350,9 @@ namespace pyco_script
             return _compare_names(_name_of(builder, first), _name_of(builder, second)) < 0;
         }
 
-        static uint64_t _aligned(uint64_t offset)
-        {
-            return (offset + 7) & ~7ull;
-        }
-
         bool lay_out_block(const uint64_t (&sizes)[SECTION_COUNT], block_layout_t *layout)
         {
-            uint64_t offset = _aligned(sizeof(_header_t));
+            uint64_t offset = place_aligned(sizeof(_header_t));
             for (uint32_t section = 0; section < SECTION_COUNT; section++)
             {
                 if (sizes[section] > PROGRAM_BYTES_MAXIMUM || offset + sizes[section] > PROGRAM_BYTES_MAXIMUM)
@@ -1261,7 +1361,7 @@ namespace pyco_script
                 }
                 layout->offsets[section] = static_cast<uint32_t>(offset);
                 layout->sizes[section] = static_cast<uint32_t>(sizes[section]);
-                offset = _aligned(offset + sizes[section]);
+                offset = place_aligned(offset + sizes[section]);
             }
             if (offset > PROGRAM_BYTES_MAXIMUM)
             {
@@ -1385,6 +1485,10 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->signature_slots.count) * sizeof(slot_t),
                 static_cast<uint64_t>(builder->method_tables.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->method_table_functions.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->record_layouts.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->host_types.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->host_constants.count) * sizeof(uint32_t),
+                builder->host_names.count,
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size + builder->counted_bytes > program_bytes_maximum(builder))
@@ -1411,7 +1515,7 @@ namespace pyco_script
             {
                 PYCO_SCRIPT_ASSERT(_compare_names(_name_of(builder, by_name.data[index - 1]), _name_of(builder, by_name.data[index])) < 0, "a callable function's name is unique");
             }
-            uint8_t *block = kept ? static_cast<uint8_t *>(core::allocate(builder->allocator, layout.size, 8)) : nullptr;
+            uint8_t *block = kept ? static_cast<uint8_t *>(core::allocate(builder->allocator, layout.size, PLACE_ALIGNMENT)) : nullptr;
             if (block)
             {
                 // Zeros between the sections, so the same program is the same bytes.
@@ -1457,6 +1561,10 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::signature_slots)], builder->signature_slots.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::method_tables)], builder->method_tables.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::method_table_functions)], builder->method_table_functions.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::record_layouts)], builder->record_layouts.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_types)], builder->host_types.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_constants)], builder->host_constants.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_names)], builder->host_names.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1529,6 +1637,14 @@ namespace pyco_script
                 return _bytes_of(builder->method_tables);
             case _section_t::method_table_functions:
                 return _bytes_of(builder->method_table_functions);
+            case _section_t::record_layouts:
+                return _bytes_of(builder->record_layouts);
+            case _section_t::host_types:
+                return _bytes_of(builder->host_types);
+            case _section_t::host_constants:
+                return _bytes_of(builder->host_constants);
+            case _section_t::host_names:
+                return _bytes_of(builder->host_names);
             case _section_t::types:
             case _section_t::modes:
             case _section_t::name_index:
@@ -1623,7 +1739,7 @@ namespace pyco_script
                 core::destroy(&paths);
                 return built_t::limited;
             }
-            uint8_t *block = static_cast<uint8_t *>(core::allocate(builder->allocator, layout.size, 8));
+            uint8_t *block = static_cast<uint8_t *>(core::allocate(builder->allocator, layout.size, PLACE_ALIGNMENT));
             if (block == nullptr)
             {
                 core::destroy(&paths);
@@ -1743,6 +1859,8 @@ namespace pyco_script
             core::destroy(&builder->callable);
             core::destroy(&builder->records);
             core::destroy(&builder->record_fields);
+            core::destroy(&builder->record_alignments);
+            core::destroy(&builder->record_layouts);
             core::destroy(&builder->slots);
             core::destroy(&builder->memory_constants);
             core::destroy(&builder->constant_references);
@@ -1755,6 +1873,9 @@ namespace pyco_script
             core::destroy(&builder->text_children);
             core::destroy(&builder->text_formats);
             core::destroy(&builder->text_names);
+            core::destroy(&builder->host_types);
+            core::destroy(&builder->host_constants);
+            core::destroy(&builder->host_names);
             core::destroy(&builder->signatures);
             core::destroy(&builder->signature_types);
             core::destroy(&builder->signature_modes);

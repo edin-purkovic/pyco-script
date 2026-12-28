@@ -442,7 +442,7 @@ namespace pyco_script
             }
             core::array_t<uint64_t> arguments = {.allocator = compiled->allocator};
             core::array_t<uint64_t> raw = {.allocator = compiled->allocator};
-            core::array_t<uint8_t> areas = {.allocator = compiled->allocator};
+            core::array_t<differential::place_t> places = {.allocator = compiled->allocator};
             core::array_t<uint32_t> area_first = {.allocator = compiled->allocator};
             core::array_t<uint32_t> area_record = {.allocator = compiled->allocator};
             uint64_t size = 0;
@@ -451,20 +451,22 @@ namespace pyco_script
             {
                 if (function.slots.data[slot].kind != bytecode::slot_kind_t::memory)
                 {
-                    size = (size + 7) & ~uint64_t{7};
+                    size = bytecode::place_aligned(size);
                     kept = size <= UINT32_MAX && core::push(&area_first, static_cast<uint32_t>(size)) && core::push(&area_record, function.slots.data[slot].record);
                     size += bytecode::record_layout(&compiled->bytecode, function.slots.data[slot].record).size;
                 }
             }
-            kept = kept && size <= UINT32_MAX && core::resize(&areas, static_cast<uint32_t>(size == 0 ? 8 : size));
+            size = bytecode::place_aligned(size == 0 ? 1 : size);
+            kept = kept && size <= UINT32_MAX && core::resize(&places, static_cast<uint32_t>(size / sizeof(differential::place_t)));
+            uint8_t *areas = reinterpret_cast<uint8_t *>(places.data);
             if (kept)
             {
-                memset(areas.data, 0, areas.count);
+                memset(areas, 0, static_cast<size_t>(size));
                 for (uint32_t index = 0, address = 0; index < function.parameters.count; index++)
                 {
                     if (function.parameters.data[index] == bytecode::type_t::address)
                     {
-                        arguments.data[index] = reinterpret_cast<uint64_t>(areas.data + area_first.data[address++]);
+                        arguments.data[index] = reinterpret_cast<uint64_t>(areas + area_first.data[address++]);
                     }
                 }
             }
@@ -498,7 +500,7 @@ namespace pyco_script
             for (uint32_t index = 0, scalar = 0, result = 0; kept && ran != vm::ran_t::trapped && index < compiled->outcome.types.count; index++)
             {
                 kept = ir::is_structure(compiled->outcome.types.data[index])
-                           ? parameters + result < area_first.count && differential::record_leaves(&compiled->bytecode, area_record.data[parameters + result], areas.data + area_first.data[parameters + result], &compiled->vm_results, &compiled->vm_text, &compiled->vm_elements)
+                           ? parameters + result < area_first.count && differential::record_leaves(&compiled->bytecode, area_record.data[parameters + result], areas + area_first.data[parameters + result], &compiled->vm_results, &compiled->vm_text, &compiled->vm_elements)
                            : scalar < function.results.count && core::push(&compiled->vm_results, raw.data[scalar]);
                 result += ir::is_structure(compiled->outcome.types.data[index]) ? 1 : 0;
                 scalar += ir::is_structure(compiled->outcome.types.data[index]) ? 0 : 1;
@@ -506,7 +508,7 @@ namespace pyco_script
             // The areas' strings are the runner's once the run ends, returned or trapped (005/05 R3).
             for (uint32_t area = 0; started && area < area_first.count; area++)
             {
-                vm::release_area(&machine, area_record.data[area], areas.data + area_first.data[area]);
+                vm::release_area(&machine, area_record.data[area], areas + area_first.data[area]);
             }
             if (started && (core::live_count(&run) != 0 || core::error_count(&run) != 0))
             {
@@ -515,7 +517,7 @@ namespace pyco_script
             core::destroy(&run);
             core::destroy(&arguments);
             core::destroy(&raw);
-            core::destroy(&areas);
+            core::destroy(&places);
             core::destroy(&area_first);
             core::destroy(&area_record);
             vm::destroy(&machine);
@@ -612,7 +614,7 @@ namespace pyco_script
             bool kept = semantic::resolve(source, specification->files.data[shown.first_file].path, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
             // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
             compile_time::state_t running = compile_time::state(allocator, &compiled->program, &compiled->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
-            kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
+            kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running), .layouts = compiled->layouts});
             compile_time::destroy(&running);
             // E9908 is the builder's, reported before the list is finished. A build that faulted is the example's
             // internal failure, never a refusal (AQ469), and nothing of it runs.

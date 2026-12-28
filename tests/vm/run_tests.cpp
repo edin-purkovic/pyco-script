@@ -25,6 +25,7 @@ static const test::case_t CASES[] = {
     {"array_programs_run_as_the_evaluator_runs_them", array_programs_run_as_the_evaluator_runs_them},
     {"a_bound_decides_its_trap_before_a_copy", a_bound_decides_its_trap_before_a_copy},
     {"text_forms_write_as_the_evaluator_writes_them", text_forms_write_as_the_evaluator_writes_them},
+    {"a_hosts_types_write_and_run_as_the_evaluator_runs_them", a_hosts_types_write_and_run_as_the_evaluator_runs_them},
     {"a_distinct_types_form_in_a_cycle_of_forms_writes_and_is_held", a_distinct_types_form_in_a_cycle_of_forms_writes_and_is_held},
     {"a_trap_message_is_copied_out_as_the_evaluator_reads_it", a_trap_message_is_copied_out_as_the_evaluator_reads_it},
     {"strings_are_released_at_every_exit", strings_are_released_at_every_exit},

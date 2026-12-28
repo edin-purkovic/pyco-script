@@ -69,7 +69,7 @@ namespace pyco_script
             uint32_t base;
             const uint32_t *call;
             const uint64_t *constants;
-            uint8_t *memory;     // its memory's first byte, aligned to 8; null for none
+            uint8_t *memory;     // its memory's first byte, aligned to 16; null for none
             uint32_t chunk;      // the memory stack's chunk in use before its memory was taken, given back at its return
             uint64_t used;       // and the bytes of that chunk then used
             uint32_t counted;    // its function's counted slots (plans/005-data 05 R19), which its return releases
@@ -210,7 +210,7 @@ namespace pyco_script
 #if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, each canonical for
         // its parameter's type, and writes its results' bits to `results`, which holds as many as the function's
-        // results. An address parameter's argument is the address of a struct of its slot's record, aligned to 8: a
+        // results. An address parameter's argument is the address of a struct of its slot's record, aligned as it is: a
         // struct result's is the area the run writes it to (plans/005-data 01 R10), which a host never calls, since no
         // function with an address in its signature is callable. The entry counts one level, then one step, as a call
         // does. An allocation refused in the run, the register stack's, the frame records' or the frames' memory's

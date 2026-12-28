@@ -338,7 +338,12 @@ namespace pyco_script
             if (row.kind == semantic::symbol_kind_t::structure)
             {
                 uint32_t index = ir->structures.count;
-                kept = core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = row.field_count, .leaves = 0, .kind = structure_kind_t::structure}) &&
+                uint32_t declared = row.declared == 0 ? 0 : ir->layout_words.count + 1;
+                for (uint32_t word = 0; row.declared != 0 && word < bytecode::DECLARED_LAYOUT_WORDS + row.field_count && kept; word++)
+                {
+                    kept = core::push(&ir->layout_words, core::at(&model->layout_words, row.declared - 1 + word));
+                }
+                kept = kept && core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = row.field_count, .leaves = 0, .kind = structure_kind_t::structure, .declared = declared}) &&
                        core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
             }
             else if (row.kind == semantic::symbol_kind_t::enumeration && semantic::is_enumeration(&model->types, row.type) && semantic::has_payloads(&model->types, row.type))
@@ -715,8 +720,10 @@ namespace pyco_script
                         layout = bytecode::lay_out({.data = laid.data, .count = laid.count}, nullptr);
                         break;
                     }
-                    row.bytes = layout.size;
-                    row.alignment = layout.alignment;
+                    // A struct whose layout is given has it, its depth its fields' as any other's (007/01).
+                    core::view_t<const uint32_t> given = given_layout(ir, row);
+                    row.bytes = given.count > 0 ? given.data[0] : layout.size;
+                    row.alignment = given.count > 0 ? given.data[1] : layout.alignment;
                     row.depth = layout.depth;
                     row.parts_apart = parts_apart && !(row.kind == structure_kind_t::fixed && row.length == 0);
                     counted.data[current - first] = true;
@@ -896,6 +903,8 @@ namespace pyco_script
             ir->_formats = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->signatures.allocator = ir->allocator;
             ir->members.allocator = ir->allocator;
+            ir->layout_words.allocator = ir->allocator;
+            ir->host_types.allocator = ir->allocator;
             ir->method_tables.allocator = ir->allocator;
             ir->method_table_functions.allocator = ir->allocator;
             ir->names.allocator = ir->allocator;
@@ -996,6 +1005,8 @@ namespace pyco_script
             return core::insert(&ir->_by_made, uint64_t{made.symbol._value} << 32 | made.form._value, index);
         }
 
+        static bool _declare_host_types(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir);
+
         static bool _declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
         {
             _begin(ir, options);
@@ -1052,7 +1063,7 @@ namespace pyco_script
             {
                 declared_all = _declare_table(model, program, registry, ir, model->conversions.data[at]);
             }
-            return declared_all;
+            return declared_all && _declare_host_types(model, program, registry, ir);
         }
 
         bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
@@ -5504,6 +5515,57 @@ namespace pyco_script
             core::destroy(&open);
             core::destroy(&fills);
             return _stopped(builder) ? 0 : _built_text(builder, root);
+        }
+
+        // The types of its host the program uses (`program_t::host_types`): each struct's whose layout is given, its
+        // text type made, then what those hold through optionals, arrays, maps and distinct types, as the bytecode
+        // verifier walks them (`host_type`).
+        static bool _declare_host_types(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir)
+        {
+            _builder_t builder = {};
+            builder.model = model;
+            builder.program = program;
+            builder.registry = registry;
+            builder.ir = ir;
+            builder.allocator = ir->allocator;
+            core::array_t<uint32_t> reached = {.allocator = ir->allocator};
+            for (uint32_t index = 0; index < ir->structures.count && !_stopped(&builder); index++)
+            {
+                if (ir->structures.data[index].declared != 0)
+                {
+                    uint32_t text = _text_type(&builder, semantic::symbol(model, ir->structures.data[index].symbol).type);
+                    _push(&builder, &reached, text);
+                }
+            }
+            core::array_t<bool> marks = {.allocator = ir->allocator};
+            bool kept = !_stopped(&builder) && core::resize(&marks, ir->text_types.count);
+            for (uint32_t at = 0; at < reached.count && kept; at++)
+            {
+                uint32_t text = reached.data[at];
+                if (marks.data[text])
+                {
+                    continue;
+                }
+                marks.data[text] = true;
+                const text_type_t &row = text_type(ir, text);
+                bool given = row.kind == text_kind_t::structure && structure(ir, row.type).declared != 0;
+                if (given || row.kind == text_kind_t::enumeration || row.kind == text_kind_t::handle)
+                {
+                    kept = core::push(&ir->host_types, text);
+                }
+                if (row.kind == text_kind_t::distinct)
+                {
+                    kept = kept && core::push(&reached, row.base);
+                }
+                bool holds = given || row.kind == text_kind_t::optional || row.kind == text_kind_t::array || row.kind == text_kind_t::fixed || row.kind == text_kind_t::map || row.kind == text_kind_t::span;
+                for (uint32_t child = 0; child < row.child_count && holds && kept; child++)
+                {
+                    kept = core::push(&reached, text_child(ir, row, child).text_type);
+                }
+            }
+            core::destroy(&marks);
+            core::destroy(&reached);
+            return kept;
         }
 
         // An interpolation's specifier, read again from its token's text (R7), the checker having held it.

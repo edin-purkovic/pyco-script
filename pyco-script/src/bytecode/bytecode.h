@@ -1271,13 +1271,22 @@ namespace pyco_script
         };
         static_assert(sizeof(function_slot_t) == 16 && alignof(function_slot_t) == 8, "a function value's slot is the 16 bytes its record lays out");
 
+        // The largest alignment a type may have (20, plans/007-boundary 01 H6): C++'s own for `new`, which a host's
+        // struct of SIMD vectors asks for. Every block of a run and of a program is allocated at it (a frame's memory,
+        // an array's, a map's, an interface value's, a string's, a constant's copy), so a value stands at its type's
+        // alignment wherever its type puts it in the block.
+        constexpr uint64_t PLACE_ALIGNMENT = 16;
+        constexpr uint64_t place_aligned(uint64_t bytes)
+        {
+            return (bytes + PLACE_ALIGNMENT - 1) & ~(PLACE_ALIGNMENT - 1);
+        }
+
         // An interface value's block (13, plans/006-abstraction 02 R1, R2, R7), where its slot's first word points: its
         // count; the type it holds, a scalar or RECORD_BASE plus a record, as an array header's `element`, so a release
         // walks the value by the block alone; the release queue's link, free while the block is live and written once
-        // its count reaches 0, its own word so `held` stays readable then; and the held value at
-        // INTERFACE_VALUE_OFFSET, its record's size and alignment (at most 8), never moved after. From the run
-        // allocator alone: no constant holds an interface value, so no block is the program's. A block holding one word
-        // is 24 bytes.
+        // none holds it, its own word so `held` stays readable then; and the held value at
+        // INTERFACE_VALUE_OFFSET, its record's size and alignment, never moved after. From the run allocator alone: no
+        // constant holds an interface value, so no block is the program's. A block holding one word is 24 bytes.
         struct interface_block_t
         {
             uint32_t count;
@@ -1304,7 +1313,7 @@ namespace pyco_script
 
         // A string's header (plans/005-data 05 R1), where its word points: then its bytes, valid UTF-8. A count of
         // STRING_PROGRAMS is the program's, in its block, which no copy changes; any other is the run's, from the
-        // context's allocator, freed when the count reaches 0. A string reaches at most STRING_BYTES_MAXIMUM bytes, an
+        // context's allocator, freed by its last holder. A string reaches at most STRING_BYTES_MAXIMUM bytes, an
         // operation that would pass it trapping with `out_of_memory`.
         struct string_header_t
         {
@@ -1322,8 +1331,8 @@ namespace pyco_script
         // after its header and no owner; a slice's elements are inside its owner's, the block that holds them, never
         // another slice (owners never chain), and its capacity is its length. A count of ARRAY_PROGRAMS is the
         // program's, made by `verify` in the verified program's own memory (its elements' words translated to
-        // addresses), which no copy changes; any other is the run's, from the context's run allocator, freed when the
-        // count reaches 0. It is written in place only when it is its own: its count 1 and no owner. A length is at
+        // addresses), which no copy changes; any other is the run's, from the context's run allocator, freed by its
+        // last holder. It is written in place only when it is its own: its count 1 and no owner. A length is at
         // most ARRAY_LENGTH_MAXIMUM and an array's bytes fit 32 bits, both computed in 64 before the check; past
         // either is `out_of_memory`.
         struct array_header_t
@@ -1343,14 +1352,15 @@ namespace pyco_script
 
         // A map's block (plans/005-data 07 R1, R2, R14), where its word points: this header, then its entries in
         // insertion order, `capacity` of them, `entry_bytes` each: its stored hash (8 bytes, 0 for a dead entry, a live
-        // one's with its low bit set), its key at 8 and its value at `value_offset`, each at its alignment; then its
+        // one's with its low bit set), its key at 8 and its value at `value_offset`, each at its alignment, since the
+        // header is 56 bytes, 8 short of a multiple of 16, and an entry a multiple of the larger of the two; then its
         // index, `1 << index_bits` slots of 8 bytes, each the hash's high 32 bits above the entry's number plus 1, or
         // 0, probed linearly from the hash's top `index_bits` bits, twice the entries' room, so an empty slot ends
         // every probe. A removal marks its entry dead and leaves its slot naming it; a compaction, when `used - length
         // > length` and `used >= 8`, moves the live entries down in order and rebuilds the index in place, allocating
         // nothing. A count of MAP_PROGRAMS is the program's, made at load under seed 0 (R21), which no copy changes;
         // any other is the run's, from the context's run allocator, under the run's seed, a copy of a program's map
-        // included, its keys hashed again (AQ248); freed when the count reaches 0, written in place only when it is its
+        // included, its keys hashed again (AQ248); freed by its last holder, written in place only when it is its
         // own, count 1. Its length is at most MAP_LENGTH_MAXIMUM and its bytes (`map_block_bytes`) fit 32 bits, both
         // computed in 64 before any growth; past either is `out_of_memory`, and a program's map past either is refused
         // by the verifier.
@@ -1375,11 +1385,11 @@ namespace pyco_script
             uint32_t value;      // its value's type, likewise
             uint32_t entry_bytes;
             uint32_t value_offset;
-            uint32_t reserved; // 0
+            uint32_t reserved[3]; // 0, the header's room to 56 bytes
             uint64_t seed;
         };
 
-        static_assert(sizeof(map_header_t) == 48, "a map's header is 48 bytes");
+        static_assert((sizeof(map_header_t) + 8) % PLACE_ALIGNMENT == 0, "a map's first key, 8 bytes past its header, stands at every alignment a key may have");
         constexpr uint32_t MAP_PROGRAMS = UINT32_MAX;
         constexpr uint64_t MAP_LENGTH_MAXIMUM = (1ull << 31) - 1;
         constexpr uint64_t MAP_BYTES_MAXIMUM = UINT32_MAX;
@@ -1395,7 +1405,9 @@ namespace pyco_script
         {
             core::view_t<const uint32_t> fields;
             record_kind_t kind;
-            uint32_t length; // a fixed array's, 0 for every other kind (005/06 R2)
+            // Its fourth word: a fixed array's length (005/06 R2), a function value's signature (006/01 R1), a struct's
+            // place in the declared layouts, which `declared_layout` reads, and 0 for any other.
+            uint32_t length;
             uint32_t first;  // its first field's index among the block's fields, by which a field's offset is kept
         };
 
@@ -1441,9 +1453,9 @@ namespace pyco_script
         constexpr uint64_t CONSTANT_INLINE_BYTES = 1024;
         // Whether a struct constant has a place, where a reference reads it with no copy (`constant_address`,
         // plans/006-abstraction 05 R16): it names no node and no zero run, so its bytes are its record's, whole. They
-        // begin at a multiple of 8 from the block's start, itself one (`block_size`), so at its record's alignment
-        // wherever a host loads the block. The one predicate for the verifier's rule (`constant_place`), the verified
-        // program's places and codegen.
+        // begin at a multiple of its record's alignment, 8 at least, from the block's start, itself at PLACE_ALIGNMENT
+        // (`block_size`), so where its record may stand wherever a host loads the block. The one predicate for the
+        // verifier's rule (`constant_place`), the verified program's places and codegen.
         inline bool constant_placed(const memory_constant_t &constant)
         {
             return constant.references.count == 0;
@@ -1500,6 +1512,7 @@ namespace pyco_script
         //   optional     an optional's record                    no name     one: its value's form
         //   result       a result's record, `ok` then `failed`   no name     two: each a `payload` form, no name
         //   distinct     its base's form                         its name    none
+        //   handle       uint64, whose bits it is                its name    none (20, plans/007-boundary 01)
         //   array        an array's record                        its type's  one: its element's form (06 R12)
         //
         // A name is the one 10 writes, a type of a module other than the root module's with its module's path. Every
@@ -1574,8 +1587,9 @@ namespace pyco_script
         // 01 R17), the strings' directory and headers (plans/005-data 05 R1), the text forms, their children, their
         // formats and their names (05 R25, R27), the arrays' directory and bytes (plans/005-data 06 R1), the struct
         // constants' references (06 R36), the maps' directory and bytes (07 R15), the signatures and their slots
-        // (plans/006-abstraction 01 R3), and the method tables and their functions (plans/006-abstraction 02 R3).
-        constexpr uint32_t SECTION_COUNT = 31;
+        // (plans/006-abstraction 01 R3), the method tables and their functions (plans/006-abstraction 02 R3), and the
+        // layouts of a host's structs (plans/007-boundary 01 H5).
+        constexpr uint32_t SECTION_COUNT = 35;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1586,7 +1600,8 @@ namespace pyco_script
         };
 
         // The layout of a block whose sections are `sizes` bytes: the header first, then each section at the next
-        // multiple of 8, worked out in 64 bits. False when a section or the block would pass PROGRAM_BYTES_MAXIMUM.
+        // multiple of PLACE_ALIGNMENT, worked out in 64 bits. False when a section or the block would pass
+        // PROGRAM_BYTES_MAXIMUM.
         bool lay_out_block(const uint64_t (&sizes)[SECTION_COUNT], block_layout_t *layout);
 
         // A program: one block from `allocator`, immutable once built, read through the functions below. They read the
@@ -1701,6 +1716,12 @@ namespace pyco_script
         signature_t signature(const program_t *program, uint32_t index);
         uint32_t record_count(const program_t *program);
         record_t record(const program_t *program, uint32_t index);
+        // A struct's layout as its host declares it (plans/007-boundary 01 H5, H11): its size, its alignment, then each
+        // field's offset, rising; empty for any other record, laid out by its fields' types alone.
+        core::view_t<const uint32_t> declared_layout(const program_t *program, const record_t &row);
+        uint32_t declared_layout_words(const program_t *program); // every declared layout's words
+        // Its size and its alignment, before the offsets.
+        constexpr uint32_t DECLARED_LAYOUT_WORDS = 2;
         uint32_t memory_constant_count(const program_t *program);
         memory_constant_t memory_constant(const program_t *program, uint32_t index);
         // The program's strings (plans/005-data 05 R1, W5), each a header of the program's count and its bytes in the
@@ -1726,6 +1747,25 @@ namespace pyco_script
         uint32_t text_names_size(const program_t *program);
         uint32_t text_format_count(const program_t *program);
         const text_format_t &text_format_at(const program_t *program, uint32_t index);
+
+        // What a program uses of its host, as the compiler saw it (plans/007-boundary 01 Y3, D18): what the program was
+        // compiled against holds when each is the same in the host it is given to (host::held_against).
+        //
+        // A type by its text form alone: a value type's names it, its fields and their types, and its record's declared
+        // layout says where each stands; an enum's holds its integer and its cases in their order; a handle's its name.
+        uint32_t host_type_count(const program_t *program);
+        uint32_t host_type(const program_t *program, uint32_t index);
+        // A constant by its name, `test.LIMIT`, its type's text form, and its value: a scalar's bits, an enum's case's
+        // index in its form, a string's index among the program's, or, of any type with a record else, the index of the
+        // struct constant that holds it. Its name is empty in a block no verifier took, where it has no place.
+        struct host_constant_t
+        {
+            core::string_view_t name;
+            uint32_t form;
+            uint64_t value;
+        };
+        uint32_t host_constant_count(const program_t *program);
+        host_constant_t host_constant(const program_t *program, uint32_t index);
         // Every record of `program`, in containment order (layout.cpp): each one's layout into `layouts` (a record's
         // count) and each field's offset into `offsets` (record_fields' count), saturating, each field placed as
         // `lay_out` places it (R6). Each field's record must come before its own, which the verifier checks first.
@@ -1832,6 +1872,8 @@ namespace pyco_script
             core::array_t<uint32_t> callable;           // the functions a host can call, by index
             core::array_t<uint32_t> records;            // each record's first field and field count
             core::array_t<uint32_t> record_fields;
+            core::array_t<uint32_t> record_alignments; // each record's, 8 at least, which a constant of it starts at
+            core::array_t<uint32_t> record_layouts;    // each declared layout's words, a run
             core::array_t<slot_t> slots;
             core::array_t<uint32_t> memory_constants; // each struct constant's record, first byte, size, first reference and count
             core::array_t<uint32_t> constant_references; // each reference's offset, node and record (06 R36)
@@ -1846,6 +1888,11 @@ namespace pyco_script
             core::array_t<text_child_t> text_children; // each form's, a run, in the forms' order
             core::array_t<text_format_t> text_formats;
             core::array_t<char> text_names; // each form's name and then its children's, in the forms' order
+            // What the program uses of its host (plans/007-boundary 01): the types' forms, the constants' words and
+            // their names (block.h).
+            core::array_t<uint32_t> host_types;
+            core::array_t<uint32_t> host_constants;
+            core::array_t<char> host_names;
             // The signatures (plans/006-abstraction 01 R3): six words each (block.h), their types and modes laid in
             // `types` and `modes` after every function's, their slots in `signature_slots`; interned by content, each
             // hash's first in `_signature_pool` and the rest chained, so two equal signatures are always one entry.
@@ -1899,6 +1946,9 @@ namespace pyco_script
         // Adds a record of `kind` and `fields`, each a scalar type or RECORD_BASE plus an earlier record's index (an
         // enum's each a payload's struct record), and gives its index. Limited past RECORDS_MAXIMUM.
         [[nodiscard]] built_t add_record(builder_t *builder, record_kind_t kind, core::view_t<const uint32_t> fields, uint32_t *index);
+        // Adds a struct's record whose layout its host declares (plans/007-boundary 01 H5): `layout` its size, its
+        // alignment and each field's offset, as `declared_layout` gives them back. Limited past RECORDS_MAXIMUM.
+        [[nodiscard]] built_t add_declared_record(builder_t *builder, core::view_t<const uint32_t> fields, core::view_t<const uint32_t> layout, uint32_t *index);
         // Adds a fixed array's record (005/06 R2): `element` a scalar type or RECORD_BASE plus an earlier record's
         // index, and `length` its elements. Limited past RECORDS_MAXIMUM.
         [[nodiscard]] built_t add_fixed_record(builder_t *builder, uint32_t element, uint32_t length, uint32_t *index);
@@ -1960,6 +2010,11 @@ namespace pyco_script
         [[nodiscard]] built_t add_text_form(builder_t *builder, text_kind_t kind, core::string_view_t name, uint32_t operand, core::view_t<const text_child_input_t> children, uint32_t *index);
         // Sets a text form's child's form (06 R25): an array form's element may be any form, a later one included.
         void set_text_child_form(builder_t *builder, uint32_t form, uint32_t child, uint32_t child_form);
+        // Records a type of the host's the program uses by its text form, and a constant of the host's as
+        // `host_constant` gives it back (plans/007-boundary 01): the forms rising, and the names, each once. False when
+        // an allocator refuses.
+        [[nodiscard]] bool add_host_type(builder_t *builder, uint32_t form);
+        [[nodiscard]] bool add_host_constant(builder_t *builder, const host_constant_t &constant);
         // The format of `form` and `specifier` (R27), interned by both, and its index. Limited past TEXT_FORMS_MAXIMUM.
         [[nodiscard]] built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index);
         // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a
@@ -2168,11 +2223,9 @@ namespace pyco_script
             callee_t *_callees; // each function's, as `function` reads it
             layout_t *_layouts; // each record's, laid out by `lay_out_records` (R6)
             uint32_t *_offsets; // each record field's, as record_fields numbers them
-            // Each record's: no float and no padding anywhere in it, so `==` compares its bytes (R8). A verified
-            // program's struct memory holds its padding at zero: every whole write leaves it zero (`zero`, a
-            // `copy_constant` of a constant whose padding the verifier holds at zero, AQ67, a `copy` of a slot whose
-            // padding is zero, a call's result written by these), a field store writes only its own bytes, and no host
-            // passes a struct area (R10). A host's copy-in (M5) must zero padding before anything relies on this.
+            // Each record's: no float and no byte of no field anywhere in it, so `==` compares its bytes (R8). A record
+            // with a gap is compared field by field, so what a host's struct holds in its unnamed bytes, which a copy
+            // carries whole, changes no answer (plans/007-boundary 01).
             bool *_plain;
             // Each record's: a payload's, its enum's record and its case there (plans/005-data 03 C6), and NO_RECORD
             // for a record no enum lists.
@@ -2388,17 +2441,19 @@ namespace pyco_script
         // unsigned, a string by its length and then its bytes, or, indexed and ranked, by its rank (R15, AQ247).
         int32_t map_keys_order(const verified_program_t *verified, uint32_t type, const uint8_t *left, const uint8_t *right);
         // A map entry's layout for `key` and `value`, type words (R1, maps.cpp): its stored hash, its key at
-        // MAP_KEY_OFFSET, its value at the next multiple of the value's alignment, the entry rounded to 8. The loader's
-        // blocks and the run's share it, so a copy moves an entry's bytes whole.
+        // MAP_KEY_OFFSET, its value at the next multiple of the value's alignment from the key's, the entry rounded to
+        // the larger of the two alignments, 8 at least. The loader's blocks and the run's share it, so a copy moves an
+        // entry's bytes whole.
         void map_entry_layout(const verified_program_t *verified, uint32_t key, uint32_t value, uint32_t *entry_bytes, uint32_t *value_offset);
         // The same arithmetic from the key's and the value's layouts, in 64 bits: what the verifier holds a constant
         // map's block to before there is a verified program (AQ246).
         constexpr void map_entry_layout_of(const layout_t &key, const layout_t &value, uint64_t *entry_bytes, uint64_t *value_offset)
         {
-            uint64_t after_key = MAP_KEY_OFFSET + key.size;
             uint64_t alignment = value.alignment == 0 ? 1 : value.alignment;
-            *value_offset = (after_key + alignment - 1) / alignment * alignment;
-            *entry_bytes = (*value_offset + value.size + 7) / 8 * 8;
+            uint64_t larger = key.alignment > alignment ? key.alignment : alignment;
+            uint64_t whole = larger > 8 ? larger : 8;
+            *value_offset = MAP_KEY_OFFSET + (key.size + alignment - 1) / alignment * alignment;
+            *entry_bytes = (*value_offset + value.size + whole - 1) / whole * whole;
         }
         // Whether a map's block holds its rules (plans/005-data 07 R1, R2, R14, R15), the one check the tests hold
         // every block to, the loader's and the run's: its length at most what it used and that at most its room; its
@@ -2434,22 +2489,23 @@ namespace pyco_script
         // walks' 21 for a word, and the slots' dominance's 76 a block and 4 an edge (R18)), 8 a table's entry (its
         // edge's 4 among them) and 1 a table; for the program's records and their fields, a record's layout (16) and
         // its enum, a payload's (4, plans/005-data 03 C6), whether it is counted (1, 05 R4) and whether a map's key may
-        // be of it (1, 07 R3), and a field's offset (8); for the largest function's slots, each one's written depth and
-        // log (8); for the text forms, each one's value's type (4, 05 R25); for the longest constant map, its keys'
-        // order (4 an entry, 07 R22, whose entries are each at least a byte of the block, AQ246); for the block's
-        // strings, where it has a map, each one's hash, rank and place in their sort (16, AQ247, each string at least
-        // 20 bytes of the block), and the empty string's; and VERIFY_SCRATCH_FIXED, 1,040 of it the walk a constant's
-        // fields take, two words a level of RECORD_DEPTH_MAXIMUM and one (R21). No function is larger than its block's
-        // code, tables and slots, and the records and the forms (24 bytes each) are the block's, so a host loading a
-        // block (D18) can give an allocator of 188 bytes a byte of the block and 1,136 more, and a refusal is
-        // `refused` (D8).
+        // be of it (1, 07 R3), and whether a host's type names it (1, 007/01), and a field's offset (8); for the
+        // largest function's slots, each one's written depth and log (8); for the text forms, each one's value's type
+        // (4, 05 R25), whether a type of the host's names it and its place in the walk from those (5, 007/01); for the
+        // longest constant map, its keys' order (4 an entry, 07 R22, whose entries are each at least a byte of the
+        // block, AQ246); for the block's strings, where it has a map, each one's hash, rank and place in their sort
+        // (16, AQ247, each string at least 20 bytes of the block), and the empty string's; and VERIFY_SCRATCH_FIXED,
+        // 1,040 of it the walk a constant's fields take, two words a level of RECORD_DEPTH_MAXIMUM and one (R21). No
+        // function is larger than its block's code, tables and slots, and the records and the forms (24 bytes each) are
+        // the block's, so a host loading a block (D18) can give an allocator of 188 bytes a byte of the block and 1,136
+        // more, and a refusal is `refused` (D8).
         constexpr uint64_t VERIFY_SCRATCH_PER_WORD = 751;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE_ENTRY = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE = 1;
-        constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 22;
+        constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 23;
         constexpr uint64_t VERIFY_SCRATCH_PER_FIELD = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_SLOT = 8;
-        constexpr uint64_t VERIFY_SCRATCH_PER_TEXT_FORM = 4;
+        constexpr uint64_t VERIFY_SCRATCH_PER_TEXT_FORM = 9;
         constexpr uint64_t VERIFY_SCRATCH_FIXED = 1136;
         // A constant map's keys' order as the verifier sorts them, a word an entry of the longest map (07 R22).
         constexpr uint64_t VERIFY_SCRATCH_PER_MAP_ENTRY = 4;

@@ -257,47 +257,54 @@ void the_builders_maxima_only_lower_the_encodings(test::context_t *context)
 
 void a_refused_build_leaks_nothing(test::context_t *context)
 {
-    // D8: refused at each of its allocations in turn, building the three functions with debug info ends false with
-    // nothing leaked, and once nothing is refused it is built whole, as without the sweep. build_hand verifies with its
-    // scratch from the heap, so the sweep counts the builder's allocations alone (AQ11).
-    bytecode::program_t whole = {};
-    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), true, &whole));
-    bool clean = true;
-    uint64_t refused = 1;
-    for (; refused < 10000 && clean; refused++)
+    // D8: refused at each of its allocations in turn, building the three functions with debug info, and the host's
+    // program with its records, its text forms and what it uses of its host, ends false with nothing leaked, and once
+    // nothing is refused it is built whole, as without the sweep. build_hand verifies with its scratch from the heap,
+    // so the sweep counts the builder's allocations alone (AQ11).
+    for (uint32_t base = 0; base < 2; base++)
     {
-        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
-        bytecode::program_t program = {};
-        bool built = build_hand(core::allocator_of(&tracking), FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), true, &program);
-        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
-        tracking.fail_at = 0;
-        clean = built != reached && (!built || (program.size == whole.size && memcmp(program.block, whole.block, whole.size) == 0));
-        if (built)
+        const hand_function_t *functions = base == 0 ? FUNCTIONS : HOST_FUNCTIONS;
+        const uint32_t count = base == 0 ? PYCO_SCRIPT_COUNT_OF(FUNCTIONS) : 1;
+        const hand_memory_t *memory = base == 0 ? nullptr : &HOST_MEMORY;
+        bytecode::program_t whole = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, functions, count, true, &whole, memory));
+        bool clean = true;
+        uint64_t refused = 1;
+        for (; refused < 10000 && clean; refused++)
         {
-            bytecode::destroy(&program);
+            core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+            bytecode::program_t program = {};
+            bool built = build_hand(core::allocator_of(&tracking), functions, count, true, &program, memory);
+            bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+            tracking.fail_at = 0;
+            clean = built != reached && (!built || (program.size == whole.size && memcmp(program.block, whole.block, whole.size) == 0));
+            if (built)
+            {
+                bytecode::destroy(&program);
+            }
+            clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+            core::destroy(&tracking);
+            if (!reached)
+            {
+                break;
+            }
         }
-        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
-        core::destroy(&tracking);
-        if (!reached)
-        {
-            break;
-        }
+        PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
+        bytecode::destroy(&whole);
     }
-    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
-    bytecode::destroy(&whole);
 }
 
 void the_block_is_bounded(test::context_t *context)
 {
     // On 07-1's AO1: the block's layout over its sections' sizes, worked out in 64 bits, at fake sizes no test could
-    // build, as the ladder's fake measures are. Each section at the next multiple of 8 after the header; a block that
+    // build, as the ladder's fake measures are. Each section at the next multiple of 16 after the header; a block that
     // fits PROGRAM_BYTES_MAXIMUM exactly is laid out, and one byte more, a section of 2^32 bytes, or two that pass 2^32
     // together are limited, never wrapped to a small block.
     uint64_t sizes[bytecode::SECTION_COUNT] = {};
     bytecode::block_layout_t layout = {};
     PYCO_SCRIPT_REQUIRE(context, bytecode::lay_out_block(sizes, &layout));
     uint32_t header = layout.size;
-    PYCO_SCRIPT_CHECK(context, header % 8 == 0 && header > 0 && layout.offsets[0] == header && layout.offsets[bytecode::SECTION_COUNT - 1] == header);
+    PYCO_SCRIPT_CHECK(context, header % bytecode::PLACE_ALIGNMENT == 0 && header > 0 && layout.offsets[0] == header && layout.offsets[bytecode::SECTION_COUNT - 1] == header);
     for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
     {
         sizes[section] = 13;
@@ -309,14 +316,14 @@ void the_block_is_bounded(test::context_t *context)
         spaced = spaced && layout.offsets[section] == header + 16 * section && layout.sizes[section] == 13;
     }
     PYCO_SCRIPT_CHECK(context, spaced && layout.size == header + 16 * bytecode::SECTION_COUNT);
-    // The most one section can hold: the block then ends at the last multiple of 8 within the limit.
-    uint64_t room = bytecode::PROGRAM_BYTES_MAXIMUM + 1 - 8 - header;
+    // The most one section can hold: the block then ends at the last multiple of 16 within the limit.
+    uint64_t room = bytecode::PROGRAM_BYTES_MAXIMUM + 1 - bytecode::PLACE_ALIGNMENT - header;
     for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
     {
         sizes[section] = 0;
     }
     sizes[3] = room;
-    PYCO_SCRIPT_CHECK(context, bytecode::lay_out_block(sizes, &layout) && layout.size == bytecode::PROGRAM_BYTES_MAXIMUM + 1 - 8 && layout.sizes[3] == room);
+    PYCO_SCRIPT_CHECK(context, bytecode::lay_out_block(sizes, &layout) && layout.size == bytecode::PROGRAM_BYTES_MAXIMUM + 1 - bytecode::PLACE_ALIGNMENT && layout.sizes[3] == room);
     sizes[3] = room + 1;
     PYCO_SCRIPT_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
     sizes[3] = 0;
@@ -335,6 +342,42 @@ static bool _grown_function(bytecode::builder_t *builder, uint32_t value)
     return bytecode::begin_function(builder, core::text("made"), {.start = {1}, .end = {1}}, {}, {}, {INT32, 1}, 0, false) == bytecode::built_t::kept && bytecode::add_constant(builder, value, &constant) &&
            bytecode::emit(builder, {.opcode = opcode_t::load_constant, .a = 0, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = constant}, {}) == bytecode::built_t::kept &&
            bytecode::emit(builder, {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept && bytecode::end_function(builder, 1, 0) == bytecode::built_t::kept;
+}
+
+void a_compile_time_program_lists_nothing_of_a_host(test::context_t *context)
+{
+    // plans/007-boundary 01: a constant's program may hold a struct a host declares and a handle, and lists neither,
+    // since no host is ever given it; one that lists a type is refused, as a program for a host that lists none is.
+    const uint32_t fields[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t layout[] = {32, 16, 4};
+    const bytecode::text_child_input_t children[] = {{core::text("x"), 0, 0}};
+    for (uint32_t listed = 0; listed < 2; listed++)
+    {
+        for (uint32_t room = 0; room < 2; room++)
+        {
+            bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
+            uint32_t record = 0;
+            uint32_t forms[3] = {};
+            bool built = bytecode::add_declared_record(&builder, {fields, 1}, {layout, 3}, &record) == bytecode::built_t::kept &&
+                         bytecode::add_text_form(&builder, bytecode::text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::int32), {}, &forms[0]) == bytecode::built_t::kept &&
+                         bytecode::add_text_form(&builder, bytecode::text_kind_t::structure, core::text("test.spot"), record, {children, 1}, &forms[1]) == bytecode::built_t::kept &&
+                         bytecode::add_text_form(&builder, bytecode::text_kind_t::handle, core::text("test.object"), static_cast<uint32_t>(type_t::uint64), {}, &forms[2]) == bytecode::built_t::kept;
+            built = built && (listed == 0 || (bytecode::add_host_type(&builder, forms[1]) && bytecode::add_host_type(&builder, forms[2])));
+            PYCO_SCRIPT_REQUIRE(context, built && _grown_function(&builder, 7));
+            bytecode::program_t program = {};
+            bytecode::block_room_t rooms = {};
+            PYCO_SCRIPT_REQUIRE(context, (room == 1 ? bytecode::finish_room(&builder, &program, &rooms) : bytecode::finish(&builder, &program)) == bytecode::built_t::kept);
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_program_t verified = {};
+            bytecode::resumable_t *resumable = nullptr;
+            bytecode::verified_t verdict = room == 1 ? bytecode::verify_resumable(context->allocator, &program, &rejection, &verified, &resumable) : bytecode::verify(context->allocator, &program, &rejection);
+            PYCO_SCRIPT_CHECK(context, room != listed ? verdict == bytecode::verified_t::accepted : verdict == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::host_type);
+            bytecode::destroy(resumable);
+            bytecode::destroy(&verified);
+            bytecode::destroy(&program);
+            bytecode::destroy(&builder);
+        }
+    }
 }
 
 void the_block_with_room_is_the_compile_time_programs_alone(test::context_t *context)

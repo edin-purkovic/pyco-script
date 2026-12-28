@@ -239,8 +239,12 @@ namespace pyco_script
                 // (R23): its element's type word, made before it.
                 bytecode::record_kind_t kind = _record_kind_of(row.kind);
                 // A fixed array's record (005/06 R2): its element's type word and its length.
+                // A struct's whose layout is given with its words (plans/007-boundary 01 H5).
+                core::view_t<const uint32_t> words = {.data = state->record_words.data, .count = state->record_words.count};
+                core::view_t<const uint32_t> given = ir::given_layout(ir, row);
                 bytecode::built_t built = fixed ? bytecode::add_fixed_record(state->builder, state->record_words.data[0], row.length, &added)
-                                                : bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
+                                          : given.count > 0 ? bytecode::add_declared_record(state->builder, words, given, &added)
+                                                            : bytecode::add_record(state->builder, kind, words, &added);
                 if (built != bytecode::built_t::kept)
                 {
                     state->records_past = built == bytecode::built_t::limited;
@@ -311,6 +315,15 @@ namespace pyco_script
                 case bytecode::record_kind_t::quaternion:
                 case bytecode::record_kind_t::matrix:
                     state->structure_layouts.data[top] = bytecode::lay_out({.data = state->record_layouts.data, .count = state->record_layouts.count}, state->field_offsets.data + row.first_field);
+                    if (given.count > 0)
+                    {
+                        state->structure_layouts.data[top].size = given.data[0];
+                        state->structure_layouts.data[top].alignment = given.data[1];
+                    }
+                    for (uint32_t word = bytecode::DECLARED_LAYOUT_WORDS; word < given.count; word++)
+                    {
+                        state->field_offsets.data[row.first_field + word - bytecode::DECLARED_LAYOUT_WORDS] = given.data[word];
+                    }
                     break;
                 }
                 // The IR lays its structures out by the same rules, which a constant's nodes are decided by (005/06
@@ -389,6 +402,31 @@ namespace pyco_script
         static bytecode::text_kind_t _text_kind(ir::text_kind_t kind)
         {
             return static_cast<bytecode::text_kind_t>(static_cast<uint32_t>(kind));
+        }
+
+        static bool _form_before(const uint32_t &first, const uint32_t &second, void *user_data)
+        {
+            PYCO_SCRIPT_UNUSED(user_data);
+            return first < second;
+        }
+
+        bool _add_host_types(_function_state_t *state)
+        {
+            const ir::program_t *ir = state->ir;
+            core::array_t<uint32_t> forms = {.allocator = state->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < ir->host_types.count && kept; index++)
+            {
+                uint32_t form = 0;
+                kept = _text_form_of(state, ir->host_types.data[index], &form) && core::push(&forms, form);
+            }
+            kept = kept && core::stable_sort<uint32_t>({.data = forms.data, .count = forms.count}, _form_before, nullptr, state->allocator);
+            for (uint32_t index = 0; index < forms.count && kept; index++)
+            {
+                kept = bytecode::add_host_type(state->builder, forms.data[index]);
+            }
+            core::destroy(&forms);
+            return kept;
         }
 
         // `text` onto the forms' walk, waited on by the type below it, or an array's element or a map's value. The walk
@@ -478,12 +516,23 @@ namespace pyco_script
                 {
                 case ir::text_kind_t::scalar:
                 case ir::text_kind_t::enumeration:
+                case ir::text_kind_t::handle: // its 64 bits
                     operand = static_cast<uint32_t>(type_of(row.type));
                     break;
                 case ir::text_kind_t::distinct:
                     operand = state->text_forms.data[row.base];
                     break;
-                default:
+                case ir::text_kind_t::string:
+                case ir::text_kind_t::structure:
+                case ir::text_kind_t::cases:
+                case ir::text_kind_t::optional:
+                case ir::text_kind_t::result:
+                case ir::text_kind_t::payload:
+                case ir::text_kind_t::array:
+                case ir::text_kind_t::fixed:
+                case ir::text_kind_t::map:
+                case ir::text_kind_t::span:
+                case ir::text_kind_t::vector:
                     if (!_record_of(state, row.type, &operand))
                     {
                         return false;

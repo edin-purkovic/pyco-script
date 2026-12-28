@@ -1540,6 +1540,258 @@ static const _rule_case_t MAP_CASES[] = {
     {"a map's keys into an array of another element", bytecode::rule_t::reference_record, 0, 26, false, _map_keys_into_another_array},
 };
 
+// The host base's (HOST_MEMORY, plans/007-boundary 01), each breaking a declared layout, a type or a constant of the
+// host's alone. The layouts' words: spot's 0 to 3, particle's 4 to 14, holder's 15 to 18.
+static uint32_t *_layout_words(bytecode::program_t *program)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::record_layouts);
+}
+
+static uint32_t *_host_types(bytecode::program_t *program)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::host_types);
+}
+
+static uint32_t *_host_constant(bytecode::program_t *program, uint32_t index)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::host_constants) + bytecode::_HOST_CONSTANT_WORDS * index;
+}
+
+static uint8_t *_host_name(bytecode::program_t *program, uint32_t index)
+{
+    return _section<uint8_t>(program, bytecode::_section_t::host_names) + _host_constant(program, index)[0];
+}
+
+static void _a_declared_layout_after_a_gap(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 7 + 3] += 1;
+}
+
+static void _a_declared_layout_of_no_struct(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 8 + 3] = 0;
+}
+
+static void _a_declared_size_of_none(bytecode::program_t *program)
+{
+    _layout_words(program)[0] = 0;
+}
+
+static void _a_declared_size_not_its_alignments(bytecode::program_t *program)
+{
+    _layout_words(program)[0] = 18;
+}
+
+static void _a_declared_alignment_of_none(bytecode::program_t *program)
+{
+    _layout_words(program)[1] = 0;
+}
+
+static void _a_declared_alignment_of_twelve(bytecode::program_t *program)
+{
+    _layout_words(program)[0] = 24;
+    _layout_words(program)[1] = 12;
+}
+
+static void _a_declared_alignment_past_the_most(bytecode::program_t *program)
+{
+    _layout_words(program)[5] = 32;
+}
+
+static void _a_declared_alignment_below_a_fields(bytecode::program_t *program)
+{
+    _layout_words(program)[16] = 4;
+}
+
+static void _a_declared_field_over_another(bytecode::program_t *program)
+{
+    _layout_words(program)[7] = 8;
+}
+
+static void _a_declared_field_before_the_last(bytecode::program_t *program)
+{
+    _layout_words(program)[2] = 12;
+    _layout_words(program)[3] = 0;
+}
+
+static void _a_declared_field_past_the_size(bytecode::program_t *program)
+{
+    _layout_words(program)[3] = 16;
+}
+
+static void _a_declared_field_past_every_size(bytecode::program_t *program)
+{
+    _layout_words(program)[3] = 0xFFFFFFFCu;
+}
+
+static void _a_declared_field_misaligned(bytecode::program_t *program)
+{
+    _layout_words(program)[3] = 10;
+}
+
+static void _a_declared_size_past_the_most(bytecode::program_t *program)
+{
+    _layout_words(program)[0] = 0x80000000u;
+}
+
+static void _a_declared_payload(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 2 + 3] = 0; // the payload takes spot's words, three of the four
+    _record_words(program)[bytecode::_RECORD_WORDS * 3 + 3] = 1;
+}
+
+static void _a_host_type_past_the_forms(bytecode::program_t *program)
+{
+    _host_types(program)[4] = 13;
+}
+
+static void _a_host_type_before_the_last(bytecode::program_t *program)
+{
+    _host_types(program)[1] = 9;
+    _host_types(program)[2] = 4;
+}
+
+static void _a_host_type_twice(bytecode::program_t *program)
+{
+    _host_types(program)[1] = 3;
+}
+
+static void _a_host_type_of_a_scalar(bytecode::program_t *program)
+{
+    _host_types(program)[0] = 2;
+}
+
+static void _a_host_constant_after_a_gap(bytecode::program_t *program)
+{
+    _host_constant(program, 1)[0] += 1;
+}
+
+static void _a_host_constant_unnamed(bytecode::program_t *program)
+{
+    _host_constant(program, 5)[1] = 0;
+}
+
+static void _a_host_constant_past_the_names(bytecode::program_t *program)
+{
+    _host_constant(program, 5)[1] += 1;
+}
+
+static void _names_past_the_host_constants(bytecode::program_t *program)
+{
+    _host_constant(program, 5)[1] -= 1;
+}
+
+static void _a_host_constant_not_in_utf8(bytecode::program_t *program)
+{
+    _host_name(program, 5)[5] = 0xFF;
+}
+
+static void _host_constants_out_of_order(bytecode::program_t *program)
+{
+    _host_name(program, 4)[5] = 'A';
+}
+
+static void _a_host_constant_of_a_form_past_the_forms(bytecode::program_t *program)
+{
+    _host_constant(program, 0)[2] = 13;
+}
+
+static void _a_host_constant_of_a_handle(bytecode::program_t *program)
+{
+    _host_constant(program, 0)[2] = 4;
+}
+
+static void _a_host_constant_not_canonical(bytecode::program_t *program)
+{
+    _host_constant(program, 0)[4] = 1;
+}
+
+static void _a_host_constant_of_no_case(bytecode::program_t *program)
+{
+    _host_constant(program, 5)[3] = 3;
+}
+
+static void _a_host_constant_of_no_string(bytecode::program_t *program)
+{
+    _host_constant(program, 1)[3] = 2;
+}
+
+static void _a_host_constant_of_no_constant(bytecode::program_t *program)
+{
+    _host_constant(program, 2)[3] = 5;
+}
+
+static void _a_host_constant_of_another_record(bytecode::program_t *program)
+{
+    _host_constant(program, 2)[3] = 1;
+}
+
+static void _a_host_constant_wide(bytecode::program_t *program)
+{
+    _host_constant(program, 2)[4] = 1;
+}
+
+// The handle's format given a width, then a letter, which only a number's form takes.
+static void _a_handle_of_a_width(bytecode::program_t *program)
+{
+    _section<bytecode::text_format_t>(program, bytecode::_section_t::text_formats)[3].fields = 5;
+}
+
+static void _a_handle_in_hexadecimal(bytecode::program_t *program)
+{
+    _section<bytecode::text_format_t>(program, bytecode::_section_t::text_formats)[3].flags = static_cast<uint32_t>(core::specifier_letter_t::hexadecimal) << bytecode::TEXT_LETTER_SHIFT;
+}
+
+static void _a_handle_of_a_float(bytecode::program_t *program)
+{
+    _section<bytecode::text_form_t>(program, bytecode::_section_t::text_forms)[4].operand = static_cast<uint32_t>(type_t::float64);
+}
+
+static void _a_handle_of_a_case(bytecode::program_t *program)
+{
+    _section<bytecode::text_form_t>(program, bytecode::_section_t::text_forms)[4].child_count = 1;
+}
+
+static const _rule_case_t HOST_CASES[] = {
+    {"a handle's text of a width", bytecode::rule_t::text_format, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_handle_of_a_width},
+    {"a handle's text in hexadecimal", bytecode::rule_t::text_format, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_handle_in_hexadecimal},
+    {"a handle's form over a float", bytecode::rule_t::text_form_operand, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_handle_of_a_float},
+    {"a handle's form with a case", bytecode::rule_t::text_form_children, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_handle_of_a_case},
+    {"a declared layout after a gap", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_layout_after_a_gap},
+    {"a declared layout no struct has", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_layout_of_no_struct},
+    {"a declared size of 0", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_size_of_none},
+    {"a declared size no multiple of its alignment", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_size_not_its_alignments},
+    {"a declared alignment of 0", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_alignment_of_none},
+    {"a declared alignment of 12", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_alignment_of_twelve},
+    {"a declared alignment of 32", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_alignment_past_the_most},
+    {"a declared alignment below a field's", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_alignment_below_a_fields},
+    {"a declared field over the one before it", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_field_over_another},
+    {"a declared field before the one before it", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_field_before_the_last},
+    {"a declared field past the size", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_field_past_the_size},
+    {"a declared field whose end wraps", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_field_past_every_size},
+    {"a declared field misaligned", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_field_misaligned},
+    {"a declared size of 2^31", bytecode::rule_t::record_size, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_size_past_the_most},
+    {"a payload of a declared layout", bytecode::rule_t::record_case, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_declared_payload},
+    {"a type of the host's past the forms", bytecode::rule_t::host_type, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_type_past_the_forms},
+    {"a type of the host's before the one before it", bytecode::rule_t::host_type, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_type_before_the_last},
+    {"a type of the host's twice", bytecode::rule_t::host_type, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_type_twice},
+    {"a scalar as a type of the host's", bytecode::rule_t::host_type, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_type_of_a_scalar},
+    {"a constant's name after a gap", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_after_a_gap},
+    {"a constant of no name", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_unnamed},
+    {"a constant's name past the names", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_past_the_names},
+    {"a name's byte no constant has", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _names_past_the_host_constants},
+    {"a constant's name that is not UTF-8", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_not_in_utf8},
+    {"a constant's name before the one before it", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _host_constants_out_of_order},
+    {"a constant of a form past the forms", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_a_form_past_the_forms},
+    {"a constant of a handle's type", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_a_handle},
+    {"a constant's bits not canonical", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_not_canonical},
+    {"a constant of no case of its enum", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_no_case},
+    {"a constant past the strings", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_no_string},
+    {"a constant past the struct constants", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_no_constant},
+    {"a constant of another record's", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_another_record},
+    {"a constant's index past 32 bits", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_wide},
+};
+
 // The fixed base's (FIXED_MEMORY, 005/06-2b), each breaking one rule of a fixed array's record or row alone.
 static void _fixed_record_of_two_fields(bytecode::program_t *program)
 {
@@ -1605,7 +1857,7 @@ static void _slice_into_no_array(bytecode::program_t *program)
 
 static const _rule_case_t FIXED_CASES[] = {
     {"a fixed record of two fields", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _fixed_record_of_two_fields},
-    {"a length on a struct's record", bytecode::rule_t::record_kind, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _length_on_a_struct},
+    {"a length on a struct's record, a declared layout past the section", bytecode::rule_t::record_layout, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _length_on_a_struct},
     {"a fixed load naming a struct's record", bytecode::rule_t::reference_record, 0, 10, false, _fixed_load_naming_a_struct},
     {"a fixed load of another element type", bytecode::rule_t::reference_record, 0, 10, false, _fixed_load_of_another_type},
     {"a fixed store naming an array of records", bytecode::rule_t::reference_record, 0, 8, false, _fixed_store_naming_records},
@@ -3091,6 +3343,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The host base's, each breaking one rule of a declared layout or of the host's record alone (plans/007-boundary
+    // 01).
+    for (const _rule_case_t &rule_case : HOST_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, HOST_FUNCTIONS, 1, rule_case.debug, &program, &HOST_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", rule_case.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, named);
+        bytecode::destroy(&program);
+    }
     // The vector base's, each breaking the encoding of its row alone (005/08 R23).
     for (const _rule_case_t &rule_case : VECTOR_CASES)
     {
@@ -3226,7 +3497,7 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         bytecode::_extent_t &paths = _header(&program)->sections[static_cast<uint32_t>(bytecode::_section_t::paths)];
         PYCO_SCRIPT_REQUIRE(context, paths.size >= sizeof(uint32_t) + sizeof(bytecode::_path_t) && paths.offset + paths.size <= program.size);
         paths.size = 6;
-        uint32_t size = (paths.offset + paths.size + 7) & ~7u;
+        uint32_t size = static_cast<uint32_t>(bytecode::place_aligned(paths.offset + paths.size));
         memset(program.block + paths.offset + paths.size, 0, size - paths.offset - paths.size);
         // The sections after it, empty in this program, at the cut block's end (005/01-2's five).
         for (uint32_t section = static_cast<uint32_t>(bytecode::_section_t::paths) + 1; section < bytecode::SECTION_COUNT; section++)
@@ -3235,7 +3506,7 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             _header(&program)->sections[section].offset = size;
         }
         const allocator_t *heap = nullptr;
-        bytecode::program_t exact = {.allocator = heap, .block = static_cast<uint8_t *>(core::allocate(heap, size, 8)), .size = size};
+        bytecode::program_t exact = {.allocator = heap, .block = static_cast<uint8_t *>(core::allocate(heap, size, bytecode::PLACE_ALIGNMENT)), .size = size};
         PYCO_SCRIPT_REQUIRE(context, exact.block != nullptr);
         memcpy(exact.block, program.block, size);
         bytecode::rejection_t rejection = {};
@@ -3283,6 +3554,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
+        for (const _rule_case_t &rule_case : HOST_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
         for (const _rule_case_t &rule_case : FUNCTION_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
@@ -3306,32 +3581,36 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
 
 void a_refusal_anywhere_in_the_verifier_ends_clean(test::context_t *context)
 {
-    // A refusal at each of the verifier's allocations in turn is `refused`, with nothing left; past the last, accepted.
-    bytecode::program_t program = {};
-    PYCO_SCRIPT_REQUIRE(context, _base(context, true, &program));
-    bool clean = true;
-    uint64_t refused = 1;
-    for (; refused < 10000 && clean; refused++)
+    // A refusal at each of the verifier's allocations in turn is `refused`, with nothing left; past the last, accepted:
+    // over the base, and over the host's program, whose types take scratch of their own (plans/007-boundary 01).
+    for (uint32_t base = 0; base < 2; base++)
     {
-        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
-        bytecode::rejection_t rejection = {};
-        bytecode::verified_t verified = bytecode::verify(core::allocator_of(&tracking), &program, &rejection);
-        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
-        tracking.fail_at = 0;
-        clean = (reached ? verified == bytecode::verified_t::refused : verified == bytecode::verified_t::accepted) && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
-        if (!clean)
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, base == 0 ? _base(context, true, &program) : build_hand(context->allocator, HOST_FUNCTIONS, 1, true, &program, &HOST_MEMORY));
+        bool clean = true;
+        uint64_t refused = 1;
+        for (; refused < 10000 && clean; refused++)
         {
-            printf("refusing allocation %llu of the verifier's: verified %u\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(verified));
+            core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(core::allocator_of(&tracking), &program, &rejection);
+            bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+            tracking.fail_at = 0;
+            clean = (reached ? verified == bytecode::verified_t::refused : verified == bytecode::verified_t::accepted) && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+            if (!clean)
+            {
+                printf("refusing allocation %llu of the verifier's: verified %u\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(verified));
+            }
+            core::destroy(&tracking);
+            if (!reached)
+            {
+                break;
+            }
         }
-        core::destroy(&tracking);
-        if (!reached)
-        {
-            break;
-        }
+        printf("pyco-script-bytecode-tests: the verifier's refusal sweep%s: %llu allocations refused in turn\n", base == 0 ? "" : " over the host's program", static_cast<unsigned long long>(refused - 1));
+        PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
+        bytecode::destroy(&program);
     }
-    printf("pyco-script-bytecode-tests: the verifier's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
-    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
-    bytecode::destroy(&program);
 }
 
 void the_programs_arrays_are_made_at_verify(test::context_t *context)
@@ -3530,6 +3809,17 @@ void the_verifiers_scratch_is_within_its_bound(test::context_t *context)
         bool accepted = bytecode::verify(core::allocator_of(&tracking), &program, &rejection) == bytecode::verified_t::accepted;
         uint64_t bound = bytecode::verify_scratch_bound(bytecode::function(&program, 0).code.count, 0, 0, 7, 7, 6, 10);
         PYCO_SCRIPT_CHECK(context, accepted && core::peak_bytes(&tracking) <= bound && core::live_count(&tracking) == 0);
+        core::destroy(&tracking);
+        bytecode::destroy(&program);
+    }
+    // The host program's (plans/007-boundary 01), whose forms are walked for the types it must list.
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, HOST_FUNCTIONS, 1, false, &program, &HOST_MEMORY));
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        bytecode::rejection_t rejection = {};
+        bool accepted = bytecode::verify(core::allocator_of(&tracking), &program, &rejection) == bytecode::verified_t::accepted;
+        PYCO_SCRIPT_CHECK(context, accepted && core::peak_bytes(&tracking) <= _scratch_bound_of(&program) && core::live_count(&tracking) == 0);
         core::destroy(&tracking);
         bytecode::destroy(&program);
     }
@@ -5279,7 +5569,7 @@ namespace
                                                {TEXT_FUNCTIONS, 1, &TEXT_MEMORY},          {&MESSAGE_FUNCTIONS[0], 1, &TEXT_MEMORY}, {METHOD_FUNCTIONS, 1, &METHOD_MEMORY},
                                                {FIXED_COUNTED_FUNCTIONS, 1, &FIXED_COUNTED_MEMORY}, {STRUCT_FUNCTIONS, 2, &STRUCT_MEMORY}, {ENUM_FUNCTIONS, 1, &ENUM_MEMORY},
                                                {OPTIONAL_FUNCTIONS, 1, &OPTIONAL_MEMORY},  {STEPPED_FUNCTIONS, 1, &OPTIONAL_MEMORY},  {FIXED_FUNCTIONS, 1, &FIXED_MEMORY},      {VECTOR_FUNCTIONS, 1, &VECTOR_MEMORY},
-                                               {MAP_FUNCTIONS, 1, &MAP_MEMORY}};
+                                               {MAP_FUNCTIONS, 1, &MAP_MEMORY},            {HOST_FUNCTIONS, 1, &HOST_MEMORY}};
 
     // The all-zero constant of any record of theirs that may be one.
     static const uint8_t EMPTY_BYTES[bytecode::CONSTANT_INLINE_BYTES] = {};

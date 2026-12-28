@@ -48,7 +48,9 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         }
         else
         {
-            built = record.kind == bytecode::record_kind_t::fixed ? bytecode::add_fixed_record(&builder, record.fields.data[0], record.length, &at) : bytecode::add_record(&builder, record.kind, record.fields, &at);
+            built = record.kind == bytecode::record_kind_t::fixed ? bytecode::add_fixed_record(&builder, record.fields.data[0], record.length, &at)
+                    : record.layout.count > 0                             ? bytecode::add_declared_record(&builder, record.fields, record.layout, &at)
+                                                                          : bytecode::add_record(&builder, record.kind, record.fields, &at);
         }
         kept = built == bytecode::built_t::kept && at == index;
     }
@@ -108,6 +110,14 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     {
         uint32_t at = 0;
         kept = bytecode::add_text_format(&builder, memory->text_formats.data[index].form, memory->text_formats.data[index].specifier, &at) == bytecode::built_t::kept && at == index;
+    }
+    for (uint32_t index = 0; memory && index < memory->host_types.count && kept; index++)
+    {
+        kept = bytecode::add_host_type(&builder, memory->host_types.data[index]);
+    }
+    for (uint32_t index = 0; memory && index < memory->host_constants.count && kept; index++)
+    {
+        kept = bytecode::add_host_constant(&builder, memory->host_constants.data[index]);
     }
     for (uint32_t index = 0; index < count && kept; index++)
     {
@@ -1691,4 +1701,120 @@ const hand_memory_t SORT_BY_MEMORY = {.records = {SORT_RECORDS, 2}, .constants =
 const hand_function_t SORT_BY_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {SORT_RESULTS, 3}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {SORT_CODE, PYCO_SCRIPT_COUNT_OF(SORT_CODE)}, .name_range = {}, .modes = {}, .slots = {SORT_SLOTS, 3}, .memory_size = 28, .counted_first = 0, .counted_count = 2},
+};
+
+// ---- a host's program (plans/007-boundary 01) -----------------------------------------------------------------------
+//
+// Of a host's module `test`. Records: 0 a string; 1 vec3; 2 spot { int32 x at 0, int32 y at 12 }, 16 bytes; 3 the
+// payload { uint64 } of 4 ?object; 5 [2]int32; 6 []spot; 7 particle { vec3 position at 0, vec3 velocity at 16, float32
+// life at 28, level rank at 32, string name at 40, [2]int32 marks at 48, []spot spots at 56, spot home at 64, bool
+// active at 80 }, 96 bytes aligned to 16; 8 holder { ?object owner at 0, object self at 24 }, 40 bytes. Strings: 0
+// `boss`, 1 HOST_EXPECTED. Constants: 0 spot { 3, 4 }; 1 a particle; 2 vec3 (0, 1, 0); 3 holder { 2, 5 }; 4 the string
+// 1. Forms: 0 float32, 1 vec3, 2 int32, 3 spot, 4 object, 5 ?object, 6 string, 7 [2]int, 8 []spot, 9 level { low = 10,
+// medium = 20, high = 30 } over int32, 10 bool, 11 particle, 12 holder, the host's 3, 4, 9, 11 and 12. Formats: 0
+// particle, 1 holder, 2 level, 3 object. `main`'s slots, the first three counted: s0 a string at 0, s1 particle at 16,
+// s2 a string at 112, s3 holder at 120. Its words: address_of r0..r3 at 0 to 6; zero s0 at 8; copy_constant s1, s2 and
+// s3 at 10 to 14; string_call r0 of r1 and r3 by formats 0 and 1 at 16 and 18; 30 into r4 at 20 and its call by format
+// 2 at 22; s3's self into r5 at 24 and its call by format 3 at 26; equal_records r6 = s0 == s2 at 28; s1's rank into r7
+// at 30; the return at 32: (true, 20).
+
+const char HOST_EXPECTED[] = "test.particle { .position = vec3(1.0, 2.0, 3.0), .velocity = vec3(0.0, 0.0, 0.5), .life = 0.25, .rank = test.level.medium, .name = \"boss\", .marks = [7, 8], .spots = []test.spot{}, .home = test.spot { .x = 3, .y = 4 }, .active = true }test.holder { .owner = test.object(0x0000000000000002), .self = test.object(0x0000000000000005) }test.level.hightest.object(0x0000000000000005)";
+
+namespace
+{
+    constexpr uint32_t HOST_INT32 = static_cast<uint32_t>(type_t::int32);
+    constexpr uint32_t HOST_FLOAT32 = static_cast<uint32_t>(type_t::float32);
+    constexpr uint32_t HOST_UINT64 = static_cast<uint32_t>(type_t::uint64);
+
+    const uint32_t HOST_VEC3_FIELDS[] = {HOST_FLOAT32, HOST_FLOAT32, HOST_FLOAT32};
+    const uint32_t HOST_SPOT_FIELDS[] = {HOST_INT32, HOST_INT32};
+    const uint32_t HOST_OBJECT_FIELDS[] = {HOST_UINT64};
+    const uint32_t HOST_OPTIONAL_FIELDS[] = {bytecode::RECORD_BASE + 3};
+    const uint32_t HOST_MARKS_FIELDS[] = {HOST_INT32};
+    const uint32_t HOST_SPOTS_FIELDS[] = {bytecode::RECORD_BASE + 2};
+    const uint32_t HOST_PARTICLE_FIELDS[] = {bytecode::RECORD_BASE + 1, bytecode::RECORD_BASE + 1, HOST_FLOAT32, HOST_INT32, bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 5, bytecode::RECORD_BASE + 6, bytecode::RECORD_BASE + 2, static_cast<uint32_t>(type_t::boolean)};
+    const uint32_t HOST_HOLDER_FIELDS[] = {bytecode::RECORD_BASE + 4, HOST_UINT64};
+    const uint32_t HOST_SPOT_LAYOUT[] = {16, 4, 0, 12};
+    const uint32_t HOST_PARTICLE_LAYOUT[] = {96, 16, 0, 16, 28, 32, 40, 48, 56, 64, 80};
+    const uint32_t HOST_HOLDER_LAYOUT[] = {40, 8, 0, 24};
+    const hand_record_t HOST_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},
+                                          {{HOST_VEC3_FIELDS, 3}, bytecode::record_kind_t::vector},
+                                          {.fields = {HOST_SPOT_FIELDS, 2}, .layout = {HOST_SPOT_LAYOUT, 4}},
+                                          {{HOST_OBJECT_FIELDS, 1}},
+                                          {{HOST_OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional},
+                                          {{HOST_MARKS_FIELDS, 1}, bytecode::record_kind_t::fixed, 2},
+                                          {{HOST_SPOTS_FIELDS, 1}, bytecode::record_kind_t::array},
+                                          {.fields = {HOST_PARTICLE_FIELDS, 9}, .layout = {HOST_PARTICLE_LAYOUT, 11}},
+                                          {.fields = {HOST_HOLDER_FIELDS, 2}, .layout = {HOST_HOLDER_LAYOUT, 4}}};
+    const core::string_view_t HOST_STRINGS[] = {core::text("boss"), {.data = HOST_EXPECTED, .length = sizeof(HOST_EXPECTED) - 1}};
+    const uint8_t HOST_SPOT_BYTES[] = {3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0};
+    const uint8_t HOST_PARTICLE_BYTES[] = {
+        0, 0, 0x80, 0x3F, 0, 0, 0, 0x40, 0, 0, 0x40, 0x40, 0, 0, 0, 0, // position (1, 2, 3)
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3F, 0, 0, 0x80, 0x3E,       // velocity (0, 0, 0.5), life 0.25
+        20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,               // rank medium, name string 0
+        7, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                // marks { 7, 8 }, spots none
+        3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0,                // home { 3, 4 }
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                // active
+    };
+    const uint8_t HOST_UP_BYTES[] = {0, 0, 0, 0, 0, 0, 0x80, 0x3F, 0, 0, 0, 0};
+    const uint8_t HOST_HOLDER_BYTES[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t HOST_EXPECTED_BYTES[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t HOST_CONSTANTS[] = {{2, {HOST_SPOT_BYTES, 16}}, {7, {HOST_PARTICLE_BYTES, 96}}, {1, {HOST_UP_BYTES, 12}}, {8, {HOST_HOLDER_BYTES, 40}}, {0, {HOST_EXPECTED_BYTES, 8}}};
+
+    const bytecode::text_child_input_t HOST_VEC3_CHILDREN[] = {{{}, 0, 0}, {{}, 0, 0}, {{}, 0, 0}};
+    const bytecode::text_child_input_t HOST_SPOT_CHILDREN[] = {{core::text("x"), 2, 0}, {core::text("y"), 2, 0}};
+    const bytecode::text_child_input_t HOST_OPTIONAL_CHILDREN[] = {{{}, 4, 0}};
+    const bytecode::text_child_input_t HOST_MARKS_CHILDREN[] = {{{}, 2, 0}};
+    const bytecode::text_child_input_t HOST_SPOTS_CHILDREN[] = {{{}, 3, 0}};
+    const bytecode::text_child_input_t HOST_LEVEL_CHILDREN[] = {{core::text("low"), 0, 10}, {core::text("medium"), 0, 20}, {core::text("high"), 0, 30}};
+    const bytecode::text_child_input_t HOST_PARTICLE_CHILDREN[] = {{core::text("position"), 1, 0}, {core::text("velocity"), 1, 0}, {core::text("life"), 0, 0},  {core::text("rank"), 9, 0},   {core::text("name"), 6, 0},
+                                                                   {core::text("marks"), 7, 0},    {core::text("spots"), 8, 0},    {core::text("home"), 3, 0}, {core::text("active"), 10, 0}};
+    const bytecode::text_child_input_t HOST_HOLDER_CHILDREN[] = {{core::text("owner"), 5, 0}, {core::text("self"), 4, 0}};
+    const hand_text_form_t HOST_FORMS[] = {
+        {text_kind_t::scalar, {}, HOST_FLOAT32, {}},
+        {text_kind_t::vector, core::text("vec3"), 1, {HOST_VEC3_CHILDREN, 3}},
+        {text_kind_t::scalar, {}, HOST_INT32, {}},
+        {text_kind_t::structure, core::text("test.spot"), 2, {HOST_SPOT_CHILDREN, 2}},
+        {text_kind_t::handle, core::text("test.object"), HOST_UINT64, {}},
+        {text_kind_t::optional, {}, 4, {HOST_OPTIONAL_CHILDREN, 1}},
+        {text_kind_t::string, {}, 0, {}},
+        {text_kind_t::fixed, core::text("[2]int"), 5, {HOST_MARKS_CHILDREN, 1}},
+        {text_kind_t::array, core::text("[]test.spot"), 6, {HOST_SPOTS_CHILDREN, 1}},
+        {text_kind_t::enumeration, core::text("test.level"), HOST_INT32, {HOST_LEVEL_CHILDREN, 3}},
+        {text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::boolean), {}},
+        {text_kind_t::structure, core::text("test.particle"), 7, {HOST_PARTICLE_CHILDREN, 9}},
+        {text_kind_t::structure, core::text("test.holder"), 8, {HOST_HOLDER_CHILDREN, 2}},
+    };
+    const hand_text_format_t HOST_FORMATS[] = {{11, {}}, {12, {}}, {9, {}}, {4, {}}};
+    const uint32_t HOST_TYPES[] = {3, 4, 9, 11, 12};
+    const bytecode::host_constant_t HOST_NAMED[] = {{core::text("test.LIMIT"), 2, 100},  {core::text("test.NAME"), 6, 0}, {core::text("test.ORIGIN"), 3, 0},
+                                                    {core::text("test.START"), 11, 1}, {core::text("test.UP"), 1, 2},   {core::text("test.WARNING"), 9, 1}};
+
+    const type_t HOST_RESULTS[] = {type_t::boolean, type_t::int32};
+    const bytecode::slot_t HOST_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 7, 16}, {slot_kind_t::memory, 0, 112}, {slot_kind_t::memory, 8, 120}};
+    const instruction_t HOST_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 112},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 120},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::copy_constant, .a = 2, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::copy_constant, .a = 3, .b = 0, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = TEXT_CALL | 0u << 8},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 3, .c = 0, .d = 0, .word = TEXT_CALL | 1u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 4, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 30},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 4, .c = 0, .d = 0, .word = TEXT_CALL | 2u << 8},
+        {.opcode = opcode_t::load_frame, .a = 5, .b = static_cast<uint8_t>(type_t::uint64), .c = 0, .d = 0, .word = 144},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 5, .c = 0, .d = 0, .word = TEXT_CALL | 3u << 8},
+        {.opcode = opcode_t::equal_records, .a = 6, .b = 0, .c = 2, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 7, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 48},
+        {.opcode = opcode_t::return_values, .a = 6, .b = 2, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t HOST_MEMORY = {.records = {HOST_RECORDS, 9}, .constants = {HOST_CONSTANTS, 5}, .strings = {HOST_STRINGS, 2}, .text_forms = {HOST_FORMS, 13}, .text_formats = {HOST_FORMATS, 4}, .arrays = {}, .maps = {}, .signatures = {}, .host_types = {HOST_TYPES, 5}, .host_constants = {HOST_NAMED, 6}};
+const hand_function_t HOST_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {HOST_RESULTS, 2}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {HOST_CODE, PYCO_SCRIPT_COUNT_OF(HOST_CODE)}, .name_range = {}, .modes = {}, .slots = {HOST_SLOTS, 4}, .memory_size = 160, .counted_first = 0, .counted_count = 3},
 };

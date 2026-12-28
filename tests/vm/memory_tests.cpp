@@ -507,6 +507,38 @@ void text_forms_write_as_the_evaluator_writes_them(test::context_t *context)
     }
 }
 
+void a_hosts_types_write_and_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // plans/007-boundary 01: the bytecode suite's host program, three structs of declared layouts, gaps, trailing bytes
+    // and an alignment of 16 among them, a handle's text and an enum's of the host's, the evaluator's and the VM's
+    // alike, with and without debug info: (true, 20).
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, HOST_FUNCTIONS, 1, debug == 1, &program, &HOST_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the host program with debug info" : "the host program"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 2 && outcome.results.data[0] == 1 && outcome.results.data[1] == 20;
+        if (!returned)
+        {
+            printf("the host program: ran %u, trap %u, broken %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), static_cast<uint32_t>(outcome.broken));
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        // The library's writer alone: the particle, the holder, the level and the object, as `main` appends them.
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        const bytecode::memory_constant_t particle = bytecode::memory_constant(bytecode::program(&program), 1);
+        const bytecode::memory_constant_t holder = bytecode::memory_constant(bytecode::program(&program), 3);
+        bool written = bytecode::append_text(&out, &program, 2, 30, 100) == bytecode::text_written_t::written && core::equal(core::view(&out), core::text("test.level.high"));
+        written = written && bytecode::append_text(&out, &program, 3, 5, 100) == bytecode::text_written_t::written && core::equal(core::view(&out), core::text("test.level.hightest.object(0x0000000000000005)"));
+        PYCO_SCRIPT_CHECK(context, written && particle.bytes.count == 96 && holder.bytes.count == 40);
+        core::destroy(&out);
+        bytecode::destroy(&program);
+    }
+}
+
 void a_distinct_types_form_in_a_cycle_of_forms_writes_and_is_held(test::context_t *context)
 {
     // `slot :: struct { value int, next []chained }`, `chained :: distinct slot`, in forms no text type makes in this
@@ -789,13 +821,13 @@ void frames_memory_crosses_chunks_and_comes_back(test::context_t *context)
 
 // AQ586: `outer()`, whose frame's one slot is a `[4]uint8`, calls `inner()`, whose frame's is a `[3]uint8` and which
 // calls itself, so at a recursion limit of 2 the run traps with both frames as they stood; and `quiet()` and
-// `wide()`, which return, the one's frame `outer`'s size, the other's 16 bytes.
+// `wide()`, which return, the one's frame `outer`'s size, the other's 32 bytes.
 static bool _small_frames(const allocator_t *allocator, bytecode::verified_program_t *program)
 {
     using bytecode::instruction_t;
     using bytecode::opcode_t;
     static const uint32_t BYTE_FIELD[] = {static_cast<uint32_t>(bytecode::type_t::uint8)};
-    static const hand_record_t RECORDS[] = {{{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 4}, {{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 3}, {{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 16}};
+    static const hand_record_t RECORDS[] = {{{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 4}, {{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 3}, {{BYTE_FIELD, 1}, bytecode::record_kind_t::fixed, 32}};
     static const hand_memory_t MEMORY = {{RECORDS, 3}, {}};
     static const instruction_t OUTER[] = {
         {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
@@ -819,7 +851,7 @@ static bool _small_frames(const allocator_t *allocator, bytecode::verified_progr
         {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
         {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
     };
-    static const bytecode::slot_t SIXTEEN[] = {{bytecode::slot_kind_t::memory, 2, 0}};
+    static const bytecode::slot_t THIRTY_TWO[] = {{bytecode::slot_kind_t::memory, 2, 0}};
     static const bytecode::slot_t FOUR[] = {{bytecode::slot_kind_t::memory, 0, 0}};
     static const bytecode::slot_t THREE[] = {{bytecode::slot_kind_t::memory, 1, 0}};
     static const hand_function_t FUNCTIONS[] = {
@@ -830,7 +862,7 @@ static bool _small_frames(const allocator_t *allocator, bytecode::verified_progr
         {.name = "quiet", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {QUIET, PYCO_SCRIPT_COUNT_OF(QUIET)}, .name_range = {},
          .modes = {}, .slots = {FOUR, 1}, .memory_size = 4},
         {.name = "wide", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDE, PYCO_SCRIPT_COUNT_OF(WIDE)}, .name_range = {},
-         .modes = {}, .slots = {SIXTEEN, 1}, .memory_size = 16},
+         .modes = {}, .slots = {THIRTY_TWO, 1}, .memory_size = 32},
     };
     return verify_hand(allocator, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), false, program, &MEMORY);
 }
@@ -873,7 +905,7 @@ void a_fixed_array_of_none_is_no_counted_slot(test::context_t *context)
 
 void a_frames_memory_is_open_to_its_last_byte(test::context_t *context)
 {
-    // The frames stand side by side in a chunk, each one's room rounded up to 8, so a read past a frame's last slot
+    // The frames stand side by side in a chunk, each one's room rounded up to 16, so a read past a frame's last slot
     // was sound to the address sanitizer. A chunk is poisoned but the frames' own bytes, with the stacks moved at
     // every call and without, after a trap, after a return, and in the chunk's next run; and the host's allocator has
     // it back open, which its arena shows.
@@ -892,7 +924,7 @@ void a_frames_memory_is_open_to_its_last_byte(test::context_t *context)
             PYCO_SCRIPT_REQUIRE(context, machine.frame_count == 2);
             PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(machine.frames[0].memory, 5, 4), 4u);
             PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(machine.frames[1].memory, 4, 3), 3u);
-            PYCO_SCRIPT_CHECK(context, test::closed(machine.frames[0].memory + 4, 4) && test::closed(machine.frames[1].memory + 3, 5));
+            PYCO_SCRIPT_CHECK(context, test::closed(machine.frames[0].memory + 4, 12) && test::closed(machine.frames[1].memory + 3, 13));
             const uint8_t *first = machine.frames[0].memory;
             PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, 2, {}, nullptr) == vm::ran_t::returned);
             // Moved at every call, the frame's chunk is freed at its return; else it stays, closed whole, the frames
@@ -902,20 +934,20 @@ void a_frames_memory_is_open_to_its_last_byte(test::context_t *context)
         vm::destroy(&machine);
         PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
     }
-    // With chunks of 8 bytes each frame has its own, and one too small for the frame that comes to it is given back,
+    // With chunks of 16 bytes each frame has its own, and one too small for the frame that comes to it is given back,
     // as `shrink` gives back every one the context was not made with.
     arena_t arena = {};
     initialize(&arena, buffer, sizeof(buffer));
     vm::context_t machine = {};
-    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = allocator_of(&arena), .recursion_limit = 2, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false, .memory_chunk_size = 8}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = allocator_of(&arena), .recursion_limit = 2, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false, .memory_chunk_size = 16}, &machine));
     PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, 0, {}, nullptr) == vm::ran_t::trapped);
     PYCO_SCRIPT_REQUIRE(context, machine.chunk_count == 2);
     const uint8_t *small = machine.chunks[1].bytes;
     PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, 3, {}, nullptr) == vm::ran_t::returned && machine.chunks[1].bytes != small);
-    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(small, 8, 8), 8u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(small, 16, 16), 16u);
     const uint8_t *kept = machine.chunks[1].bytes;
-    PYCO_SCRIPT_CHECK(context, test::closed(kept, 16) && vm::shrink(&machine));
-    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(kept, 16, 16), 16u);
+    PYCO_SCRIPT_CHECK(context, test::closed(kept, 32) && vm::shrink(&machine));
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(kept, 32, 32), 32u);
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }

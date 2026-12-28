@@ -521,7 +521,7 @@ namespace pyco_script
             // (01-3, R10): the struct parameters' in order, then the results', as the entry's slots number them.
             const bytecode::function_t function = bytecode::function(bytecode::program(program), entry);
             core::array_t<uint64_t> passed = {.allocator = allocator};
-            core::array_t<uint8_t> areas = {.allocator = allocator};
+            core::array_t<place_t> places = {.allocator = allocator};
             core::array_t<uint32_t> area_first = {.allocator = allocator};
             core::array_t<uint32_t> area_record = {.allocator = allocator};
             core::array_t<uint64_t> leaves = {.allocator = allocator};
@@ -539,15 +539,17 @@ namespace pyco_script
                 {
                     continue;
                 }
-                size = (size + 7) & ~uint64_t{7};
+                size = bytecode::place_aligned(size);
                 ready = size <= UINT32_MAX && core::push(&area_first, static_cast<uint32_t>(size)) && core::push(&area_record, function.slots.data[slot].record);
                 size += bytecode::record_layout(program, function.slots.data[slot].record).size;
             }
-            ready = ready && size <= UINT32_MAX && core::resize(&areas, static_cast<uint32_t>(size == 0 ? 8 : size));
+            size = bytecode::place_aligned(size == 0 ? 1 : size);
+            ready = ready && size <= UINT32_MAX && core::resize(&places, static_cast<uint32_t>(size / sizeof(place_t)));
+            uint8_t *areas = reinterpret_cast<uint8_t *>(places.data);
             if (!ready)
             {
                 core::destroy(&passed);
-                core::destroy(&areas);
+                core::destroy(&places);
                 core::destroy(&area_first);
                 core::destroy(&area_record);
                 return compared_t::refused;
@@ -565,12 +567,12 @@ namespace pyco_script
             }
             for (uint32_t mode = 0; mode < 2 && compared == compared_t::alike; mode++)
             {
-                memset(areas.data, 0, areas.count);
+                memset(areas, 0, static_cast<size_t>(size));
                 for (uint32_t index = 0, address = 0; index < function.parameters.count; index++)
                 {
                     if (function.parameters.data[index] == bytecode::type_t::address)
                     {
-                        passed.data[index] = reinterpret_cast<uint64_t>(areas.data + area_first.data[address++]);
+                        passed.data[index] = reinterpret_cast<uint64_t>(areas + area_first.data[address++]);
                     }
                 }
                 // The context's stacks from a tracker of their own, uncapped, so a refusal there, as a sweep makes, is
@@ -668,7 +670,7 @@ namespace pyco_script
                         {
                             continue;
                         }
-                        decoded = kind != bytecode::slot_kind_t::result || record_leaves(program, area_record.data[area], areas.data + area_first.data[area], &leaves, &text, &elements);
+                        decoded = kind != bytecode::slot_kind_t::result || record_leaves(program, area_record.data[area], areas + area_first.data[area], &leaves, &text, &elements);
                         area++;
                     }
                     bool alike = decoded && leaves.count == expected->area_leaves.count && text.count == expected->text.count && (text.count == 0 || memcmp(text.data, expected->text.data, text.count) == 0) &&
@@ -690,7 +692,7 @@ namespace pyco_script
                 // The areas' strings are the host's once the run ends, returned or trapped (005/05 R3).
                 for (uint32_t area = 0; area < area_first.count; area++)
                 {
-                    vm::release_area(&context, area_record.data[area], areas.data + area_first.data[area]);
+                    vm::release_area(&context, area_record.data[area], areas + area_first.data[area]);
                 }
                 vm::destroy(&context);
                 if (compared != compared_t::refused && (core::live_count(&run) != 0 || core::error_count(&run) != 0))
@@ -703,7 +705,7 @@ namespace pyco_script
             }
             core::destroy(&results);
             core::destroy(&passed);
-            core::destroy(&areas);
+            core::destroy(&places);
             core::destroy(&area_first);
             core::destroy(&area_record);
             core::destroy(&leaves);

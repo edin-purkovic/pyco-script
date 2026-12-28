@@ -3659,6 +3659,33 @@ namespace pyco_script
             }
         }
 
+        // A struct's layout as it is given (plans/007-boundary 01 H5), `laid` the one its fields' types give, whose
+        // depth stays: its row names the words, a test's door asked for them where it has none yet. False when an
+        // allocator refuses.
+        static bool _given_layout(_checker_t *checker, symbol_t record, core::view_t<const bytecode::layout_t> fields, bytecode::layout_t *laid)
+        {
+            core::array_t<uint32_t> *words = &checker->model->layout_words;
+            const layout_giver_t &giver = checker->options->layouts;
+            if (_row(checker, record).declared == 0 && giver.give != nullptr)
+            {
+                uint32_t first = words->count;
+                if (!giver.give(giver.user_data, checker->model, record, fields, words))
+                {
+                    _refused(checker);
+                    return false;
+                }
+                PYCO_SCRIPT_ASSERT(words->count == first || words->count == first + bytecode::DECLARED_LAYOUT_WORDS + fields.count, "a size, an alignment and an offset for each field, or nothing");
+                _row(checker, record).declared = words->count == first ? 0 : first + 1;
+            }
+            uint32_t declared = _row(checker, record).declared;
+            if (declared != 0)
+            {
+                laid->size = core::at(words, declared - 1);
+                laid->alignment = core::at(words, declared);
+            }
+            return true;
+        }
+
         static bool _layout(_checker_t *checker, symbol_t record, core::array_t<bytecode::layout_t> *layouts, bytecode::layout_t *layout, core::array_t<bytecode::layout_t> *fields)
         {
             const symbol_row_t &row = _row(checker, record);
@@ -3692,6 +3719,7 @@ namespace pyco_script
                 }
                 if (laid_out && !enumeration)
                 {
+                    laid_out = _given_layout(checker, record, {.data = fields->data, .count = fields->count}, &laid);
                     *layout = laid;
                 }
             }
@@ -6081,6 +6109,7 @@ namespace pyco_script
             model->conversion_methods.allocator = model->allocator;
             model->constraint_interfaces.allocator = model->allocator;
             model->string_bytes.allocator = model->allocator;
+            model->layout_words.allocator = model->allocator;
             model->files.allocator = model->allocator;
             model->instance_tables.allocator = model->allocator;
             model->instance_boxes = nullptr;

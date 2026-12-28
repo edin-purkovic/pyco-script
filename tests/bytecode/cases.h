@@ -42,6 +42,8 @@ struct hand_record_t
     // An array's element set once every record is made (06 R25, bytecode::set_array_element): RECORD_BASE plus any
     // record's index, a later one included, so a hand-built type holds an array of itself; 0 for none.
     uint32_t element_later = 0;
+    // A struct's layout as a host declares it (plans/007-boundary 01 H5): its size, its alignment, its fields' offsets.
+    pyco_script::core::view_t<const uint32_t> layout = {};
 };
 
 struct hand_constant_t
@@ -106,6 +108,9 @@ struct hand_memory_t
     pyco_script::core::view_t<const pyco_script::bytecode::signature_t> signatures;
     // Its method tables (plans/006-abstraction 02 R3), each at the index its place gives it.
     pyco_script::core::view_t<const hand_method_table_t> method_tables = {};
+    // What it uses of its host (plans/007-boundary 01 Y3), after its text forms: its types' forms and its constants.
+    pyco_script::core::view_t<const uint32_t> host_types = {};
+    pyco_script::core::view_t<const pyco_script::bytecode::host_constant_t> host_constants = {};
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -197,6 +202,12 @@ extern const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1];
 extern const hand_memory_t TEXT_MEMORY;
 extern const hand_function_t TEXT_FUNCTIONS[1];
 extern const char TEXT_EXPECTED[];
+// The host's program of programs.cpp (plans/007-boundary 01): three structs of declared layouts, one of them aligned to
+// 16, a handle and an enum of a host `test`, six constants of it, and `main`, which appends each type's text and
+// returns whether the whole is HOST_EXPECTED, and a field of the first struct, 20.
+extern const hand_memory_t HOST_MEMORY;
+extern const hand_function_t HOST_FUNCTIONS[1];
+extern const char HOST_EXPECTED[];
 // plans/005-data 05 R28: a function that traps with assertion_failed and the message MESSAGE_EXPECTED, over
 // TEXT_MEMORY; then the same trapping with division_by_zero, and one naming an int32 register for its message.
 extern const hand_function_t MESSAGE_FUNCTIONS[3];
@@ -231,12 +242,14 @@ void the_builder_meets_the_encodings_limits(pyco_script::test::context_t *contex
 void the_builders_maxima_only_lower_the_encodings(pyco_script::test::context_t *context);
 void a_refused_build_leaks_nothing(pyco_script::test::context_t *context);
 void the_block_is_bounded(pyco_script::test::context_t *context);
+void a_compile_time_program_lists_nothing_of_a_host(pyco_script::test::context_t *context);
 void the_block_with_room_is_the_compile_time_programs_alone(pyco_script::test::context_t *context);
 
 // disassembler_tests.cpp: goldens of hand-built programs.
 void the_disassembly_shows_every_format(pyco_script::test::context_t *context);
 void the_disassembly_shows_records_and_slots(pyco_script::test::context_t *context);
 void the_disassembly_shows_text_forms_and_formats(pyco_script::test::context_t *context);
+void the_disassembly_shows_a_hosts_types(pyco_script::test::context_t *context);
 void the_disassembly_shows_a_trap_message(pyco_script::test::context_t *context);
 void the_disassembly_shows_a_captures_slot(pyco_script::test::context_t *context);
 void the_disassembly_shows_a_malformed_program_by_number(pyco_script::test::context_t *context);
@@ -301,6 +314,11 @@ void the_pins_cost_at_the_top(pyco_script::test::context_t *context);
 void struct_constant_nodes_are_held(pyco_script::test::context_t *context);
 void a_flat_constant_is_read_to_its_last_byte(pyco_script::test::context_t *context);
 void struct_constant_forms_are_one(pyco_script::test::context_t *context);
+
+// host_tests.cpp: what a program keeps of its host, and that held against a host's declarations.
+void a_block_lists_the_types_of_its_host(pyco_script::test::context_t *context);
+void a_program_is_held_against_a_host(pyco_script::test::context_t *context);
+void a_constant_held_apart_is_held_against_a_host(pyco_script::test::context_t *context);
 
 // layout_tests.cpp: the layout routine against C++'s sizeof, alignof and offsetof.
 void layouts_are_cpps(pyco_script::test::context_t *context);

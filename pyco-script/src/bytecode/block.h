@@ -30,8 +30,10 @@ namespace pyco_script
         // least one counted word, so one whose only counted field is a fixed array of no element is counted nowhere
         // (AQ651); 18 from 006/05-2: `constant_address` names any struct constant with no reference, which its
         // references read, bind an element of and pass, and a struct constant with none may hold a wide field's own
-        // bytes (006/05 R16).
-        constexpr uint32_t _VERSION = 18;
+        // bytes (006/05 R16); 19 from 007/01-1: the block and its sections at multiples of 16, a constant at its
+        // record's alignment, a map's header 56 bytes, a struct's layout as its host declares it, a handle's text and
+        // what the program uses of its host (plans/007-boundary 01).
+        constexpr uint32_t _VERSION = 19;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;
@@ -39,6 +41,8 @@ namespace pyco_script
         constexpr uint32_t _SIGNATURE_WORDS = 6;
         // A method table's words in the `method_tables` section (plans/006-abstraction 02 R3).
         constexpr uint32_t _METHOD_TABLE_WORDS = 3;
+        // A used constant's words in the `host_constants` section (plans/007-boundary 01).
+        constexpr uint32_t _HOST_CONSTANT_WORDS = 5;
 
         enum class _section_t : uint32_t
         {
@@ -54,13 +58,15 @@ namespace pyco_script
             modes,
             paths,
             records,          // four words a record: its first field in record_fields, its field count, its kind and its
-                              // length, a fixed array's and 0 for any other (06 R2)
+                              // fourth word, a fixed array's length (06 R2), a function value's signature (006/01 R1),
+                              // for a struct whose layout its host declares 1 plus its first word in record_layouts,
+                              // and 0 for any other
             record_fields,    // a word a field: its type, a scalar or RECORD_BASE plus a record's index
             slots,            // slot_t's three words a slot, each function's from its record's slots_first
             memory_constants, // five words a struct constant, a node (06 R36): its record, its first byte in memory_bytes,
                               // its own bytes' count, its first reference in constant_references and their count
             memory_bytes,     // the struct constants' own bytes, each its record's in offset order with every
-                              // referenced range left out, each at a multiple of 8
+                              // referenced range left out, each at a multiple of its record's alignment, 8 at least
             string_directory, // a word a string: its header's offset in `strings`
             strings,          // each string's header and then its bytes, each header at a multiple of 8
             text_forms,       // text_form_t's six words a form, in containment order
@@ -85,6 +91,13 @@ namespace pyco_script
                                  // is for, a scalar or RECORD_BASE plus a record, and its first entry in
                                  // `method_table_functions`; one a pair of the two
             method_table_functions, // a function's index a member, each table's a run in the interface's member order
+            record_layouts,      // a host's struct's layout as it declares it (plans/007-boundary 01 H5), each a run in the
+                                 // records' order: its size, its alignment, then each field's offset, rising
+            host_types,          // a word a type of its host the program uses (plans/007-boundary 01 Y3, D18): its text
+                                 // form, which names it and holds what it is; rising
+            host_constants,      // five words a constant of its host's: its name's place in `host_names` and its length, its
+                                 // type's text form, and its value's low and high words; by their names, rising
+            host_names,          // the constants' names, `test.LIMIT`, in their order, each after the previous
             count,               // not a section: how many there are, which a section added moves (AQ249)
         };
 
@@ -128,7 +141,7 @@ namespace pyco_script
         static_assert(sizeof(_path_t) == 8, "a path's place is two words");
         static_assert(sizeof(source::range_t) == 8 && offsetof(source::range_t, start) == 0 && offsetof(source::range_t, end) == 4, "a range is its start and end, two words");
         static_assert(sizeof(type_t) == 1 && sizeof(parameter_mode_t) == 1, "a type and a mode are a byte each");
-        static_assert(sizeof(_extent_t) == 8 && alignof(_header_t) <= 8, "the header is words, read in place at the block's start, which is aligned to 8");
+        static_assert(sizeof(_extent_t) == 8 && alignof(_header_t) <= 8, "the header is words, read in place at the block's start, which is aligned to 16");
 
         // The format's fingerprint (AQ378, plans/006-abstraction 01 R4): FNV-1a over everything a saved program's
         // meaning hangs on, each opcode row in order by name with its page and format, the members of the block's
@@ -178,7 +191,9 @@ namespace pyco_script
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, strings), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_forms), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_children), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_formats), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_names),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, array_directory), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, array_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, constant_references), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, map_directory),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, map_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, signatures), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, signature_slots),
-                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, method_tables), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, method_table_functions)};
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, method_tables), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, method_table_functions),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, record_layouts), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_types), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_constants),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_names)};
         static_assert(sizeof(_FINGERPRINT_SECTIONS) / sizeof(_FINGERPRINT_SECTIONS[0]) == SECTION_COUNT, "every section in the fingerprint (AQ380)");
         constexpr _fingerprint_member_t _FINGERPRINT_RECORD_KINDS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, structure), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, enumeration), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, optional), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, string), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, array), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, fixed),
                                                                PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, map), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, span), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, vector), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, quaternion), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, matrix), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, function),
@@ -275,7 +290,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xe8726f5c100fa129ull; // 006/05-1-3, version 17 (`optional_value_mutable`, AQ626)
+        constexpr uint64_t _FINGERPRINT = 0x42843d010712718cull; // 007/01-1, version 19
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

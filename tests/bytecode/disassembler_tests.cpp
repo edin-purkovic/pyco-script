@@ -273,6 +273,82 @@ function 2 add_captured (int32, & address) -> (int32), frame 4
     bytecode::destroy(&program);
 }
 
+void the_disassembly_shows_a_hosts_types(test::context_t *context)
+{
+    // The host program (programs.cpp, plans/007-boundary 01): each declared layout after its record, a handle's form,
+    // and the host's types and constants the program uses.
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, HOST_FUNCTIONS, 1, false, &program, &HOST_MEMORY));
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &program, R"text(record 0: string
+record 1: vector of float32, float32, float32
+record 2: int32, int32; declared: 16 bytes, aligned to 4, its fields at 0, 12
+record 3: uint64
+record 4: optional of record 3
+record 5: fixed 2 of int32
+record 6: array of record 2
+record 7: record 1, record 1, float32, int32, record 0, record 5, record 6, record 2, bool; declared: 96 bytes, aligned to 16, its fields at 0, 16, 28, 32, 40, 48, 56, 64, 80
+record 8: record 4, uint64; declared: 40 bytes, aligned to 8, its fields at 0, 24
+struct constant 0: record 2, 03 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00
+struct constant 1: record 7, 00 00 80 3f 00 00 00 40 00 00 40 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3f 00 00 80 3e 14 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 07 00 00 00 08 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+struct constant 2: record 1, 00 00 00 00 00 00 80 3f 00 00 00 00
+struct constant 3: record 8, 02 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+struct constant 4: record 0, 02 00 00 00 00 00 00 00
+string 0: "boss"
+string 1: "test.particle { .position = vec3(1.0, 2.0, 3.0), .velocity = vec3(0.0, 0.0, 0.5), .life = 0.25, .rank = test.level.medium, .name = \"boss\", .marks = [7, 8], .spots = []test.spot{}, .home = test.spot { .x = 3, .y = 4 }, .active = true }test.holder { .owner = test.object(0x0000000000000002), .self = test.object(0x0000000000000005) }test.level.hightest.object(0x0000000000000005)"
+text form 0: scalar, float32
+text form 1: vector vec3, record 1: form 0, form 0, form 0
+text form 2: scalar, int32
+text form 3: struct test.spot, record 2: x form 2, y form 2
+text form 4: handle test.object, uint64
+text form 5: optional, record 4: form 4
+text form 6: string, record 0
+text form 7: fixed [2]int, record 5: form 2
+text form 8: array []test.spot, record 6: form 3
+text form 9: enum test.level, int32: low 10, medium 20, high 30
+text form 10: scalar, bool
+text form 11: struct test.particle, record 7: position form 1, velocity form 1, life form 0, rank form 9, name form 6, marks form 7, spots form 8, home form 3, active form 10
+text form 12: struct test.holder, record 8: owner form 5, self form 4
+format 0: form 11
+format 1: form 12
+format 2: form 9
+format 3: form 4
+host type: form 3
+host type: form 4
+host type: form 9
+host type: form 11
+host type: form 12
+host constant test.LIMIT: form 2, 100
+host constant test.NAME: form 6, string 0
+host constant test.ORIGIN: form 3, constant 0
+host constant test.START: form 11, constant 1
+host constant test.UP: form 1, constant 2
+host constant test.WARNING: form 9, case 1
+function 0 main () -> (bool, int32), frame 8, memory 160, counted slots 0 to 2
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 7 at 16
+  slot 2: memory, record 0 at 112
+  slot 3: memory, record 8 at 120
+     0  address_of r0, [frame + 0]
+     2  address_of r1, [frame + 16]
+     4  address_of r2, [frame + 112]
+     6  address_of r3, [frame + 120]
+     8  zero r0, record 0
+    10  copy_constant r1, struct constant 1
+    12  copy_constant r2, struct constant 4
+    14  copy_constant r3, struct constant 3
+    16  string_call r0, r1, text #11 struct test.particle
+    18  string_call r0, r3, text #12 struct test.holder
+    20  load_immediate r4, int32 30
+    22  string_call r0, r4, text #9 enum test.level int32
+    24  load_frame r5, uint64 [frame + 144]
+    26  string_call r0, r5, text #4 handle test.object uint64
+    28  equal_records r6, r0, r2, record 0
+    30  load_frame r7, int32 [frame + 48]
+    32  return_values r6, 2
+)text", "the host program"));
+    bytecode::destroy(&program);
+}
+
 void the_disassembly_shows_text_forms_and_formats(test::context_t *context)
 {
     // The text program (programs.cpp, plans/005-data 05 R25, R27): its text forms, each kind's operand and children,

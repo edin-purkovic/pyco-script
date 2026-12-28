@@ -1,6 +1,75 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-01-4 (AQ697): core/text.h declares `spell_utf8`, which writes an invalid byte of a message as `\xFF`. The run's
-# source reads that header and calls nothing of it, so its object is the base's.
-cut 007-01-4
-spell_utf8
+# 007-01-5 (plans/007-boundary 01): every count of a value's block is atomic, every block of a run and every frame's
+# memory stands at 16, and a map's header is 56 bytes, which the VM's own routines hold; and the headers it reads
+# declare a struct's given layout, a handle's text kind and what a program keeps of its host.
+cut 007-01-5
+DECLARED_LAYOUT_WORDS
+PLACE_ALIGNMENT
+SECTION_COUNT
+TEXT_KIND_COUNT
+VERIFY_SCRATCH_PER_RECORD
+VERIFY_SCRATCH_PER_TEXT_FORM
+_PROGRAMS_COUNT
+_aligned_8
+_append_bytes
+_argument_fits
+_array_call
+_check_places
+_check_read
+_count_array
+_count_interface
+_count_map
+_counted_allocate
+_counted_free
+_counted_reallocate
+_drop_count
+_enter_member
+_entry_trapped
+_execute
+_free_chunks
+_free_interface
+_free_map
+_free_relocated
+_free_storage
+_held_alone
+_hold_map
+_hold_memory
+_hold_storage
+_make_interface
+_map_clear
+_new_map
+_new_storage
+_new_text
+_next_chunk
+_own_map
+_raise_count
+_release_text
+_retain_text
+_slice_array
+_sort_elements_by
+_unique
+_unique_interface
+add_declared_record
+add_host_constant
+add_host_type
+add_relaxed
+builder_t
+create
+declared_layout
+declared_layout_words
+host_constant
+host_constant_count
+host_constant_t
+host_type
+host_type_count
+load_acquire
+map_entry_layout_of
+map_header_t
+place_aligned
+rule_t
+run
+shrink
+static_assert
+subtract_ordered
+text_kind_t

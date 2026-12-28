@@ -431,6 +431,9 @@ namespace pyco_script
         // The bytecode text form of an IR text type (005/05 R25), added with every form it names first; false when the
         // builder refused, or `records_past` when the encoding names no more.
         [[nodiscard]] bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form);
+        // The types of its host the program uses, each recorded by its form (plans/007-boundary 01 Y3), the forms made
+        // first; false as `_text_form_of` is.
+        [[nodiscard]] bool _add_host_types(_function_state_t *state);
         // The program's struct constant of an IR one, its bytes laid out by its record; false when refused.
         [[nodiscard]] bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index);
         // The same constant held whole, with no reference, so it has a place (plans/006-abstraction 05 R16): its node
@@ -438,7 +441,7 @@ namespace pyco_script
         [[nodiscard]] bool _whole_of(_function_state_t *state, uint32_t constant, uint32_t *index);
         // The bytes of the whole forms the builder allowed and this generation holds none of, each with its row, which
         // the program's limit counts all the same (`builder_t::counted_bytes`).
-        constexpr uint64_t _WHOLE_ROW_BYTES = 28; // five words, and the bytes to the next multiple of 8
+        constexpr uint64_t _WHOLE_ROW_BYTES = 36; // five words, and the bytes to the next multiple of its alignment, 16 at most
         uint64_t _whole_bytes_left(const _function_state_t *state);
         // The signature's bytecode parameters and results (01-2 design §2): each declared parameter, a struct's an
         // address, then an address for each struct result; the scalar results and the write-backs. Their modes.

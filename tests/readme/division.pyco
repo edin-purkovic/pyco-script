@@ -1,0 +1,7 @@
+average :: function(total int, count int) int {
+    return total / count
+}
+
+main :: function() int {
+    return average(10, 0)
+}

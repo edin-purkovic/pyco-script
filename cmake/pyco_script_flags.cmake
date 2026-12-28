@@ -13,6 +13,25 @@
 # them out (plans/003 10 R5); every program it links takes the profile runtime, which the library's instrumented modules
 # need.
 
+# The sanitizers on a target, as the library has them.
+function(pyco_script_sanitize_target target)
+    target_compile_options(${target} PRIVATE
+        -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+endfunction()
+
+# A target built as a host builds its own, on the preset's library: none of our warnings and definitions, and what the
+# library's build makes every program that links it need, the sanitizers' and the coverage profile's runtimes.
+function(pyco_script_configure_host target)
+    if(PYCO_SCRIPT_SANITIZE AND NOT MSVC)
+        pyco_script_sanitize_target(${target})
+        target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests/test/sanitizer_options.cpp")
+    endif()
+    if(PYCO_SCRIPT_COVERAGE)
+        target_link_options(${target} PRIVATE -fprofile-instr-generate)
+    endif()
+endfunction()
+
 function(pyco_script_configure_target target)
     set_target_properties(${target} PROPERTIES
         CXX_STANDARD 20
@@ -42,9 +61,7 @@ function(pyco_script_configure_target target)
             target_compile_options(${target} PRIVATE -Wcovered-switch-default)
         endif()
         if(PYCO_SCRIPT_SANITIZE)
-            target_compile_options(${target} PRIVATE
-                -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
-            target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+            pyco_script_sanitize_target(${target})
         endif()
     endif()
     if(PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION)

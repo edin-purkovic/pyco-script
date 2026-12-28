@@ -14,7 +14,7 @@
 # The calls, the return and the step (dd85112: call 61 instructions to its dispatch, return_values 34, step 10).
 call 0 4 1 baked,counted,fib,shapes,sorted,sorted_by,states,tak  # adrp 1 since 1a6e633 (1d): table base rebuilt
 call_function 0 21 1 counted,sorted_by  # 006-01-2c: its entry `_enter_value` inline, Q1's form R2 was set on (out of line it cost 1 ns a call); 007-01, AQ673, AQ689: 19 before the frames stood on 64 bytes, so its local frame is past `stp`'s reach of sp and two pairs of words are four stores, its line one instruction shorter
-function_make 0 0 0 counted,sorted_by  # 006/01-2's calls_through: made once, outside the loop; listed because a function with no loop gives all its rows (AQ403)
+function_make 0 0 0 counted,hosted,sorted_by  # 006/01-2's calls_through: made once, outside the loop; listed because a function with no loop gives all its rows (AQ403); and in host_callback's loop (007/07), whose call of the host is most of it
 host_call 1 0 0 entries,hosted  # 007/02 B3: the call of a host's function is `call_host`, out of line; the frame and the registers found again after it
 member_call 1 5 0 hosted,shapes  # 006/02 R1 (Q1): a member's function found in the value's table and entered by `_enter_member`, out of line
 member_call_mutable 1 5 0 shapes  # the same, its receiver writable
@@ -62,7 +62,7 @@ move 0 0 0 baked,counted,fib,fib_iterative,hosted,mandelbrot,shapes,sorted,sorte
 
 # Every other row a kernel's inner loop runs: scalar arithmetic, conversions, arrays, records, frames.
 add_float64 0 0 0 mandelbrot
-add_immediate_int32 0 0 0 collatz,counted,mandelbrot,primes,shapes,sorted,states,words
+add_immediate_int32 0 0 0 collatz,counted,hosted,mandelbrot,primes,shapes,sorted,states,words
 add_immediate_int64 0 0 0 collatz
 add_int32 0 0 0 arrays,batches,boundary,constants,counted,entries,fib,hosted,loops,states
 add_int64 0 0 0 loops

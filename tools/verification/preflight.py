@@ -152,6 +152,7 @@ OPEN_SITES = {
     ("tests/answers/host.cpp", 'FILE *file = fopen(path, "rb");'): "arguments: the programs its first argument lists, which answers.py wrote for the run",
     ("tests/answers/host.cpp", 'FILE *list = fopen(arguments[1], "rb");'): "an argument: the list answers.py wrote for the run",
     ("tests/answers/host.cpp", 'FILE *out = fopen(arguments[2], "wb");'): "an argument: the answers, written",
+    ("tests/readme/readme.cpp", 'FILE *in = fopen(path, "rb");'): "arguments: README.md and the programs of its reports",
 }
 # A site whose line is written alike more than once in its file, by how many times.
 OPEN_REPEATS = {

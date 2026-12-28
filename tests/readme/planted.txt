@@ -1,0 +1,11 @@
+README.md:9: returns "7", the README says "8"
+README.md:15: doesn't compile: main.pyco:2:12: error E0316: a value of the wrong type
+ 2 |     return "7"
+   |            ^^^
+README.md:26: the program's last line doesn't say what it returns: "seven"
+README.md:32: its `main` gives no `int` and no `string`, the two this check reads, so it didn't run
+README.md:41: the library says "division_by_zero in average at main.pyco:2:18
+  called from main at main.pyco:6:12", the README says "division_by_nothing in average at main.pyco:2:18
+  called from main at main.pyco:6:12"
+README.md:48: a report with no program given for it
+pyco-script-readme-check: 4 programs, 2 reports, 6 wrong

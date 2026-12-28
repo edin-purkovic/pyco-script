@@ -228,7 +228,7 @@ int main()
     int32_t dealt = 0;
     if (call(context, damage, &dealt, 12, 5) == call_status_t::returned)
     {
-        printf("damage: %d\n", dealt); // script: 12 against 5, then damage: 7
+        printf("damage: %d\n", dealt);
     }
     else
     {
@@ -244,6 +244,13 @@ int main()
 }
 ```
 
+It prints:
+
+```text
+script: 12 against 5
+damage: 7
+```
+
 With CMake, add your clone as a subdirectory and link the library. Added this way, the library and its link checks
 are built, and no test is:
 
@@ -252,8 +259,8 @@ add_subdirectory(path/to/your/clone)
 target_link_libraries(my_host PRIVATE pyco_script)
 ```
 
-Without CMake, put the repository's root and `pyco-script/config/` on the include path: the header includes
-`pyco_script_config.h`, the library's compile-time constants, which a host may replace with a copy of its own.
+Without CMake, compile as C++20 with the repository's root and `pyco-script/config/` on the include path: the header
+includes `pyco_script_config.h`, the library's compile-time constants, which a host may replace with a copy of its own.
 
 A host's own structs, enums and handles cross the same way: describe a struct's fields once, and scripts read and write
 the host's memory where it stands. A batch runs one script function over arrays of the host's in a single call. Events

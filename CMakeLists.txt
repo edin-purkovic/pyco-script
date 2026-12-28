@@ -86,6 +86,11 @@ function(pyco_script_add_module module)
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
     pyco_script_configure_target(pyco-script-${module})
+    # `__FILE__`, which an assert's text names, begins at the repository's root: the library holds no directory of the
+    # machine that built it, and two builds of one source at two places are alike (AQ759).
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(pyco-script-${module} PRIVATE "-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=")
+    endif()
     # The library alone is measured (plans/003 10 R5): its modules carry the profile's counters and the coverage
     # mapping, and the tests, built without them, are not counted.
     if(PYCO_SCRIPT_COVERAGE)
@@ -268,6 +273,8 @@ add_library(pyco_script STATIC ${PYCO_SCRIPT_MODULE_OBJECTS})
 target_include_directories(pyco_script PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PYCO_SCRIPT_CONFIG_DIRECTORY}")
+# The header is C++20, so what links the library is compiled as that, whatever its compiler's default is (AQ758).
+target_compile_features(pyco_script PUBLIC cxx_std_20)
 set_target_properties(pyco_script PROPERTIES LINKER_LANGUAGE CXX)
 pyco_script_configure_target(pyco_script)
 
@@ -294,6 +301,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PYCO_SCRIPT_BUILD_TESTS AND NOT PYCO_
     target_include_directories(pyco-script-switch PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${PYCO_SCRIPT_CONFIG_DIRECTORY}")
+    target_compile_features(pyco-script-switch PUBLIC cxx_std_20)
     set_target_properties(pyco-script-switch PROPERTIES LINKER_LANGUAGE CXX)
     pyco_script_configure_target(pyco-script-switch)
 endif()

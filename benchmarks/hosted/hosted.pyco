@@ -1,6 +1,7 @@
 # A host's functions called from a script (plans/007-boundary 02, D10): what a call costs with two numbers, with a
-# struct by `&`, through a property read and written, through an interface, and with a string given and one made. The
-# host is hosted.cpp's `game`, whose functions do nearly nothing; the C++ references call the same functions.
+# struct by `&`, through a property read and written, through an interface, with a string given and one made, with a
+# function of the script's that the host calls back, and by an event. The host is hosted.cpp's `game`, whose functions do
+# nearly nothing; the C++ references call the same functions.
 
 import game
 
@@ -48,4 +49,22 @@ export host_text :: function(n int) int {
         total += game.length_of(game.named(index))
     }
     return total
+}
+
+stepped :: function(value int) int { return value + 1 }
+
+export host_callback :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total = game.applied(stepped, total + index % 2)
+    }
+    return total
+}
+
+export host_emit :: function(n int) int {
+    game.rest()
+    for index in 0 ..< n {
+        emit game.moved(index, index % 2, 0.5)
+    }
+    return game.way()
 }

@@ -234,7 +234,7 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
     add_custom_target(pyco-script-vm-stamp ALL DEPENDS "${PYCO_SCRIPT_VM_STAMP}" "${PYCO_SCRIPT_CHARGING_STAMP}")
     # On release the dispatches through a copy of pc are bounded (08 R20, AQ272): 9 at dd85112 and at 08-1, 245 when a
     # handler's edge moved the register allocator; 24 holds the first and refuses the second by a wide margin.
-    # The charging VM's have a bound on each, ten past what 007-06-1's cut had.
+    # The charging VM's are bounded on each, ten past what 007-06-1's cut had.
     set(PYCO_SCRIPT_COPIED_MOST "")
     set(PYCO_SCRIPT_CHARGING_COPIED_MOST "--copied-most=22")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -272,6 +272,52 @@ if(Python3_FOUND AND PYCO_SCRIPT_LLDB)
             "--lldb=${PYCO_SCRIPT_LLDB}" "$<TARGET_FILE:pyco-script-kernel-listing>" "${PROJECT_SOURCE_DIR}/benchmarks"
             "${PROJECT_SOURCE_DIR}/tools/verification/handler_table.txt")
 endif()
+# The library names no directory of the machine that built it (AQ759), where no debug information does: read on a build
+# without any, beside a test's own program, which does name it.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
+    add_test(NAME pyco-script-library-names-no-directory
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLIBRARY=$<TARGET_FILE:pyco_script>"
+            "-DROOT=${PROJECT_SOURCE_DIR}"
+            "-DCONTROL=$<TARGET_FILE:pyco-script-core-tests>"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_path_check.cmake")
+endif()
+
+# The README held to the library (plans/007-boundary 07-2): each program of the language in it compiled and run, with
+# what its last line says it returns, and its two reports, by tests/readme/readme.cpp; its C++ program, cut out of it at
+# every build and built as a host's own, with the block under it for what it prints; and a README with each of those
+# broken once, which the check refuses by its lines.
+add_executable(pyco-script-readme-check readme/readme.cpp)
+target_link_libraries(pyco-script-readme-check PRIVATE pyco_script)
+pyco_script_configure_target(pyco-script-readme-check)
+add_test(NAME pyco-script-readme-programs
+    COMMAND pyco-script-readme-check "${PROJECT_SOURCE_DIR}/README.md" "${CMAKE_CURRENT_SOURCE_DIR}/readme/type_error.pyco" "${CMAKE_CURRENT_SOURCE_DIR}/readme/division.pyco")
+set(readme_host "${CMAKE_CURRENT_BINARY_DIR}/readme/readme_host.cpp")
+set(readme_prints "${CMAKE_CURRENT_BINARY_DIR}/readme/readme_host.txt")
+add_custom_command(
+    OUTPUT "${readme_host}" "${readme_prints}"
+    COMMAND "${CMAKE_COMMAND}" "-DREADME=${PROJECT_SOURCE_DIR}/README.md" "-DHOST=${readme_host}" "-DPRINTS=${readme_prints}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_readme_host.cmake"
+    DEPENDS "${PROJECT_SOURCE_DIR}/README.md" "${PROJECT_SOURCE_DIR}/cmake/pyco_script_readme_host.cmake"
+    COMMENT "Cutting the README's C++ program out of it"
+    VERBATIM)
+add_executable(pyco-script-readme-host "${readme_host}")
+target_link_libraries(pyco-script-readme-host PRIVATE pyco_script)
+pyco_script_configure_host(pyco-script-readme-host)
+add_test(NAME pyco-script-readme-host
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:pyco-script-readme-host>"
+        "-DEXPECTED=${readme_prints}"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
+add_test(NAME pyco-script-readme-refuses-what-differs
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:pyco-script-readme-check>"
+        "-DARGUMENTS=${CMAKE_CURRENT_SOURCE_DIR}/readme/planted.md;${CMAKE_CURRENT_SOURCE_DIR}/readme/division.pyco"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/readme/planted.txt"
+        -DEXPECTED_EXIT=1
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
 # The sets of programs whose answers were worked out apart from the compiler (tests/answers/answers.py,
 # plans/007-boundary 07-1): the host that compiles and runs them, over pyco_script.h alone, and an entry for each set, a
 # file of the folder that isn't the runner's own, named by its path, which ctest_carry.py reads with what it imports. A

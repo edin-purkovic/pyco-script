@@ -68,6 +68,45 @@ namespace game
         return static_cast<int32_t>(text.length);
     }
 
+    // Calls a function of the script's, given by it, once.
+    static int32_t _applied(pyco_script::host_call_t *call, pyco_script::entry_t<int32_t(int32_t)> change, int32_t to)
+    {
+        int32_t changed = 0;
+        return pyco_script::call(context_of(call), change, &changed, to) == pyco_script::call_status_t::returned ? changed : 0;
+    }
+
+    // What the script's own `stepped` does, and `_applied` over it, for the C++ reference.
+    BENCHMARK_NOINLINE static int32_t _stepped(int32_t value)
+    {
+        return value + 1;
+    }
+
+    BENCHMARK_NOINLINE static int32_t _applied_to(int32_t (*change)(int32_t), int32_t to)
+    {
+        return change(to);
+    }
+
+    // Read anew each round, as the script gives its function anew, so the compiler can't call `_stepped` in its place.
+    static int32_t (*volatile _change)(int32_t) = _stepped;
+
+    static int32_t _way;
+
+    // An event's: each `emit` of it.
+    BENCHMARK_NOINLINE static void _moved(int32_t index, int32_t by, pyco_script::float32_t speed)
+    {
+        _way += speed > 0.0f ? by : index;
+    }
+
+    static void _rest()
+    {
+        _way = 0;
+    }
+
+    static int32_t _way_moved()
+    {
+        return _way;
+    }
+
     static pyco_script::entry_t<void()> _bounced;
     static uint64_t _bounces;
 
@@ -94,6 +133,10 @@ namespace benchmarks
         add_function(module, "named", game::_named, {.effect = effect_t::pure, .traps = {}});
         add_function(module, "length_of", game::_length_of, {.effect = effect_t::pure, .traps = {}});
         add_function(module, "bounce", game::_bounce, {.effect = effect_t::may_call_script, .traps = {}});
+        add_function(module, "applied", game::_applied, {.effect = effect_t::may_call_script, .traps = {}});
+        add_event(module, "moved", game::_moved);
+        add_function(module, "rest", game::_rest);
+        add_function(module, "way", game::_way_moved);
         return is_valid(host) ? host : nullptr;
     }
 
@@ -209,6 +252,31 @@ namespace benchmarks
         return true;
     }
 
+    template <bool checked> static BENCHMARK_NOINLINE bool _callbacks(int32_t n, int32_t *total)
+    {
+        for (int32_t index = 0; index < n; index++)
+        {
+            int32_t to = *total;
+            if (checked && !add_checked(to, index % 2, &to))
+            {
+                return false;
+            }
+            *total = game::_applied_to(game::_change, to + (checked ? 0 : index % 2));
+        }
+        return true;
+    }
+
+    static BENCHMARK_NOINLINE bool _events(int32_t n, int32_t *total)
+    {
+        game::_rest();
+        for (int32_t index = 0; index < n; index++)
+        {
+            game::_moved(index, index % 2, 0.5f);
+        }
+        *total = game::_way_moved();
+        return true;
+    }
+
     static uint64_t _bits(bool (*kernel)(int32_t n, int32_t *total), int32_t n)
     {
         int32_t total = 0;
@@ -271,5 +339,25 @@ namespace benchmarks
     bool host_text_checked(const int32_t *arguments, uint64_t *result)
     {
         return _checked(_texts<true>, arguments[0], result);
+    }
+
+    uint64_t host_callback(const int32_t *arguments)
+    {
+        return _bits(_callbacks<false>, arguments[0]);
+    }
+
+    bool host_callback_checked(const int32_t *arguments, uint64_t *result)
+    {
+        return _checked(_callbacks<true>, arguments[0], result);
+    }
+
+    uint64_t host_emit(const int32_t *arguments)
+    {
+        return _bits(_events, arguments[0]);
+    }
+
+    bool host_emit_checked(const int32_t *arguments, uint64_t *result)
+    {
+        return _checked(_events, arguments[0], result); // whose one sum is the host's own in both
     }
 } // namespace benchmarks

@@ -148,6 +148,8 @@ The note of a stage that measures sets the three side by side.
 | a host's property read and written | `host_property(n int) int` | 13000000 | 1000, 500 | 500, 250 |
 | a handle's method through an interface | `host_interface(n int) int` | 21000000 | 1000, 2500 | 500, 1250 |
 | a string a host makes, given to another of its functions | `host_text(n int) int` | 1000000 | 1000, 5000 | 500, 2500 |
+| a function given to the host, which calls it | `host_callback(n int) int` | 9000000 | 1000, 1500 | 500, 750 |
+| an event of three values, emitted | `host_emit(n int) int` | 21000000 | 1000, 500 | 500, 250 |
 
 - **Full sizes:** each is set to give the plain C++ reference 15 ms or more and Pyco Script optimized 1 s or less, on
   `release` (Apple M4 Pro). A kernel is sized again once its reference has read under 10.5 ms, the floor and 5%, at a
@@ -234,9 +236,11 @@ The note of a stage that measures sets the three side by side.
   `unbaked`'s checked references are their plain ones, since the compiler drops a bound no masked index can pass.
 - **M5's kernels** (plans/007-boundary 02), `hosted/`: what a script's call of its host costs. The host's functions do
   nearly nothing and are offered by `pyco_script.h`'s typed lines, as an embedder offers them; the references call the
-  same functions, noinline, a method through a table of one, and make a string by `malloc`. Every program is compiled
-  with that host, and only these five import it. Their sizes are from one look beside other runs (2026-12-28), C++
-  0.77 ns a round for the first two and the interface's, 1.25 for the property's two calls and 17 for the string's.
+  same functions, noinline, a method through a table of one, a function of the script's through a pointer to one of
+  C++'s, and make a string by `malloc`. `host_emit` is what an `emit` costs beside a call of the same function of the
+  host's. Every program is compiled with that host, and only these seven import it. Their sizes are from one look beside
+  other runs (2026-12-28), C++ 0.77 ns a round for the first two and the interface's, 1.25 for the property's two calls
+  and 17 for the string's; and from another (2026-12-29), 1.04 for the callback's two and 0.78 for the event's.
 - **What an entry costs** (plans/007-boundary 03-4), `entries/`: the host's own loop calls a script's function that does
   nearly nothing, by `pyco_script.h`'s typed lines, eight kinds by what they take and give, each beside a C++ call
   across translation units that does the same: a line of nanoseconds an entry each, no row of the table, since what

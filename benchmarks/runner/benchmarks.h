@@ -201,6 +201,10 @@ namespace benchmarks
     bool host_interface_checked(const int32_t *arguments, uint64_t *result);
     uint64_t host_text(const int32_t *arguments);
     bool host_text_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t host_callback(const int32_t *arguments);
+    bool host_callback_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t host_emit(const int32_t *arguments);
+    bool host_emit_checked(const int32_t *arguments, uint64_t *result);
     // Dynamic arrays (arrays/arrays.cpp, 06 R7, R26): `sum_index` and `sum_for` share `sum_index`, since C++ walks an
     // array one way.
     uint64_t sum_index(const int32_t *arguments);

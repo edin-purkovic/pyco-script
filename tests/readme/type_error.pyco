@@ -1,0 +1,5 @@
+main :: function() int {
+    count := 5
+    count = "ten"
+    return count
+}

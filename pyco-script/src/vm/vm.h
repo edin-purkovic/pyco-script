@@ -130,13 +130,14 @@ namespace pyco_script
             record, // a struct result's bytes with the counts in them (plans/007-boundary 03-2): a block of its own
             elements, // an array of what an entry left in the elements of a span its host lent it for writing
             value,  // the counts in an entry's own copy of what it was given by value, for as long as it runs
+            copy,   // no count: where a host's function has its own copy of what it was lent, until it returns (AQ728)
         };
         struct made_t
         {
             uint64_t word;
             made_kind_t kind;
             bool holds;    // its program too (`bytecode::holds_t`): it may outlive the entry it was made in
-            uint32_t size; // a record's index among its program's
+            uint32_t size; // a record's index among its program's, or a copy's bytes
             const bytecode::verified_program_t *program; // whose types it is made of; null for a string
             const allocator_t *allocator;                // what gave it, and gets it back
         };
@@ -340,9 +341,28 @@ namespace pyco_script
         // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
         // in progress, `program`'s: a variable of the script's, which holds its counts.
         bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);
+        // Whether a byte from `from` to `to` stands in an array, a map or an interface value that `count` values of
+        // `type` at `at` hold, to any depth; false too when the context's allocator gives no memory to look.
+        bool is_reached(const context_t *context, const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at, uint64_t count, const uint8_t *from, const uint8_t *to);
+        // The function in progress has its own copy, `size` bytes at `at` until it returns, of a value it was lent,
+        // whose counts are the script's; and one count more of all that stands in a value of `record`, given back once
+        // that function has returned. False when the context's allocator refuses.
+        [[nodiscard]] bool note_copy(context_t *context, const void *at, uint32_t size);
+        [[nodiscard]] bool hold_counted(context_t *context, const bytecode::verified_program_t *program, uint32_t record, const uint8_t *at);
         // How each string, array, map and interface value in what an entry is lent for writing is held, by what its
         // host says of it: `right`, or how the first that isn't is, its argument in `*index` and what it is in `*kind`.
         held_t held_by(const context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t *index, bytecode::record_kind_t *kind);
+        // The same of a string of the host's own, by its word.
+        held_t string_held(const context_t *context, uint64_t word);
+        // A value of `record` of the host's own: each block that stands in it counted once more, or let go to the
+        // context's allocator, whichever entry runs, its bytes then zero (03-3).
+        void retain_value(const bytecode::verified_program_t *program, uint32_t record, uint8_t *at);
+        void release_value(context_t *context, const bytecode::verified_program_t *program, uint32_t record, uint8_t *at);
+        // A struct constant written at `at`, whose strings, arrays and maps are the program's and count nothing.
+        void write_constant(const bytecode::verified_program_t *program, uint32_t constant, uint8_t *at);
+        // A string of `length` bytes from the context's allocator, counted once and on no list; 0 when it refuses.
+        uint64_t new_string(context_t *context, const char *bytes, uint32_t length);
+        void release_string(context_t *context, uint64_t word);
         // Whether a value of `type` at `at` is of another program's (03 T3): a string, an array or a map that is a
         // constant of none of `program`'s, or an array or a map whose types are numbered otherwise, for the value that
         // is one itself; and with asserts for each that stands in it, `*kind` then saying what. Two programs of one

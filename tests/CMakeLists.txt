@@ -139,7 +139,7 @@ pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.
 pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp optional_step_tests.cpp value_form_tests.cpp step_tests.cpp map_tests.cpp charge_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp host_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through
 # pyco-script/pyco_script.h.
-pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp host_tests.cpp function_tests.cpp typed_tests.cpp nested_tests.cpp entry_tests.cpp keeping_tests.cpp crossing_tests.cpp program_tests.cpp range_tests.cpp host_layout_tests.cpp fuzz_tests.cpp LIBRARIES pyco-script-evaluator pyco-script-test-host)
+pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp host_tests.cpp function_tests.cpp typed_tests.cpp nested_tests.cpp entry_tests.cpp keeping_tests.cpp crossing_tests.cpp program_tests.cpp range_tests.cpp own_tests.cpp host_layout_tests.cpp fuzz_tests.cpp LIBRARIES pyco-script-evaluator pyco-script-test-host)
 # The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.

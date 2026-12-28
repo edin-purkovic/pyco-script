@@ -158,7 +158,16 @@ namespace pyco_script
             core::string_view_t text;
             uint32_t at;
             bool same; // so far
+            core::clipped_t *out = nullptr; // where each type is written as it is read, as the library says it
         };
+
+        static void _writes(_asked_t *asked, core::string_view_t text)
+        {
+            if (asked->out != nullptr)
+            {
+                core::append(asked->out, text);
+            }
+        }
 
         // No form to hold what is read to: something before it differed already.
         constexpr uint32_t _NONE = UINT32_MAX;
@@ -286,24 +295,29 @@ namespace pyco_script
             }
         }
 
-        static bool _operand(_asked_t *asked, uint32_t form, uint32_t level);
+        static bool _operand(_asked_t *asked, uint32_t form, uint32_t level, bool operand);
 
         // A type from the next byte on, held to `form`, a result by its two halves (grammar.md `type`); false for what
-        // is none.
-        static bool _type(_asked_t *asked, uint32_t form, uint32_t level)
+        // is none. Written where an `operand` stands, a result is in parentheses, and nothing else is.
+        static bool _type(_asked_t *asked, uint32_t form, uint32_t level, bool operand = false)
         {
             if (!_joined(asked, false))
             {
-                return _operand(asked, form, level);
+                return _operand(asked, form, level, operand);
             }
             uint32_t success = _result_part(asked, form, 0);
             uint32_t error = _result_part(asked, form, 1);
             asked->same = asked->same && success != _NONE;
-            return _operand(asked, success, level) && _takes_word(asked, "or") && _operand(asked, error, level);
+            _writes(asked, core::text(operand ? "(" : ""));
+            bool read = _operand(asked, success, level, true) && _takes_word(asked, "or");
+            _writes(asked, core::text(" or "));
+            read = read && _operand(asked, error, level, true);
+            _writes(asked, core::text(operand ? ")" : ""));
+            return read;
         }
 
         // One that no `or` joins, any in parentheses among them (`type_operand`).
-        static bool _operand(_asked_t *asked, uint32_t form, uint32_t level)
+        static bool _operand(_asked_t *asked, uint32_t form, uint32_t level, bool operand)
         {
             if (level > bytecode::RECORD_DEPTH_MAXIMUM)
             {
@@ -311,17 +325,20 @@ namespace pyco_script
             }
             if (_takes(asked, '('))
             {
-                return _type(asked, form, level + 1) && _takes(asked, ')');
+                return _type(asked, form, level + 1, operand) && _takes(asked, ')');
             }
             if (_takes(asked, '?'))
             {
-                return _operand(asked, _part(asked, form, bytecode::text_kind_t::optional, 0), level + 1);
+                _writes(asked, core::text("?"));
+                return _operand(asked, _part(asked, form, bytecode::text_kind_t::optional, 0), level + 1, true);
             }
             if (_takes(asked, '['))
             {
+                _writes(asked, core::text("["));
                 if (_takes(asked, ']'))
                 {
-                    return _operand(asked, _part(asked, form, bytecode::text_kind_t::array, 0), level + 1);
+                    _writes(asked, core::text("]"));
+                    return _operand(asked, _part(asked, form, bytecode::text_kind_t::array, 0), level + 1, true);
                 }
                 if (_is_digit(_next(asked)))
                 {
@@ -333,11 +350,20 @@ namespace pyco_script
                     }
                     uint32_t element = _part(asked, form, bytecode::text_kind_t::fixed, 0);
                     asked->same = asked->same && bytecode::record(asked->program, bytecode::text_form(asked->program, form).operand).length == length;
-                    return _takes(asked, ']') && _operand(asked, element, level + 1);
+                    if (asked->out != nullptr)
+                    {
+                        core::append_unsigned(asked->out, length);
+                    }
+                    _writes(asked, core::text("]"));
+                    return _takes(asked, ']') && _operand(asked, element, level + 1, true);
                 }
                 uint32_t key = _part(asked, form, bytecode::text_kind_t::map, 0);
                 uint32_t value = _part(asked, form, bytecode::text_kind_t::map, 1);
-                return _type(asked, key, level + 1) && _takes(asked, ':') && _type(asked, value, level + 1) && _takes(asked, ']');
+                bool read = _type(asked, key, level + 1) && _takes(asked, ':');
+                _writes(asked, core::text(": "));
+                read = read && _type(asked, value, level + 1) && _takes(asked, ']');
+                _writes(asked, core::text("]"));
+                return read;
             }
             core::string_view_t name = _word(asked, true);
             if (name.length == 0)
@@ -349,7 +375,10 @@ namespace pyco_script
                 if (core::equal(name, core::text("span")))
                 {
                     asked->at++;
-                    return _type(asked, _part(asked, form, bytecode::text_kind_t::span, 0), level + 1) && _takes(asked, ']');
+                    _writes(asked, core::text("span["));
+                    bool read = _type(asked, _part(asked, form, bytecode::text_kind_t::span, 0), level + 1) && _takes(asked, ']');
+                    _writes(asked, core::text("]"));
+                    return read;
                 }
                 // A generic type's instance, `stack[int]`, whose name a form holds whole.
                 uint32_t open = 0;
@@ -365,6 +394,7 @@ namespace pyco_script
                 }
                 name.length = static_cast<uint32_t>(asked->text.data + asked->at - name.data);
             }
+            _writes(asked, core::equal(name, core::text("int32")) ? core::text("int") : core::equal(name, core::text("float32")) ? core::text("float") : name);
             asked->same = asked->same && form != _NONE && _is_named(asked->program, form, name);
             return true;
         }
@@ -430,7 +460,7 @@ namespace pyco_script
             asked->same = asked->same && fails == result;
             if (fails)
             {
-                if (!_operand(asked, result ? _result_part(asked, entry.forms.data[parameters], 1) : _NONE, 0))
+                if (!_operand(asked, result ? _result_part(asked, entry.forms.data[parameters], 1) : _NONE, 0, true))
                 {
                     return false;
                 }
@@ -575,6 +605,110 @@ namespace pyco_script
             core::destroy(&met);
             core::destroy(&name);
             return kept;
+        }
+
+        // A type's text as `keep_types` names it, by the reader of a signature's; false for what is no type.
+        static bool _spell_text(core::clipped_t *out, core::string_view_t text, bool operand, core::clipped_t *said)
+        {
+            _asked_t asked = {.program = nullptr, .text = text, .at = 0, .same = true, .out = out};
+            bool read = _type(&asked, _NONE, 0, operand) && _next(&asked) == '\0' && asked.at == text.length;
+            if (!read)
+            {
+                core::append(said, "`");
+                core::append_shown(said, text);
+                core::append(said, "` is no type");
+            }
+            return read;
+        }
+
+        // A type spelled whole from a host's row; false, and why, for a part of it the program knows by no name.
+        static bool _spell(core::clipped_t *out, const bytecode::verified_program_t *program, const shared_type_t &type, uint32_t level, bool operand, core::clipped_t *said)
+        {
+            bool parted = type.form != shared_form_t::written && type.form != shared_form_t::declared;
+            bool pair = type.form == shared_form_t::map || type.form == shared_form_t::result;
+            if (level > bytecode::RECORD_DEPTH_MAXIMUM || (parted ? type.element == nullptr || (pair && type.value == nullptr) : type.text == nullptr))
+            {
+                core::append(said, "the type given is none");
+                return false;
+            }
+            switch (type.form)
+            {
+            case shared_form_t::written:
+                return _spell_text(out, core::text(type.text), operand, said);
+            case shared_form_t::declared:
+            {
+                uint64_t called = bytecode::name_hash(core::text(type.text));
+                uint32_t form = bytecode::host_type_form(program, called);
+                if (form == bytecode::NO_TYPE_FORM || form == bytecode::TWO_TYPE_FORMS)
+                {
+                    uint32_t at = bytecode::asked_type(program, called);
+                    core::append(said, "`");
+                    core::append_shown(said, core::text(type.text));
+                    core::append(said, form == bytecode::NO_TYPE_FORM ? "` names no type of the host's that the program has" : "` names two types of the program's host, `");
+                    if (form == bytecode::TWO_TYPE_FORMS)
+                    {
+                        core::append(said, bytecode::asked_type_name(program, at));
+                        core::append(said, "` and `");
+                        core::append(said, bytecode::asked_type_name(program, at + 1));
+                        core::append(said, "`");
+                    }
+                    return false;
+                }
+                _say_form(out, bytecode::program(program), form, bytecode::root_path(bytecode::program(program)));
+                return true;
+            }
+            case shared_form_t::optional:
+                core::append(out, "?");
+                return _spell(out, program, *type.element, level + 1, true, said);
+            case shared_form_t::fixed:
+                core::append(out, "[");
+                core::append_unsigned(out, type.length);
+                core::append(out, "]");
+                return _spell(out, program, *type.element, level + 1, true, said);
+            case shared_form_t::array:
+                core::append(out, "[]");
+                return _spell(out, program, *type.element, level + 1, true, said);
+            case shared_form_t::span:
+            {
+                core::append(out, "span[");
+                bool spelled = _spell(out, program, *type.element, level + 1, false, said);
+                core::append(out, "]");
+                return spelled;
+            }
+            case shared_form_t::map:
+            case shared_form_t::result:
+            {
+                bool map = type.form == shared_form_t::map;
+                core::append(out, map ? "[" : operand ? "(" : "");
+                bool spelled = _spell(out, program, *type.element, level + 1, !map, said);
+                core::append(out, map ? ": " : " or ");
+                spelled = spelled && _spell(out, program, *type.value, level + 1, !map, said);
+                core::append(out, map ? "]" : operand ? ")" : "");
+                return spelled;
+            }
+            }
+            core::append(said, "the type given is none"); // a form that is none of them
+            return false;
+        }
+
+        bool spell_type(core::clipped_t *out, const bytecode::verified_program_t *program, const shared_type_t &type, core::clipped_t *said)
+        {
+            return _spell(out, program, type, 0, false, said);
+        }
+
+        uint32_t find_form(const bytecode::verified_program_t *program, const core::clipped_t &name, core::clipped_t *said, uint64_t *hash)
+        {
+            const core::string_view_t text = {.data = name.bytes, .length = name.length};
+            *hash = bytecode::name_hash(text);
+            uint32_t form = name.cut ? bytecode::NO_TYPE_FORM : bytecode::host_type_form(program, *hash);
+            if (form == bytecode::NO_TYPE_FORM || form == bytecode::TWO_TYPE_FORMS)
+            {
+                core::append(said, name.cut ? "the type's name is longer than the library looks for" : "no function that the program calls, nor one a host can call, takes, gives or holds a `");
+                core::append_shown(said, name.cut ? core::string_view_t{} : text);
+                core::append(said, name.cut ? "" : "`");
+                return bytecode::NO_TYPE_FORM;
+            }
+            return form;
         }
     } // namespace host
 } // namespace pyco_script

@@ -895,6 +895,7 @@ namespace pyco_script
             ir->host_constants.allocator = ir->allocator;
             ir->host_names.allocator = ir->allocator;
             ir->entry_texts.allocator = ir->allocator;
+            ir->type_defaults.allocator = ir->allocator;
             ir->root_path.allocator = ir->allocator;
             ir->method_tables.allocator = ir->allocator;
             ir->method_table_functions.allocator = ir->allocator;
@@ -5703,29 +5704,30 @@ namespace pyco_script
             return core::compare({.data = names + first.name_first, .length = first.name_length}, {.data = names + second.name_first, .length = second.name_length}) < 0;
         }
 
-        // A used constant's value as `host_constant_t` holds it.
-        static uint64_t _host_value(_builder_t *builder, const semantic::symbol_row_t &constant)
+        // A value of `type` that the block holds for its host, as `host_constant_t` does.
+        static uint64_t _host_value(_builder_t *builder, semantic::type_t type, semantic::value_t value)
         {
             const semantic::model_t *model = builder->model;
             const semantic::type_table_t *types = &model->types;
             program_t *ir = builder->ir;
-            if (semantic::is_enumeration(types, constant.type))
+            type = semantic::representation(types, type);
+            if (semantic::is_enumeration(types, type) && !_record_value(model, value))
             {
-                // The case of its value, a host's enum having no two of one (H9).
-                uint32_t enumeration = semantic::enumeration_symbol(types, constant.type);
-                uint64_t bits = semantic::constant(model, constant.value).bits;
+                // The case of its value, no enum having two of one (07, H9).
+                uint32_t enumeration = semantic::enumeration_symbol(types, type);
+                uint64_t bits = semantic::constant(model, value).bits;
                 uint32_t at = 0;
                 uint32_t count = semantic::symbol(model, {enumeration}).field_count;
                 while (at < count && semantic::constant(model, semantic::symbol(model, {enumeration + 1 + at}).value).bits != bits)
                 {
                     at++;
                 }
-                PYCO_SCRIPT_ASSERT(at < count, "a host's constant of an enum's, one of its cases");
+                PYCO_SCRIPT_ASSERT(at < count, "a value of an enum's, one of its cases");
                 return at;
             }
-            if (semantic::is_string(types, constant.type))
+            if (semantic::is_string(types, type))
             {
-                uint32_t leaf = _string_leaf(builder, constant.value);
+                uint32_t leaf = _string_leaf(builder, value);
                 if (leaf == 0 && !_stopped(builder))
                 {
                     // The empty one is a string of the program's too, since what is recorded names one.
@@ -5734,13 +5736,13 @@ namespace pyco_script
                 }
                 return uint64_t{leaf} - 1;
             }
-            if (!_record_value(model, constant.value))
+            if (!_record_value(model, value))
             {
-                return semantic::constant(model, constant.value).bits;
+                return semantic::constant(model, value).bits;
             }
             // Whole in the block whatever `whole_limits_t` says: a host's bytes stand there once, as many as it gave,
             // however the source names them.
-            uint32_t node = _structure_constant(builder, constant.value);
+            uint32_t node = _structure_constant(builder, value);
             if (!_stopped(builder) && !node_is_whole(ir, core::at(&ir->constants, node)))
             {
                 core::at(&ir->constants, node).marks |= CONSTANT_WHOLE;
@@ -5773,7 +5775,7 @@ namespace pyco_script
                 }
                 made.name_length = ir->host_names.count - made.name_first;
                 made.text_type = _text_type(builder, row.type);
-                made.value = _host_value(builder, row);
+                made.value = _host_value(builder, row.type, row.value);
                 _push(builder, &ir->host_constants, made);
             }
             return !_stopped(builder) && core::stable_sort<host_constant_t>({.data = ir->host_constants.data, .count = ir->host_constants.count}, _named_before, ir, ir->allocator);
@@ -6007,6 +6009,89 @@ namespace pyco_script
             return !_stopped(builder);
         }
 
+        // Whether every bit of `value`, of a value's form or a scalar's, is zero.
+        static bool _is_all_zero(_builder_t *builder, semantic::value_t value)
+        {
+            bool scalar = !_record_value(builder->model, value) && !semantic::is_string(&builder->model->types, semantic::representation(&builder->model->types, semantic::constant(builder->model, value).type));
+            return scalar ? semantic::constant(builder->model, value).bits == 0 : _is_zero_value(builder, value);
+        }
+
+        // The defaults that a struct gives its own fields, whole in the block, but for a zero where the field's type
+        // has one too: what else its default holds is its fields' types', which each says once (03-3, AQ725).
+        static bool _declare_own_defaults(_builder_t *builder, uint32_t text)
+        {
+            program_t *ir = builder->ir;
+            const text_type_t row = ir->text_types.data[text];
+            const uint32_t owner = structure(ir, row.type).symbol._value; // its fields right after it
+            bool kept = true;
+            for (uint32_t field = 0; field < row.child_count && kept && !_stopped(builder); field++)
+            {
+                const semantic::symbol_row_t held = semantic::symbol(builder->model, {owner + 1 + field});
+                if ((held.flags & semantic::SYMBOL_OWN_DEFAULT) == 0 || held.value._value == 0)
+                {
+                    continue;
+                }
+                const text_type_t *type = &ir->text_types.data[ir->text_children.data[row.first_child + field].text_type];
+                while (type->kind == text_kind_t::distinct)
+                {
+                    type = &ir->text_types.data[type->base];
+                }
+                bool zero = type->kind == text_kind_t::scalar || type->kind == text_kind_t::string || type->kind == text_kind_t::optional || type->kind == text_kind_t::array || type->kind == text_kind_t::map || type->kind == text_kind_t::handle;
+                if (!zero || !_is_all_zero(builder, held.value))
+                {
+                    kept = core::push(&ir->type_defaults, type_default_t{.text_type = text, .field = field, .value = _host_value(builder, held.type, held.value)});
+                }
+            }
+            return kept;
+        }
+
+        // The defaults of each struct that the functions a host can call, and those of its host's it calls, take, give
+        // or hold (03-3).
+        static bool _declare_type_defaults(_builder_t *builder)
+        {
+            program_t *ir = builder->ir;
+            core::array_t<uint32_t> waiting = {.allocator = ir->allocator};
+            core::array_t<bool> met = {.allocator = ir->allocator};
+            bool kept = core::resize(&met, ir->text_types.count);
+            const core::array_t<uint32_t> *const all[] = {&ir->entry_texts, &ir->host_function_texts};
+            for (const core::array_t<uint32_t> *texts : all)
+            {
+                for (uint32_t at = 0; at < texts->count && kept; at++)
+                {
+                    kept = core::push(&waiting, texts->data[at]);
+                }
+            }
+            while (kept && waiting.count > 0 && !_stopped(builder))
+            {
+                uint32_t text = waiting.data[--waiting.count];
+                if (met.data[text])
+                {
+                    continue;
+                }
+                met.data[text] = true;
+                const text_type_t row = ir->text_types.data[text];
+                if (row.kind == text_kind_t::structure)
+                {
+                    kept = _declare_own_defaults(builder, text);
+                }
+                if (row.kind == text_kind_t::distinct)
+                {
+                    kept = kept && core::push(&waiting, row.base);
+                }
+                for (uint32_t child = 0; child < row.child_count && row.kind != text_kind_t::enumeration && kept; child++)
+                {
+                    kept = core::push(&waiting, ir->text_children.data[row.first_child + child].text_type);
+                }
+            }
+            core::destroy(&waiting);
+            core::destroy(&met);
+            if (!kept)
+            {
+                _refused(builder);
+            }
+            return !_stopped(builder);
+        }
+
         // What the program uses of its host (plans/007-boundary 01 Y3, D18; 02 B1), and what a host may call of it.
         static bool _declare_host_uses(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir)
         {
@@ -6016,7 +6101,7 @@ namespace pyco_script
             builder.registry = registry;
             builder.ir = ir;
             builder.allocator = ir->allocator;
-            return _declare_host_types(&builder) && _declare_host_constants(&builder) && _declare_host_functions(&builder) && _declare_entry_texts(&builder);
+            return _declare_host_types(&builder) && _declare_host_constants(&builder) && _declare_host_functions(&builder) && _declare_entry_texts(&builder) && _declare_type_defaults(&builder);
         }
 
         // An interpolation's specifier, read again from its token's text (R7), the checker having held it.

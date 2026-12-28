@@ -79,6 +79,59 @@ namespace pyco_script
         // The message of an entry that ended by a function of its host's that broke its promise (api_calls.cpp).
         void say_breach(context_t *context);
 
+        // Words for a reason its caller may ask for: written in its memory, and their length once they are whole.
+        constexpr const char *NO_MEMORY = "the allocator gave no memory for it";
+
+        inline core::clipped_t room_for(reason_t *why)
+        {
+            return {.bytes = why != nullptr ? why->text : nullptr, .capacity = why != nullptr ? static_cast<uint32_t>(sizeof(why->text)) : 0, .length = 0, .cut = false};
+        }
+
+        inline void end_reason(reason_t *why, core::clipped_t *said)
+        {
+            if (why != nullptr)
+            {
+                why->length = core::finish(said);
+            }
+        }
+
+        // Why a type given by its name is none of the program's, or two of them (api_calls.cpp).
+        void say_no_type(core::clipped_t *said, const bytecode::verified_program_t *program, host_type_t type);
+        // Whether a string can be made of the text, or why not.
+        bool is_string(text_t text, core::clipped_t *said);
+
+        // Memory lent to an entry, or to a host's function by a script (lent.cpp): empty for what is given by value,
+        // of which an entry has a copy of its own, and for a span its elements.
+        struct range_t
+        {
+            const uint8_t *from;
+            const uint8_t *to;
+            bool writes;
+        };
+        bool is_span(const bytecode::verified_program_t *program, const bytecode::host_place_t &place);
+        range_t range_of(const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const void *address, uint64_t size);
+        // An empty one overlaps nothing, wherever it stands (11 "Exclusivity").
+        bool overlaps(const range_t &one, const range_t &other);
+
+        // How a range stands to what the context's entries were lent (T6).
+        enum class lent_t : uint32_t
+        {
+            none = 0,
+            on,   // the script lent it to the host's function in progress, for writing where the range writes
+            read, // it lent it so by `&` or by value, and the range writes
+            past, // the range reaches past what it lent
+            held, // an entry that still runs was lent it, `holder`, by `&mutable` where `writes`
+        };
+        struct standing_t
+        {
+            lent_t how;
+            core::string_view_t holder;
+            bool writes;
+        };
+        // With `reached`, what stands in the arrays, maps and interface values of what was lent is held too, which a
+        // walk of all of them finds.
+        standing_t standing_of(const vm::context_t &machine, const range_t &range, bool reached);
+
         inline core::string_view_t view(text_t text)
         {
             return {.data = text.data, .length = text.length};

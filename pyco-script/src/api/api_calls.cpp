@@ -418,18 +418,22 @@ namespace pyco_script
 
     // ---- a value made for an entry (plans/007-boundary 03 Q2) -------------------------------------------------------
 
-    // A reason's words, written in its caller's memory where the caller asked for one, and their length.
-    static core::clipped_t _room_for(reason_t *why)
+    void api::say_no_type(core::clipped_t *said, const bytecode::verified_program_t *program, host_type_t type)
     {
-        return {.bytes = why != nullptr ? why->text : nullptr, .capacity = why != nullptr ? static_cast<uint32_t>(sizeof(why->text)) : 0, .length = 0, .cut = false};
+        core::string_view_t name = bytecode::asked_type_name(program, bytecode::asked_type(program, type._name));
+        bool two = bytecode::host_type_form(program, type._name) == bytecode::TWO_TYPE_FORMS;
+        core::append(said, type._name == 0 ? "the type given is none" : two ? "two types are called as the one given" : "no function that the program calls, nor one a host can call, takes, gives or holds a value of the type given");
+        core::append(said, name.length > 0 ? ", `" : "");
+        core::append(said, name);
+        core::append(said, name.length > 0 ? "`" : "");
     }
 
-    static void _end_reason(reason_t *why, core::clipped_t *said)
+    bool api::is_string(text_t text, core::clipped_t *said)
     {
-        if (why != nullptr)
-        {
-            why->length = core::finish(said);
-        }
+        bool addressed = text.data != nullptr || text.length == 0;
+        const char *wrong = !addressed ? "the text has no address" : text.length > bytecode::STRING_BYTES_MAXIMUM ? "the text is longer than a string can be" : core::valid_utf8_length(text.data, text.length) != text.length ? "the text is no UTF-8" : nullptr;
+        core::append(said, wrong != nullptr ? wrong : "");
+        return wrong == nullptr;
     }
 
     // Why no value of `type` is made of `program`'s, of parts of these sizes, a map's second alone.
@@ -437,11 +441,7 @@ namespace pyco_script
     {
         if (wrong != vm::breach_t::wrong_parts)
         {
-            core::string_view_t name = bytecode::asked_type_name(program, bytecode::asked_type(program, type._name));
-            core::append(said, type._name == 0 ? "the type given is none" : wrong == vm::breach_t::two_types ? "two types are called as the one given" : "no function that the program calls, nor one a host can call, takes, gives or holds a value of the type given");
-            core::append(said, name.length > 0 ? ", `" : "");
-            core::append(said, name);
-            core::append(said, name.length > 0 ? "`" : "");
+            api::say_no_type(said, program, type);
             return;
         }
         uint32_t form = bytecode::host_type_form(program, type._name);
@@ -469,29 +469,27 @@ namespace pyco_script
         }
     }
 
-    constexpr const char *_NO_MEMORY = "the allocator gave no memory for it";
-
     bool make_text(context_t *context, text_t text, string_t *string, reason_t *why)
     {
-        core::clipped_t said = _room_for(why);
+        core::clipped_t said = api::room_for(why);
         uint64_t word = 0;
-        bool made = vm::make_string(&context->machine, text.data, text.length, &word);
+        bool valid = api::is_string(text, &said);
+        bool made = valid && vm::make_string(&context->machine, text.data, text.length, &word);
         if (made)
         {
             memcpy(string, &word, sizeof(word));
         }
-        else
+        else if (valid)
         {
-            bool addressed = text.data != nullptr || text.length == 0;
-            core::append(&said, !addressed ? "the text has no address" : text.length > bytecode::STRING_BYTES_MAXIMUM ? "the text is longer than a string can be" : core::valid_utf8_length(text.data, text.length) != text.length ? "the text is no UTF-8" : _NO_MEMORY);
+            core::append(&said, api::NO_MEMORY);
         }
-        _end_reason(why, &said);
+        api::end_reason(why, &said);
         return made;
     }
 
     bool make_array(context_t *context, const program_t *program, host_type_t type, const void *elements, uint32_t count, uint32_t element_size, void *array, reason_t *why)
     {
-        core::clipped_t said = _room_for(why);
+        core::clipped_t said = api::room_for(why);
         vm::breach_t wrong = vm::breach_t::unused_type;
         uint32_t form = program != nullptr ? _form_of(&program->verified, type, bytecode::text_kind_t::array, element_size, 0, &wrong) : bytecode::NO_TYPE_FORM;
         const uint8_t *given = static_cast<const uint8_t *>(elements);
@@ -527,7 +525,7 @@ namespace pyco_script
             bool foreign = at == count && anothers < count;
             bool memory = at == count && !foreign;
             at = foreign ? anothers : at;
-            core::append(&said, memory ? _NO_MEMORY : count > bytecode::ARRAY_LENGTH_MAXIMUM ? "it is given more elements than an array can have" : "element ");
+            core::append(&said, memory ? api::NO_MEMORY : count > bytecode::ARRAY_LENGTH_MAXIMUM ? "it is given more elements than an array can have" : "element ");
             if (!memory && count <= bytecode::ARRAY_LENGTH_MAXIMUM)
             {
                 core::append_unsigned(&said, at);
@@ -535,13 +533,13 @@ namespace pyco_script
                 core::append(&said, foreign ? " is of another program's, or holds what is" : "");
             }
         }
-        _end_reason(why, &said);
+        api::end_reason(why, &said);
         return made;
     }
 
     bool insert_entry(context_t *context, const program_t *program, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map, reason_t *why)
     {
-        core::clipped_t said = _room_for(why);
+        core::clipped_t said = api::room_for(why);
         vm::breach_t wrong = vm::breach_t::unused_type;
         uint32_t form = program != nullptr ? _form_of(&program->verified, type, bytecode::text_kind_t::map, key_size, value_size, &wrong) : bytecode::NO_TYPE_FORM;
         uint64_t word = _word_at(map);
@@ -575,14 +573,14 @@ namespace pyco_script
                     break;
                 }
             }
-            core::append(&said, part == 2 ? _NO_MEMORY : part == 0 ? "the key" : "the value");
+            core::append(&said, part == 2 ? api::NO_MEMORY : part == 0 ? "the key" : "the value");
             if (part < 2)
             {
                 bytecode::say_wrong_value(&program->verified, of, given[part], &said);
                 core::append(&said, anothers ? " is of another program's, or holds what is" : "");
             }
         }
-        _end_reason(why, &said);
+        api::end_reason(why, &said);
         return made;
     }
 
@@ -665,6 +663,17 @@ namespace pyco_script
     void raise_out_of_memory(host_call_t *call)
     {
         call->raised = call->raised == 0 ? vm::RAISED_OUT_OF_MEMORY : call->raised;
+    }
+
+    bool hold_argument(host_call_t *call, uint32_t index, void *to, uint32_t size)
+    {
+        const bytecode::host_place_t *place = _argument_place(call, index, true);
+        bool held = copy_argument(call, index, to, size);
+        if (held && place != nullptr && place->counted && !vm::note_copy(call->context, to, size))
+        {
+            raise_out_of_memory(call); // so nothing of the copy is written back
+        }
+        return held;
     }
 
     void give_text(host_call_t *call, uint32_t index, text_t text)

@@ -237,6 +237,7 @@ static const char FUNCTIONS[] = "make_0 :: function() $ { return @0 }\n"
                                 "init_1 :: function(&mutable v $) { v = @1 }\n"
                                 "show :: function(v $) string { return \"{v}\" }\n"
                                 "read :: function(&v $) string { return \"{v}\" }\n"
+                                "fresh :: struct { v $ }\ntext_new :: function() string { return show(fresh{}.v) }\n"
                                 "text_0 :: function() string { return show(make_0()) }\n"
                                 "text_1 :: function() string { return show(make_1()) }\n"
                                 "set :: function(&mutable v $, from $) { v = from }\n"
@@ -438,9 +439,11 @@ static void _write_over(host_call_t *call, void *function_data)
 
 static bool _crosses(crossing_t *crossing)
 {
-    static char texts[2][_BYTES_MOST];
-    text_t wanted[2] = {};
-    bool right = _keeps_text(crossing, "text_0", texts[0], &wanted[0]) && _keeps_text(crossing, "text_1", texts[1], &wanted[1]);
+    static char texts[3][_BYTES_MOST];
+    text_t wanted[3] = {}; // the third its type's default
+    bool right = _keeps_text(crossing, "text_0", texts[0], &wanted[0]) && _keeps_text(crossing, "text_1", texts[1], &wanted[1]) && _keeps_text(crossing, "text_new", texts[2], &wanted[2]);
+    const host_type_t type = type_spelled(crossing->crossed->type);
+    right = right && layout_of(crossing->program, type).size == crossing->size;
     alignas(16) uint8_t own[2 * _BYTES_MOST] = {}; // two values of the host's own, side by side, as a span views them
     alignas(16) uint8_t given[_BYTES_MOST] = {};
     alignas(16) uint8_t other[_BYTES_MOST] = {};
@@ -448,6 +451,17 @@ static bool _crosses(crossing_t *crossing)
     uint8_t *const second = own + crossing->size;
     const span_t<uint8_t> both = {.first = own, .count = 2, .stride = crossing->size};
     const argument_t owning[] = {_at(crossing, first, argument_kind_t::owned), _at(crossing, second, argument_kind_t::owned)};
+    // Its default over whatever stood there, a copy of it, and both given back.
+    memset(own, 0xAB, sizeof(own));
+    reason_t why = {};
+    right = right && initialize(crossing->program, type, first, crossing->size, &why) && copy(crossing->program, type, second, first, crossing->size, &why);
+    right = right && _reads(crossing, true, first, wanted[2]) && destroy(crossing->running, crossing->program, type, first, crossing->size, &why) && _reads(crossing, false, second, wanted[2]) &&
+            destroy(crossing->running, crossing->program, type, second, crossing->size, &why);
+    if (why.length > 0)
+    {
+        printf("%.*s\n", static_cast<int>(why.length), why.text);
+    }
+    memset(own, 0, sizeof(own)); // all zero already but for its padding
     // Written by the script into the host's own memory, from zero.
     function_t init = _find(crossing, "init_0", "function(&mutable v $)");
     right = right && _returns(crossing, init, owning, 1) && _returns(crossing, _find(crossing, "init_1", "function(&mutable v $)"), owning + 1, 1);
@@ -458,6 +472,9 @@ static bool _crosses(crossing_t *crossing)
     const argument_t setting[] = {_at(crossing, given), _at(crossing, second)};
     function_t set = _find(crossing, "set", "function(&mutable v $, from $)");
     right = right && _returns(crossing, _find(crossing, "make_0", "function() $"), giving, 1) && _returns(crossing, set, setting, 2) && _reads(crossing, false, given, wanted[1]);
+    // Kept past the entry that ends its time, in place of what the host held.
+    right = right && _returns(crossing, _find(crossing, "make_1", "function() $"), giving, 1) && assign(crossing->running, crossing->program, type, first, given, crossing->size) && _reads(crossing, false, second, wanted[1]) && _reads(crossing, true, first, wanted[1]);
+    right = right && _returns(crossing, init, owning, 1);
     // Exchanged where they stand, and back.
     function_t swap = _find(crossing, "swap", "function(&mutable v $, &mutable w $)");
     right = right && _returns(crossing, swap, owning, 2) && _reads(crossing, false, first, wanted[1]) && _reads(crossing, false, second, wanted[0]) && _returns(crossing, swap, owning, 2);
@@ -488,13 +505,7 @@ static bool _crosses(crossing_t *crossing)
     right = right && _returns(crossing, all, viewed, 2) && text_of(text).length == wanted[0].length + wanted[1].length + 2 && memcmp(text_of(text).data, wanted[0].data, wanted[0].length) == 0;
     right = right && _returns(crossing, _find(crossing, "make_1", "function() $"), giving, 1) && _returns(crossing, _find(crossing, "fill", "function(&mutable v span[$], from $)"), filled, 2) &&
             _reads(crossing, false, first, wanted[1]) && _reads(crossing, true, second, wanted[1]);
-    const bytecode::host_place_t &place = bytecode::entry_callee(&crossing->program->verified, init._index).places[0];
-    if (place.record != bytecode::NO_RECORD)
-    {
-        vm::release_area(&crossing->running->machine, place.record, first);
-        vm::release_area(&crossing->running->machine, place.record, second);
-    }
-    return right;
+    return destroy(crossing->running, crossing->program, type, first, crossing->size) && destroy(crossing->running, crossing->program, type, second, crossing->size) && right;
 }
 
 // One type through every mode at both levels, the stacks moved at every call on one; what it left is nothing.

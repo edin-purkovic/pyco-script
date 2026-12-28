@@ -167,6 +167,7 @@ namespace pyco_script
             uint64_t hash;
             uint32_t type;
             uint32_t other; // UINT32_MAX for none
+            bool asked;     // for a value to make; or a declared type's by what its own language calls it alone
         };
 
         using names_t = core::hash_map_t<core::string_view_t, uint32_t>;
@@ -252,6 +253,12 @@ namespace pyco_script
         // and as the root module writes it, `[]main.mover` and `[]mover`: of what a host makes a value of, for either,
         // a host's own types and a script's alike. False when `scratch` refuses.
         [[nodiscard]] bool keep_types(bytecode::verified_program_t *program, const allocator_t *scratch);
+        // A type a host writes by its text or its parts, spelled whole at the end of `out` as `keep_types` names it, a
+        // declared one's by what its own language calls it; false, and why in `said`, where the program can't.
+        bool spell_type(core::clipped_t *out, const bytecode::verified_program_t *program, const shared_type_t &type, core::clipped_t *said);
+        // The form of the type of a whole name, and the name's hash in `*hash`; NO_TYPE_FORM, and why in `said`, for
+        // one the program has none of, or two.
+        uint32_t find_form(const bytecode::verified_program_t *program, const core::clipped_t &name, core::clipped_t *said, uint64_t *hash);
         // The type of a form as the root module writes it, `[]mover`, at the end of `out`.
         void append_type(core::clipped_t *out, const bytecode::program_t *program, uint32_t form);
         // A callable function's declared parameters, its struct results' addresses left out.

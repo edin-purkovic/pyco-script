@@ -1475,6 +1475,19 @@ namespace pyco_script
                 }
                 _text(disassembly, core::text("\n"));
             }
+            // `default of form 3 field 1: 100`, a value as a host constant's, in a struct a host may keep a value of
+            // (03-3).
+            for (uint32_t index = 0; index < type_default_count(program); index++)
+            {
+                const type_default_t row = type_default(program, index);
+                _text(disassembly, core::text("default of form "));
+                _unsigned(disassembly, row.form);
+                _text(disassembly, core::text(" field "));
+                _unsigned(disassembly, row.field);
+                _text(disassembly, core::text(": "));
+                _unsigned(disassembly, row.value);
+                _text(disassembly, core::text("\n"));
+            }
         }
 
         bool disassemble(const program_t *program, const source::registry_t *registry, core::string_builder_t *out)

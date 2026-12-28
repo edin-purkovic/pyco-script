@@ -408,6 +408,33 @@ namespace pyco_script
             return {.data = _section<char>(program, _section_t::root_path), .length = _elements<char>(program, _section_t::root_path)};
         }
 
+        uint32_t type_default_count(const program_t *program)
+        {
+            return _elements<uint32_t>(program, _section_t::type_defaults) / _TYPE_DEFAULT_WORDS;
+        }
+
+        type_default_t type_default(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < type_default_count(program), "a field's default of the program");
+            const uint32_t *row = _section<uint32_t>(program, _section_t::type_defaults) + _TYPE_DEFAULT_WORDS * index;
+            return {.form = row[0], .field = row[1], .value = uint64_t{row[3]} << 32 | row[2]};
+        }
+
+        uint32_t first_type_default(const program_t *program, uint32_t form)
+        {
+            const uint32_t *rows = _section<uint32_t>(program, _section_t::type_defaults);
+            uint32_t low = 0;
+            uint32_t high = type_default_count(program);
+            while (low < high)
+            {
+                uint32_t middle = low + (high - low) / 2;
+                bool before = rows[_TYPE_DEFAULT_WORDS * middle] < form;
+                low = before ? middle + 1 : low;
+                high = before ? high : middle;
+            }
+            return low;
+        }
+
         bool has_debug(const program_t *program)
         {
             return (_header(program)->flags & _HAS_DEBUG) != 0;
@@ -1079,6 +1106,7 @@ namespace pyco_script
                     .callable = {.allocator = allocator},
                     .entry_forms = {.allocator = allocator},
                     .root_path = {.allocator = allocator},
+                    .type_defaults = {.allocator = allocator},
                     .records = {.allocator = allocator},
                     .record_fields = {.allocator = allocator},
                     .record_alignments = {.allocator = allocator},
@@ -1426,6 +1454,21 @@ namespace pyco_script
             return kept;
         }
 
+        bool add_type_default(builder_t *builder, const type_default_t &row)
+        {
+            uint32_t words = builder->type_defaults.count;
+            const uint32_t *last = words == 0 ? nullptr : &builder->type_defaults.data[words - _TYPE_DEFAULT_WORDS];
+            PYCO_SCRIPT_ASSERT(row.form < builder->text_forms.count && (last == nullptr || last[0] < row.form || (last[0] == row.form && last[1] < row.field)), "a form of the program and its field, after the one before");
+            const uint32_t entry[_TYPE_DEFAULT_WORDS] = {row.form, row.field, static_cast<uint32_t>(row.value), static_cast<uint32_t>(row.value >> 32)};
+            bool kept = true;
+            for (uint32_t word = 0; word < _TYPE_DEFAULT_WORDS && kept; word++)
+            {
+                kept = core::push(&builder->type_defaults, entry[word]);
+            }
+            builder->type_defaults.count = kept ? builder->type_defaults.count : words;
+            return kept;
+        }
+
         bool add_host_trap(builder_t *builder, const host_trap_t &trap)
         {
             uint32_t names = builder->host_names.count;
@@ -1679,6 +1722,7 @@ namespace pyco_script
                 builder->host_names.count,
                 static_cast<uint64_t>(builder->entry_forms.count) * sizeof(uint32_t),
                 builder->root_path.count,
+                static_cast<uint64_t>(builder->type_defaults.count) * sizeof(uint32_t),
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size + builder->counted_bytes > program_bytes_maximum(builder))
@@ -1772,6 +1816,7 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_names)], builder->host_names.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::entry_forms)], entry_forms.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::root_path)], builder->root_path.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::type_defaults)], builder->type_defaults.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1866,6 +1911,8 @@ namespace pyco_script
                 return _bytes_of(builder->entry_forms);
             case _section_t::root_path:
                 return _bytes_of(builder->root_path);
+            case _section_t::type_defaults:
+                return _bytes_of(builder->type_defaults);
             case _section_t::types:
             case _section_t::modes:
             case _section_t::name_index:
@@ -2080,6 +2127,7 @@ namespace pyco_script
             core::destroy(&builder->callable);
             core::destroy(&builder->entry_forms);
             core::destroy(&builder->root_path);
+            core::destroy(&builder->type_defaults);
             core::destroy(&builder->records);
             core::destroy(&builder->record_fields);
             core::destroy(&builder->record_alignments);

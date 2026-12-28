@@ -2633,7 +2633,8 @@ static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record
                                                         bytecode::rule_t::record_source_meets_destination, // a_record_pushed_from_its_arrays_holder_is_refused (06 R25, AQ227)
                                                         bytecode::rule_t::constant_place, // struct_constant_nodes_are_held (006/05 R16)
                                                         bytecode::rule_t::span_unmade, bytecode::rule_t::span_unconsumed, bytecode::rule_t::span_remade, bytecode::rule_t::span_touched,
-                                                        bytecode::rule_t::span_writable}; // spans_live_from_their_make_to_their_call (005/07 R27)
+                                                        bytecode::rule_t::span_writable, // spans_live_from_their_make_to_their_call (005/07 R27)
+                                                        bytecode::rule_t::type_default}; // a_fields_default_is_a_value_of_its_type (007/03-3)
 
 
 // ---- the function value base's patches (plans/006-abstraction 01 R1, R3, R5, R17) -----------------------------------
@@ -7624,5 +7625,64 @@ void a_payload_is_a_structure_record(test::context_t *context)
             PYCO_SCRIPT_CHECK(context, held);
             bytecode::destroy(&program);
         }
+    }
+}
+
+void a_fields_default_is_a_value_of_its_type(test::context_t *context)
+{
+    // The defaults a host's own values begin with (plans/007-boundary 03-3), written by `initialize` as they stand:
+    // each is a value of its field's type, in a struct, by the structs' forms and then their fields, rising, which the
+    // search needs.
+    const uint32_t LONE[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t PAIR[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE};
+    const hand_record_t records[] = {{{LONE, 1}}, {{PAIR, 2}}};
+    const uint8_t bytes[] = {1, 0, 0, 0, 2, 0, 0, 0};
+    const hand_constant_t constants[] = {{0, {bytes, 4}, {}}, {1, {bytes, 8}, {}}};
+    const bytecode::text_child_input_t OF_LONE[] = {{core::text("x"), 0, 0}};
+    const bytecode::text_child_input_t OF_PAIR[] = {{core::text("x"), 0, 0}, {core::text("inner"), 1, 0}};
+    const hand_text_form_t forms[] = {{bytecode::text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::int32), {}}, {bytecode::text_kind_t::structure, core::text("lone"), 0, {OF_LONE, 1}}, {bytecode::text_kind_t::structure, core::text("pair"), 1, {OF_PAIR, 2}}};
+    const uint32_t RIGHT[] = {1, 0, 7, 0, 2, 0, 3, 0, 2, 1, 0, 0}; // each a form, a field and a value's two words
+    struct broken_t
+    {
+        const char *name;
+        uint32_t words[12];
+        bool accepted;
+    };
+    const broken_t BROKEN[] = {
+        {"as they were built", {1, 0, 7, 0, 2, 0, 3, 0, 2, 1, 0, 0}, true},
+        {"the structs out of order", {2, 0, 3, 0, 1, 0, 7, 0, 2, 1, 0, 0}, false},
+        {"the fields out of order", {1, 0, 7, 0, 2, 1, 0, 0, 2, 0, 3, 0}, false},
+        {"one field's twice", {1, 0, 7, 0, 2, 0, 3, 0, 2, 0, 3, 0}, false},
+        {"a number of more bits than its type's", {1, 0, 7, 1, 2, 0, 3, 0, 2, 1, 0, 0}, false},
+        {"another record's constant", {1, 0, 7, 0, 2, 0, 3, 0, 2, 1, 1, 0}, false},
+        {"a constant past the constants", {1, 0, 7, 0, 2, 0, 3, 0, 2, 1, 2, 0}, false},
+        {"a scalar's form", {0, 0, 7, 0, 2, 0, 3, 0, 2, 1, 0, 0}, false},
+        {"a form past the forms", {1, 0, 7, 0, 2, 0, 3, 0, 3, 0, 0, 0}, false},
+        {"a field past its struct's", {1, 0, 7, 0, 1, 1, 3, 0, 2, 1, 0, 0}, false},
+    };
+    const instruction_t NOTHING[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    hand_function_t lone = {};
+    lone.name = "lone";
+    lone.code = {NOTHING, 1};
+    for (const broken_t &broken : BROKEN)
+    {
+        hand_memory_t memory = {};
+        memory.records = {records, 2};
+        memory.constants = {constants, 2};
+        memory.text_forms = {forms, 3};
+        memory.type_defaults = {RIGHT, PYCO_SCRIPT_COUNT_OF(RIGHT)};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &program, &memory));
+        memcpy(_section<uint32_t>(&program, bytecode::_section_t::type_defaults), broken.words, sizeof(broken.words));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool right = broken.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::type_default;
+        if (!right)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s\n", broken.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        bytecode::destroy(&program);
     }
 }

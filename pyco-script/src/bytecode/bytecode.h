@@ -1607,7 +1607,7 @@ namespace pyco_script
         // (plans/006-abstraction 01 R3), the method tables and their functions (plans/006-abstraction 02 R3), and the
         // layouts of a host's structs (plans/007-boundary 01 H5), what the program uses of its host (01, 02), and the
         // forms of the functions a host can call and the root module's path (03-2).
-        constexpr uint32_t SECTION_COUNT = 41;
+        constexpr uint32_t SECTION_COUNT = 42;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1773,6 +1773,14 @@ namespace pyco_script
         // layout says where each stands; an enum's holds its integer and its cases in their order; a handle's its name.
         uint32_t host_type_count(const program_t *program);
         uint32_t host_type(const program_t *program, uint32_t index);
+        // The default a struct gives one of its own fields (007-boundary 03-3): the struct's text form, the field's
+        // place in it, and the value, as a host constant's is held.
+        struct type_default_t
+        {
+            uint32_t form;
+            uint32_t field;
+            uint64_t value;
+        };
         // A constant by its name, `test.LIMIT`, its type's text form, and its value: a scalar's bits, an enum's case's
         // index in its form, a string's index among the program's, or, of any type with a record else, the index of the
         // struct constant that holds it. Its name is empty in a block no verifier took, where it has no place.
@@ -1855,6 +1863,12 @@ namespace pyco_script
         // The root module's path, `main`, which a type of its own is named by to a host (03 Q6): its text forms name
         // one alone. Empty in a program no compiler wrote.
         core::string_view_t root_path(const program_t *program);
+        // The defaults that the structs a host may keep values of give their own fields (03-3), by the structs' text
+        // forms and then the fields' places, rising; a field without one begins as its type does. The first of
+        // `form`'s, or where it would stand.
+        uint32_t type_default_count(const program_t *program);
+        type_default_t type_default(const program_t *program, uint32_t index);
+        uint32_t first_type_default(const program_t *program, uint32_t form);
         bool has_debug(const program_t *program);
         // The range of the instruction at `offset` of the function at `function`: false without debug info, or when it
         // has no entry, which an instruction that can't trap never has.
@@ -1946,6 +1960,7 @@ namespace pyco_script
             core::array_t<uint32_t> callable;           // the functions a host can call, each its index, its first form and their count
             core::array_t<uint32_t> entry_forms;        // each one's forms, a run
             core::array_t<char> root_path;              // the root module's
+            core::array_t<uint32_t> type_defaults;      // four words a field with a default of its struct's own
             core::array_t<uint32_t> records;            // each record's first field and field count
             core::array_t<uint32_t> record_fields;
             core::array_t<uint32_t> record_alignments; // each record's, 8 at least, which a constant of it starts at
@@ -2108,6 +2123,9 @@ namespace pyco_script
         [[nodiscard]] bool add_callable(builder_t *builder, uint32_t function, core::view_t<const uint32_t> forms);
         // The root module's path (`root_path`), given once. False when an allocator refuses.
         [[nodiscard]] bool set_root_path(builder_t *builder, core::string_view_t path);
+        // A struct's default that isn't all zero, by its form, after the one before it. False when an allocator
+        // refuses.
+        [[nodiscard]] bool add_type_default(builder_t *builder, const type_default_t &row);
         // The format of `form` and `specifier` (R27), interned by both, and its index. Limited past TEXT_FORMS_MAXIMUM.
         [[nodiscard]] built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index);
         // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a

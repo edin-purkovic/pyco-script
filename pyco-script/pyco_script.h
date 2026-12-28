@@ -205,6 +205,34 @@ namespace pyco_script
         void *_block;
     };
 
+    // A string, an array, a map, or what else holds one, as a member of the host's own struct for a script's
+    // (`has_layout`, below). The member holds its own, so it is written by `assign` and `copy` alone and given back by
+    // `destroy`, or its whole struct is; it is read as the value it is. A struct that has one is not copied, moved or
+    // assigned by C++, and is written with its fields' names all the same. All zero, `{}`, it is empty.
+    template <typename type> class owned_t
+    {
+    public:
+        owned_t() = default;
+        owned_t(const owned_t &) = delete;
+        owned_t &operator=(const owned_t &) = delete;
+        // Its own, so that no struct with one passes for its bytes. It gives nothing back: C++ has no context to ask.
+        ~owned_t()
+        {
+        }
+
+        const type &value() const
+        {
+            return _value;
+        }
+        operator const type &() const
+        {
+            return _value;
+        }
+
+    private:
+        type _value = {};
+    };
+
     // `span[T]`, elements side by side that a function was lent for as long as a call: the first, how many, and the
     // bytes from one to the next, which are its size. It is a parameter's alone, never a field's.
     template <typename element> struct span_t
@@ -652,6 +680,9 @@ namespace pyco_script
         {
             static constexpr shared_type_t TYPE = written("mat4");
         };
+        template <typename type> struct shared_t<owned_t<type>> : shared_t<type>
+        {
+        };
         template <typename value> struct shared_t<optional_t<value>>
         {
             static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::optional, .length = 0, .identity = nullptr, .element = &shared_t<value>::TYPE, .value = nullptr};
@@ -1023,10 +1054,11 @@ namespace pyco_script
     //
     // A struct, an array, a map or a string by value or by `&` stays the host's. By value the entry reads a copy of
     // its own, with a count of its own for each string, array and map in it, so the host may write its value over or
-    // let it go while the entry runs; what is lent by `&` or `&mutable` stays as it is until the entry has ended. **A
-    // result that holds a string, an array or a map is the host's to read until the next entry on the context has
-    // ended,** for an entry inside another until the host's function that started it returns; so it may be the next
-    // call's argument, and a host that keeps one longer copies it. The context gives it back, and the host nothing.
+    // let it go while the entry runs; a large struct is given by `&`, which copies nothing. What is lent by `&` or
+    // `&mutable` stays as it is until the entry has ended. **A result that holds a string, an array or a map is the
+    // host's to read until the next entry on the context has ended,** for an entry inside another until the host's
+    // function that started it returns; so it may be the next call's argument, and a host that keeps one longer copies
+    // it. The context gives it back, and the host nothing.
     //
     // A `&mutable` value is written where it stands; after a trap it holds a value of its type and nothing more is
     // promised of it. One that holds a string, an array or a map, or a span of such elements, is one of two kinds:
@@ -1066,6 +1098,109 @@ namespace pyco_script
     [[nodiscard]] bool make_array(context_t *context, const program_t *program, host_type_t type, const void *elements, uint32_t count, uint32_t element_size, void *array, reason_t *why = nullptr);
     [[nodiscard]] bool insert_entry(context_t *context, const program_t *program, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map, reason_t *why = nullptr);
 
+    // ---- values of the host's own -----------------------------------------------------------------------------------
+    //
+    // A value of a script's type that the host keeps from entry to entry, in memory of its own: a state, `mover`, or
+    // an array it was given and means to keep. Its strings, arrays and maps are its own, and an entry that writes it is
+    // lent it as `owned`. All its bytes zero are a value too, the empty one. A type is a script's by its name, with the
+    // root module's path or without, `type_spelled("main.mover")`, or a host's: one that an entry point of the program,
+    // or a function it calls of its host's, takes, gives or holds.
+    //
+    // **The program outlives them,** since a text a script wrote stands in it; and the contexts that share one have one
+    // allocator, since a string goes back to the allocator of the context that lets go of it last. One value is one
+    // thread's at a time. What a call with an allocator of its own made goes when that allocator does, so inside such
+    // an entry `assign` and `destroy` refuse a value that holds a string, an array or a map, and the host writes its
+    // own once the entry has returned.
+    //
+    // **What an entry was lent by `&` or `&mutable` stays as it is until it has returned.** So where a script calls a
+    // function of the host's, `despawn`, on the very state it runs on, `destroy` and `assign` refuse there, and the
+    // host lets the state go once the entry has ended. What the script lent to that function by `&mutable` is written
+    // by its argument. `initialize`, `take` and what `copy` writes ask for no context, so there the host sees to it
+    // itself.
+    //
+    // Each answers false, with the reason in `*why`, where the program has no such type, where `size` isn't its size,
+    // or where a value holds a byte its type has no value for; nothing is written then. Nor does one take a value of
+    // another program's, a text its script wrote or an array of its types: the makers above make it again as this
+    // program's, and what they gave is kept here.
+
+    // A type as the program has it, by a row's text or its parts (`shared_type_t`): for the functions here and the
+    // makers above, kept by a host that asks often. The zero type for one the program hasn't, with the reason.
+    host_type_t type_of(const program_t *program, const shared_type_t *type, reason_t *why = nullptr);
+
+    struct layout_t
+    {
+        uint32_t size;
+        uint32_t alignment;
+    };
+    // What a value of the type takes, C's own layout of its fields; zero for a type the program hasn't.
+    layout_t layout_of(const program_t *program, host_type_t type);
+    // The type's default, over whatever bytes stood there: what a script writes `mover{}`.
+    [[nodiscard]] bool initialize(const program_t *program, host_type_t type, void *value, uint32_t size, reason_t *why = nullptr);
+    // A value of the host's own beside another, **for memory that holds nothing yet:** what a result or a value made
+    // for an entry gives is kept by it, past the entry that ends their time. No string or array in it is made again:
+    // the two share each until one is written.
+    [[nodiscard]] bool copy(const program_t *program, host_type_t type, void *to, const void *from, uint32_t size, reason_t *why = nullptr);
+    // The same over a value of the host's own, whose strings, arrays and maps go back; right too where `from` is `to`
+    // or stands in what it holds. False as well where the context's allocator refuses.
+    [[nodiscard]] bool assign(context_t *context, const program_t *program, host_type_t type, void *to, const void *from, uint32_t size, reason_t *why = nullptr);
+    // A string of the host's own written over by a text, which is copied.
+    [[nodiscard]] bool assign(context_t *context, string_t *to, text_t text, reason_t *why = nullptr);
+    // What the value holds given back, to the context's allocator, for which alone it takes one; and its bytes zero.
+    bool destroy(context_t *context, const program_t *program, host_type_t type, void *value, uint32_t size, reason_t *why = nullptr);
+    // The bytes of one value of the host's own moved to another place, that holds nothing, and the first left zero, as
+    // a host moves its last mover into a gap. Nothing is counted, so it asks for no program.
+    void take(void *to, void *from, uint32_t size);
+
+    // Whether the host's own struct lies in memory as the script's of the row's name, `main.mover`, does, asked once a
+    // program: each of the script's fields named, of its type and at its place, in any order, and no other. The first
+    // difference is in `*why`. The struct's memory is then a state's, whose plain fields C++ reads and writes.
+    [[nodiscard]] bool has_layout(const program_t *program, const type_row_t *type, reason_t *why = nullptr);
+
+    // ---- the same, from C++'s own types ----
+    //
+    // `struct mover_t { float32_t speed; owned_t<string_t> name; owned_t<array_t<int32_t>> targets; };`, held to the
+    // script's by `has_layout(program, "main.mover", {field("speed", &mover_t::speed), field("name", &mover_t::name),
+    // field("targets", &mover_t::targets)}, &why)`.
+
+    template <typename type, uint32_t count> [[nodiscard]] bool has_layout(const program_t *program, const char *name, const field_t<type> (&fields)[count], reason_t *why = nullptr)
+    {
+        field_row_t rows[count];
+        for (uint32_t index = 0; index < count; index++)
+        {
+            rows[index] = {.name = fields[index].name, .type = *fields[index]._type, .offset = fields[index].offset, .size = fields[index].size};
+        }
+        const type_row_t row = {.name = name, .size = static_cast<uint32_t>(sizeof(type)), .alignment = static_cast<uint32_t>(alignof(type)), .fields = rows, .field_count = count, .identity = nullptr, .spelling = typed::SPELLING<type>.text};
+        return has_layout(program, &row, why);
+    }
+    template <typename type> host_type_t type_of(const program_t *program, reason_t *why = nullptr)
+    {
+        return type_of(program, &typed::shared_t<type>::TYPE, why);
+    }
+    // A member copied into, written over, given back and moved: `assign(context, program, &mover.targets, items)`.
+    template <typename type> [[nodiscard]] bool copy(const program_t *program, owned_t<type> *to, const type &from, reason_t *why = nullptr)
+    {
+        const host_type_t own = type_of<type>(program, why);
+        return own._name != 0 && copy(program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
+    }
+    template <typename type> [[nodiscard]] bool assign(context_t *context, const program_t *program, owned_t<type> *to, const type &from, reason_t *why = nullptr)
+    {
+        const host_type_t own = type_of<type>(program, why);
+        return own._name != 0 && assign(context, program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
+    }
+    [[nodiscard]] inline bool assign(context_t *context, owned_t<string_t> *to, text_t text, reason_t *why = nullptr)
+    {
+        return assign(context, reinterpret_cast<string_t *>(to), text, why);
+    }
+    template <typename type> bool destroy(context_t *context, const program_t *program, owned_t<type> *value, reason_t *why = nullptr)
+    {
+        const host_type_t own = type_of<type>(program, why);
+        return own._name != 0 && destroy(context, program, own, value, static_cast<uint32_t>(sizeof(type)), why);
+    }
+    template <typename type> void take(type *to, type *from)
+    {
+        take(static_cast<void *>(to), static_cast<void *>(from), static_cast<uint32_t>(sizeof(type)));
+    }
+
     // ---- inside a function a script called --------------------------------------------------------------------------
     //
     // Each takes the call its function was given, and is used only until that function returns. A value is counted from
@@ -1085,6 +1220,11 @@ namespace pyco_script
     // Any argument, a number, an enum's value and a handle too, copied: false, `to` as it was, for another size. It
     // holds the size alone, so a `float` read as an `int` is that `int`'s bits; `argument` holds the type.
     bool copy_argument(host_call_t *call, uint32_t index, void *to, uint32_t size);
+    // The same, for a copy that stays where it is until the function returns: the function's own meanwhile, on which
+    // `assign` and `destroy` do what they say though the counts in it are the script's, and which `write_bytes` gives
+    // back. A `T &` below is taken so. A copy that `copy_argument` made is neither written over nor let go by them, nor
+    // is a parameter by value: what it holds is the script's.
+    bool hold_argument(host_call_t *call, uint32_t index, void *to, uint32_t size);
     void give_bytes(host_call_t *call, uint32_t index, const void *result, uint32_t size);
     // A `string` result from its text, copied: with no memory for it the entry ends `out_of_memory`, and a text that is
     // no UTF-8 is a value its type doesn't have.
@@ -1150,10 +1290,11 @@ namespace pyco_script
     //
     //   - `T` is passed by value, `const T &` by `&` and `T &` by `&mutable`, a `T` that is a number, an enum, a
     //     handle, a struct of the host's or one of the types above.
-    //   - What `T &` names is the function's own until it returns, and then takes the place of the script's variable;
-    //     where the function raised a trap, the variable stays as it was. That is a copy in and one back, 5 ns a call
-    //     for a `mat4` past the 8 that one lent by `lent_bytes` takes (Apple M4 Pro), so a large struct that a function
-    //     changes often is lent better so, for which it takes the call, or as one element of a span.
+    //   - What `T &` names is the function's own until it returns, and then takes the place of the script's variable:
+    //     `make_text`, `assign` and `destroy` write it, and `=`. Where the function raised a trap, the variable stays
+    //     as it was. That is a copy in and one back, 5 ns a call for a `mat4` past the 8 that one lent by `lent_bytes`
+    //     takes (Apple M4 Pro), so a large struct that a function changes often is lent better so, for which it takes
+    //     the call, or as one element of a span.
     //   - `text_t` is a `string`, its text to read until the function returns.
     //   - `span_t<const T>` is a `span[T]` by `&` and `span_t<T>` by `&mutable`, its elements where they stand, so what
     //     is written to one is written. One whose `T` holds a string, an array or a map is written by `write_element`.
@@ -1187,6 +1328,7 @@ namespace pyco_script
         template <> inline constexpr bool COUNTED<string_t> = true;
         template <typename element> inline constexpr bool COUNTED<array_t<element>> = true;
         template <typename key, typename value> inline constexpr bool COUNTED<map_t<key, value>> = true;
+        template <typename type> inline constexpr bool COUNTED<owned_t<type>> = true;
         template <typename type> inline constexpr bool ARRAY = false;
         template <typename element, size_t count> inline constexpr bool ARRAY<element[count]> = true;
 
@@ -1222,7 +1364,7 @@ namespace pyco_script
             static_assert(__is_trivially_copyable(type), "a script's values are copied by their bytes, so this type's copy constructor, its assignment and its destructor are the compiler's");
             alignas(type) unsigned char bytes[sizeof(type)];
 
-            held_t(host_call_t *call, uint32_t index)
+            held_t(host_call_t *call, uint32_t index, bool (*copied)(host_call_t *, uint32_t, void *, uint32_t) = copy_argument)
             {
                 constexpr value_type_t KIND = number<type>();
                 if constexpr (KIND != value_type_t::none)
@@ -1230,7 +1372,7 @@ namespace pyco_script
                     const scalar_t given = argument(call, index, KIND);
                     __builtin_memcpy(bytes, &given, sizeof(type));
                 }
-                else if (!copy_argument(call, index, bytes, sizeof(type)))
+                else if (!copied(call, index, bytes, sizeof(type)))
                 {
                     __builtin_memset(bytes, 0, sizeof(type)); // of another size, which its row rules out
                 }
@@ -1256,8 +1398,10 @@ namespace pyco_script
         {
             static_assert(!same_t<type, text_t>::SAME, "a string a function writes is a `string_t &`, and `make_text` makes its next one");
             static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::mutable_reference, .in_place = false};
-            using held_t<type>::held_t;
 
+            taken_t(host_call_t *call, uint32_t index) : held_t<type>(call, index, hold_argument)
+            {
+            }
             void written(host_call_t *call, uint32_t index)
             {
                 write_bytes(call, index, this->bytes, sizeof(type));

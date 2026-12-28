@@ -714,8 +714,11 @@ What the script may rely on:
 - a `&mutable this` is exclusive for its call ([11](11-values-and-references.md#exclusivity)).
 
 The host copies and destroys state values only with the type's own copy and destroy, since they may hold strings and
-arrays ([below](#host-layouts)). A program is immutable and shared, and each value of its state is just memory: a
-thousand enemies are one program and a thousand structs, and a batch over them is a batch over a span of the struct.
+arrays ([below](#host-layouts)). A state that an entry was lent by `&` or `&mutable` stays until that entry has
+returned: where its script calls the host's `despawn` on the very state it runs on, the host lets the state go once the
+entry has ended, and a destroy or a write before that is refused. A program is immutable and shared, and each value of
+its state is just memory: a thousand enemies are one program and a thousand structs, and a batch over them is a batch
+over a span of the struct.
 
 ## Host layouts
 

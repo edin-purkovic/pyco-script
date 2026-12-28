@@ -56,7 +56,7 @@ namespace pyco_script
                                                   sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t),
                                                   5 * sizeof(uint32_t), sizeof(uint8_t), _SIGNATURE_WORDS * sizeof(uint32_t), sizeof(slot_t),
                                                   _METHOD_TABLE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_CONSTANT_WORDS * sizeof(uint32_t),
-                                                  _HOST_FUNCTION_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_TRAP_WORDS * sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(char)};
+                                                  _HOST_FUNCTION_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_TRAP_WORDS * sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(char), _TYPE_DEFAULT_WORDS * sizeof(uint32_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -2384,6 +2384,26 @@ namespace pyco_script
             return false;
         }
 
+        // The same of a field's default (03-3), which a script gives: of its distinct type's own type, one of a case's
+        // or a result's record, and of a handle the zero alone.
+        static bool _default_holds(const _verifier_t *verifier, uint32_t form, uint64_t value)
+        {
+            const text_form_t *held = &verifier->text_forms[form];
+            while (held->kind == text_kind_t::distinct)
+            {
+                held = &verifier->text_forms[held->operand];
+            }
+            if (held->kind == text_kind_t::handle)
+            {
+                return value == 0;
+            }
+            if (held->kind == text_kind_t::cases || held->kind == text_kind_t::result)
+            {
+                return value < verifier->memory_constant_count && verifier->memory_constants[5 * value] == held->operand;
+            }
+            return _host_value_holds(verifier, *held, value);
+        }
+
         // The host's constants the program uses, by their names, rising, each name where the previous one ended.
         static bool _host_constants_hold(_verifier_t *verifier)
         {
@@ -3100,6 +3120,20 @@ namespace pyco_script
                 if (!_forms_hold(verifier, taken, {.data = verifier->entry_forms, .count = verifier->entry_form_count}, entry[1], &forms))
                 {
                     return _rejected(verifier, rule_t::entry_form, function, NO_OFFSET);
+                }
+            }
+            // Each default a struct's field's, of its type, by the forms and then the fields, rising (03-3).
+            uint32_t words = 0;
+            const uint32_t *defaults = _view<uint32_t>(verifier, _section_t::type_defaults, &words);
+            for (uint32_t index = 0; index < words / _TYPE_DEFAULT_WORDS; index++)
+            {
+                const uint32_t *row = defaults + _TYPE_DEFAULT_WORDS * index;
+                const uint32_t *last = index == 0 ? nullptr : row - _TYPE_DEFAULT_WORDS;
+                bool rising = last == nullptr || last[0] < row[0] || (last[0] == row[0] && last[1] < row[1]);
+                bool field = rising && row[0] < verifier->text_form_count && verifier->text_forms[row[0]].kind == text_kind_t::structure && row[1] < verifier->text_forms[row[0]].child_count;
+                if (!field || !_default_holds(verifier, verifier->text_children[verifier->text_forms[row[0]].first_child + row[1]].form, uint64_t{row[3]} << 32 | row[2]))
+                {
+                    return _rejected(verifier, rule_t::type_default, NO_FUNCTION, NO_OFFSET);
                 }
             }
             uint32_t length = 0;

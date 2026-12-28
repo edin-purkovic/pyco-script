@@ -545,6 +545,8 @@ namespace pyco_script
                      sizeof(bytecode::text_format_t) * uint64_t{ir->format_count};
             // The structs' given layouts, and what it uses of its host (plans/007-boundary 01).
             bytes += sizeof(uint32_t) * (uint64_t{ir->layout_words.count} + ir->host_types.count + 5 * uint64_t{ir->host_constants.count}) + ir->host_names.count;
+            // The defaults its structs give their fields (03-3), four words each.
+            bytes += 4 * sizeof(uint32_t) * uint64_t{ir->type_defaults.count};
             // Its functions and their traps (02 B1): a row each, their forms and traps, a dot in each name, and their
             // signatures, six words, a type and a mode a value and a slot of three words.
             bytes += sizeof(uint32_t) * (15 * uint64_t{ir->host_functions.count} + uint64_t{ir->host_function_texts.count} + ir->host_function_traps.count + 3 * uint64_t{ir->host_traps.count}) + ir->host_functions.count + ir->host_traps.count;

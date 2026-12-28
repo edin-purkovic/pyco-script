@@ -863,6 +863,10 @@ namespace pyco_script
                 core::string_view_t name = declarations->types.data[asked.type].name;
                 bool alike = asked.other != UINT32_MAX;
                 uint32_t form = alike ? bytecode::TWO_TYPE_FORMS : bytecode::host_type_form(program, bytecode::name_hash(name));
+                if (!asked.asked && form == bytecode::NO_TYPE_FORM)
+                {
+                    continue; // one of the host's many that the program has nothing of
+                }
                 refused = !bytecode::keep_asked_type(program, asked.hash, name) || (alike && !bytecode::keep_asked_type(program, 0, declarations->types.data[asked.other].name)) ||
                           (form != bytecode::NO_TYPE_FORM && !bytecode::set_host_type_form(program, asked.hash, form));
             }

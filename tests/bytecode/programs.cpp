@@ -138,6 +138,11 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         uint32_t at = 0;
         kept = bytecode::add_text_format(&builder, memory->text_formats.data[index].form, memory->text_formats.data[index].specifier, &at) == bytecode::built_t::kept && at == index;
     }
+    for (uint32_t index = 0; memory && index + 3 < memory->type_defaults.count && kept; index += 4)
+    {
+        const uint32_t *words = memory->type_defaults.data + index;
+        kept = bytecode::add_type_default(&builder, {.form = words[0], .field = words[1], .value = uint64_t{words[3]} << 32 | words[2]});
+    }
     for (uint32_t index = 0; memory && index < memory->host_types.count && kept; index++)
     {
         kept = bytecode::add_host_type(&builder, memory->host_types.data[index]);

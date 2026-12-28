@@ -448,17 +448,18 @@ namespace pyco_script
 
         // A type a function may make values of, kept by the hash it is asked for by; a second type of that hash beside
         // the first.
-        static bool _ask(registry_t *registry, uint64_t hash, uint32_t type)
+        static bool _ask(registry_t *registry, uint64_t hash, uint32_t type, bool made = true)
         {
             const uint32_t *known = core::find(&registry->asked_places, hash);
             if (known != nullptr)
             {
                 asked_t &asked = registry->asked.data[*known];
                 asked.other = asked.type != type && asked.other == UINT32_MAX ? type : asked.other;
+                asked.asked = asked.asked || made;
                 return true;
             }
             uint32_t place = registry->asked.count;
-            return core::reserve_grown(&registry->asked, uint64_t{place} + 1) && core::insert(&registry->asked_places, hash, place) && core::push(&registry->asked, asked_t{.hash = hash, .type = type, .other = UINT32_MAX});
+            return core::reserve_grown(&registry->asked, uint64_t{place} + 1) && core::insert(&registry->asked_places, hash, place) && core::push(&registry->asked, asked_t{.hash = hash, .type = type, .other = UINT32_MAX, .asked = made});
         }
 
         // An array's or a map's type and what its row's own language calls it, by which a function that makes one finds
@@ -586,6 +587,7 @@ namespace pyco_script
         {
             core::string_view_t kept = {};
             bool named = spelling == nullptr || core::find(&registry->spellings, core::text(spelling)) != nullptr || (_keep(registry, core::text(spelling), &kept) && core::insert(&registry->spellings, kept, type));
+            named = named && (spelling == nullptr || _ask(registry, bytecode::name_hash(core::text(spelling)), type, false)); // for a host's own struct (03-3)
             return (named && (identity == nullptr || core::insert(&registry->identities, uint64_t{reinterpret_cast<uintptr_t>(identity)}, type))) || _no_memory(registry);
         }
 

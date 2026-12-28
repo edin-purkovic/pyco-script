@@ -720,7 +720,7 @@ namespace pyco_script
         void append_shown(clipped_t *out, string_view_t text)
         {
             uint32_t at = 0;
-            while (at < text.length)
+            while (at < text.length && !out->cut) // no more of it is shown
             {
                 uint32_t whole = valid_utf8_length(text.data + at, text.length - at);
                 uint32_t plain = 0;

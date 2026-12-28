@@ -281,7 +281,7 @@ void what_a_script_fills_is_the_contexts_or_its_hosts(test::context_t *context)
         const argument_t reading[] = {_of(&name), _of(&name), _of(&gave)};
         right = right && call(running, find(program, "both", "function(&a string, &b string) int"), reading, 3) == call_status_t::returned && gave == 16;
         PYCO_SCRIPT_CHECK(context, right);
-        vm::release_area(&running->machine, bytecode::entry_callee(&program->verified, add._index).places[0].record, reinterpret_cast<uint8_t *>(&own));
+        PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("[]int"), &own, sizeof(own)));
         destroy(running);
         PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
         core::destroy(&tracking);
@@ -392,16 +392,9 @@ void what_is_lent_for_writing_is_held_as_its_host_says(test::context_t *context)
     const argument_t owning[] = {_of(&one), _own(&name), _of(&items), _of(&given)};
     PYCO_SCRIPT_CHECK(context, call(running, made, owning, 4) == call_status_t::mismatched && same_text(trap_message(running), "`made`: result 0 is given as the host's own, and is the context's: copy it into memory of your own once it is given"));
     PYCO_SCRIPT_CHECK(context, call(running, rename_all, renaming, 1, {.run_allocator = context->allocator, .step_budget = 0}) == call_status_t::mismatched);
-    // The host's own given back, as its `destroy` will (03-3).
-    const function_t OWNERS[] = {fill, say, ask, grow};
-    void *const OWN[] = {&own, &noted, &perhaps, &listed};
-    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(OWNERS); index++)
-    {
-        vm::release_area(&running->machine, bytecode::entry_callee(&program->verified, OWNERS[index]._index).places[0].record, static_cast<uint8_t *>(OWN[index]));
-    }
-    uint32_t text = bytecode::entry_callee(&program->verified, find(program, "rename", "function(&mutable name string)")._index).places[0].record;
-    vm::release_area(&running->machine, text, reinterpret_cast<uint8_t *>(&names[0]));
-    vm::release_area(&running->machine, text, reinterpret_cast<uint8_t *>(&names[1]));
+    // The host's own given back.
+    PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("kept"), &own, sizeof(own)) && destroy(running, program, type_spelled("note"), &noted, sizeof(noted)) && destroy(running, program, type_spelled("?string"), &perhaps, sizeof(perhaps)) &&
+                                   destroy(running, program, type_spelled("listed"), &listed, sizeof(listed)) && destroy(running, program, type_spelled("string"), &names[0], sizeof(string_t)) && destroy(running, program, type_spelled("string"), &names[1], sizeof(string_t)));
     destroy(other);
     destroy(running);
     PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
@@ -567,7 +560,7 @@ void what_a_host_owns_outlives_the_entry_around(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, strcmp(_kept_here.said, "`add`: argument 0 is the host's own, and the entry this one would stand inside has an allocator of its own, whose memory it would keep") == 0);
     PYCO_SCRIPT_CHECK(context, call(running, keeps, giving, 1) == call_status_t::returned && gave == 1 && _kept_here.said[0] == 0);
     PYCO_SCRIPT_CHECK(context, elements_of(_kept_here.own).count == 1 && elements_of(_kept_here.own).first[0] == 9);
-    vm::release_area(&running->machine, bytecode::entry_callee(&program->verified, find(program, "add", "function(&mutable items []int, n int)")._index).places[0].record, reinterpret_cast<uint8_t *>(&_kept_here.own));
+    PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("[]int"), &_kept_here.own, sizeof(_kept_here.own)));
     destroy(running);
     PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
     core::destroy(&tracking);

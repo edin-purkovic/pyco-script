@@ -773,6 +773,16 @@ namespace pyco_script
             uint64_t value;
         };
 
+        // The default that a struct a host may keep a value of gives one of its fields itself (plans/007-boundary
+        // 03-3): the struct by its text type, the field's place in it, and the value, as a host constant's is. None
+        // where that is zero and so is its type's.
+        struct type_default_t
+        {
+            uint32_t text_type;
+            uint32_t field;
+            uint64_t value;
+        };
+
         // A function of its host's the program calls (plans/007-boundary 02 B1, N1, N9): its module's path, or for a
         // method its type, by its text type, whose name holds the module; its own name; its signature; what it may
         // touch; a text type for each parameter and then each declared result; and the traps it may raise, by their
@@ -865,6 +875,7 @@ namespace pyco_script
             core::array_t<host_trap_t> host_traps;
             core::array_t<char> root_path;       // the root module's dotted path, `main`
             core::array_t<uint32_t> entry_texts; // of the functions a host can call, each one's a run (03-2)
+            core::array_t<type_default_t> type_defaults;
             core::array_t<char> host_names; // `test.LIMIT`, each constant's, and the functions' and the traps'
             // The distinct formats the built functions' text writes give, a text type's and a specifier each, as the
             // builder meets them (005/05 R27): a count no pass changes, which codegen holds E9913 to, so an

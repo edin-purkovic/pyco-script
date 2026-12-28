@@ -1,0 +1,111 @@
+// api/lent.cpp - the memory that entries which still run were lent, and that a script lent to the host's function in
+// progress (plans/007-boundary 03 T5, T6): what an entry started inside them may be lent, and what the host may write
+// over or let go meanwhile (AQ726).
+
+#include "api.h"
+
+#include <string.h>
+
+namespace pyco_script
+{
+    namespace api
+    {
+        bool is_span(const bytecode::verified_program_t *program, const bytecode::host_place_t &place)
+        {
+            return place.record != bytecode::NO_RECORD && bytecode::record(bytecode::program(program), place.record).kind == bytecode::record_kind_t::span;
+        }
+
+        range_t range_of(const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const void *address, uint64_t size)
+        {
+            if (!place.writes && place.mode == bytecode::parameter_mode_t::value)
+            {
+                return {};
+            }
+            const uint8_t *from = static_cast<const uint8_t *>(address);
+            if (is_span(program, place))
+            {
+                bytecode::span_slot_t span = {};
+                memcpy(&span, address, sizeof(span));
+                from = span.address;
+                size = uint64_t{span.length} * span.size;
+            }
+            return {.from = from, .to = from + size, .writes = place.writes};
+        }
+
+        bool overlaps(const range_t &one, const range_t &other)
+        {
+            return one.from != one.to && other.from != other.to && one.from < other.to && other.from < one.to;
+        }
+
+        // Whether `range` lies in a block that the value at `place`, or an element of its span, holds to any depth: of
+        // one given by value too, whose blocks the entry's own copy shares.
+        static bool _is_reached(const vm::context_t &machine, const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const void *address, uint64_t size, const range_t &range)
+        {
+            const uint8_t *at = static_cast<const uint8_t *>(address);
+            const range_t lent = is_span(program, place) ? range_of(program, place, address, size) : range_t{.from = at, .to = at + size, .writes = place.writes};
+            if (!place.counted || lent.from == lent.to)
+            {
+                return false;
+            }
+            uint32_t type = is_span(program, place) ? bytecode::record(bytecode::program(program), place.record).fields.data[0] : bytecode::RECORD_BASE + place.record;
+            uint64_t stride = bytecode::record_layout(program, type - bytecode::RECORD_BASE).size;
+            return vm::is_reached(&machine, program, type, lent.from, static_cast<uint64_t>(lent.to - lent.from) / stride, range.from, range.to);
+        }
+
+        // What the script lent to the host's function in progress, at `place`; empty for a scalar.
+        static range_t _lent_on(const vm::context_t &machine, const bytecode::host_place_t &place, const uint8_t **address, uint64_t *size)
+        {
+            if (place.record == bytecode::NO_RECORD)
+            {
+                return {};
+            }
+            *address = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(vm::arguments_of(machine.host_call)[place.at]));
+            *size = bytecode::record_layout(machine.program, place.record).size;
+            // By value too: the function has the script's own memory for it, to read.
+            return is_span(machine.program, place) ? range_of(machine.program, place, *address, *size) : range_t{.from = *address, .to = *address + *size, .writes = place.writes};
+        }
+
+        standing_t standing_of(const vm::context_t &machine, const range_t &range, bool reached)
+        {
+            const uint8_t *address = nullptr;
+            uint64_t size = 0;
+            const uint32_t parameters = machine.host_call != nullptr ? machine.host_call->callee->parameter_count : 0;
+            for (uint32_t at = 0; at < parameters && range.from != range.to; at++)
+            {
+                const range_t given = _lent_on(machine, machine.host_call->callee->places[at], &address, &size);
+                if (overlaps(range, given))
+                {
+                    bool inside = given.from <= range.from && range.to <= given.to;
+                    return {.how = !inside ? lent_t::past : range.writes && !given.writes ? lent_t::read : lent_t::on, .holder = {}, .writes = given.writes};
+                }
+            }
+            for (uint32_t at = 0; at < parameters && reached; at++)
+            {
+                const bytecode::host_place_t &place = machine.host_call->callee->places[at];
+                if (place.writes && place.counted && _lent_on(machine, place, &address, &size).from != nullptr && _is_reached(machine, machine.program, place, address, size, range))
+                {
+                    return {.how = lent_t::on, .holder = {}, .writes = true};
+                }
+            }
+            for (const vm::entry_t *entry = machine.entry; entry != nullptr && range.from != range.to; entry = entry->outer)
+            {
+                // Each entry's program stands in the record of the one it started, and the innermost's on the context.
+                const bytecode::verified_program_t *program = machine.program;
+                for (const vm::entry_t *inner = machine.entry; inner != entry; inner = inner->outer)
+                {
+                    program = inner->program;
+                }
+                for (uint32_t at = 0; entry->callee != nullptr && at < entry->callee->parameter_count + entry->callee->declared_count; at++)
+                {
+                    const bytecode::host_place_t &place = entry->callee->places[at];
+                    const range_t held = range_of(program, place, entry->values[at].address, entry->values[at].size);
+                    if (((range.writes || held.writes) && overlaps(range, held)) || (reached && _is_reached(machine, program, place, entry->values[at].address, entry->values[at].size, range)))
+                    {
+                        return {.how = lent_t::held, .holder = bytecode::function(bytecode::program(program), entry->callee->function).name, .writes = held.writes};
+                    }
+                }
+            }
+            return {.how = lent_t::none, .holder = {}, .writes = false};
+        }
+    } // namespace api
+} // namespace pyco_script

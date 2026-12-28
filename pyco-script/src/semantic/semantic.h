@@ -492,6 +492,9 @@ namespace pyco_script
         // A host's type or constant the program uses: a name of its source reaches it, or what one reaches is made of
         // it (20, plans/007-boundary 01 Q6). A program records these alone (D18).
         constexpr uint32_t SYMBOL_HOST_USED = 1u << 13;
+        // A field whose declaration gives its default, which its type's need not be (06): what a host's own value
+        // begins with (20, plans/007-boundary 03-3).
+        constexpr uint32_t SYMBOL_OWN_DEFAULT = 1u << 14;
         // R12's two limits: how deep one instance may ask for another (E9923), and the source bytes a program's
         // instances are charged together, past a floor, for each byte of its source (E9924).
         constexpr uint32_t INSTANCE_DEPTH_MAXIMUM = 64;

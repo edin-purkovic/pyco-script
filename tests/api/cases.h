@@ -122,6 +122,18 @@ void a_call_grows_with_what_it_is_lent(pyco_script::test::context_t *context);
 void every_type_crosses_by_every_mode(pyco_script::test::context_t *context);
 void drawn_types_cross_by_every_mode(pyco_script::test::context_t *context);
 
+// own_tests.cpp: values of a script's types in the host's own memory.
+void a_hosts_own_values_are_what_was_done_to_them(pyco_script::test::context_t *context);
+void a_hosts_own_value_begins_as_its_fields_do(pyco_script::test::context_t *context);
+void a_types_default_takes_its_sources_room(pyco_script::test::context_t *context);
+void a_hosts_own_value_is_written_over_by_its_own_part(pyco_script::test::context_t *context);
+void a_hosts_own_value_is_held_to_its_type(pyco_script::test::context_t *context);
+void a_hosts_struct_stands_for_a_scripts(pyco_script::test::context_t *context);
+void a_hosts_own_value_is_its_programs_and_its_contexts(pyco_script::test::context_t *context);
+void a_state_that_an_entry_was_lent_stays_until_it_returns(pyco_script::test::context_t *context);
+void a_functions_own_copy_is_written_as_its_hosts_values_are(pyco_script::test::context_t *context);
+void what_the_context_holds_is_not_its_hosts_to_let_go(pyco_script::test::context_t *context);
+
 // program_tests.cpp: a value given to an entry of another program than its own.
 void a_value_is_its_programs(pyco_script::test::context_t *context);
 void a_hosts_function_gives_values_of_its_callers_program(pyco_script::test::context_t *context);

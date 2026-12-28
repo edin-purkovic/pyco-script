@@ -378,8 +378,7 @@ void an_entry_takes_and_gives_every_kind_of_value(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, call(running, find(program, "made_sized", "function(n int) sized"), made, 2) == call_status_t::returned && sized.words[0] != nullptr);
         const argument_t measured[] = {_of(&sized), _of(&gave)};
         PYCO_SCRIPT_CHECK(context, call(running, find(program, "sized_of", "function(value sized) int"), measured, 2) == call_status_t::returned && gave == 3);
-        // The state's counts are the host's, given back here as its `destroy` will (03-3).
-        vm::release_area(&running->machine, bytecode::entry_callee(&program->verified, grow._index).places[0].record, reinterpret_cast<uint8_t *>(&mover));
+        PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("mover"), &mover, sizeof(mover))); // the state's counts are the host's
         release_results(running);
         destroy(running);
         destroy(program);

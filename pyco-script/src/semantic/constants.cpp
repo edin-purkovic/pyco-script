@@ -2201,6 +2201,7 @@ namespace pyco_script
                 return; // its own type's length needs it: no type is known to check it against, and the cycle's E0210 is its report
             }
             uint32_t node = _default_node(checker, field);
+            _row(checker, field).flags |= node != 0 ? SYMBOL_OWN_DEFAULT : 0u;
             symbol_t own = _own_member_of(checker, field);
             if (node != 0 && own._value != 0 && own._value != field._value)
             {

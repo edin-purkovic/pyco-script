@@ -410,36 +410,37 @@ namespace pyco_script
             return first < second;
         }
 
+        static bool _default_before(const bytecode::type_default_t &first, const bytecode::type_default_t &second, void *user_data)
+        {
+            PYCO_SCRIPT_UNUSED(user_data);
+            return first.form < second.form || (first.form == second.form && first.field < second.field);
+        }
+
         static bool _string_of(_function_state_t *state, uint32_t string, uint32_t *index);
+
+        // A value the block holds for its host, of a text type, as the block names it: a string's and a struct
+        // constant's by its place among the block's.
+        static bool _host_value_of(_function_state_t *state, uint32_t text_type, uint64_t value, uint64_t *out)
+        {
+            const ir::text_type_t *text = &state->ir->text_types.data[text_type];
+            while (text->kind == ir::text_kind_t::distinct)
+            {
+                text = &state->ir->text_types.data[text->base];
+            }
+            uint32_t index = 0;
+            bool string = text->kind == ir::text_kind_t::string;
+            bool named = string || ir::is_structure(text->type);
+            bool kept = !named || (string ? _string_of(state, static_cast<uint32_t>(value), &index) : _constant_of(state, static_cast<uint32_t>(value), &index));
+            *out = named ? index : value;
+            return kept;
+        }
 
         // A constant of the host's, its value as the block names it (`bytecode::host_constant_t`).
         static bool _add_host_constant(_function_state_t *state, const ir::host_constant_t &row)
         {
             const ir::program_t *ir = state->ir;
-            const ir::text_type_t &text = ir->text_types.data[row.text_type];
-            bytecode::host_constant_t made = {.name = {.data = ir->host_names.data + row.name_first, .length = row.name_length}, .form = 0, .value = row.value};
-            uint32_t index = 0;
-            if (!_text_form_of(state, row.text_type, &made.form))
-            {
-                return false;
-            }
-            if (text.kind == ir::text_kind_t::string)
-            {
-                if (!_string_of(state, static_cast<uint32_t>(row.value), &index))
-                {
-                    return false;
-                }
-                made.value = index;
-            }
-            else if (ir::is_structure(text.type))
-            {
-                if (!_constant_of(state, static_cast<uint32_t>(row.value), &index))
-                {
-                    return false;
-                }
-                made.value = index;
-            }
-            return bytecode::add_host_constant(state->builder, made);
+            bytecode::host_constant_t made = {.name = {.data = ir->host_names.data + row.name_first, .length = row.name_length}, .form = 0, .value = 0};
+            return _text_form_of(state, row.text_type, &made.form) && _host_value_of(state, row.text_type, row.value, &made.value) && bytecode::add_host_constant(state->builder, made);
         }
 
         // The forms of a signature's values, a run of `texts` from `first`: a parameter's each, then a declared
@@ -473,6 +474,28 @@ namespace pyco_script
                 }
             }
             core::destroy(&forms);
+            return kept;
+        }
+
+        // The defaults that structs give their own fields, by the structs' forms and then by the fields, rising (03-3).
+        static bool _add_type_defaults(_function_state_t *state)
+        {
+            const ir::program_t *ir = state->ir;
+            core::array_t<bytecode::type_default_t> rows = {.allocator = state->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < ir->type_defaults.count && kept; index++)
+            {
+                const ir::type_default_t &row = ir->type_defaults.data[index];
+                bytecode::type_default_t made = {.form = 0, .field = row.field, .value = 0};
+                uint32_t type = ir->text_children.data[ir->text_types.data[row.text_type].first_child + row.field].text_type;
+                kept = _text_form_of(state, row.text_type, &made.form) && _host_value_of(state, type, row.value, &made.value) && core::push(&rows, made);
+            }
+            kept = kept && core::stable_sort<bytecode::type_default_t>({.data = rows.data, .count = rows.count}, _default_before, nullptr, state->allocator);
+            for (uint32_t index = 0; index < rows.count && kept; index++)
+            {
+                kept = bytecode::add_type_default(state->builder, rows.data[index]);
+            }
+            core::destroy(&rows);
             return kept;
         }
 
@@ -528,7 +551,7 @@ namespace pyco_script
                 kept = _add_host_constant(state, ir->host_constants.data[index]);
             }
             core::destroy(&forms);
-            return kept && _add_host_functions(state, 0) && _add_callables(state);
+            return kept && _add_host_functions(state, 0) && _add_callables(state) && _add_type_defaults(state);
         }
 
         // `text` onto the forms' walk, waited on by the type below it, or an array's element or a map's value. The walk

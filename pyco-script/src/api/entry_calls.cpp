@@ -34,14 +34,6 @@ namespace pyco_script
             const argument_t *values;
             core::clipped_t why;
         };
-
-        // Memory lent to an entry, or to a host's function by a script.
-        struct _range_t
-        {
-            const uint8_t *from;
-            const uint8_t *to;
-            bool writes;
-        };
     } // namespace
 
     // The refusal begun with whose call it is, and which of its values, counted from 0 as the signature lists them.
@@ -57,11 +49,6 @@ namespace pyco_script
             core::append(&asked->why, result ? "result " : "argument ");
             core::append_unsigned(&asked->why, value - (result ? asked->callee->parameter_count : 0));
         }
-    }
-
-    static bool _is_span(const bytecode::verified_program_t *program, const bytecode::host_place_t &place)
-    {
-        return place.record != bytecode::NO_RECORD && bytecode::record(bytecode::program(program), place.record).kind == bytecode::record_kind_t::span;
     }
 
     // Whether a value stands where one of its type does: its size, its address, a text for a string, a span's elements.
@@ -121,7 +108,7 @@ namespace pyco_script
                 return false;
             }
         }
-        if (_is_span(asked->program, place))
+        if (api::is_span(asked->program, place))
         {
             bytecode::span_slot_t span = {};
             memcpy(&span, value.address, sizeof(span));
@@ -138,35 +125,6 @@ namespace pyco_script
         return true;
     }
 
-    // An empty span overlaps nothing, wherever it stands (11 "Exclusivity").
-    static bool _overlaps(const _range_t &one, const _range_t &other)
-    {
-        return one.from != one.to && other.from != other.to && one.from < other.to && other.from < one.to;
-    }
-
-    // What the entry is lent of value `index`, or writes: of a by-value one it has a copy of its own, so nothing.
-    static _range_t _range_of(const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const void *address, uint64_t size)
-    {
-        if (!place.writes && place.mode == bytecode::parameter_mode_t::value)
-        {
-            return {};
-        }
-        const uint8_t *from = static_cast<const uint8_t *>(address);
-        if (_is_span(program, place))
-        {
-            bytecode::span_slot_t span = {};
-            memcpy(&span, address, sizeof(span));
-            from = span.address;
-            size = uint64_t{span.length} * span.size;
-        }
-        return {.from = from, .to = from + size, .writes = place.writes};
-    }
-
-    static void _say_mode(core::clipped_t *why, bool writes)
-    {
-        core::append(why, writes ? " by `&mutable`" : " by `&`");
-    }
-
     // Whether nothing the entry writes meets anything else it is lent (T5).
     static bool _is_apart(_asked_t *asked)
     {
@@ -178,11 +136,11 @@ namespace pyco_script
             {
                 continue;
             }
-            _range_t written = _range_of(asked->program, callee.places[index], asked->values[index].address, asked->values[index].size);
+            api::range_t written = api::range_of(asked->program, callee.places[index], asked->values[index].address, asked->values[index].size);
             for (uint32_t other = 0; other < count; other++)
             {
                 bool before = other < index && callee.places[other].writes; // that pair is asked already
-                if (other != index && !before && _overlaps(written, _range_of(asked->program, callee.places[other], asked->values[other].address, asked->values[other].size)))
+                if (other != index && !before && api::overlaps(written, api::range_of(asked->program, callee.places[other], asked->values[other].address, asked->values[other].size)))
                 {
                     _begin(asked, index);
                     core::append(&asked->why, " is written, and lies over ");
@@ -201,66 +159,31 @@ namespace pyco_script
     // than was lent.
     static bool _is_free(_asked_t *asked)
     {
-        const vm::context_t &machine = asked->context->machine;
         const bytecode::entry_callee_t &callee = *asked->callee;
-        const host_call_t *call = machine.host_call;
         for (uint32_t index = 0; index < callee.parameter_count + callee.declared_count; index++)
         {
-            const _range_t range = _range_of(asked->program, callee.places[index], asked->values[index].address, asked->values[index].size);
-            if (range.from == range.to)
+            const api::range_t range = api::range_of(asked->program, callee.places[index], asked->values[index].address, asked->values[index].size);
+            const api::standing_t standing = api::standing_of(asked->context->machine, range, false);
+            switch (standing.how)
             {
+            case api::lent_t::none:
+            case api::lent_t::on:
                 continue;
-            }
-            bool lent = false;
-            for (uint32_t at = 0; at < call->callee->parameter_count && !lent; at++)
-            {
-                const bytecode::host_place_t &place = call->callee->places[at];
-                if (place.record == bytecode::NO_RECORD)
-                {
-                    continue;
-                }
-                const uint8_t *address = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(vm::arguments_of(call)[place.at]));
-                _range_t given = {.from = address, .to = address + bytecode::record_layout(machine.program, place.record).size, .writes = place.writes};
-                given = _is_span(machine.program, place) ? _range_of(machine.program, place, address, 0) : given;
-                if (!_overlaps(range, given))
-                {
-                    continue;
-                }
-                bool inside = given.from <= range.from && range.to <= given.to;
-                if (!inside || (range.writes && !given.writes))
-                {
-                    _begin(asked, index);
-                    core::append(&asked->why, inside ? " is written, and the script lent it to the host's function" : " reaches past what the script lent to the host's function");
-                    if (inside)
-                    {
-                        _say_mode(&asked->why, false);
-                    }
-                    return false;
-                }
-                lent = true;
-            }
-            for (const vm::entry_t *entry = machine.entry; entry != nullptr && !lent; entry = entry->outer)
-            {
-                // Each entry's program stands in the record of the one it started, and the innermost's on the context.
-                const bytecode::verified_program_t *program = machine.program;
-                for (const vm::entry_t *inner = machine.entry; inner != entry; inner = inner->outer)
-                {
-                    program = inner->program;
-                }
-                for (uint32_t at = 0; entry->callee != nullptr && at < entry->callee->parameter_count + entry->callee->declared_count; at++)
-                {
-                    const _range_t held = _range_of(program, entry->callee->places[at], entry->values[at].address, entry->values[at].size);
-                    if ((range.writes || held.writes) && _overlaps(range, held))
-                    {
-                        _begin(asked, index);
-                        core::append(&asked->why, " is held by `");
-                        core::append(&asked->why, bytecode::function(bytecode::program(program), entry->callee->function).name);
-                        core::append(&asked->why, "`, which the context still runs,");
-                        _say_mode(&asked->why, held.writes);
-                        core::append(&asked->why, ": start this entry once that one has ended, or have the script lend it to the host's function");
-                        return false;
-                    }
-                }
+            case api::lent_t::read:
+                _begin(asked, index);
+                core::append(&asked->why, " is written, and the script lent it to the host's function by `&`");
+                return false;
+            case api::lent_t::past:
+                _begin(asked, index);
+                core::append(&asked->why, " reaches past what the script lent to the host's function");
+                return false;
+            case api::lent_t::held:
+                _begin(asked, index);
+                core::append(&asked->why, " is held by `");
+                core::append(&asked->why, standing.holder);
+                core::append(&asked->why, standing.writes ? "`, which the context still runs, by `&mutable`" : "`, which the context still runs, by `&`");
+                core::append(&asked->why, ": start this entry once that one has ended, or have the script lend it to the host's function");
+                return false;
             }
         }
         return true;
@@ -282,7 +205,7 @@ namespace pyco_script
         {
             const bytecode::host_place_t &place = asked->callee->places[index];
             const argument_t &value = asked->values[index];
-            const _range_t range = _range_of(asked->program, place, value.address, value.size);
+            const api::range_t range = api::range_of(asked->program, place, value.address, value.size);
             if (place.writes && place.counted && value.kind == argument_kind_t::owned && !vm::is_lent_on(&machine, machine.program, range.from, static_cast<uint64_t>(range.to - range.from)))
             {
                 _begin(asked, index);

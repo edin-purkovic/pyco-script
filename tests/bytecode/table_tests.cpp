@@ -150,7 +150,7 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             // A call through a function value raises a call's (006/01 R1); `sort_by`'s fixed row a sort's and its keys'
             // length's.
             bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::call_function || opcode == bytecode::opcode_t::member_call ||
-                           opcode == bytecode::opcode_t::member_call_mutable || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
+                           opcode == bytecode::opcode_t::member_call_mutable || opcode == bytecode::opcode_t::host_call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
                            (info.format == format_t::optional_at && info.traps == bytecode::TRAP_NONE_UNWRAPPED) ||
                            ((opcode == bytecode::opcode_t::equal_records || opcode == bytecode::opcode_t::not_equal_records) && info.traps == bytecode::TRAP_BUDGET_EXHAUSTED);
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY | bytecode::TRAP_ARRAY_EMPTY | bytecode::TRAP_EMPTY_SEPARATOR;
@@ -321,16 +321,17 @@ void the_pages_hold_their_rows(test::context_t *context)
 void types_and_traps_are_the_irs(test::context_t *context)
 {
     // The traps by name and in order, and the types in core's order with their spellings (03).
-    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::empty_interface) + 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, ir::TRAP_COUNT);
     for (uint32_t index = 0; index < bytecode::TRAP_COUNT; index++)
     {
         PYCO_SCRIPT_CHECK(context, core::equal(bytecode::trap_name(static_cast<bytecode::trap_t>(index)), ir::trap_name(static_cast<ir::trap_t>(index))));
         PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::trap_bit(static_cast<bytecode::trap_t>(index)), ir::trap_bit(static_cast<ir::trap_t>(index)));
     }
     // The operations that raise a trap no evaluator computes, which codegen lowers each to the row of its name, raise
-    // the same kinds in both tables (G3): a step the budget's, a call the depth's and the room's too, `trap` assert's.
-    const ir::opcode_t controls[] = {ir::opcode_t::step, ir::opcode_t::call, ir::opcode_t::trap};
-    const bytecode::opcode_t rows[] = {bytecode::opcode_t::step, bytecode::opcode_t::call, bytecode::opcode_t::trap};
+    // the same kinds in both tables (G3): a step the budget's, a call the depth's and the room's too, `trap` assert's,
+    // and a host's function's its three ends (007-boundary 02).
+    const ir::opcode_t controls[] = {ir::opcode_t::step, ir::opcode_t::call, ir::opcode_t::trap, ir::opcode_t::host_call};
+    const bytecode::opcode_t rows[] = {bytecode::opcode_t::step, bytecode::opcode_t::call, bytecode::opcode_t::trap, bytecode::opcode_t::host_call};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(controls); index++)
     {
         PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::opcode_info(rows[index]).traps, ir::operation_info(controls[index]).traps);

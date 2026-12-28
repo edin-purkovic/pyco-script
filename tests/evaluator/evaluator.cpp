@@ -445,6 +445,7 @@ namespace pyco_script
             case format_t::switch_table:
                 return instruction.a < frame_size;
             case format_t::call:
+            case format_t::host_call:
                 return static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c) <= frame_size;
             case format_t::member_call:
                 // Its window, the receiver's register a among it, and its interface slot's reference (006/02 R6).
@@ -587,6 +588,16 @@ namespace pyco_script
                 {
                     uint8_t shadow = shadows[instruction.a + slot];
                     held = callee.parameters.data[slot] == bytecode::type_t::address ? _is_reference(shadow) : _is_set(shadow) && bytecode::set_within(_set_of(shadow), callee.parameters.data[slot]);
+                }
+            }
+            else if (info.format == format_t::host_call)
+            {
+                // A call of the host's: its arguments by its signature's parameters (007-boundary 02).
+                const bytecode::signature_t taken = bytecode::signature(machine->program, bytecode::host_function(machine->program, instruction.word).signature);
+                for (uint32_t slot = 0; slot < instruction.b && held; slot++)
+                {
+                    uint8_t shadow = shadows[instruction.a + slot];
+                    held = taken.parameters.data[slot] == bytecode::type_t::address ? _is_reference(shadow) : _is_set(shadow) && bytecode::set_within(_set_of(shadow), taken.parameters.data[slot]);
                 }
             }
             else if (info.format == format_t::call_function)
@@ -7073,6 +7084,325 @@ namespace pyco_script
             return true;
         }
 
+        // ---- the host's functions (plans/007-boundary 02 B9) --------------------------------------------------------
+
+        // A value of `type`, a scalar's or a record's, read from its leaves into the bytes at `to`, each string, array
+        // and map made anew and counted once. It recurses as deep as its type nests, which `RECORD_DEPTH_MAXIMUM`
+        // bounds, since a host's type is made of types declared before it. False when refused.
+        static bool _import(_machine_t *machine, uint32_t type, uint8_t *to, host_caller::reading_t *from)
+        {
+            if (type < bytecode::TYPE_COUNT)
+            {
+                uint64_t bits = host_caller::next(from);
+                memcpy(to, &bits, bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size);
+                return true;
+            }
+            uint32_t record = type - bytecode::RECORD_BASE;
+            const bytecode::record_t row = bytecode::record(machine->program, record);
+            switch (row.kind)
+            {
+            case bytecode::record_kind_t::string:
+            {
+                core::string_view_t text = host_caller::text_at(*from, host_caller::next(from));
+                uint64_t word = text.length == 0 ? 0 : _new_text(machine, text.length);
+                if (word != 0)
+                {
+                    memcpy(machine->texts.data[word - 1].bytes.data, text.data, text.length);
+                }
+                memcpy(to, &word, sizeof(word));
+                return word != 0 || text.length == 0;
+            }
+            case bytecode::record_kind_t::array:
+            {
+                uint32_t count = 0;
+                host_caller::reading_t elements = host_caller::elements_at(*from, host_caller::next(from), &count);
+                uint32_t element = row.fields.data[0];
+                uint64_t stride = _stride_of(machine, element);
+                uint64_t word = count == 0 ? 0 : _new_array(machine, element, count, count);
+                memcpy(to, &word, sizeof(word));
+                core::array_t<uint8_t> bytes = {.allocator = machine->texts.allocator}; // the tables may move as parts are made
+                bool kept = (word != 0 || count == 0) && core::resize(&bytes, static_cast<uint32_t>(stride));
+                for (uint32_t index = 0; index < count && kept; index++)
+                {
+                    memset(bytes.data, 0, bytes.count);
+                    kept = _import(machine, element, bytes.data, &elements);
+                    memcpy(machine->arrays.data[word - 1].bytes.data + index * stride, bytes.data, bytes.count);
+                }
+                core::destroy(&bytes);
+                return kept;
+            }
+            case bytecode::record_kind_t::map:
+            {
+                uint32_t count = 0;
+                host_caller::reading_t entries = host_caller::elements_at(*from, host_caller::next(from), &count);
+                uint32_t key = row.fields.data[0];
+                uint32_t value = row.fields.data[1];
+                uint64_t word = 0;
+                core::array_t<uint8_t> entry = {.allocator = machine->texts.allocator};
+                uint64_t key_size = _stride_of(machine, key);
+                uint64_t entry_size = key_size + _stride_of(machine, value);
+                bool kept = core::resize(&entry, static_cast<uint32_t>(entry_size));
+                for (uint32_t index = 0; index < count && kept; index++)
+                {
+                    // As an insertion of a new key, its room grown as one's is (AQ255).
+                    memset(entry.data, 0, entry.count);
+                    kept = _import(machine, key, entry.data, &entries) && _import(machine, value, entry.data + key_size, &entries);
+                    bool limited = false;
+                    _map_t *own = kept ? _own_map(machine, reinterpret_cast<uint8_t *>(&word), key, value, true, &limited) : nullptr;
+                    kept = own != nullptr && core::resize(&own->bytes, static_cast<uint32_t>(own->bytes.count + entry_size)) && core::push(&own->dead, uint8_t{0});
+                    if (kept)
+                    {
+                        memcpy(_entry_of(machine, own, own->used), entry.data, entry.count);
+                        own->used++;
+                        own->length++;
+                    }
+                }
+                core::destroy(&entry);
+                memcpy(to, &word, sizeof(word));
+                return kept;
+            }
+            case bytecode::record_kind_t::enumeration:
+            {
+                uint32_t tag = static_cast<uint32_t>(host_caller::next(from));
+                memcpy(to, &tag, sizeof(tag));
+                bool kept = true;
+                for (uint32_t field = 0; field < row.fields.count && kept; field++)
+                {
+                    // Every case's leaves stand there, all but its own zero, whose bytes are the union's.
+                    uint32_t payload = 0;
+                    uint64_t place = _field_place(machine, record, field, &payload);
+                    alignas(16) uint8_t passed[16] = {};
+                    core::array_t<uint8_t> other = {.allocator = machine->texts.allocator};
+                    uint64_t size = _stride_of(machine, payload);
+                    bool own = field == tag;
+                    kept = own || size <= sizeof(passed) || core::resize(&other, static_cast<uint32_t>(size));
+                    kept = kept && _import(machine, payload, own ? to + place : size <= sizeof(passed) ? passed : other.data, from);
+                    core::destroy(&other);
+                }
+                return kept;
+            }
+            case bytecode::record_kind_t::optional:
+            {
+                bool kept = _import(machine, row.fields.data[0], to, from);
+                to[_presence_of(machine, record)] = static_cast<uint8_t>(host_caller::next(from));
+                return kept;
+            }
+            case bytecode::record_kind_t::structure:
+            case bytecode::record_kind_t::fixed:
+            case bytecode::record_kind_t::vector:
+            case bytecode::record_kind_t::quaternion:
+            case bytecode::record_kind_t::matrix:
+            {
+                bool kept = true;
+                for (uint32_t field = 0; field < _field_count(machine, record) && kept; field++)
+                {
+                    uint32_t part = 0;
+                    uint64_t place = _field_place(machine, record, field, &part);
+                    kept = _import(machine, part, to + place, from);
+                }
+                return kept;
+            }
+            case bytecode::record_kind_t::span:
+            case bytecode::record_kind_t::function:
+            case bytecode::record_kind_t::interface:
+                break;
+            }
+            return false; // no type a host's value holds
+        }
+
+        // The value at `at` of a call's place written over by `value`, what it held released.
+        static bool _import_over(_machine_t *machine, uint32_t type, uint8_t *at, const host_caller::value_t *value)
+        {
+            core::array_t<uint8_t> made = {.allocator = machine->texts.allocator};
+            uint64_t size = _stride_of(machine, type);
+            host_caller::reading_t from = host_caller::reading(value);
+            bool kept = core::resize(&made, static_cast<uint32_t>(size));
+            if (kept)
+            {
+                memcpy(made.data, at, made.count); // a declared struct's unnamed bytes stay
+                kept = _import(machine, type, made.data, &from) && _count_part(machine, type, at, _counting_t::release);
+                memcpy(at, made.data, made.count);
+            }
+            core::destroy(&made);
+            return kept;
+        }
+
+        // A call of the host's function the row at `at` names (R17's rules for its arguments, as a call's): each
+        // argument given to the caller as its leaves, and what comes back written where the VM writes it. False when
+        // refused.
+        static bool _host_call(_machine_t *machine, outcome_t *outcome, const _frame_t &frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at, const host_caller::caller_t *host)
+        {
+            const bytecode::program_t *program = machine->program;
+            const allocator_t *allocator = machine->texts.allocator;
+            const bytecode::host_function_t called = bytecode::host_function(program, instruction.word);
+            const bytecode::signature_t taken = bytecode::signature(program, called.signature);
+            uint32_t scalars = taken.results.count - taken.write_back_count;
+            uint32_t values = called.forms.count;
+            uint32_t records = 0;
+            for (uint32_t slot = 0; slot < taken.slots.count; slot++)
+            {
+                records += taken.slots.data[slot].kind == bytecode::slot_kind_t::result ? 1 : 0;
+            }
+            uint32_t parameters = taken.parameters.count - records;
+            if (!_assumed(machine, assumption_t::calls, host != nullptr && values <= host_caller::VALUES_MAXIMUM))
+            {
+                return true;
+            }
+            host_caller::value_t passed[host_caller::VALUES_MAXIMUM] = {};
+            _referred_t places[host_caller::VALUES_MAXIMUM] = {}; // each record's
+            uint32_t spans[host_caller::VALUES_MAXIMUM] = {};     // and a span's entry, 1 past it
+            bool held = true;
+            bool kept = true;
+            core::clear(&machine->taken);
+            uint32_t slot = 0;
+            uint32_t record_result = parameters;
+            for (uint32_t index = 0; index < values; index++)
+            {
+                passed[index] = {.leaves = {.allocator = allocator}, .text = {.allocator = allocator}, .elements = {.allocator = allocator}};
+            }
+            for (uint32_t index = 0; index < values && held && kept; index++)
+            {
+                bool result = index >= parameters;
+                uint32_t type = bytecode::form_type(program, called.forms.data[index]);
+                if (type < bytecode::TYPE_COUNT)
+                {
+                    kept = core::push(&passed[index].leaves, result ? uint64_t{0} : registers[instruction.a + index]);
+                    continue;
+                }
+                uint32_t window = instruction.a + (result ? record_result++ : index);
+                bool writes = result || taken.modes.data[index] == bytecode::parameter_mode_t::mutable_reference;
+                uint32_t record = taken.slots.data[slot++].record;
+                uint8_t shadow = shadows[window];
+                _referred_t &referred = places[index];
+                held = _assumed(machine, assumption_t::memory, _is_reference(shadow) && (!writes || shadow == _MUTABLE) && _resolve(machine, registers[window], &referred) && referred.record == record &&
+                                                                   (result || *referred.written != 0) && !(result && referred.field));
+                bool span = held && bytecode::record(program, record).kind == bytecode::record_kind_t::span;
+                if (span)
+                {
+                    uint32_t made = 0;
+                    const uint8_t *viewed = nullptr;
+                    held = _assumed(machine, assumption_t::memory, !referred.scalar_element && _span_entry(machine, referred, &made) && (!writes || machine->spans.data[made].writable)) &&
+                           _assumed(machine, assumption_t::memory, _span_bytes(machine, machine->spans.data[made], &viewed));
+                    spans[index] = made + 1;
+                    // What it views as an array gives its elements: their leaves together, after each one's own
+                    // arrays'.
+                    uint32_t element = bytecode::record(program, record).fields.data[0];
+                    uint32_t length = held ? machine->spans.data[made].length : 0;
+                    core::array_t<uint64_t> gathered = {.allocator = allocator};
+                    for (uint32_t which = 0; which < length && kept; which++)
+                    {
+                        const uint8_t *from = viewed + which * _stride_of(machine, element);
+                        kept = element < bytecode::TYPE_COUNT ? core::push(&gathered, _field_bits(from, element))
+                                                              : _leaves_of(machine, element - bytecode::RECORD_BASE, from, &gathered, &passed[index].text, &passed[index].elements);
+                    }
+                    kept = kept && core::push(&passed[index].leaves, uint64_t{passed[index].elements.count} << 32 | length);
+                    for (uint32_t leaf = 0; leaf < gathered.count && kept; leaf++)
+                    {
+                        kept = core::push(&passed[index].elements, gathered.data[leaf]);
+                    }
+                    core::destroy(&gathered);
+                    kept = kept && (length == 0 || core::push(&machine->taken, _taken_t{.bytes = viewed, .size = length * _stride_of(machine, element), .writes = writes}));
+                    continue;
+                }
+                if (!held)
+                {
+                    continue; // broken, not refused
+                }
+                kept = core::push(&machine->taken, _taken_t{.bytes = referred.bytes, .size = _record_size(machine, record), .writes = writes}) &&
+                       (result || _leaves_of(machine, record, referred.bytes, &passed[index].leaves, &passed[index].text, &passed[index].elements));
+            }
+            held = held && kept && _assumed(machine, assumption_t::memory, _are_apart(machine));
+            bytecode::trap_t trap = bytecode::trap_t::none;
+            source::range_t range = {};
+            PYCO_SCRIPT_UNUSED(bytecode::debug_range(program, frame.function, at, &range));
+            // What crosses is walked leaf by leaf, there and back, which the call's row alone does not pay for.
+            uint64_t crossing = 0;
+            for (uint32_t index = 0; index < values; index++)
+            {
+                crossing += sizeof(uint64_t) * (uint64_t{passed[index].leaves.count} + passed[index].elements.count) + passed[index].text.count;
+            }
+            kept = kept && (!held || _pay(machine, unpaid_class_t::walked, crossing));
+            kept = kept && (!held || host->call(host->state, frame.function, range, instruction.word, passed, &trap));
+            uint32_t scalar = 0;
+            uint32_t back = scalars;
+            for (uint32_t index = 0; index < values && held && kept && trap == bytecode::trap_t::none; index++)
+            {
+                bool result = index >= parameters;
+                bool writes = result || taken.modes.data[index] == bytecode::parameter_mode_t::mutable_reference;
+                uint32_t type = bytecode::form_type(program, called.forms.data[index]);
+                if (type >= bytecode::TYPE_COUNT && spans[index] == 0 && writes)
+                {
+                    // Found again, since what was made may have moved what it names.
+                    uint32_t window = instruction.a + index;
+                    if (result)
+                    {
+                        window = instruction.a + parameters;
+                        for (uint32_t before = parameters; before < index; before++)
+                        {
+                            window += bytecode::form_type(program, called.forms.data[before]) >= bytecode::TYPE_COUNT ? 1 : 0;
+                        }
+                    }
+                    _referred_t referred = {};
+                    kept = _resolve(machine, registers[window], &referred) && _import_over(machine, type, referred.bytes, &passed[index]);
+                    *referred.written = 1;
+                }
+                else if (spans[index] != 0 && writes)
+                {
+                    uint32_t element = bytecode::record(program, type - bytecode::RECORD_BASE).fields.data[0];
+                    uint32_t count = 0;
+                    host_caller::reading_t whole = host_caller::reading(&passed[index]);
+                    host_caller::reading_t elements = host_caller::elements_at(whole, whole.leaves[0], &count);
+                    core::array_t<uint8_t> made = {.allocator = allocator};
+                    kept = core::resize(&made, static_cast<uint32_t>(_stride_of(machine, element)));
+                    for (uint32_t which = 0; which < count && kept; which++)
+                    {
+                        const uint8_t *viewed = nullptr;
+                        kept = _span_bytes(machine, machine->spans.data[spans[index] - 1], &viewed);
+                        memcpy(made.data, viewed + which * uint64_t{made.count}, made.count);
+                        kept = kept && _import(machine, element, made.data, &elements) && _span_bytes(machine, machine->spans.data[spans[index] - 1], &viewed);
+                        uint8_t *to = const_cast<uint8_t *>(viewed) + which * uint64_t{made.count};
+                        kept = kept && _count_part(machine, element, to, _counting_t::release);
+                        memcpy(to, made.data, made.count);
+                    }
+                    core::destroy(&made);
+                }
+            }
+            // The registers last, since a result stands where an argument did; the window's others are the call's.
+            const bytecode::function_t running = bytecode::function(program, frame.function);
+            for (uint32_t clobbered = instruction.a; clobbered < running.frame_size && held && kept && trap == bytecode::trap_t::none; clobbered++)
+            {
+                registers[clobbered] = 0;
+                shadows[clobbered] = 0;
+            }
+            for (uint32_t index = parameters; index < values && held && kept && trap == bytecode::trap_t::none; index++)
+            {
+                if (bytecode::form_type(program, called.forms.data[index]) < bytecode::TYPE_COUNT)
+                {
+                    uint32_t to = instruction.a + scalar++;
+                    registers[to] = passed[index].leaves.data[0];
+                    shadows[to] = _shadow_of(bytecode::type_set(taken.results.data[to - instruction.a]));
+                }
+            }
+            for (uint32_t index = 0; index < parameters && held && kept && trap == bytecode::trap_t::none; index++)
+            {
+                if (taken.modes.data[index] == bytecode::parameter_mode_t::mutable_reference && taken.parameters.data[index] != bytecode::type_t::address)
+                {
+                    uint32_t to = instruction.a + back++;
+                    registers[to] = passed[index].leaves.data[0];
+                    shadows[to] = _shadow_of(bytecode::type_set(taken.results.data[to - instruction.a]));
+                }
+            }
+            for (uint32_t index = 0; index < values; index++)
+            {
+                host_caller::destroy(&passed[index]);
+            }
+            if (trap != bytecode::trap_t::none)
+            {
+                _trapped(machine, outcome, trap, frame.function, at, false);
+            }
+            return kept;
+        }
+
         ran_t run(const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome, mode_t mode)
         {
             const allocator_t *allocator = outcome->allocator;
@@ -7273,6 +7603,13 @@ namespace pyco_script
                     callee_known = _assumed(&machine, assumption_t::calls, instruction.b >= 1 && named < bytecode::signature_count(program) && bytecode::signature(program, named).parameters.count + 1 == instruction.b &&
                                                                                bytecode::signature(program, named).results.count == instruction.c);
                 }
+                // A host's function's row, and its signature's counts (007-boundary 02 B2).
+                if (info.format == format_t::host_call)
+                {
+                    bool named = instruction.word < bytecode::host_function_count(program) && bytecode::host_function(program, instruction.word).signature < bytecode::signature_count(program);
+                    const bytecode::signature_t taken = named ? bytecode::signature(program, bytecode::host_function(program, instruction.word).signature) : bytecode::signature_t{};
+                    callee_known = _assumed(&machine, assumption_t::calls, named && taken.parameters.count == instruction.b && taken.results.count == instruction.c);
+                }
                 if (callee_known && info.format == format_t::call)
                 {
                     const bytecode::function_t callee = bytecode::function(program, instruction.word);
@@ -7380,6 +7717,9 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(_jump(&machine, frame, running, at, words, static_cast<uint32_t>(offset)));
                     break;
                 }
+                case format_t::host_call:
+                    ran = _host_call(&machine, outcome, *frame, registers, shadows, instruction, at, limits.host) ? ran : ran_t::refused;
+                    break;
                 case format_t::call:
                 case format_t::call_function:
                 case format_t::member_call:
@@ -8696,6 +9036,8 @@ namespace pyco_script
             case format_t::member_call:   // and through an interface value's table (006/02 R6), its block's copy counted
             case format_t::return_values:
                 return unpaid_t::frame;
+            case format_t::host_call: // the host's own work, which no count of a script's holds (007-boundary 02 T4)
+                return unpaid_t::constant;
             case format_t::interface_make: // a block allocated and counted, the held record's bytes copied (006/02 R2)
             case format_t::interface_make_scalar:
                 return unpaid_t::record;

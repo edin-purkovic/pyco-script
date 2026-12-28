@@ -26,7 +26,9 @@
 #include "../bytecode/cases.h" // the hand-built struct program, a seed (plans/005-data 01 R20)
 
 #include "differential/differential.h"
+#include "differential/drawn_host.h"
 #include "differential/drawn_layouts.h"
+#include "differential/host_bridge.h"
 #include "evaluator/evaluator.h"
 #include "fuzzer/fuzzer.h"
 
@@ -171,7 +173,7 @@ struct _change_t
     uint32_t function_kind; // a function value's mutation's: which of the nine, from 1 (006/01 Q11)
     uint32_t interface_kind; // an interface value's mutation's: which of the twelve, from 1 (006/02 R13)
     uint32_t constant_kind;  // a constant's read in place, its mutation's: which of the five, from 1 (006/05 R16)
-    uint32_t host_kind;      // a declared layout's or a host's record's mutation's: which of the eleven, from 1 (007/01)
+    uint32_t host_kind;      // a declared layout's or a host's record's mutation's: which of the twenty-one, from 1 (007/01, 02)
     // An aimed mutation whose rule must fall at its own row (AQ262), its function and the row's word: a hole there
     // could let the verifier refuse the mutant later by the same rule.
     bool expects_here;
@@ -190,7 +192,8 @@ constexpr uint32_t _SPAN_KINDS = 9;
 constexpr uint32_t _FUNCTION_KINDS = 9;
 constexpr uint32_t _INTERFACE_KINDS = 12;
 constexpr uint32_t _CONSTANT_KINDS = 5;
-constexpr uint32_t _HOST_KINDS = 11;
+constexpr uint32_t _HOST_KINDS = 21;
+constexpr uint32_t _HOST_FUNCTION_KIND = 11; // the first of those of its functions
 constexpr uint32_t _VECTOR_KINDS = 10;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
@@ -1250,10 +1253,11 @@ static bool _mutate_constant(const bytecode::program_t *program, uint8_t *block,
     return true;
 }
 
-// Whether a block has a declared layout or anything of its host's (plans/007-boundary 01).
+// Whether a block has a declared layout or anything of its host's (plans/007-boundary 01, 02).
 static bool _has_host(const bytecode::program_t *program)
 {
-    return bytecode::declared_layout_words(program) > 0 || bytecode::host_type_count(program) > 0 || bytecode::host_constant_count(program) > 0;
+    return bytecode::declared_layout_words(program) > 0 || bytecode::host_type_count(program) > 0 || bytecode::host_constant_count(program) > 0 ||
+           bytecode::host_function_count(program) > 0;
 }
 
 // The bytes `type` takes in a field.
@@ -1262,13 +1266,140 @@ static uint64_t _field_size(const bytecode::verified_program_t *verified, uint32
     return type < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size : bytecode::record_layout(verified, type - bytecode::RECORD_BASE).size;
 }
 
+// A call of a function of the host's, drawn from the program's: its function and its offset there. False with none.
+static bool _drawn_host_call(const bytecode::program_t *program, test::random_t *random, uint32_t *function, uint32_t *at)
+{
+    uint32_t found = 0;
+    for (uint32_t index = 0; index < bytecode::function_count(program); index++)
+    {
+        bytecode::function_t shown = bytecode::function(program, index);
+        instruction_t row = {};
+        uint32_t words = 0;
+        for (uint32_t place = 0; place < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, place, &row, &words); place += words)
+        {
+            if (row.opcode == bytecode::opcode_t::host_call && test::below(random, ++found) == 0)
+            {
+                *function = index;
+                *at = place;
+            }
+        }
+    }
+    return found > 0;
+}
+
+// A mutation of what the program calls of its host (plans/007-boundary 02), one of ten: a function's effect past the
+// effects, its signature past the signatures, a method's type a number's or a function's of a module given one, and a
+// name's byte 0xFF (host_function, or host_trap a trap's name's); a form of a type another than its value's
+// (host_function_form); a trap's index past the traps (host_trap); a call's function past the last (host_callee); and,
+// which the verifier may accept, any word of the four lists moved, a call given another function, and a function's
+// effect made one any may have. False when the block has nothing of the kind drawn.
+static bool _mutate_host_function(const bytecode::program_t *program, uint8_t *block, test::random_t *random, uint32_t kind, _change_t *change)
+{
+    const bytecode::_extent_t *sections = reinterpret_cast<const bytecode::_header_t *>(program->block)->sections;
+    uint32_t count = bytecode::host_function_count(program);
+    if (count == 0)
+    {
+        return false;
+    }
+    uint32_t functions = sections[static_cast<uint32_t>(bytecode::_section_t::host_functions)].offset;
+    uint32_t index = test::below(random, count);
+    uint32_t entry = functions + 4 * bytecode::_HOST_FUNCTION_WORDS * index;
+    const bytecode::host_function_t called = bytecode::host_function(program, index);
+    change->expects = kind < 7;
+    change->expected = kind == 4 ? bytecode::rule_t::host_function_form : kind == 5 ? bytecode::rule_t::host_trap : bytecode::rule_t::host_function;
+    switch (kind)
+    {
+    case 0:
+        _set_word(block, entry + 20, bytecode::HOST_EFFECT_COUNT + test::below(random, 3), change);
+        return true;
+    case 1:
+        _set_word(block, entry + 16, bytecode::signature_count(program) + test::below(random, 3), change);
+        return true;
+    case 2:
+    {
+        uint32_t form = test::below(random, bytecode::text_form_count(program));
+        if (called.type_form == bytecode::NO_TYPE_FORM ? false : bytecode::text_form(program, form).kind != bytecode::text_kind_t::scalar)
+        {
+            return false; // it may be a type of the host's
+        }
+        _set_word(block, entry + 8, form + 1, change);
+        return true;
+    }
+    case 3:
+    {
+        uint32_t traps = bytecode::host_trap_count(program);
+        uint32_t chosen = test::below(random, count + traps);
+        core::string_view_t name = chosen < count ? bytecode::host_function(program, chosen).name : bytecode::host_trap(program, chosen - count).name;
+        uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(name.data) - program->block) + test::below(random, name.length);
+        _set_byte(block, at & ~3u, at & 3u, 0xFF, change);
+        change->expected = chosen < count ? bytecode::rule_t::host_function : bytecode::rule_t::host_trap;
+        return true;
+    }
+    case 4:
+    case 5:
+    {
+        const bytecode::_extent_t &list = sections[static_cast<uint32_t>(kind == 4 ? bytecode::_section_t::host_function_forms : bytecode::_section_t::host_function_traps)];
+        if (list.size == 0)
+        {
+            return false;
+        }
+        uint32_t offset = list.offset + 4 * test::below(random, list.size / 4);
+        uint32_t other = kind == 4 ? bytecode::text_form_count(program) : bytecode::host_trap_count(program) + test::below(random, 3);
+        for (uint32_t form = 0, found = 1; form < bytecode::text_form_count(program) && kind == 4; form++)
+        {
+            // A scalar's of another type, or one past them: not an enum the program may not list, which another rule
+            // refuses.
+            bool wrong = bytecode::text_form(program, form).kind == bytecode::text_kind_t::scalar && bytecode::form_type(program, form) != bytecode::form_type(program, _word_at(block, offset));
+            other = wrong && test::below(random, ++found) == 0 ? form : other;
+        }
+        _set_word(block, offset, other, change);
+        return true;
+    }
+    case 9:
+        _set_word(block, entry + 20, static_cast<uint32_t>(called.effect == bytecode::host_effect_t::writes ? bytecode::host_effect_t::may_call_script : bytecode::host_effect_t::writes), change);
+        return true;
+    case 7:
+    {
+        constexpr bytecode::_section_t LISTS[] = {bytecode::_section_t::host_functions, bytecode::_section_t::host_function_forms, bytecode::_section_t::host_function_traps, bytecode::_section_t::host_traps};
+        const bytecode::_extent_t &list = sections[static_cast<uint32_t>(LISTS[test::below(random, PYCO_SCRIPT_COUNT_OF(LISTS))])];
+        if (list.size < 4)
+        {
+            return false;
+        }
+        uint32_t offset = list.offset + 4 * test::below(random, list.size / 4);
+        _set_word(block, offset, _nudged(random, _word_at(block, offset)), change);
+        return true;
+    }
+    default:
+        break;
+    }
+    uint32_t function = 0;
+    uint32_t at = 0;
+    if (!_drawn_host_call(program, random, &function, &at) || (kind == 8 && count < 2))
+    {
+        return false;
+    }
+    uint32_t offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(bytecode::function(program, function).code.data + at) - program->block) + 4;
+    if (kind == 8)
+    {
+        _set_word(block, offset, (_word_at(block, offset) + 1 + test::below(random, count - 1)) % count, change);
+        return true;
+    }
+    _set_word(block, offset, count + test::below(random, 3), change);
+    change->expected = bytecode::rule_t::host_callee;
+    change->expects_here = true;
+    change->expected_function = function;
+    change->expected_offset = at;
+    return true;
+}
+
 // A mutation of a declared layout or of what the program keeps of its host (plans/007-boundary 01), one of eleven: a
 // layout's size no multiple of its alignment, its alignment 0, 3 or 32, a field moved onto the one before it, a field
 // moved past the size, and its record naming a word later (record_layout); any word of the layouts moved, by a little,
 // by 16 or anywhere, which the verifier may accept where nothing reads the place, and the VM and the evaluator must
 // then run alike; a type of the host's past the forms, or the one before it again (host_type); and a constant's form
 // past the forms, its value no value of its type, and its name's first byte 0xFF (host_constant). False when the block
-// has nothing of the kind drawn.
+// has nothing of the kind drawn. The ten past them are its functions' (_mutate_host_function).
 static bool _mutate_host(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::program_t *program = bytecode::program(verified);
@@ -1278,6 +1409,10 @@ static bool _mutate_host(const bytecode::verified_program_t *verified, uint8_t *
     uint32_t constants = sections[static_cast<uint32_t>(bytecode::_section_t::host_constants)].offset;
     uint32_t kind = change->host_kind > 0 ? change->host_kind - 1 : test::below(random, _HOST_KINDS); // aimed, or drawn here
     change->host_kind = kind + 1;
+    if (kind >= _HOST_FUNCTION_KIND)
+    {
+        return _mutate_host_function(program, block, random, kind - _HOST_FUNCTION_KIND, change);
+    }
     change->expects = kind != 5;
     change->expected = kind < 5 ? bytecode::rule_t::record_layout : kind < 8 ? bytecode::rule_t::host_type : bytecode::rule_t::host_constant;
     if (kind == 5)
@@ -3633,11 +3768,12 @@ static bool _is_field(format_t format)
     return format == format_t::memory_field;
 }
 
-// A call's row, direct, through a function value (006/01 R1) or through an interface value's table (006/02 R6): its
+// A call's row, direct, through a function value (006/01 R1), through an interface value's table (006/02 R6) or of a
+// function of the host's (007-boundary 02): its
 // window at `a`, every register from it on clobbered by the call.
 static bool _is_call(format_t format)
 {
-    return format == format_t::call || format == format_t::call_function || format == format_t::member_call;
+    return format == format_t::call || format == format_t::call_function || format == format_t::member_call || format == format_t::host_call;
 }
 
 // A trap's row, a message's too (005/05 R28), so trap_code is met on both.
@@ -5449,8 +5585,8 @@ static uint64_t _read_as_the_api_does(const bytecode::program_t *program, const 
 // mutant ends as the original did, with the same trap or the same results. An original that ran out of its budget
 // says nothing of what it computes, and holds the mutant to nothing (`*held` false). Both runs make their bytes on
 // `work`'s evaluator side, the input's (AQ200). False when the allocator refused.
-static bool _computes_alike(const allocator_t *allocator, const bytecode::program_t *original, const bytecode::program_t *mutant, uint32_t function, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, differential::input_work_t *work,
-                            bool *held, bool *alike)
+static bool _computes_alike(const allocator_t *allocator, const bytecode::program_t *original, const bytecode::program_t *mutant, uint32_t function, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const host_caller::caller_t *original_host,
+                            differential::input_work_t *work, bool *held, bool *alike)
 {
     // Each run under the cap (N16, AQ161) and the input's work (AQ200); either one they end says nothing of what it
     // computes.
@@ -5460,6 +5596,7 @@ static bool _computes_alike(const allocator_t *allocator, const bytecode::progra
     evaluator::outcome_t expected = {.allocator = allocator};
     evaluator::outcome_t outcome = {.allocator = allocator};
     evaluator::limits_t counted = limits;
+    counted.host = original_host;
     counted.unpaid = &work->evaluator_unpaid.made;
     counted.unpaid_limit = work->evaluator_unpaid.limit;
     evaluator::ran_t ran = differential::run_evaluator(&first, original, function, arguments, counted, &expected, evaluator::mode_t::trusting);
@@ -5469,7 +5606,7 @@ static bool _computes_alike(const allocator_t *allocator, const bytecode::progra
     *alike = true;
     if (*held)
     {
-        const evaluator::limits_t doubled = {.recursion_limit = limits.recursion_limit, .step_budget = 2 * limits.step_budget, .unpaid = &work->evaluator_unpaid.made, .unpaid_limit = work->evaluator_unpaid.limit};
+        const evaluator::limits_t doubled = {.recursion_limit = limits.recursion_limit, .step_budget = 2 * limits.step_budget, .unpaid = &work->evaluator_unpaid.made, .unpaid_limit = work->evaluator_unpaid.limit, .host = limits.host};
         ran = differential::run_evaluator(&second, mutant, function, arguments, doubled, &outcome, evaluator::mode_t::trusting);
         capped = (ran == evaluator::ran_t::refused && (core::past_limit(&second) > 0 || work->evaluator.refused)) || ran == evaluator::ran_t::unpaid;
         kept = ran == evaluator::ran_t::ran || capped;
@@ -5502,6 +5639,7 @@ struct _tally_t
     // The functions taking a span, which no host calls until M5 (005/07 R28), or a function value or captures, which
     // no host can give (006/01 R6, AQ384), passed over.
     uint64_t unhosted_entries;
+    uint64_t host_calls; // the calls of a host's functions the evaluator made (007/02)
 };
 
 // Whether a function takes what no host gives: a span (005/07 R23, R28), whose address and length a host gives at
@@ -5603,10 +5741,27 @@ uint64_t block_work()
     return _block_work;
 }
 
-static const char *_run_accepted(const allocator_t *allocator, const bytecode::verified_program_t *verified_program, const bytecode::program_t *original, uint64_t step_budget, test::random_t *random, _tally_t *tally, core::string_builder_t *difference)
+static const char *_run_accepted(const allocator_t *allocator, bytecode::verified_program_t *verified_program, bytecode::verified_program_t *original, uint64_t step_budget, test::random_t *random, _tally_t *tally, core::string_builder_t *difference)
 {
     const char *what = nullptr;
     const bytecode::program_t *mutant = bytecode::program(verified_program);
+    // Its host's functions, each answered by something drawn, right two times in three, the same whichever engine calls
+    // and whether the mutant or its original does (plans/007-boundary 02).
+    bool hosted = bytecode::host_function_count(mutant) > 0;
+    const differential::drawn_host_t drawn = {.seed = hosted ? test::next(random) : 0, .wrong_values = 4, .broken_calls = 16};
+    differential::host_bridge_t bridges[2] = {};
+    bool bridged[2] = {};
+    for (uint32_t side = 0; side < 2 && hosted; side++)
+    {
+        bytecode::verified_program_t *called = side == 0 ? verified_program : original;
+        if (called != nullptr)
+        {
+            differential::give_drawn_host(called, &drawn);
+            bridged[side] = differential::make_bridge(allocator, called, &bridges[side]);
+            what = bridged[side] ? what : "a bridge to an accepted mutant's host was refused";
+        }
+    }
+    const host_caller::caller_t *callers[2] = {bridged[0] ? &bridges[0].caller : nullptr, bridged[1] ? &bridges[1].caller : nullptr};
     // The input's work (AQ200): every function's runs, on each side, make their bytes on one count.
     differential::input_work_t work = differential::input_work();
     differential::work_allocator_t evaluator_work = {.parent = allocator, .work = &work.evaluator, .view = {}};
@@ -5632,9 +5787,9 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
         }
         core::tracking_allocator_t evaluated = {.parent = differential::working(&evaluator_work), .limit_bytes = differential::RUN_BYTES_MOST};
         evaluator::outcome_t outcome = {.allocator = allocator};
-        const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = step_budget};
+        const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = step_budget, .unpaid = nullptr, .unpaid_limit = 0, .host = callers[0]};
         // AQ201: the evaluator's run counts its rows' unpaid work on the input's count; the VM, run only after it.
-        const evaluator::limits_t counted = {.recursion_limit = 16, .step_budget = step_budget, .unpaid = &work.evaluator_unpaid.made, .unpaid_limit = work.evaluator_unpaid.limit};
+        const evaluator::limits_t counted = {.recursion_limit = 16, .step_budget = step_budget, .unpaid = &work.evaluator_unpaid.made, .unpaid_limit = work.evaluator_unpaid.limit, .host = callers[0]};
         uint64_t evaluator_before = work.evaluator.made;
         evaluator::ran_t ran = differential::run_evaluator(&evaluated, mutant, function, {arguments, running.parameters.count}, counted, &outcome, evaluator::mode_t::trusting);
         uint64_t evaluator_made = work.evaluator.made - evaluator_before; // the run's own, for AQ293's judgement
@@ -5689,7 +5844,7 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             {
                 bool compared_to = false;
                 bool alike = false;
-                if (!_computes_alike(allocator, original, mutant, function, {arguments, running.parameters.count}, limits, &work, &compared_to, &alike))
+                if (!_computes_alike(allocator, bytecode::program(original), mutant, function, {arguments, running.parameters.count}, limits, callers[1], &work, &compared_to, &alike))
                 {
                     what = "a run held to the original's was refused";
                 }
@@ -5707,6 +5862,14 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
         if (areas != nullptr)
         {
             core::free(allocator, areas, areas_size, bytecode::PLACE_ALIGNMENT);
+        }
+    }
+    for (uint32_t side = 0; side < 2; side++)
+    {
+        if (bridged[side])
+        {
+            tally->host_calls += bridges[side].calls;
+            differential::destroy(&bridges[side]);
         }
     }
     return what;
@@ -5841,7 +6004,8 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
            _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY) && _add_seed(blocks, ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY) &&
            _add_seed(blocks, ARRAY_BOUNDS_FUNCTIONS, 1, &ARRAY_MEMORY) && _add_seed(blocks, FIXED_PINNED_FUNCTIONS, 1, &FIXED_PINNED_MEMORY) &&
            _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY) && _add_seed(blocks, FUNCTION_FUNCTIONS, 4, &FUNCTION_MEMORY) && _add_seed(blocks, SORT_BY_FUNCTIONS, 1, &SORT_BY_MEMORY) &&
-           _add_seed(blocks, INTERFACE_FUNCTIONS, 5, &INTERFACE_MEMORY) && _add_seed(blocks, HOST_FUNCTIONS, 1, &HOST_MEMORY);
+           _add_seed(blocks, INTERFACE_FUNCTIONS, 5, &INTERFACE_MEMORY) && _add_seed(blocks, HOST_FUNCTIONS, 1, &HOST_MEMORY) &&
+           _add_seed(blocks, HOST_CALL_FUNCTIONS, 1, &HOST_CALL_MEMORY);
 }
 
 // `--corpus=<directory>` (005/11 R7), or none.
@@ -5948,8 +6112,8 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six, the enum's, 005/03 R11, the
     // optional's, 005/04 R10, the string's, 005/05 R10, the text forms', R27, the two array programs, 06 R15, and the
     // fixed array's pinned place, 06 R43, the case of a pinned payload, AQ214, 006/01's function value and `sort_by`
-    // programs, Q11, 006/02's interface value program and 007/01's host program) at both, so a seed left out is seen
-    // whatever the mutants find (01-3b's table, FQ1).
+    // programs, Q11, 006/02's interface value program, 007/01's host program and 02's that calls its host) at both, so
+    // a seed left out is seen whatever the mutants find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
     uint32_t seed_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
@@ -5957,7 +6121,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 36);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 38);
     // The directory's programs that gave a block at each level, and each that gave none, named by its first line.
     if (directory_programs > 0)
     {
@@ -6636,6 +6800,22 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     uint32_t drawings[static_cast<uint32_t>(_mutation_t::count)] = {}; // each mutation's drawings so far
     bool sound = true;
+    // Each block that calls its host first as it stands, over hosts drawn anew, since few of its mutants are accepted.
+    constexpr uint32_t HOSTS = 50;
+    for (uint32_t index = 0; index < blocks.count && sound; index++)
+    {
+        for (uint32_t host = 0; host < HOSTS && sound && bytecode::host_function_count(bytecode::program(&blocks.data[index].program)) > 0; host++)
+        {
+            core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+            const char *what = _run_accepted(context->allocator, &blocks.data[index].program, nullptr, BLOCK_MOST_STEPS, &random, &tally, &difference);
+            if (what != nullptr)
+            {
+                printf("the bytecode fuzz, seed %llu, block %u as it stands, host %u: %s\n", static_cast<unsigned long long>(seed), index, host, what);
+                sound = false;
+            }
+            core::destroy(&difference.bytes);
+        }
+    }
     for (uint32_t step = 0; step < count && sound; step++)
     {
         _mutation_t mutation = static_cast<_mutation_t>(test::below(&random, static_cast<uint32_t>(_mutation_t::count)));
@@ -6684,7 +6864,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : memory                                 ? &structured
                                                                                         : nullptr;
         bool aimed = drawn != nullptr && drawn->count > 0;
-        const _corpus_block_t &chosen = blocks.data[aimed ? drawn->data[test::below(&random, drawn->count)] : test::below(&random, blocks.count)];
+        _corpus_block_t &chosen = blocks.data[aimed ? drawn->data[test::below(&random, drawn->count)] : test::below(&random, blocks.count)];
         // A copy of exactly the block's size, so a read past it is ASan's to see.
         _copy_t copy = {};
         const bytecode::program_t *original = bytecode::program(&chosen.program);
@@ -6778,7 +6958,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         {
             accepted++;
             kept_valid += _keeps_valid(change.mutation) ? 1 : 0;
-            what = _run_accepted(context->allocator, &verified_program, _keeps_valid(change.mutation) ? original : nullptr, BLOCK_MOST_STEPS, &random, &tally, &difference);
+            what = _run_accepted(context->allocator, &verified_program, _keeps_valid(change.mutation) ? &chosen.program : nullptr, BLOCK_MOST_STEPS, &random, &tally, &difference);
         }
         if (what != nullptr)
         {
@@ -6805,9 +6985,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         bytecode::destroy(&verified_program);
         _free_copy(&copy);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM, %llu ended by the run's cap and passed over, %llu at the work cap, %llu at the unpaid work cap, %llu functions taking a span, a function value or captures passed over\n",
+    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM, %llu ended by the run's cap and passed over, %llu at the work cap, %llu at the unpaid work cap, %llu functions taking a span, a function value or captures passed over, %llu calls of a host's functions\n",
            count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs), static_cast<unsigned long long>(tally.capped), static_cast<unsigned long long>(tally.work_capped),
-           static_cast<unsigned long long>(tally.unpaid), static_cast<unsigned long long>(tally.unhosted_entries));
+           static_cast<unsigned long long>(tally.unpaid), static_cast<unsigned long long>(tally.unhosted_entries), static_cast<unsigned long long>(tally.host_calls));
+    PYCO_SCRIPT_CHECK(context, tally.host_calls > 0 || count < 2000);
     printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
            static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
     PYCO_SCRIPT_CHECK(context, entries_moved > 0);
@@ -6901,8 +7082,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, constant_kinds[kind] > 0);
     }
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations of a declared layout or a host's record (007/01): its size %u, its alignment %u, a field onto another %u, past the size %u, its record's place %u, a word moved %u; "
-           "a type past the forms %u, one twice %u; a constant's form %u, value %u, name %u\n",
-           host_kinds[0], host_kinds[1], host_kinds[2], host_kinds[3], host_kinds[4], host_kinds[5], host_kinds[6], host_kinds[7], host_kinds[8], host_kinds[9], host_kinds[10]);
+           "a type past the forms %u, one twice %u; a constant's form %u, value %u, name %u; "
+           "a function's effect %u, signature %u, type %u, form %u, trap %u, a name of theirs %u, a call's past the last %u, a word moved %u, a call of another %u, an effect made another %u\n",
+           host_kinds[0], host_kinds[1], host_kinds[2], host_kinds[3], host_kinds[4], host_kinds[5], host_kinds[6], host_kinds[7], host_kinds[8], host_kinds[9], host_kinds[10], host_kinds[11], host_kinds[12],
+           host_kinds[13], host_kinds[15], host_kinds[16], host_kinds[14], host_kinds[17], host_kinds[18], host_kinds[19], host_kinds[20]);
     for (uint32_t kind = 0; kind < _HOST_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, host_kinds[kind] > 0);

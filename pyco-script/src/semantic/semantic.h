@@ -962,7 +962,8 @@ namespace pyco_script
             core::array_t<uint8_t> bytes;
         };
 
-        // How a run ended (R4, R5): its value made; a trap, the run's E1802; a limit of the language's, E9903 (its
+        // How a run ended (R4, R5): its value made; a trap, the run's E1802; a call of a host's function, its E1801
+        // (20, plans/007-boundary 02 B8); a limit of the language's, E9903 (its
         // `limit` named); the compile's allocator refusing (the compile `refused`); a fault of ours (`faulted`); or the
         // constant in error quietly (`erroneous`): a builder's or codegen's limit the run reported beneath it, or the
         // checker's own end for a closure that holds an error (R1).
@@ -970,6 +971,7 @@ namespace pyco_script
         {
             ran,
             trapped,
+            called_host,
             limited,
             refused,
             faulted,
@@ -1043,6 +1045,9 @@ namespace pyco_script
             uint32_t labels_left_out;    // between the eighth and the ninth
             core::string_view_t message; // a trap's own (`assert`'s, `must`'s), empty when it has none; the runner's
                                          // until its next run, as the labels' names are
+            // The host's function it would have called: its module's path, or its type's, and its own name.
+            core::string_view_t host_scope;
+            core::string_view_t host_name;
         };
 
         // The run, which the check asks for each constant owed one (R18): a module above every compiler module

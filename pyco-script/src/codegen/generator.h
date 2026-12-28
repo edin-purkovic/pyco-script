@@ -434,6 +434,10 @@ namespace pyco_script
         // The types and the constants of its host the program uses, recorded (plans/007-boundary 01 Y3), their forms
         // and values made first; false as `_text_form_of` is.
         [[nodiscard]] bool _add_host_uses(_function_state_t *state);
+        // The functions of its host's from `first` on, in the IR's order, so a call names one by the same index, and
+        // the traps not yet added (02 B1): `_add_host_uses` adds every one last, a growth of the compile-time program's
+        // its own.
+        [[nodiscard]] bool _add_host_functions(_function_state_t *state, uint32_t first);
         // The program's struct constant of an IR one, its bytes laid out by its record; false when refused.
         [[nodiscard]] bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index);
         // The same constant held whole, with no reference, so it has a place (plans/006-abstraction 05 R16): its node
@@ -455,6 +459,8 @@ namespace pyco_script
         // for each struct parameter and result, by their records, interned by the builder. False when the builder
         // refused, or past its limit (`records_past`).
         [[nodiscard]] bool _bytecode_signature(_function_state_t *state, uint32_t index, uint32_t *signature);
+        // The same of any signature of the IR's, a host's function's among them (plans/007-boundary 02).
+        [[nodiscard]] bool _signature_made(_function_state_t *state, const ir::signature_t &held, uint32_t *signature);
         // Every interface's record, then every member's signature, in the interfaces' order and each one's member
         // order, before any function's or call's (plans/006-abstraction 02, the member call's encoding), so the
         // member call's 16 bits bound the distinct member signatures alone. False when the builder refused, past a

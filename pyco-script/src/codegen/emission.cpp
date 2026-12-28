@@ -73,7 +73,7 @@ namespace pyco_script
         {
             const ir::instruction_t &row = _instruction(state, instruction);
             ir::form_t form = ir::operation_info(row.opcode).form;
-            if (state->emitting_rows == 0 || state->emitting_kept > 0 || form == ir::form_t::call || form == ir::form_t::call_indirect || form == ir::form_t::member_call || !_copies(state, row))
+            if (state->emitting_rows == 0 || state->emitting_kept > 0 || ir::is_call(form) || !_copies(state, row))
             {
                 return true;
             }
@@ -591,6 +591,10 @@ namespace pyco_script
                 return false;
             }
             bytecode::instruction_t call = {.opcode = bytecode::opcode_t::call, .a = static_cast<uint8_t>(window), .b = static_cast<uint8_t>(arguments), .c = static_cast<uint8_t>(row.result_count), .d = 0, .word = row.immediate};
+            if (row.opcode == ir::opcode_t::host_call)
+            {
+                call.opcode = bytecode::opcode_t::host_call; // its word the host's function's index, the IR's order kept
+            }
             if (row.opcode == ir::opcode_t::call_indirect)
             {
                 // `call_function` (006/01 R1): its value's reference at a + b, read before its captures' address is

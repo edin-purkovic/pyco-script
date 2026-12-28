@@ -55,7 +55,8 @@ namespace pyco_script
                                                   _RECORD_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
                                                   sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t),
                                                   5 * sizeof(uint32_t), sizeof(uint8_t), _SIGNATURE_WORDS * sizeof(uint32_t), sizeof(slot_t),
-                                                  _METHOD_TABLE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_CONSTANT_WORDS * sizeof(uint32_t), sizeof(char)};
+                                                  _METHOD_TABLE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_CONSTANT_WORDS * sizeof(uint32_t),
+                                                  _HOST_FUNCTION_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_TRAP_WORDS * sizeof(uint32_t), sizeof(char)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -242,6 +243,15 @@ namespace pyco_script
             uint32_t host_type_count;
             const uint32_t *host_constants;
             uint32_t host_constant_count;
+            uint64_t host_constant_names; // where the constants' names end
+            const uint32_t *host_functions;
+            uint32_t host_function_count;
+            const uint32_t *host_function_forms;
+            uint32_t host_function_form_count;
+            const uint32_t *host_function_traps;
+            uint32_t host_function_trap_count;
+            const uint32_t *host_traps;
+            uint32_t host_trap_count;
             const char *host_names;
             uint32_t host_names_size;
             core::array_t<bool> host_records;
@@ -479,6 +489,12 @@ namespace pyco_script
             verifier->host_types = _view<uint32_t>(verifier, _section_t::host_types, &verifier->host_type_count);
             verifier->host_constants = _view<uint32_t>(verifier, _section_t::host_constants, &words);
             verifier->host_constant_count = words / _HOST_CONSTANT_WORDS;
+            verifier->host_functions = _view<uint32_t>(verifier, _section_t::host_functions, &words);
+            verifier->host_function_count = words / _HOST_FUNCTION_WORDS;
+            verifier->host_function_forms = _view<uint32_t>(verifier, _section_t::host_function_forms, &verifier->host_function_form_count);
+            verifier->host_function_traps = _view<uint32_t>(verifier, _section_t::host_function_traps, &verifier->host_function_trap_count);
+            verifier->host_traps = _view<uint32_t>(verifier, _section_t::host_traps, &words);
+            verifier->host_trap_count = words / _HOST_TRAP_WORDS;
             verifier->host_names = _view<char>(verifier, _section_t::host_names, &verifier->host_names_size);
             verifier->debug = (header->flags & _HAS_DEBUG) != 0;
             for (uint32_t section = 0; section < SECTION_COUNT; section++)
@@ -2228,6 +2244,15 @@ namespace pyco_script
                     return false;
                 }
             }
+            // What the host's functions take and give is the host's too (02 N1): an enum there is listed, so the host
+            // the program is given is held to its cases, which T6's walk tests by.
+            for (uint32_t at = 0; at < verifier->host_function_form_count; at++)
+            {
+                if (verifier->host_function_forms[at] < verifier->text_form_count) // else `_host_forms_hold` refuses it
+                {
+                    _reach_form(verifier, verifier->host_function_forms[at], &waiting);
+                }
+            }
             // Each form is reached at most once, so the walk is no longer than the forms and their children.
             while (waiting > 0)
             {
@@ -2240,9 +2265,7 @@ namespace pyco_script
                 case text_kind_t::string:
                 case text_kind_t::vector:
                 case text_kind_t::handle:
-                case text_kind_t::cases: // these three a script's, which holds what it holds as a script does
-                case text_kind_t::result:
-                case text_kind_t::payload:
+                case text_kind_t::cases: // a script's, which holds what it holds as a script does
                     break;
                 case text_kind_t::enumeration:
                     if (!listed)
@@ -2264,6 +2287,8 @@ namespace pyco_script
                 case text_kind_t::fixed:
                 case text_kind_t::map:
                 case text_kind_t::span:
+                case text_kind_t::result: // `T or E`, a host's function's (02 N6), its payloads each a value's or none's
+                case text_kind_t::payload:
                     for (uint32_t child = 0; child < form.child_count; child++)
                     {
                         _reach_form(verifier, verifier->text_children[form.first_child + child].form, &waiting);
@@ -2306,7 +2331,7 @@ namespace pyco_script
         }
 
         // The host's constants the program uses, by their names, rising, each name where the previous one ended.
-        static bool _host_constants_hold(const _verifier_t *verifier)
+        static bool _host_constants_hold(_verifier_t *verifier)
         {
             uint64_t end = 0;
             core::string_view_t previous = {.data = verifier->host_names, .length = 0};
@@ -2325,20 +2350,22 @@ namespace pyco_script
                 previous = name;
                 end += entry[1];
             }
-            return end == verifier->host_names_size;
+            verifier->host_constant_names = end;
+            return true;
         }
 
         // The compile-time program (`room`, its caller's word and nothing in the block) is run by the compiler alone,
-        // never given to a host, and lists nothing.
+        // never given to a host, and lists no type or constant of one. A function of the host's that a constant's run
+        // would call it does hold, since the call ends that run where it stands (02 B8).
         static bool _check_host(_verifier_t *verifier)
         {
             if (verifier->room)
             {
-                bool nothing = verifier->host_type_count == 0 && verifier->host_constant_count == 0 && verifier->host_names_size == 0;
+                bool nothing = verifier->host_type_count == 0 && verifier->host_constant_count == 0;
                 return nothing || _rejected(verifier, rule_t::host_type, NO_FUNCTION, NO_OFFSET);
             }
             // With no form that is a host's alone and no such record, there is nothing to mark.
-            bool any = verifier->host_type_count > 0 || verifier->record_layout_count > 0;
+            bool any = verifier->host_type_count > 0 || verifier->record_layout_count > 0 || verifier->host_function_form_count > 0;
             for (uint32_t form = 0; form < verifier->text_form_count && !any; form++)
             {
                 any = verifier->text_forms[form].kind == text_kind_t::handle;
@@ -2752,6 +2779,190 @@ namespace pyco_script
             return true;
         }
 
+        // ---- the host's functions and their traps (plans/007-boundary 02 B1, N1, N9) --------------------------------
+
+        // A declaration's module and own name, a dot between them, where the one before's ended; `*end` is past them.
+        static bool _host_names_next(const _verifier_t *verifier, uint32_t first, uint32_t module, uint32_t own, uint64_t *end)
+        {
+            uint32_t dot = module == 0 ? 0 : 1;
+            uint64_t length = uint64_t{module} + dot + own;
+            if ((first != *end && !verifier->room) || uint64_t{first} + length > verifier->host_names_size || own == 0)
+            {
+                return false;
+            }
+            *end = verifier->room ? *end + length : uint64_t{first} + length;
+            const char *names = verifier->host_names + first;
+            return core::valid_utf8_length(names, module) == module && (dot == 0 || names[module] == '.') && core::valid_utf8_length(names + module + dot, own) == own;
+        }
+
+        // `first` before `second` by its module and then its name.
+        static int32_t _compare_host_names(const _verifier_t *verifier, const uint32_t *first, uint32_t first_own, const uint32_t *second, uint32_t second_own)
+        {
+            const char *names = verifier->host_names;
+            int32_t module = core::compare({.data = names + first[0], .length = first[1]}, {.data = names + second[0], .length = second[1]});
+            uint32_t dot = first[1] == 0 ? 0 : 1; // both have a module or neither has, once the modules are equal
+            return module != 0 ? module : core::compare({.data = names + first[0] + first[1] + dot, .length = first_own}, {.data = names + second[0] + second[1] + dot, .length = second_own});
+        }
+
+        static core::string_view_t _form_name(const _verifier_t *verifier, uint32_t form)
+        {
+            return {.data = verifier->text_names + verifier->text_forms[form].name_first, .length = verifier->text_forms[form].name_length};
+        }
+
+        // Whether `form` is a type of the host's a method may be of: a handle's, or a struct's it declares, which each
+        // block but the compile-time program's lists.
+        static bool _is_method_type(const _verifier_t *verifier, uint32_t form)
+        {
+            return form < verifier->text_form_count && _is_hosts_alone(verifier, verifier->text_forms[form]);
+        }
+
+        // A host's function's forms: one for each parameter but its struct results' addresses, which are its last, then
+        // one for each declared result, a scalar's of the next type its signature gives back and a record's of the next
+        // result's slot; `*next` past them.
+        static bool _host_forms_hold(const _verifier_t *verifier, const uint32_t *entry, uint64_t *next)
+        {
+            const uint32_t *taken = verifier->signatures + _SIGNATURE_WORDS * entry[4];
+            const uint8_t *types = verifier->types + taken[0];
+            const slot_t *slots = verifier->signature_slots + taken[5];
+            uint32_t parameters = taken[1];
+            uint32_t scalars = taken[2] - taken[3];
+            uint64_t first = *next;
+            if (!_next_run(entry[6], uint64_t{parameters} + scalars, next, verifier->host_function_form_count))
+            {
+                return false;
+            }
+            const uint32_t *forms = verifier->host_function_forms + first;
+            for (uint32_t at = 0; at < parameters + scalars; at++)
+            {
+                if (forms[at] >= verifier->text_form_count)
+                {
+                    return false;
+                }
+            }
+            uint32_t slot = 0;
+            uint32_t given = 0;
+            for (; given < parameters; given++)
+            {
+                bool address = types[given] == static_cast<uint8_t>(type_t::address);
+                if (address && slots[slot].kind == slot_kind_t::result)
+                {
+                    break;
+                }
+                if (verifier->text_types.data[forms[given]] != (address ? RECORD_BASE + slots[slot].record : uint32_t{types[given]}))
+                {
+                    return false;
+                }
+                slot += address ? 1 : 0;
+            }
+            for (uint32_t last = given; last < parameters; last++)
+            {
+                if (types[last] != static_cast<uint8_t>(type_t::address))
+                {
+                    return false;
+                }
+            }
+            uint32_t records = parameters - given;
+            uint32_t scalar = 0;
+            uint32_t record = 0;
+            for (uint32_t at = given; at < parameters + scalars; at++)
+            {
+                uint32_t type = verifier->text_types.data[forms[at]];
+                bool held = type < TYPE_COUNT ? scalar < scalars && types[parameters + scalar] == type : record < records && RECORD_BASE + slots[slot + record].record == type;
+                if (!held)
+                {
+                    return false;
+                }
+                scalar += type < TYPE_COUNT ? 1 : 0;
+                record += type < TYPE_COUNT ? 0 : 1;
+            }
+            return true;
+        }
+
+        // Whether a signature takes a value: its first parameter is no address of a result's.
+        static bool _takes_a_value(const _verifier_t *verifier, uint32_t signature)
+        {
+            const uint32_t *taken = verifier->signatures + _SIGNATURE_WORDS * signature;
+            return taken[1] > 0 && (verifier->types[taken[0]] != static_cast<uint8_t>(type_t::address) || verifier->signature_slots[taken[5]].kind == slot_kind_t::parameter);
+        }
+
+        // Whether a signature writes nothing a parameter lends (T2).
+        static bool _lends_nothing(const _verifier_t *verifier, uint32_t signature)
+        {
+            const uint32_t *taken = verifier->signatures + _SIGNATURE_WORDS * signature;
+            for (uint32_t parameter = 0; parameter < taken[1]; parameter++)
+            {
+                if (verifier->modes[taken[4] + parameter] == static_cast<uint8_t>(parameter_mode_t::mutable_reference))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The functions of its host's the program calls, by their modules, their types and their names, rising, and
+        // then their traps, by their modules and names: each name where the one before's ended, and nothing past the
+        // last. A compile-time program's grow with it, so they stand in any order and their names among each other.
+        static bool _check_host_functions(_verifier_t *verifier)
+        {
+            uint64_t end = verifier->room ? 0 : verifier->host_constant_names;
+            uint64_t forms = 0;
+            uint64_t traps = 0;
+            for (uint32_t index = 0; index < verifier->host_function_count; index++)
+            {
+                const uint32_t *entry = verifier->host_functions + _HOST_FUNCTION_WORDS * index;
+                const uint32_t *before = index == 0 || verifier->room ? nullptr : entry - _HOST_FUNCTION_WORDS;
+                bool typed = entry[2] != 0;
+                bool held = _host_names_next(verifier, entry[0], entry[1], entry[3], &end) && typed == (entry[1] == 0) && (!typed || _is_method_type(verifier, entry[2] - 1)) &&
+                            entry[4] < verifier->signature_count && entry[5] < HOST_EFFECT_COUNT;
+                if (held && before != nullptr)
+                {
+                    // By the module, then the type, then the name, so no two rows are one function.
+                    core::string_view_t module = {.data = verifier->host_names + entry[0], .length = entry[1]};
+                    int32_t order = core::compare({.data = verifier->host_names + before[0], .length = before[1]}, module);
+                    order = order != 0 || !typed ? order : core::compare(_form_name(verifier, before[2] - 1), _form_name(verifier, entry[2] - 1));
+                    order = order != 0 ? order : _compare_host_names(verifier, before, before[3], entry, entry[3]);
+                    held = order < 0;
+                }
+                bool quiet = held && (entry[5] == static_cast<uint32_t>(host_effect_t::pure) || entry[5] == static_cast<uint32_t>(host_effect_t::reads));
+                if (!held || (quiet && !_lends_nothing(verifier, entry[4])))
+                {
+                    return _rejected(verifier, rule_t::host_function, NO_FUNCTION, NO_OFFSET);
+                }
+                uint64_t first = forms;
+                if (!_host_forms_hold(verifier, entry, &forms))
+                {
+                    return _rejected(verifier, rule_t::host_function_form, NO_FUNCTION, NO_OFFSET);
+                }
+                // A method's type is its first parameter's, the receiver's.
+                if (typed && (!_takes_a_value(verifier, entry[4]) || verifier->host_function_forms[first] != entry[2] - 1))
+                {
+                    return _rejected(verifier, rule_t::host_function, NO_FUNCTION, NO_OFFSET);
+                }
+                uint64_t raised = traps;
+                held = _next_run(entry[7], entry[8], &traps, verifier->host_function_trap_count);
+                for (uint64_t at = raised; at < traps && held; at++)
+                {
+                    held = verifier->host_function_traps[at] < verifier->host_trap_count && (at == raised || verifier->host_function_traps[at - 1] < verifier->host_function_traps[at]);
+                }
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::host_trap, NO_FUNCTION, NO_OFFSET);
+                }
+            }
+            if (forms != verifier->host_function_form_count)
+            {
+                return _rejected(verifier, rule_t::host_function_form, NO_FUNCTION, NO_OFFSET);
+            }
+            bool held = traps == verifier->host_function_trap_count;
+            for (uint32_t index = 0; index < verifier->host_trap_count && held; index++)
+            {
+                const uint32_t *entry = verifier->host_traps + _HOST_TRAP_WORDS * index;
+                const uint32_t *before = index == 0 || verifier->room ? nullptr : entry - _HOST_TRAP_WORDS;
+                held = _host_names_next(verifier, entry[0], entry[1], entry[2], &end) && entry[1] != 0 && (before == nullptr || _compare_host_names(verifier, before, before[2], entry, entry[2]) < 0);
+            }
+            return (held && end == verifier->host_names_size) || _rejected(verifier, rule_t::host_trap, NO_FUNCTION, NO_OFFSET);
+        }
+
         // Each table its header's four words, the low bound's two, its count and its default, then its offsets, where
         // the previous table ended, and the last ending with the section.
         static bool _check_tables(_verifier_t *verifier)
@@ -2942,7 +3153,7 @@ namespace pyco_script
             {
                 extent = registers.writes[written] + 1u > extent ? registers.writes[written] + 1u : extent;
             }
-            if (info.format == format_t::call)
+            if (info.format == format_t::call || info.format == format_t::host_call)
             {
                 extent = static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c);
             }
@@ -3306,6 +3517,20 @@ namespace pyco_script
                 }
                 const _function_record_t &callee = verifier->records[instruction.word];
                 if (instruction.b != callee.parameter_count || instruction.c != callee.result_count)
+                {
+                    return _rejected(verifier, rule_t::call_counts, index, at);
+                }
+                break;
+            }
+            case format_t::host_call:
+            {
+                // A function of the host's the block names, whose signature's counts it passes and takes (007 02 B2).
+                if (instruction.word >= verifier->host_function_count)
+                {
+                    return _rejected(verifier, rule_t::host_callee, index, at);
+                }
+                const uint32_t *taken = verifier->signatures + _SIGNATURE_WORDS * verifier->host_functions[_HOST_FUNCTION_WORDS * instruction.word + 4];
+                if (instruction.b != taken[1] || instruction.c != taken[2])
                 {
                     return _rejected(verifier, rule_t::call_counts, index, at);
                 }
@@ -4330,9 +4555,9 @@ namespace pyco_script
             return _reference(slot, true);
         }
 
-        // What a call's checks read of what it calls (006/01 R3): a `call`'s callee's record, or a `call_function`'s
-        // signature, each its parameters' and results' types, its modes, and a slot for each address parameter in
-        // parameter order, so the two calls are checked by one code.
+        // What a call's checks read of what it calls (006/01 R3): a `call`'s callee's record, or a `call_function`'s or
+        // a `host_call`'s signature, each its parameters' and results' types, its modes, and a slot for each address
+        // parameter in parameter order, so the two calls are checked by one code.
         struct _call_view_t
         {
             const uint8_t *types; // its parameters', then its results'
@@ -4345,10 +4570,12 @@ namespace pyco_script
         static _call_view_t _call_view(const _verifier_t *verifier, const instruction_t &call)
         {
             format_t format = opcode_info(call.opcode).format;
-            if (format == format_t::call_function || format == format_t::member_call)
+            if (format == format_t::call_function || format == format_t::member_call || format == format_t::host_call)
             {
-                // A member call's is its member's, the receiver left out (02 R6): its arguments follow register a.
-                const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * (format == format_t::member_call ? member_signature_of(call) : signature_of(call));
+                // A member call's is its member's, the receiver left out (02 R6): its arguments follow register a. A
+                // host's function's is its row's (007-boundary 02 B1).
+                uint32_t signature = format == format_t::member_call ? member_signature_of(call) : format == format_t::call_function ? signature_of(call) : verifier->host_functions[_HOST_FUNCTION_WORDS * call.word + 4];
+                const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * signature;
                 return {.types = verifier->types + entry[0], .modes = verifier->modes + entry[4], .parameter_count = entry[1], .result_count = entry[2], .address_slots = verifier->signature_slots + entry[5]};
             }
             const _function_record_t &callee = verifier->records[call.word];
@@ -4392,11 +4619,17 @@ namespace pyco_script
         constexpr uint8_t _FINAL = 1u << 2;    // the block's last write of its register, carried to its successors
         constexpr uint8_t _STACKED = 1u << 3;  // waiting to be worked out again
 
+        // Whether an instruction of `format` is a call, the host's functions' included.
+        static bool _is_call(format_t format)
+        {
+            return format == format_t::call || format == format_t::call_function || format == format_t::member_call || format == format_t::host_call;
+        }
+
         // Whether an instruction of `format` ends a block: it branches, jumps, switches or calls, so a block's one call
         // is its last instruction.
         static bool _ends_block(format_t format)
         {
-            return _targets(format) || format == format_t::switch_table || format == format_t::call || format == format_t::call_function || format == format_t::member_call;
+            return _targets(format) || format == format_t::switch_table || _is_call(format);
         }
 
         // The function's blocks, in code order, each beginning at a leader: the first instruction, every successor of
@@ -4483,7 +4716,7 @@ namespace pyco_script
                 {
                     PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
                     format_t format = opcode_info(instruction.opcode).format;
-                    if (format == format_t::call || format == format_t::call_function || format == format_t::member_call)
+                    if (_is_call(format))
                     {
                         verifier->block_call.data[block] = at;
                         window = instruction.a;
@@ -6145,7 +6378,7 @@ namespace pyco_script
             }
             const opcode_info_t &info = opcode_info(instruction.opcode);
             const _function_record_t &record = verifier->records[index];
-            if (info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call)
+            if (_is_call(info.format))
             {
                 // A member call reads `d`, a reference to an interface slot, a frame's, a parameter's or a field's or
                 // an element's of one, a constant's too, always an optional's and absent, whose zero slot traps (006/05
@@ -6851,6 +7084,7 @@ namespace pyco_script
                         case format_t::call:
                         case format_t::call_function:
                         case format_t::member_call:
+                        case format_t::host_call:
                         {
                             // A call through a function value reads its value's slot, made before it (006/01 R1); a
                             // member call its interface slot (006/02 R6), its arguments past its receiver's register.
@@ -7040,7 +7274,7 @@ namespace pyco_script
         {
             const opcode_info_t &info = opcode_info(instruction.opcode);
             uint32_t count = 0;
-            if (info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call)
+            if (_is_call(info.format))
             {
                 // A call through a function value reads its value's slot, which no pin bars (006/01 R1): a function
                 // value is no element's place. A member call's interface slot may be an element's, referred to as a `&`
@@ -7705,7 +7939,7 @@ namespace pyco_script
                 return true;
             }
             format_t format = opcode_info(opcode).format;
-            if (format == format_t::call || format == format_t::call_function || format == format_t::member_call)
+            if (_is_call(format))
             {
                 // A member call's arguments follow its receiver's register (006/02 R6); its interface slot is an
                 // interface's record, no span's or function value's (call_member), so nothing made is consumed by it.
@@ -8347,7 +8581,7 @@ namespace pyco_script
         // verifier.
         static verified_t _verify_pass(_verifier_t *verifier)
         {
-            bool held = _check_block(verifier) && _check_memory_records(verifier) && _check_text_forms(verifier) && _check_host(verifier) && _check_records(verifier) && _check_signatures(verifier) && _check_method_tables(verifier) && _check_tables(verifier) &&
+            bool held = _check_block(verifier) && _check_memory_records(verifier) && _check_text_forms(verifier) && _check_host(verifier) && _check_records(verifier) && _check_signatures(verifier) && _check_host_functions(verifier) && _check_method_tables(verifier) && _check_tables(verifier) &&
                         _check_names(verifier) && (verifier->resuming || _check_paths(verifier));
             for (uint32_t index = verifier->from.functions; held && index < verifier->header->function_count; index++)
             {
@@ -9002,6 +9236,201 @@ namespace pyco_script
             return made;
         }
 
+        // ---- the host's functions as the run calls them (plans/007-boundary 02)
+        // --------------------------------------
+
+        static void _free_host_callees(verified_program_t *verified)
+        {
+            core::free(verified->_allocator, verified->_host_callees, sizeof(host_callee_t) * verified->_host_callee_count, alignof(host_callee_t));
+            core::free(verified->_allocator, verified->_host_places, sizeof(host_place_t) * verified->_host_place_count, alignof(host_place_t));
+            core::free(verified->_allocator, verified->_checked_forms, sizeof(bool) * verified->_checked_form_count, alignof(bool));
+            core::free(verified->_allocator, verified->_case_values, sizeof(uint64_t) * verified->_case_value_count, alignof(uint64_t));
+            verified->_host_callees = nullptr;
+            verified->_host_places = nullptr;
+            verified->_checked_forms = nullptr;
+            verified->_case_values = nullptr;
+            verified->_host_callee_count = 0;
+            verified->_host_place_count = 0;
+            verified->_checked_form_count = 0;
+            verified->_case_value_count = 0;
+        }
+
+        // Whether each form holds what T6's walk tests, by its bytes where it stands: a `bool`, a presence, a tag, an
+        // enum's value. An array, a map and a string are words the run made, which the walk leaves alone.
+        static void _mark_checked(const program_t *program, bool *checked)
+        {
+            uint32_t count = text_form_count(program);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                const text_form_t &form = text_form(program, index);
+                bool held = false;
+                switch (form.kind)
+                {
+                case text_kind_t::scalar:
+                    held = form.operand == static_cast<uint32_t>(type_t::boolean);
+                    break;
+                case text_kind_t::enumeration:
+                case text_kind_t::optional:
+                case text_kind_t::cases:
+                case text_kind_t::result:
+                    held = true;
+                    break;
+                case text_kind_t::string:
+                case text_kind_t::vector:
+                case text_kind_t::handle:
+                case text_kind_t::array:
+                case text_kind_t::map:
+                    break;
+                case text_kind_t::distinct:
+                    held = checked[form.operand];
+                    break;
+                case text_kind_t::structure:
+                case text_kind_t::payload:
+                case text_kind_t::fixed:
+                case text_kind_t::span:
+                    for (uint32_t child = 0; child < form.child_count && !held; child++)
+                    {
+                        held = checked[text_child(program, form.first_child + child).form]; // an earlier form
+                    }
+                    break;
+                }
+                checked[index] = held;
+            }
+        }
+
+        static bool _value_before(const uint64_t &first, const uint64_t &second, void *)
+        {
+            return first < second;
+        }
+
+        // Each enum's cases' values, rising, in the places of its children. False when refused.
+        static bool _order_cases(const verified_program_t *verified)
+        {
+            const program_t *program = &verified->_program;
+            bool kept = true;
+            for (uint32_t child = 0; child < verified->_case_value_count; child++)
+            {
+                const text_child_t &named = text_child(program, child);
+                verified->_case_values[child] = uint64_t{named.value_high} << 32 | named.value_low;
+            }
+            for (uint32_t index = 0; index < text_form_count(program) && kept; index++)
+            {
+                const text_form_t &form = text_form(program, index);
+                kept = form.kind != text_kind_t::enumeration || core::stable_sort(core::view_t<uint64_t>{.data = verified->_case_values + form.first_child, .count = form.child_count}, _value_before, nullptr, verified->_allocator);
+            }
+            return kept;
+        }
+
+        // Every host's function's places and what a call reads of it, from the block, its address not yet given.
+        static bool _make_host_callees(verified_program_t *verified)
+        {
+            const program_t *program = &verified->_program;
+            uint32_t count = host_function_count(program);
+            if (count == verified->_host_callee_count)
+            {
+                return true;
+            }
+            _free_host_callees(verified); // the compile-time program's, grown
+            uint32_t places = 0;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                places += host_function(program, index).forms.count;
+            }
+            uint32_t forms = text_form_count(program);
+            verified->_host_callees = static_cast<host_callee_t *>(core::allocate(verified->_allocator, sizeof(host_callee_t) * count, alignof(host_callee_t)));
+            verified->_host_callee_count = verified->_host_callees != nullptr ? count : 0;
+            verified->_host_places = places > 0 ? static_cast<host_place_t *>(core::allocate(verified->_allocator, sizeof(host_place_t) * places, alignof(host_place_t))) : nullptr;
+            verified->_host_place_count = verified->_host_places != nullptr ? places : 0;
+            verified->_checked_forms = forms > 0 ? static_cast<bool *>(core::allocate(verified->_allocator, sizeof(bool) * forms, alignof(bool))) : nullptr;
+            verified->_checked_form_count = verified->_checked_forms != nullptr ? forms : 0;
+            uint32_t children = text_child_count(program);
+            verified->_case_values = children > 0 ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * children, alignof(uint64_t))) : nullptr;
+            verified->_case_value_count = verified->_case_values != nullptr ? children : 0;
+            if (verified->_host_callee_count != count || verified->_host_place_count != places || verified->_checked_form_count != forms || verified->_case_value_count != children || !_order_cases(verified))
+            {
+                return false; // `destroy` gives back what was made
+            }
+            _mark_checked(program, verified->_checked_forms);
+            host_place_t *next = verified->_host_places;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                const host_function_t called = host_function(program, index);
+                const signature_t taken = signature(program, called.signature);
+                uint32_t scalars = taken.results.count - taken.write_back_count;
+                uint32_t records = 0;
+                for (uint32_t slot = 0; slot < taken.slots.count; slot++)
+                {
+                    records += taken.slots.data[slot].kind == slot_kind_t::result ? 1 : 0;
+                }
+                uint32_t parameters = taken.parameters.count - records;
+                uint32_t slot = 0;
+                uint32_t back = scalars;
+                uint32_t scalar = 0;
+                uint32_t record = parameters;
+                verified->_host_callees[index] = {.called = nullptr, .function_data = nullptr, .results = taken.results.data, .places = next, .parameter_count = parameters, .declared_count = called.forms.count - parameters,
+                                                  .argument_count = taken.parameters.count, .result_count = taken.results.count, .scalar_count = scalars, .walked = false, .traps = called.traps};
+                for (uint32_t at = 0; at < called.forms.count; at++)
+                {
+                    uint32_t form = called.forms.data[at];
+                    host_place_t place = {.form = form, .record = NO_RECORD, .type = type_t::address, .result = at >= parameters, .writes = at >= parameters, .checked = verified->_checked_forms[form], .at = static_cast<uint8_t>(at), .back = 0};
+                    if (at < parameters)
+                    {
+                        place.type = taken.parameters.data[at];
+                        place.writes = taken.modes.data[at] == parameter_mode_t::mutable_reference;
+                        if (place.type == type_t::address)
+                        {
+                            place.record = taken.slots.data[slot++].record;
+                        }
+                        else if (place.writes)
+                        {
+                            place.back = static_cast<uint8_t>(back++);
+                        }
+                    }
+                    else
+                    {
+                        const text_form_t *held = &text_form(program, form);
+                        while (held->kind == text_kind_t::distinct)
+                        {
+                            held = &text_form(program, held->operand);
+                        }
+                        if (held->kind == text_kind_t::scalar || held->kind == text_kind_t::enumeration || held->kind == text_kind_t::handle)
+                        {
+                            place.type = static_cast<type_t>(held->operand);
+                            place.at = static_cast<uint8_t>(scalar++);
+                        }
+                        else
+                        {
+                            place.record = held->operand;
+                            place.at = static_cast<uint8_t>(record++);
+                        }
+                    }
+                    bool lent = !place.result && place.writes && place.record != NO_RECORD;
+                    verified->_host_callees[index].walked = verified->_host_callees[index].walked || (lent && place.checked);
+                    *next++ = place;
+                }
+            }
+            return true;
+        }
+
+        void set_host_function(verified_program_t *verified, uint32_t index, void (*called)(host_call_t *call, void *function_data), void *function_data)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_host_callee_count && called != nullptr, "a function of the program's host, given its address");
+            verified->_host_callees[index].called = called;
+            verified->_host_callees[index].function_data = function_data;
+        }
+
+        bool host_functions_given(const verified_program_t *verified)
+        {
+            for (uint32_t index = 0; index < verified->_host_callee_count; index++)
+            {
+                if (verified->_host_callees[index].called == nullptr)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // The record tables given back, each by the room they share.
         static void _free_records(verified_program_t *verified)
         {
@@ -9178,6 +9607,10 @@ namespace pyco_script
                                              .counted_place = place,
                                              .counted_bytes = static_cast<uint32_t>(end - place)};
             }
+            if (!_make_host_callees(verified))
+            {
+                return false;
+            }
             constant_tables(program, &verified->_constant_entries, &verified->_constant_bytes, &verified->_constant_references, &verified->_string_offsets, &verified->_strings);
             verified->_constant_count = memory_constant_count(program);
             verified->_string_count = string_count(program);
@@ -9342,6 +9775,7 @@ namespace pyco_script
             core::free(verified->_allocator, verified->_constant_copies, static_cast<size_t>(verified->_constant_copy_bytes), PLACE_ALIGNMENT);
             core::free(verified->_allocator, verified->_offsets, sizeof(uint32_t) * verified->_field_room, alignof(uint32_t));
             core::free(verified->_allocator, verified->_callees, sizeof(callee_t) * verified->_function_room, alignof(callee_t));
+            _free_host_callees(verified);
             core::free(verified->_allocator, verified->_array_headers, sizeof(array_header_t *) * verified->_array_room, alignof(array_header_t *));
             core::free(verified->_allocator, verified->_arrays, static_cast<size_t>(verified->_array_bytes), PLACE_ALIGNMENT);
             core::free(verified->_allocator, verified->_map_words, sizeof(uint64_t) * verified->_map_room, alignof(uint64_t));

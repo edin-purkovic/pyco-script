@@ -235,6 +235,26 @@ namespace pyco_script
             _text(disassembly, core::text("]"));
         }
 
+        // A host's name, `scene.node`: its module's path or its type's, and its own.
+        static void _host_name(_disassembly_t *disassembly, core::string_view_t scope, core::string_view_t name)
+        {
+            disassembly->kept = disassembly->kept && core::append_escaped(disassembly->out, scope) && core::append(disassembly->out, core::text(".")) && core::append_escaped(disassembly->out, name);
+        }
+
+        static void _host_function_name(_disassembly_t *disassembly, const host_function_t &called)
+        {
+            bool typed = called.type_form < text_form_count(disassembly->program);
+            const text_form_t form = typed ? text_form(disassembly->program, called.type_form) : text_form_t{};
+            bool named = typed && uint64_t{form.name_first} + form.name_length <= text_names_size(disassembly->program);
+            _host_name(disassembly, named ? text_name(disassembly->program, form.name_first, form.name_length) : called.module, called.name);
+        }
+
+        static void _host_trap_name(_disassembly_t *disassembly, uint32_t index)
+        {
+            const host_trap_t trap = index < host_trap_count(disassembly->program) ? host_trap(disassembly->program, index) : host_trap_t{.module = core::text("?"), .name = core::text("?")};
+            _host_name(disassembly, trap.module, trap.name);
+        }
+
         static void _operands(_disassembly_t *disassembly, uint32_t function_index, const function_t &shown, const instruction_t &instruction, uint32_t at, uint32_t words)
         {
             const opcode_info_t &info = opcode_info(instruction.opcode);
@@ -419,6 +439,24 @@ namespace pyco_script
                     _text(disassembly, core::text(", captures "));
                     _register(disassembly, instruction.b);
                 }
+                return;
+            case format_t::host_call:
+                // `host_call 2 test.square, r4, 1 in, 1 out` (007-boundary 02): the host's function, the window and its
+                // counts.
+                _text(disassembly, core::text(" "));
+                _unsigned(disassembly, instruction.word);
+                if (instruction.word < host_function_count(disassembly->program))
+                {
+                    _text(disassembly, core::text(" "));
+                    _host_function_name(disassembly, host_function(disassembly->program, instruction.word));
+                }
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _unsigned(disassembly, instruction.b);
+                _text(disassembly, core::text(" in, "));
+                _unsigned(disassembly, instruction.c);
+                _text(disassembly, core::text(" out"));
                 return;
             case format_t::call:
                 _text(disassembly, core::text(" "));
@@ -1393,6 +1431,35 @@ namespace pyco_script
                     _text(disassembly, core::text(enumeration ? "case " : string ? "string " : "constant "));
                     _unsigned(disassembly, constant.value);
                 }
+                _text(disassembly, core::text("\n"));
+            }
+            // `host function test.square: signature 0, pure, forms 0, 0`, a method's by its type,
+            // `test.object.doubled`, and `, traps test.refused` where it names any; then `host trap test.refused`.
+            for (uint32_t index = 0; index < host_function_count(program); index++)
+            {
+                const host_function_t called = host_function(program, index);
+                _text(disassembly, core::text("host function "));
+                _host_function_name(disassembly, called);
+                _text(disassembly, core::text(": signature "));
+                _unsigned(disassembly, called.signature);
+                _text(disassembly, core::text(", "));
+                _text(disassembly, host_effect_name(called.effect));
+                for (uint32_t at = 0; at < called.forms.count; at++)
+                {
+                    _text(disassembly, core::text(at == 0 ? ", forms " : ", "));
+                    _unsigned(disassembly, called.forms.data[at]);
+                }
+                for (uint32_t at = 0; at < called.traps.count; at++)
+                {
+                    _text(disassembly, core::text(at == 0 ? ", traps " : ", "));
+                    _host_trap_name(disassembly, called.traps.data[at]);
+                }
+                _text(disassembly, core::text("\n"));
+            }
+            for (uint32_t index = 0; index < host_trap_count(program); index++)
+            {
+                _text(disassembly, core::text("host trap "));
+                _host_trap_name(disassembly, index);
                 _text(disassembly, core::text("\n"));
             }
         }

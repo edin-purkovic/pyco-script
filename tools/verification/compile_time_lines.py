@@ -10,7 +10,7 @@
 #   - a `#if PYCO_SCRIPT_VM_COMPILE_TIME` block one of: the forms' definitions, the namespace's open or close, a
 #     block of `_charge_*` helpers and nothing else, or one of the statement blocks R25 names (KNOWN_BLOCKS), by its
 #     routine;
-#   - a `#if !PYCO_SCRIPT_VM_COMPILE_TIME` block the forms' empty definitions or a run-only function (RUN_ONLY);
+#   - a `#if !PYCO_SCRIPT_VM_COMPILE_TIME` block the forms' empty definitions or run-only functions (RUN_ONLY);
 #   - a helper's parameters each a scalar by value or a pointer or a reference to const; a helper named only inside a
 #     form's argument or another helper (R26 (a));
 #   - each form where it may stand (FORMS' places): a handler's CHARGE in a row's body or `_execute`, a routine's
@@ -23,7 +23,7 @@
 #   - the forms' own locals (`pyco_script_charged_steps`, `pyco_script_settled_<name>`) named outside the forms'
 #     definitions (R28 item 1);
 #   - R30's block made and AQ517's walks: a write to the count's members (counter_t's `owed`, `inner`, `counting`,
-#     `storing`) anywhere but the one routine that owes (`_owe`), its one settle (`_charge_owed`) and `run`, where the
+#     `storing`) anywhere but the one routine that owes (`_owe`), its one settle (`_charge_owed`) and `_run_entry`, where the
 #     counting allocator is put in front of the run's allocator and nothing is owed yet (MEMBER_WRITES); an allocation in
 #     vm.cpp through another allocator than the run's, which the counting allocator sees, but the context's own storage
 #     in the routines KEPT_ROUTINES names; and, in every file that defines a function vm.cpp hands the run's allocator
@@ -105,20 +105,20 @@ CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRI
             'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE')
 # R25's statement blocks under `#if PYCO_SCRIPT_VM_COMPILE_TIME`, by the routine each stands in.
 KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)", '_map_row_counted': "the map row's budget (R25)",
-                'run': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
+                '_run_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
 # R30's counting allocator, a compile-time block of these functions alone.
 COUNTING = {'_owe', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
 # The one directive its block may hold, and its end (AQ596): moving storage (core/containers.h) asks again for the size a
 # block has, and that move is none of the run's.
 COUNTING_DIRECTIVES = ['#if PYCO_SCRIPT_MOVED_BELOW', '#endif']
 # The writes to the count's members R30 allows, each (member, routine) once.
-MEMBER_WRITES = {('owed', '_owe'), ('owed', '_owed_charged'), ('owed', '_charge_owed'), ('owed', 'run'), ('inner', 'run'), ('counting', 'run'), ('storing', 'run')}
+MEMBER_WRITES = {('owed', '_owe'), ('owed', '_owed_charged'), ('owed', '_charge_owed'), ('owed', '_run_entry'), ('inner', '_run_entry'), ('counting', '_run_entry'), ('storing', '_run_entry')}
 MEMBER_WRITE = re.compile(r'(?:->|\.)\s*(owed|inner|counting|storing)\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?:\+\+|--)\s*[\w>.\-]*?(?:->|\.)(owed|inner|counting|storing)\b')
 # The routines that allocate the context's own storage, its stacks, its frames' memory and a trap's message, which no
 # constant's value lives in (frames' words are charged as R24's frame word); every other allocation in vm.cpp goes
 # through the run's allocator.
 KEPT_ROUTINES = {'_take_message': "a trap's message", '_next_chunk': "the frames' memory", '_grow_registers': 'the register stack', '_grow_frames': 'the frame stack',
-                 'create': "the context's stacks and first chunk", 'shrink': "the context's stacks"}
+                 'create': "the context's stacks and first chunk", 'shrink': "the context's stacks", '_hold_made': "the list of what a host's call made", 'set_message': "a breach's message"}
 # What vm.cpp may hand the run's allocator, or a builder made on it, to without its being an allocator's user: core's
 # free and destroy, which only give back, and the C library's copies.
 NOT_ALLOCATING = {'allocate', 'reallocate', 'free', 'destroy', 'memcpy', 'memmove', 'memset', 'static_cast', 'if', 'while', 'return'}
@@ -126,7 +126,10 @@ ALLOCATION = re.compile(r'\bcore::(allocate|reallocate)\s*\(\s*([^,]+?)\s*,')
 COUNTED_ALLOCATORS = {'context->run_allocator', 'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept)', 'counter->inner'}
 HEAP = re.compile(r'\bheap_allocator\s*\(\s*\)|\b(?:allocate|reallocate)\s*\(\s*(?:nullptr|0)\s*,|\.allocator\s*=\s*(?:nullptr|0)\b')
 # The functions the run's object alone defines, each under `#if !PYCO_SCRIPT_VM_COMPILE_TIME`.
-RUN_ONLY = ('interrupt', 'dispatch_name')
+# What the public header's functions call inside a call of the host's, which a constant's run never makes
+# (plans/007-boundary 02 B8), is all of it such.
+RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_hold_made', '_moved_under', 'make_string', 'make_array', '_part_operand', 'insert_entry', '_result_place', 'give_scalar',
+            'give_record', 'store_value', 'own_elements', 'next_entry')
 LOCALS = re.compile(r'\bpyco_script_(charged_steps|settled_\w+)\b')
 HELPER = re.compile(r'^\s*static\s+uint64_t\s+(_charge_\w+)\s*\((.*)\)\s*$')
 FORM_USE = re.compile(r'\b(PYCO_SCRIPT_VM_[A-Z_]+)\b')
@@ -449,8 +452,8 @@ class _Reader:
         return 'statements' if text else None
 
     def _off_kind(self, start):
-        # A `#if !PYCO_SCRIPT_VM_COMPILE_TIME` block's kind: the forms' empty definitions, or one function of RUN_ONLY
-        # whole, its comment before it.
+        # A `#if !PYCO_SCRIPT_VM_COMPILE_TIME` block's kind: the forms' empty definitions, or functions of RUN_ONLY,
+        # each whole, its comment before it.
         body = []
         for raw in self.lines[start:]:
             stripped = _code(raw).strip()
@@ -467,8 +470,8 @@ class _Reader:
         heads = [h for h in heads if h]
         first = FUNCTION.match(_code(code[0][0])) if code else None
         closes = [raw for raw, _ in code if raw.startswith('        }')]
-        if len(heads) == 1 and first and first.group(1) in RUN_ONLY and len(closes) == 1 and code[-1][0].startswith('        }'):
-            return 'run-only: ' + heads[0].group(1)
+        if heads and first and all(h.group(1) in RUN_ONLY for h in heads) and len(closes) == len(heads) and code[-1][0].startswith('        }'):
+            return 'run-only: ' + ', '.join(h.group(1) for h in heads)
         return None
 
     def _in_charge(self, number, name):

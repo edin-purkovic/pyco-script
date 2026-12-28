@@ -93,8 +93,9 @@ namespace pyco_script
         static_assert(static_cast<uint32_t>(parameter_mode_t::mutable_reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::mutable_reference) &&
                           static_cast<uint32_t>(parameter_mode_t::reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::reference),
                       "the header's modes numbered as the block's");
-        static_assert(static_cast<uint32_t>(trap_kind_t::empty_interface) == static_cast<uint32_t>(bytecode::trap_t::empty_interface) && static_cast<uint32_t>(trap_kind_t::empty_interface) + 1 == bytecode::TRAP_COUNT,
-                      "the header's trap kinds numbered as the bytecode's");
+        static_assert(static_cast<uint32_t>(trap_kind_t::empty_interface) == static_cast<uint32_t>(bytecode::trap_t::empty_interface) && static_cast<uint32_t>(trap_kind_t::host_trap) == static_cast<uint32_t>(bytecode::trap_t::host_trap) &&
+                          static_cast<uint32_t>(trap_kind_t::broken_promise) == static_cast<uint32_t>(bytecode::trap_t::host_breach) && static_cast<uint32_t>(bytecode::trap_t::no_host) + 1 == bytecode::TRAP_COUNT,
+                      "the header's trap kinds numbered as the bytecode's, whose last is a constant's run's alone");
 
         inline value_type_t value_type(bytecode::type_t type)
         {

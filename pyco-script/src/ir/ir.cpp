@@ -75,8 +75,8 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface"};
-        static_assert(PYCO_SCRIPT_COUNT_OF(TRAP_NAMES) == static_cast<uint32_t>(trap_t::empty_interface) + 1, "a name for each trap (AQ470's class)");
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface", "host_trap", "host_breach", "no_host"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(TRAP_NAMES) == TRAP_COUNT, "a name for each trap (AQ470's class)");
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -162,6 +162,11 @@ namespace pyco_script
             default:
                 return false;
             }
+        }
+
+        bool is_call(form_t form)
+        {
+            return form == form_t::call || form == form_t::call_indirect || form == form_t::member_call || form == form_t::host_call;
         }
 
         bool has_effect(opcode_t opcode)
@@ -336,6 +341,10 @@ namespace pyco_script
             core::destroy(&program->layout_words);
             core::destroy(&program->host_types);
             core::destroy(&program->host_constants);
+            core::destroy(&program->host_functions);
+            core::destroy(&program->host_function_texts);
+            core::destroy(&program->host_function_traps);
+            core::destroy(&program->host_traps);
             core::destroy(&program->host_names);
             core::destroy(&program->constants);
             core::destroy(&program->leaves);
@@ -1012,6 +1021,8 @@ namespace pyco_script
                 type_t value = access_type(program, function, function->accesses.data[row.first_access], &leaf);
                 return program->signatures.data[interface_member(program, value, row.immediate).signature];
             }
+            case form_t::host_call:
+                return program->host_functions.data[row.immediate].signature;
             default:
                 PYCO_SCRIPT_ASSERT(operation_info(row.opcode).form == form_t::call, "a call's form");
                 return program->functions.data[row.immediate].signature;

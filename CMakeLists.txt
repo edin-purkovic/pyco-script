@@ -143,6 +143,7 @@ pyco_script_add_module(bytecode
     pyco-script/src/bytecode/bytecode_program.cpp
     pyco-script/src/bytecode/disassembler.cpp
     pyco-script/src/bytecode/text_writer.cpp
+    pyco-script/src/bytecode/host_values.cpp
     pyco-script/src/bytecode/bytecode_verifier.cpp)
 pyco_script_add_module(host
     pyco-script/src/host/host.cpp

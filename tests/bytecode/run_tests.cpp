@@ -21,6 +21,7 @@ static const test::case_t CASES[] = {
     {"a_program_reads_as_it_was_built", a_program_reads_as_it_was_built},
     {"debug_info_changes_no_code", debug_info_changes_no_code},
     {"a_compile_time_program_lists_nothing_of_a_host", a_compile_time_program_lists_nothing_of_a_host},
+    {"a_block_holds_what_it_calls_of_its_host", a_block_holds_what_it_calls_of_its_host},
     {"the_block_with_room_is_the_compile_time_programs_alone", the_block_with_room_is_the_compile_time_programs_alone},
     {"the_builder_meets_the_encodings_limits", the_builder_meets_the_encodings_limits},
     {"the_builders_maxima_only_lower_the_encodings", the_builders_maxima_only_lower_the_encodings},

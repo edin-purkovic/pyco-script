@@ -1,6 +1,7 @@
 // tests/bytecode/programs.cpp - hand-built programs for the bytecode suite's cases (cases.h).
 
 #include "cases.h"
+#include "host_types.h"
 
 #include <stdio.h>
 
@@ -118,6 +119,14 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     for (uint32_t index = 0; memory && index < memory->host_constants.count && kept; index++)
     {
         kept = bytecode::add_host_constant(&builder, memory->host_constants.data[index]);
+    }
+    for (uint32_t index = 0; memory && index < memory->host_functions.count && kept; index++)
+    {
+        kept = bytecode::add_host_function(&builder, memory->host_functions.data[index]);
+    }
+    for (uint32_t index = 0; memory && index < memory->host_traps.count && kept; index++)
+    {
+        kept = bytecode::add_host_trap(&builder, memory->host_traps.data[index]);
     }
     for (uint32_t index = 0; index < count && kept; index++)
     {
@@ -1818,3 +1827,82 @@ const hand_function_t HOST_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {HOST_RESULTS, 2}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {HOST_CODE, PYCO_SCRIPT_COUNT_OF(HOST_CODE)}, .name_range = {}, .modes = {}, .slots = {HOST_SLOTS, 4}, .memory_size = 160, .counted_first = 0, .counted_count = 3},
 };
+
+// ---- the host's callers (plans/007-boundary 02)
+// ----------------------------------------------------------------------
+//
+// `main`, its memory: `text` string at 0, `levels` []level at 8, `table` [string: level] at 16, `other` likewise at 24
+// and `either` string or level at 32, its counted slots; then `maybe` ?level at 48, `flags` [3]bool at 52, `spot` at 56
+// and `seen` span[bool] at 72. It calls `give() (string, ?level, int)`, `lend(&text, &mutable levels, &mutable count,
+// &mutable seen) level`, `map(table) ([string: level], string or level)`, `object(5).touch(&mutable spot)` and
+// `sum(count, count) int`.
+
+namespace
+{
+    using host_types::R;
+    using bytecode::parameter_mode_t;
+    constexpr type_t HOST_ADDRESS = type_t::address;
+    constexpr type_t HOST_INT = type_t::int32;
+
+    const type_t HOST_TOUCH_TYPES[] = {type_t::uint64, HOST_ADDRESS};
+    const type_t HOST_GIVE_TYPES[] = {HOST_ADDRESS, HOST_ADDRESS};
+    const type_t HOST_LEND_TYPES[] = {HOST_ADDRESS, HOST_ADDRESS, HOST_INT, HOST_ADDRESS};
+    const type_t HOST_MAP_TYPES[] = {HOST_ADDRESS, HOST_ADDRESS, HOST_ADDRESS};
+    const type_t HOST_SUM_TYPES[] = {HOST_INT, HOST_INT};
+    const type_t HOST_LEND_RESULTS[] = {type_t::uint8, HOST_INT};
+    const parameter_mode_t HOST_TOUCH_MODES[] = {parameter_mode_t::value, parameter_mode_t::mutable_reference};
+    const parameter_mode_t HOST_VALUES[] = {parameter_mode_t::value, parameter_mode_t::value, parameter_mode_t::value};
+    const parameter_mode_t HOST_LEND_MODES[] = {parameter_mode_t::reference, parameter_mode_t::mutable_reference, parameter_mode_t::mutable_reference, parameter_mode_t::mutable_reference};
+    constexpr bytecode::slot_kind_t HOST_PARAMETER = bytecode::slot_kind_t::parameter;
+    constexpr bytecode::slot_kind_t HOST_RESULT = bytecode::slot_kind_t::result;
+    const bytecode::slot_t HOST_TOUCH_SLOTS[] = {{HOST_PARAMETER, 6, 0}};
+    const bytecode::slot_t HOST_GIVE_SLOTS[] = {{HOST_RESULT, 0, 0}, {HOST_RESULT, 2, 1}};
+    const bytecode::slot_t HOST_LEND_SLOTS[] = {{HOST_PARAMETER, 0, 0}, {HOST_PARAMETER, 4, 1}, {HOST_PARAMETER, 11, 2}};
+    const bytecode::slot_t HOST_MAP_SLOTS[] = {{HOST_PARAMETER, 5, 0}, {HOST_RESULT, 5, 0}, {HOST_RESULT, 18, 1}};
+    const bytecode::signature_t HOST_CALL_SIGNATURES[] = {
+        {.parameters = {HOST_TOUCH_TYPES, 2}, .modes = {HOST_TOUCH_MODES, 2}, .results = {}, .write_back_count = 0, .slots = {HOST_TOUCH_SLOTS, 1}},
+        {.parameters = {HOST_GIVE_TYPES, 2}, .modes = {HOST_VALUES, 2}, .results = {&HOST_INT, 1}, .write_back_count = 0, .slots = {HOST_GIVE_SLOTS, 2}},
+        {.parameters = {HOST_LEND_TYPES, 4}, .modes = {HOST_LEND_MODES, 4}, .results = {HOST_LEND_RESULTS, 2}, .write_back_count = 1, .slots = {HOST_LEND_SLOTS, 3}},
+        {.parameters = {HOST_MAP_TYPES, 3}, .modes = {HOST_VALUES, 3}, .results = {}, .write_back_count = 0, .slots = {HOST_MAP_SLOTS, 3}},
+        {.parameters = {HOST_SUM_TYPES, 2}, .modes = {HOST_VALUES, 2}, .results = {&HOST_INT, 1}, .write_back_count = 0, .slots = {}},
+    };
+    const uint32_t HOST_TOUCH_FORMS[] = {host_types::OBJECT, host_types::SPOT};
+    const uint32_t HOST_GIVE_FORMS[] = {host_types::STRING, host_types::MAYBE, host_types::INT32};
+    const uint32_t HOST_LEND_FORMS[] = {host_types::STRING, host_types::LEVELS, host_types::INT32, host_types::BOOL_SPAN, host_types::LEVEL};
+    const uint32_t HOST_MAP_FORMS[] = {host_types::BY_NAME, host_types::BY_NAME, host_types::STRING_OR};
+    const uint32_t HOST_SUM_FORMS[] = {host_types::INT32, host_types::INT32, host_types::INT32};
+    const uint32_t HOST_BOTH_TRAPS[] = {0, 1};
+    const bytecode::host_function_t HOST_CALLED[] = {
+        {.module = {}, .type_form = host_types::OBJECT, .name = core::text("touch"), .signature = 0, .effect = bytecode::host_effect_t::writes, .forms = {HOST_TOUCH_FORMS, 2}, .traps = {HOST_BOTH_TRAPS, 1}},
+        {.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("give"), .signature = 1, .effect = bytecode::host_effect_t::reads, .forms = {HOST_GIVE_FORMS, 3}, .traps = {}},
+        {.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("lend"), .signature = 2, .effect = bytecode::host_effect_t::writes, .forms = {HOST_LEND_FORMS, 5}, .traps = {HOST_BOTH_TRAPS, 2}},
+        {.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("map"), .signature = 3, .effect = bytecode::host_effect_t::reads, .forms = {HOST_MAP_FORMS, 3}, .traps = {HOST_BOTH_TRAPS + 1, 1}},
+        {.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("sum"), .signature = 4, .effect = bytecode::host_effect_t::pure, .forms = {HOST_SUM_FORMS, 3}, .traps = {}},
+    };
+    const bytecode::host_trap_t HOST_RAISED[] = {{.module = core::text("test"), .name = core::text("lost"), .whole = {}}, {.module = core::text("test"), .name = core::text("refused"), .whole = {}}};
+
+    constexpr instruction_t _host(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t word)
+    {
+        return {.opcode = opcode, .a = a, .b = b, .c = c, .d = 0, .word = word};
+    }
+    const instruction_t HOST_CALL_CODE[] = {
+        _host(opcode_t::address_of, 1, 0, 0, 0), _host(opcode_t::address_of, 2, 0, 0, 48), _host(opcode_t::host_call, 1, 2, 1, 1), _host(opcode_t::move, 0, 1, 0, 0), // text, maybe, count = give()
+        _host(opcode_t::address_of, 1, 0, 0, 52), _host(opcode_t::zero, 1, 0, 0, 3u << 8), _host(opcode_t::address_of, 2, 0, 0, 72), _host(opcode_t::span_make_mutable, 2, 1, 0, 3u << 8),
+        _host(opcode_t::address_of, 1, 0, 0, 0), _host(opcode_t::address_of, 2, 0, 0, 8), _host(opcode_t::zero, 2, 0, 0, 4u << 8), _host(opcode_t::move, 3, 0, 0, 0), _host(opcode_t::address_of, 4, 0, 0, 72),
+        _host(opcode_t::host_call, 1, 4, 2, 2), _host(opcode_t::move, 0, 2, 0, 0), // lend(&text, &mutable levels, &mutable count, &mutable seen)
+        _host(opcode_t::address_of, 1, 0, 0, 16), _host(opcode_t::zero, 1, 0, 0, 5u << 8), _host(opcode_t::address_of, 2, 0, 0, 24), _host(opcode_t::address_of, 3, 0, 0, 32), _host(opcode_t::host_call, 1, 3, 0, 3), // other, either = map(table)
+        _host(opcode_t::address_of, 1, 0, 0, 16), _host(opcode_t::address_of, 2, 0, 0, 24), _host(opcode_t::copy, 1, 2, 0, 5u << 8), // table = other
+        _host(opcode_t::address_of, 2, 0, 0, 56), _host(opcode_t::zero, 2, 0, 0, 6u << 8), _host(opcode_t::load_immediate, 1, static_cast<uint8_t>(type_t::uint64), 0, 5), _host(opcode_t::host_call, 1, 2, 0, 0), // object(5).touch(&mutable spot)
+        _host(opcode_t::move, 1, 0, 0, 0), _host(opcode_t::move, 2, 0, 0, 0), _host(opcode_t::host_call, 1, 2, 1, 4), // sum(count, count)
+        _host(opcode_t::address_of, 2, 0, 0, 56), _host(opcode_t::load_through, 2, 2, static_cast<uint8_t>(type_t::int32), 4), _host(opcode_t::return_values, 1, 2, 0, 0), // and spot.count
+    };
+    const bytecode::slot_t HOST_CALL_SLOTS[] = {{bytecode::slot_kind_t::memory, 0, 0},  {bytecode::slot_kind_t::memory, 4, 8},  {bytecode::slot_kind_t::memory, 5, 16}, {bytecode::slot_kind_t::memory, 5, 24}, {bytecode::slot_kind_t::memory, 18, 32},
+                                                {bytecode::slot_kind_t::memory, 2, 48}, {bytecode::slot_kind_t::memory, 3, 52}, {bytecode::slot_kind_t::memory, 6, 56}, {bytecode::slot_kind_t::memory, 11, 72}};
+    const type_t HOST_CALL_RESULTS[] = {HOST_INT, HOST_INT};
+} // namespace
+
+const hand_function_t HOST_CALL_FUNCTIONS[1] = {{.name = "main", .parameters = {}, .results = {HOST_CALL_RESULTS, 2}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                                 .code = {HOST_CALL_CODE, PYCO_SCRIPT_COUNT_OF(HOST_CALL_CODE)}, .name_range = {}, .modes = {}, .slots = {HOST_CALL_SLOTS, 9}, .memory_size = 88, .counted_first = 0, .counted_count = 5}};
+const hand_memory_t HOST_CALL_MEMORY = {.records = {host_types::RECORDS, PYCO_SCRIPT_COUNT_OF(host_types::RECORDS)}, .constants = {}, .strings = {}, .text_forms = {host_types::FORMS, host_types::FORM_COUNT}, .text_formats = {}, .arrays = {},
+                                        .maps = {}, .signatures = {HOST_CALL_SIGNATURES, PYCO_SCRIPT_COUNT_OF(HOST_CALL_SIGNATURES)}, .method_tables = {}, .host_types = {host_types::HOST_TYPES, PYCO_SCRIPT_COUNT_OF(host_types::HOST_TYPES)}, .host_constants = {},
+                                        .host_functions = {HOST_CALLED, PYCO_SCRIPT_COUNT_OF(HOST_CALLED)}, .host_traps = {HOST_RAISED, 2}};

@@ -4023,6 +4023,8 @@ namespace pyco_script
                 return unpaid_t::frame;
             case ir::form_t::function_make:
                 return unpaid_t::constant; // two leaves written (006/01 R14)
+            case ir::form_t::host_call: // the host's own work, which no count of a script's holds (007-boundary 02 T4)
+                return unpaid_t::constant;
             case ir::form_t::interface_make: // the held value copied into its block and counted (006/02 R2)
                 return unpaid_t::leaves;
             case ir::form_t::copy:
@@ -4050,6 +4052,234 @@ namespace pyco_script
                 return unpaid_t::fill;
             }
             return unpaid_t::unlisted;
+        }
+
+        // ---- the host's functions (plans/007-boundary 02 B9) --------------------------------------------------------
+
+        // A value of `type` read from its leaves into those at `to`, each string, array and map made anew and counted
+        // once. It recurses as deep as its type nests, which the record depth bounds, since a host's type is made of
+        // types declared before it. False when refused.
+        static bool _import(const _machine_t *machine, ir::type_t type, uint64_t *to, host_caller::reading_t *from)
+        {
+            const ir::program_t *program = machine->program;
+            if (!ir::is_structure(type))
+            {
+                *to = host_caller::next(from);
+                return true;
+            }
+            const ir::structure_t &row = ir::structure(program, type);
+            bool kept = true;
+            switch (row.kind)
+            {
+            case ir::structure_kind_t::string:
+            {
+                core::string_view_t text = host_caller::text_at(*from, host_caller::next(from));
+                *to = text.length == 0 ? 0 : _new_string(machine, text.length, text.length);
+                if (*to != 0)
+                {
+                    memcpy(_bytes(*to), text.data, text.length);
+                }
+                return *to != 0 || text.length == 0;
+            }
+            case ir::structure_kind_t::array:
+            {
+                uint32_t count = 0;
+                host_caller::reading_t elements = host_caller::elements_at(*from, host_caller::next(from), &count);
+                ir::type_t element = ir::array_element(program, type);
+                *to = count == 0 ? 0 : _new_array(machine, element, count, count);
+                kept = *to != 0 || count == 0;
+                for (uint32_t index = 0; index < count && kept; index++)
+                {
+                    kept = _import(machine, element, _elements(_array(*to)) + uint64_t{index} * _array(*to)->stride, &elements);
+                }
+                return kept;
+            }
+            case ir::structure_kind_t::map:
+            {
+                uint32_t count = 0;
+                host_caller::reading_t entries = host_caller::elements_at(*from, host_caller::next(from), &count);
+                bool limited = false;
+                *to = 0;
+                _map_t *made = count == 0 ? nullptr : _own_map(machine, to, ir::map_key(program, type), ir::map_value(program, type), count, &limited);
+                kept = made != nullptr || count == 0;
+                for (uint32_t index = 0; index < count && kept; index++)
+                {
+                    uint64_t *entry = _map_entry(made, index);
+                    kept = _import(machine, made->key, entry, &entries) && _import(machine, made->value, entry + made->key_stride, &entries);
+                    made->length = index + 1;
+                }
+                if (made != nullptr)
+                {
+                    _map_reindex(machine, made);
+                }
+                return kept;
+            }
+            case ir::structure_kind_t::enumeration:
+                *to++ = host_caller::next(from); // the tag, then every case's leaves, all but its own zero
+                [[fallthrough]];
+            case ir::structure_kind_t::structure:
+            case ir::structure_kind_t::payload:
+            case ir::structure_kind_t::optional:
+            case ir::structure_kind_t::vector:
+            case ir::structure_kind_t::quaternion:
+            case ir::structure_kind_t::matrix:
+                for (uint32_t field = 0; field < row.field_count && kept; field++)
+                {
+                    ir::type_t part = program->fields.data[row.first_field + field];
+                    kept = _import(machine, part, to, from);
+                    to += _stride_of(machine, part);
+                }
+                return kept; // an optional's presence its last field
+            case ir::structure_kind_t::fixed:
+                for (uint32_t index = 0; index < row.length && kept; index++)
+                {
+                    ir::type_t element = ir::fixed_element(program, type);
+                    kept = _import(machine, element, to, from);
+                    to += _stride_of(machine, element);
+                }
+                return kept;
+            case ir::structure_kind_t::span:
+            case ir::structure_kind_t::function:
+            case ir::structure_kind_t::interface:
+                break;
+            }
+            return false; // no type a host's value holds
+        }
+
+        // `count` values of `type`, side by side at `leaves`, as a value's leaves are given.
+        static bool _export(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, uint32_t count, core::array_t<uint64_t> *out, host_caller::value_t *value)
+        {
+            outcome_t holding = {.allocator = value->leaves.allocator};
+            holding.text = value->text;
+            holding.elements = value->elements;
+            bool kept = true;
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                kept = _outcome_leaves(machine, type, leaves + uint64_t{index} * _stride_of(machine, type), &holding, out);
+            }
+            value->text = holding.text;
+            value->elements = holding.elements;
+            return kept;
+        }
+
+        // The leaves at `at` written over by those read, what they held released.
+        static bool _import_over(const _machine_t *machine, ir::type_t type, uint64_t *at, host_caller::reading_t *from)
+        {
+            core::array_t<uint64_t> made = {.allocator = machine->allocator};
+            bool kept = core::resize(&made, _stride_of(machine, type));
+            if (kept)
+            {
+                memset(made.data, 0, sizeof(uint64_t) * made.count);
+                kept = _import(machine, type, made.data, from);
+                if (ir::is_structure(type))
+                {
+                    _release_all(machine, type, at);
+                }
+                memcpy(at, made.data, sizeof(uint64_t) * made.count);
+            }
+            core::destroy(&made);
+            return kept;
+        }
+
+        // A call of the host's function the row names: each argument given to the caller as its leaves, and what comes
+        // back written where the call writes it. False when refused.
+        static bool _host_call(_machine_t *machine, const _frame_t &frame, const ir::instruction_t &row, outcome_t *outcome, const host_caller::caller_t *host)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame.function];
+            const ir::signature_t signature = program->host_functions.data[row.immediate].signature;
+            const ir::type_t *types = program->types.data + signature.first_type;
+            const semantic::parameter_mode_t *modes = program->modes.data + signature.first_mode;
+            uint32_t values = signature.parameter_count + signature.result_count - signature.write_back_count;
+            PYCO_SCRIPT_ASSERT(host != nullptr && values <= host_caller::VALUES_MAXIMUM, "a program that calls its host's functions is run with a caller");
+            host_caller::value_t passed[host_caller::VALUES_MAXIMUM] = {};
+            bool kept = true;
+            uint32_t operand = 0;
+            uint32_t access = 0;
+            for (uint32_t index = 0; index < values; index++)
+            {
+                passed[index] = {.leaves = {.allocator = machine->allocator}, .text = {.allocator = machine->allocator}, .elements = {.allocator = machine->allocator}};
+            }
+            for (uint32_t index = 0; index < values && kept; index++)
+            {
+                bool result = index >= signature.parameter_count;
+                if (!ir::is_structure(types[index]))
+                {
+                    kept = core::push(&passed[index].leaves, result ? uint64_t{0} : _read(machine, frame, function.operands.data[row.first_operand + operand]));
+                    operand += result ? 0 : 1;
+                    continue;
+                }
+                const uint64_t *leaves = _leaf(machine, frame, row, access++);
+                if (ir::is_span(program, types[index]))
+                {
+                    core::array_t<uint64_t> gathered = {.allocator = machine->allocator};
+                    kept = _export(machine, ir::span_element(program, types[index]), _span_elements(machine, leaves), static_cast<uint32_t>(leaves[1]), &gathered, &passed[index]) &&
+                           core::push(&passed[index].leaves, (uint64_t{passed[index].elements.count} << 32) | leaves[1]);
+                    for (uint32_t leaf = 0; leaf < gathered.count && kept; leaf++)
+                    {
+                        kept = core::push(&passed[index].elements, gathered.data[leaf]);
+                    }
+                    core::destroy(&gathered);
+                }
+                else if (!result)
+                {
+                    kept = _export(machine, types[index], leaves, 1, &passed[index].leaves, &passed[index]);
+                }
+            }
+            bytecode::trap_t trap = bytecode::trap_t::none;
+            // What crosses is walked leaf by leaf, there and back (evaluator.cpp's `_host_call`).
+            uint64_t crossing = 0;
+            for (uint32_t index = 0; index < values; index++)
+            {
+                crossing += sizeof(uint64_t) * (uint64_t{passed[index].leaves.count} + passed[index].elements.count) + passed[index].text.count;
+            }
+            kept = kept && _pay(machine, unpaid_class_t::walked, crossing);
+            kept = kept && host->call(host->state, frame.function, row.range, row.immediate, passed, &trap);
+            access = 0;
+            uint32_t scalar = 0;
+            uint32_t back = signature.result_count - signature.write_back_count;
+            for (uint32_t index = signature.parameter_count; index < values; index++)
+            {
+                back -= ir::is_structure(types[index]) ? 1 : 0; // the scalar results, which the write-backs follow
+            }
+            for (uint32_t index = 0; index < values && kept && trap == bytecode::trap_t::none; index++)
+            {
+                bool result = index >= signature.parameter_count;
+                bool writes = result || modes[index] == semantic::parameter_mode_t::mutable_reference;
+                bool structure = ir::is_structure(types[index]);
+                uint64_t *leaves = structure ? _leaf(machine, frame, row, access++) : nullptr;
+                host_caller::reading_t from = host_caller::reading(&passed[index]);
+                if (!structure)
+                {
+                    if (writes)
+                    {
+                        machine->values.data[frame.base + row.first_result + (result ? scalar++ : back++)] = passed[index].leaves.data[0];
+                    }
+                }
+                else if (writes && ir::is_span(program, types[index]))
+                {
+                    uint32_t count = 0;
+                    ir::type_t element = ir::span_element(program, types[index]);
+                    host_caller::reading_t elements = host_caller::elements_at(from, from.leaves[0], &count);
+                    for (uint32_t which = 0; which < count && kept; which++)
+                    {
+                        kept = _import_over(machine, element, _span_elements(machine, leaves) + uint64_t{which} * _stride_of(machine, element), &elements);
+                    }
+                }
+                else if (writes)
+                {
+                    kept = _import_over(machine, types[index], leaves, &from);
+                }
+            }
+            for (uint32_t index = 0; index < values; index++)
+            {
+                host_caller::destroy(&passed[index]);
+            }
+            if (trap != bytecode::trap_t::none)
+            {
+                _trapped(outcome, static_cast<ir::trap_t>(static_cast<uint32_t>(trap)), row.range, frame.function);
+            }
+            return kept;
         }
 
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome)
@@ -4205,6 +4435,9 @@ namespace pyco_script
                     _drain_released(&machine, &queue);
                     break;
                 }
+                case ir::form_t::host_call:
+                    ran = _host_call(&machine, *frame, row, outcome, limits.host) ? ran : ran_t::refused;
+                    break;
                 case ir::form_t::call:
                 case ir::form_t::call_indirect:
                 case ir::form_t::member_call:

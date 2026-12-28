@@ -212,6 +212,24 @@ namespace pyco_script
             return _number(dump, index) && _append(dump, " ") && _function_text(dump, index);
         }
 
+        static bool _host_function_name(const _dump_t *dump, uint32_t index)
+        {
+            const program_t *program = dump->program;
+            if (index >= program->host_functions.count)
+            {
+                return _append(dump, "?");
+            }
+            const host_function_t &row = program->host_functions.data[index];
+            const char *names = program->host_names.data + row.names_first;
+            core::string_view_t scope = {.data = names, .length = row.module_length};
+            if (row.type_text < program->text_types.count)
+            {
+                const text_type_t &type = program->text_types.data[row.type_text];
+                scope = {.data = program->text_names.data + type.name_first, .length = type.name_length};
+            }
+            return core::append(dump->out, scope) && _append(dump, ".") && core::append(dump->out, {.data = names + row.module_length, .length = row.name_length});
+        }
+
         static bool _instruction(const _dump_t *dump, uint32_t instruction)
         {
             const function_t *function = dump->function;
@@ -251,6 +269,11 @@ namespace pyco_script
             case form_t::interface_make:
                 written = written && _append(dump, " table ") && _number(dump, row.immediate) && _append(dump, " ") && _accesses(dump, row, 0) &&
                           (row.operand_count == 0 || (_append(dump, ", ") && _values(dump, operands, row.operand_count)));
+                break;
+            // `host_call test.square(v4; s5)`, a method's by its type, `test.object.doubled` (007-boundary 02).
+            case form_t::host_call:
+                written = written && _append(dump, " ") && _host_function_name(dump, row.immediate) && _append(dump, "(") && _values(dump, operands, row.operand_count);
+                written = written && (row.access_count == 0 || (_append(dump, "; ") && _accesses(dump, row, 0))) && _append(dump, ")");
                 break;
             case form_t::member_call:
                 written = written && _append(dump, " member ") && _number(dump, row.immediate) && _append(dump, " ") && row.access_count > 0 && _access(dump, row, 0) && _append(dump, "(") &&
@@ -397,7 +420,7 @@ namespace pyco_script
                 }
                 break;
             }
-            if (written && (info.traps != 0 || info.form == form_t::call || info.form == form_t::call_indirect || info.form == form_t::member_call))
+            if (written && (info.traps != 0 || is_call(info.form)))
             {
                 written = _append(dump, " ") && _position(dump, row.range);
             }

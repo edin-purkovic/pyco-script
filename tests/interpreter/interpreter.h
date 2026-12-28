@@ -8,6 +8,8 @@
 // The spec runner judges every example's run expectations by it, at O0 from 06-1 (V16, amended by R10), and stages 07
 // to 09 are checked against it. It shares nothing with the VM but core's scalar operations.
 
+#include "../host_caller/host_caller.h"
+
 #include <pyco-script/src/ir/ir.h>
 
 namespace pyco_script
@@ -32,6 +34,8 @@ namespace pyco_script
             // the limit the run ends `unpaid`. Null for no count over runs; the run's own is the outcome's.
             uint64_t *unpaid;
             uint64_t unpaid_limit;
+            // How it calls a host's functions (plans/007-boundary 02 B9); null for a program that calls none.
+            const host_caller::caller_t *host;
         };
 
         // AQ201's and AQ204's classes of unpaid work (unpaid_class_t, below).

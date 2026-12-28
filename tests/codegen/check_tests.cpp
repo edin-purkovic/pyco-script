@@ -202,6 +202,7 @@ void every_operation_has_a_slot_effect(test::context_t *context)
     // operations (R16), 08-2's five products and resize (R23), 09-1's 23 of 21's `math` (R15: 17 on scalars, 6 on
     // vectors), 09-2's 13 transcendentals on float32 scalars, 09-4's `matrix_math` and `matrix_determinant` (R26), and
     // 10-1's `strings_call` (005-data 10 R5), 006/01-1's `function_make` and `call_indirect` (R14), 01-2's
-    // `array_sort_by` (R13), and 02-1's interface makes and member calls, two each (006/02 R12).
-    PYCO_SCRIPT_CHECK(context, listed == PYCO_SCRIPT_COUNT_OF(OPERATIONS) && listed == 215);
+    // `array_sort_by` (R13), 02-1's interface makes and member calls, two each (006/02 R12), and `host_call`
+    // (007-boundary 02).
+    PYCO_SCRIPT_CHECK(context, listed == PYCO_SCRIPT_COUNT_OF(OPERATIONS) && listed == 216);
 }

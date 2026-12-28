@@ -21,7 +21,7 @@ namespace pyco_script
 {
     namespace ir
     {
-        static const char *const CAPABILITY_NAMES[] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums", "strings", "arrays", "maps", "math"};
+        static const char *const CAPABILITY_NAMES[] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums", "strings", "arrays", "maps", "math", "host"};
         static_assert(PYCO_SCRIPT_COUNT_OF(CAPABILITY_NAMES) == CAPABILITY_COUNT, "a name for each capability (AQ470's class)");
 
         core::string_view_t capability_name(uint32_t capability)
@@ -41,6 +41,8 @@ namespace pyco_script
         constexpr uint32_t _TRAPS = TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO | TRAP_SHIFT_OUT_OF_RANGE | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED |
                                     TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY | TRAP_ARRAY_EMPTY | TRAP_EMPTY_SEPARATOR | TRAP_INVALID_STEP | TRAP_NEGATIVE_COUNT | TRAP_EMPTY_INTERFACE;
         constexpr uint32_t _COUNTS = TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY;
+        // And the ends of a host's function's call (plans/007-boundary 02), which a target that has no host lacks.
+        constexpr uint32_t _HOSTED = TRAP_HOST_TRAP | TRAP_HOST_BREACH | TRAP_NO_HOST;
 
         struct _check_t
         {
@@ -308,6 +310,7 @@ namespace pyco_script
                 }
                 capabilities |= (info.traps & _TRAPS) != 0 ? CAPABILITY_TRAPS : 0;
                 capabilities |= (info.traps & _COUNTS) != 0 ? CAPABILITY_COUNTS : 0;
+                capabilities |= (info.traps & _HOSTED) != 0 ? CAPABILITY_HOST : 0;
                 if (_calls(held, program->functions.count))
                 {
                     uint32_t callee = held.immediate;

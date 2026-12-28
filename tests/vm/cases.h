@@ -73,6 +73,17 @@ void a_rows_own_trap_stands_over_its_blocks_made(pyco_script::test::context_t *c
 // tests/vm/map_tests.cpp: a map's block (plans/005-data 07).
 void inserts_grow_a_maps_block_by_doubling(pyco_script::test::context_t *context);
 void a_queue_holds_its_level_and_allocates_nothing_more(pyco_script::test::context_t *context);
+
+// host_tests.cpp: a call of a host's function (plans/007-boundary 02).
+void a_host_takes_and_gives_every_value_in_every_way(pyco_script::test::context_t *context);
+void what_a_host_breaks_ends_the_entry(pyco_script::test::context_t *context);
+void a_host_gives_as_many_results_as_a_call_has(pyco_script::test::context_t *context);
+void what_a_host_makes_lasts_as_long_as_its_call(pyco_script::test::context_t *context);
+void a_hosts_call_grows_with_what_crosses_it(pyco_script::test::context_t *context);
+void a_refusal_inside_a_hosts_call_ends_clean(pyco_script::test::context_t *context);
+void a_running_context_answers_its_host(pyco_script::test::context_t *context);
+void the_evaluator_calls_a_host_as_the_vm_does(pyco_script::test::context_t *context);
+void a_host_that_answers_anything_is_met_alike(pyco_script::test::context_t *context);
 void items_grouped_through_a_binding_grow_their_list_by_doubling(pyco_script::test::context_t *context);
 void each_map_allocation_refused_ends_out_of_memory(pyco_script::test::context_t *context);
 void constants_of_each_nesting_read_with_no_allocation(pyco_script::test::context_t *context);

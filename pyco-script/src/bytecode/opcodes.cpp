@@ -110,13 +110,22 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface"};
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface", "host_trap", "host_breach", "no_host"};
         static_assert(PYCO_SCRIPT_COUNT_OF(TRAP_NAMES) == TRAP_COUNT, "a name for each trap (AQ470's class)");
 
         core::string_view_t trap_name(trap_t trap)
         {
             uint32_t index = static_cast<uint32_t>(trap);
             return core::text(index < TRAP_COUNT ? TRAP_NAMES[index] : "?");
+        }
+
+        static const char *const HOST_EFFECT_NAMES[] = {"writes", "reads", "pure", "may_call_script"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(HOST_EFFECT_NAMES) == HOST_EFFECT_COUNT, "a name for each effect of a host's function (AQ470's class)");
+
+        core::string_view_t host_effect_name(host_effect_t effect)
+        {
+            uint32_t index = static_cast<uint32_t>(effect);
+            return core::text(index < HOST_EFFECT_COUNT ? HOST_EFFECT_NAMES[index] : "?");
         }
 
         trap_t trap_of(core::scalar_trap_t trap)
@@ -378,6 +387,7 @@ namespace pyco_script
             case format_t::call: // by its parameters' modes (`_pin_uses`)
             case format_t::call_function: // likewise, by its signature's modes
             case format_t::member_call:   // likewise, by its member's (006/02 R6)
+            case format_t::host_call:     // likewise, by its signature's (007-boundary 02)
                 return retains_t::none;
             // An interface value made: b's record copied into its block, each count it holds retained, so b is no
             // place left holding a count it gave away; a scalar's register no place at all (006/02 R2).
@@ -679,6 +689,7 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.a;
                 break;
             case format_t::call:
+            case format_t::host_call:
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
                 {
                     registers->reads[registers->read_count++] = static_cast<uint8_t>(instruction.a + slot);

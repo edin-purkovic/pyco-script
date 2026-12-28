@@ -149,7 +149,13 @@ namespace pyco_script
 
     void destroy(context_t *context)
     {
-        if (context)
+        // Asked for by a function of the host's while the context runs an entry, nothing is destroyed: the entry stands
+        // on it, and ends `broken_promise` (plans/007-boundary 02 B5).
+        if (context && context->machine.running)
+        {
+            vm::breach(&context->machine, vm::breach_t::destroyed_context);
+        }
+        else if (context)
         {
             vm::destroy(&context->machine);
             core::destroy(&context->rendered.bytes);
@@ -167,12 +173,79 @@ namespace pyco_script
         vm::interrupt(&context->machine);
     }
 
+    // What the last entry's breach was, as the trap's message, `test.square returned without giving result 0`, a value
+    // counted from 0 as the call's functions count it: the context's until its next entry. Refused by the allocator,
+    // the breach stands with no message.
+    static void _say_breach(context_t *context)
+    {
+        vm::context_t &machine = context->machine;
+        const bytecode::program_t *block = bytecode::program(&context->program->verified);
+        const bytecode::host_function_t called = bytecode::host_function(block, machine.breach_function);
+        core::string_builder_t said = {.bytes = {.allocator = machine.allocator}};
+        const bytecode::text_form_t *type = called.type_form == bytecode::NO_TYPE_FORM ? nullptr : &bytecode::text_form(block, called.type_form);
+        core::string_view_t scope = type == nullptr ? called.module : bytecode::text_name(block, type->name_first, type->name_length);
+        bool kept = core::append(&said, scope) && core::append_byte(&said, '.') && core::append(&said, called.name);
+        const char *before = "";
+        const char *after = nullptr;
+        switch (machine.breach)
+        {
+        case vm::breach_t::none:
+            break;
+        case vm::breach_t::argument:
+            before = " read argument ";
+            after = " as another type than its own";
+            break;
+        case vm::breach_t::result:
+            before = " gave result ";
+            after = " as another type than its own";
+            break;
+        case vm::breach_t::missing_result:
+            before = " returned without giving result ";
+            after = "";
+            break;
+        case vm::breach_t::wrong_result:
+            before = " gave a value its type doesn't have as result ";
+            after = "";
+            break;
+        case vm::breach_t::wrong_value:
+            before = " left a value its type doesn't have in argument ";
+            after = "";
+            break;
+        case vm::breach_t::unnamed_trap:
+            before = " raised a trap its declaration doesn't name";
+            break;
+        case vm::breach_t::entry:
+            before = " called a script's function on the context that was running it, and isn't declared to";
+            break;
+        case vm::breach_t::destroyed_context:
+            before = " destroyed the context that was running it";
+            break;
+        case vm::breach_t::float_environment:
+            before = " left the thread's floating-point environment changed";
+            break;
+        }
+        kept = kept && core::append(&said, core::text(before)) && (after == nullptr || (core::append_unsigned(&said, machine.breach_value) && core::append(&said, core::text(after))));
+        if (kept)
+        {
+            kept = vm::set_message(&machine, core::view(&said));
+        }
+        core::destroy(&said.bytes);
+    }
+
     call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const allocator_t *run_allocator)
     {
         // The boundary (V8): the handle a function a host can call, an argument for each parameter of its type, and
         // room for each result and write-back. Anything else is the host's error, and nothing runs (R6). A mismatched
         // call is the last call, so the last trap is cleared, and the context holds no program a host may since have
         // destroyed.
+        //
+        // First of all, a call made by a function of the host's while the context runs an entry, before a word of that
+        // entry's is touched (plans/007-boundary 02 B5).
+        if (context->machine.running)
+        {
+            vm::breach(&context->machine, vm::breach_t::entry);
+            return call_status_t::busy;
+        }
         context->program = nullptr;
         const bytecode::program_t *block = nullptr;
         bytecode::function_t callee = {};
@@ -194,6 +267,11 @@ namespace pyco_script
         // (R7).
         if (vm::run(&context->machine, &function._program->verified, function._index, {bits, argument_count}, returned, run_allocator) == vm::ran_t::trapped)
         {
+            if (context->machine.trap == bytecode::trap_t::host_breach)
+            {
+                _say_breach(context);
+                return call_status_t::broken_promise;
+            }
             return call_status_t::trapped;
         }
         for (uint32_t index = 0; index < result_count; index++)
@@ -201,6 +279,28 @@ namespace pyco_script
             results[index] = _value_of(callee.results.data[index], returned[index]);
         }
         return call_status_t::returned;
+    }
+
+    // The last trap's name: one of the host's by its own, `scene.no_parent`.
+    static text_t _trap_name(const vm::context_t &machine, const bytecode::program_t *block)
+    {
+        switch (machine.trap)
+        {
+        case bytecode::trap_t::host_trap:
+            return api::text(bytecode::host_trap(block, machine.host_trap).whole);
+        case bytecode::trap_t::host_breach:
+            return api::text(core::text("broken_promise"));
+        default:
+            return api::text(bytecode::trap_name(machine.trap));
+        }
+    }
+
+    // A trap's kind as the header names it, whose members are the bytecode's by their numbers. `no_host` is none of
+    // them: no public call runs a program that lacks a function of its host's.
+    static trap_kind_t _kind_of(bytecode::trap_t trap)
+    {
+        PYCO_SCRIPT_ASSERT(trap != bytecode::trap_t::no_host, "a program run by the API has its host's functions");
+        return static_cast<trap_kind_t>(static_cast<uint32_t>(trap));
     }
 
     // The machine's frame at `frame` of the last trap's stack: its function, the instruction it trapped at or the call
@@ -216,7 +316,7 @@ namespace pyco_script
         // A function with no source has no place (006/01 R24): named alone.
         if (shown.no_source)
         {
-            return {.kind = static_cast<trap_kind_t>(static_cast<uint32_t>(machine.trap)), .name = api::text(bytecode::trap_name(machine.trap)), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false};
+            return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false};
         }
         bytecode::debug_position_t at = {};
         bool placed = innermost && machine.trap_at_entry ? bytecode::has_debug(block) : bytecode::debug_position(block, function, offset, &at);
@@ -226,7 +326,7 @@ namespace pyco_script
         {
             position = {.file = api::text(bytecode::debug_path(block, at.file)), .line = at.line, .column = at.column, .end_line = at.end_line, .end_column = at.end_column};
         }
-        return {.kind = static_cast<trap_kind_t>(static_cast<uint32_t>(machine.trap)), .name = api::text(bytecode::trap_name(machine.trap)), .function = api::text(shown.name), .offset = offset, .position = position, .has_source = true};
+        return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = offset, .position = position, .has_source = true};
     }
 
     // The innermost frame with a source (006/01 R24), by the VM's own walk, the one every comparison of the engines

@@ -259,6 +259,54 @@ namespace pyco_script
             return {.name = {.data = _section<char>(program, _section_t::host_names) + (named ? entry[0] : 0), .length = named ? entry[1] : 0}, .form = entry[2], .value = uint64_t{entry[4]} << 32 | entry[3]};
         }
 
+        uint32_t host_function_count(const program_t *program)
+        {
+            return _elements<uint32_t>(program, _section_t::host_functions) / _HOST_FUNCTION_WORDS;
+        }
+
+        // `count` words of a section from `first`, none where they are not all its own.
+        static core::view_t<const uint32_t> _words_from(const program_t *program, _section_t section, uint32_t first, uint32_t count)
+        {
+            bool held = uint64_t{first} + count <= _elements<uint32_t>(program, section);
+            return {.data = _section<uint32_t>(program, section) + (held ? first : 0), .count = held ? count : 0};
+        }
+
+        host_function_t host_function(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < host_function_count(program), "a function of the program's host");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::host_functions) + _HOST_FUNCTION_WORDS * index;
+            uint32_t dot = entry[1] == 0 ? 0 : 1;
+            bool named = uint64_t{entry[0]} + entry[1] + dot + entry[3] <= _elements<char>(program, _section_t::host_names);
+            const char *names = _section<char>(program, _section_t::host_names) + (named ? entry[0] : 0);
+            // A form for each parameter and declared result: the signature's, but its write-backs, and its results'
+            // slots are among its parameters.
+            signature_t taken = entry[4] < signature_count(program) ? signature(program, entry[4]) : signature_t{};
+            uint32_t forms = taken.parameters.count + (taken.results.count > taken.write_back_count ? taken.results.count - taken.write_back_count : 0);
+            return {.module = {.data = names, .length = named ? entry[1] : 0},
+                    .type_form = entry[2] == 0 ? NO_TYPE_FORM : entry[2] - 1,
+                    .name = {.data = names + (named ? entry[1] + dot : 0), .length = named ? entry[3] : 0},
+                    .signature = entry[4],
+                    .effect = static_cast<host_effect_t>(entry[5]),
+                    .forms = _words_from(program, _section_t::host_function_forms, entry[6], forms),
+                    .traps = _words_from(program, _section_t::host_function_traps, entry[7], entry[8])};
+        }
+
+        uint32_t host_trap_count(const program_t *program)
+        {
+            return _elements<uint32_t>(program, _section_t::host_traps) / _HOST_TRAP_WORDS;
+        }
+
+        host_trap_t host_trap(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < host_trap_count(program), "a trap of the program's host");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::host_traps) + _HOST_TRAP_WORDS * index;
+            bool named = uint64_t{entry[0]} + entry[1] + 1 + entry[2] <= _elements<char>(program, _section_t::host_names);
+            const char *names = _section<char>(program, _section_t::host_names) + (named ? entry[0] : 0);
+            return {.module = {.data = names, .length = named ? entry[1] : 0},
+                    .name = {.data = names + (named ? entry[1] + 1 : 0), .length = named ? entry[2] : 0},
+                    .whole = {.data = names, .length = named ? entry[1] + 1 + entry[2] : 0}};
+        }
+
         uint32_t text_format_count(const program_t *program)
         {
             return _elements<text_format_t>(program, _section_t::text_formats);
@@ -1027,6 +1075,10 @@ namespace pyco_script
                     .text_names = {.allocator = allocator},
                     .host_types = {.allocator = allocator},
                     .host_constants = {.allocator = allocator},
+                    .host_functions = {.allocator = allocator},
+                    .host_function_forms = {.allocator = allocator},
+                    .host_function_traps = {.allocator = allocator},
+                    .host_traps = {.allocator = allocator},
                     .host_names = {.allocator = allocator},
                     .signatures = {.allocator = allocator},
                     .signature_types = {.allocator = allocator},
@@ -1261,6 +1313,76 @@ namespace pyco_script
             return kept;
         }
 
+        // A host's declaration's module and own name, a dot between them, or a method's name alone, at the names' end.
+        static bool _push_host_names(builder_t *builder, core::string_view_t module, core::string_view_t name)
+        {
+            bool kept = true;
+            for (uint32_t at = 0; at < module.length && kept; at++)
+            {
+                kept = core::push(&builder->host_names, module.data[at]);
+            }
+            kept = kept && (module.length == 0 || core::push(&builder->host_names, '.'));
+            for (uint32_t at = 0; at < name.length && kept; at++)
+            {
+                kept = core::push(&builder->host_names, name.data[at]);
+            }
+            return kept;
+        }
+
+        template <uint32_t count>
+        static bool _push_words(core::array_t<uint32_t> *array, const uint32_t (&words)[count])
+        {
+            bool kept = true;
+            for (uint32_t word = 0; word < count && kept; word++)
+            {
+                kept = core::push(array, words[word]);
+            }
+            return kept;
+        }
+
+        bool add_host_function(builder_t *builder, const host_function_t &function)
+        {
+            uint32_t names = builder->host_names.count;
+            uint32_t words = builder->host_functions.count;
+            uint32_t forms = builder->host_function_forms.count;
+            uint32_t traps = builder->host_function_traps.count;
+            const uint32_t entry[] = {names, function.module.length, function.type_form == NO_TYPE_FORM ? 0 : function.type_form + 1, function.name.length, function.signature, static_cast<uint32_t>(function.effect),
+                                      forms, traps, function.traps.count};
+            static_assert(PYCO_SCRIPT_COUNT_OF(entry) == _HOST_FUNCTION_WORDS, "a called function's words");
+            bool kept = _push_host_names(builder, function.module, function.name) && _push_words(&builder->host_functions, entry);
+            for (uint32_t at = 0; at < function.forms.count && kept; at++)
+            {
+                kept = core::push(&builder->host_function_forms, function.forms.data[at]);
+            }
+            for (uint32_t at = 0; at < function.traps.count && kept; at++)
+            {
+                kept = core::push(&builder->host_function_traps, function.traps.data[at]);
+            }
+            if (!kept)
+            {
+                builder->host_names.count = names;
+                builder->host_functions.count = words;
+                builder->host_function_forms.count = forms;
+                builder->host_function_traps.count = traps;
+            }
+            return kept;
+        }
+
+        bool add_host_trap(builder_t *builder, const host_trap_t &trap)
+        {
+            uint32_t names = builder->host_names.count;
+            uint32_t words = builder->host_traps.count;
+            const uint32_t entry[] = {names, trap.module.length, trap.name.length};
+            static_assert(PYCO_SCRIPT_COUNT_OF(entry) == _HOST_TRAP_WORDS, "a trap's words");
+            bool kept = _push_host_names(builder, trap.module, trap.name) && _push_words(&builder->host_traps, entry);
+            if (!kept)
+            {
+                builder->host_names.count = names;
+                builder->host_traps.count = words;
+            }
+            return kept;
+        }
+
         built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index)
         {
             text_format_t format = text_format(form, specifier);
@@ -1488,6 +1610,10 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->record_layouts.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->host_types.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->host_constants.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->host_functions.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->host_function_forms.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->host_function_traps.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->host_traps.count) * sizeof(uint32_t),
                 builder->host_names.count,
             };
             block_layout_t layout = {};
@@ -1564,6 +1690,10 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::record_layouts)], builder->record_layouts.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_types)], builder->host_types.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_constants)], builder->host_constants.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_functions)], builder->host_functions.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_function_forms)], builder->host_function_forms.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_function_traps)], builder->host_function_traps.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_traps)], builder->host_traps.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_names)], builder->host_names.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
@@ -1643,6 +1773,14 @@ namespace pyco_script
                 return _bytes_of(builder->host_types);
             case _section_t::host_constants:
                 return _bytes_of(builder->host_constants);
+            case _section_t::host_functions:
+                return _bytes_of(builder->host_functions);
+            case _section_t::host_function_forms:
+                return _bytes_of(builder->host_function_forms);
+            case _section_t::host_function_traps:
+                return _bytes_of(builder->host_function_traps);
+            case _section_t::host_traps:
+                return _bytes_of(builder->host_traps);
             case _section_t::host_names:
                 return _bytes_of(builder->host_names);
             case _section_t::types:
@@ -1875,6 +2013,10 @@ namespace pyco_script
             core::destroy(&builder->text_names);
             core::destroy(&builder->host_types);
             core::destroy(&builder->host_constants);
+            core::destroy(&builder->host_functions);
+            core::destroy(&builder->host_function_forms);
+            core::destroy(&builder->host_function_traps);
+            core::destroy(&builder->host_traps);
             core::destroy(&builder->host_names);
             core::destroy(&builder->signatures);
             core::destroy(&builder->signature_types);

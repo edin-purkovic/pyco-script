@@ -90,6 +90,36 @@ namespace pyco_script
             uint64_t offset;
         };
 
+        // What a host did that its declaration, or its call, doesn't allow (plans/007-boundary 02 T7): the entry ends
+        // with it once the host's function has returned, and the first of a call is the one said.
+        enum class breach_t : uint32_t
+        {
+            none = 0,
+            argument,          // an argument read as another type than its own, or past the last
+            result,            // a result given as another type than its own, or past the last
+            missing_result,    // a result never given
+            wrong_result,      // a result its type does not hold: a `bool` of 2, an enum's value no case has
+            wrong_value,       // the same in what it was lent for writing
+            unnamed_trap,      // a trap its declaration does not name
+            entry,             // an entry started while it runs
+            destroyed_context, // the context's destruction asked for while it runs
+            float_environment, // the float environment left changed
+        };
+
+        // A string, an array or a map a host's function made in the call in progress, one count of it the context's
+        // until the call ends (02): what is returned or stored takes a count of its own.
+        enum class made_kind_t : uint32_t
+        {
+            string = 0,
+            array,
+            map,
+        };
+        struct made_t
+        {
+            uint64_t word;
+            made_kind_t kind;
+        };
+
         // A context's compile-time count (plans/006-abstraction 04 R6, X10): what a constant's run makes, in the
         // language's terms, held to 18's memory limit. `base` is the compile's own, what its constants hold so far;
         // `used` what the run holds alive, each string's, array's, map's and interface value's block by its type's
@@ -167,6 +197,24 @@ namespace pyco_script
             uint32_t first_register_capacity; // the stacks' first room, which `shrink` gives the context back
             uint32_t first_frame_capacity;
             uint32_t first_chunks; // the chunks of its first state, 1 with `first_chunk`, which `shrink` keeps
+            // The host's functions (plans/007-boundary 02), past everything a script's own code reads. `running` while
+            // an entry runs, on this thread, whatever the host then asks of the context (B5); the limits asked for
+            // meanwhile, which the next entry has. The call of the host's in progress, or null, and the row that made
+            // it (B3). The last entry's trap when it was one of the host's, by its index among the program's, or its
+            // breach, with the function that did it and which of its values.
+            bool running;
+            bool limits_waiting;
+            uint32_t waiting_recursion_limit;
+            uint64_t waiting_step_budget;
+            host_call_t *host_call;
+            const uint32_t *host_call_at;
+            uint32_t host_trap;
+            breach_t breach;
+            uint32_t breach_function;
+            uint32_t breach_value;
+            made_t *made; // of the context's allocator, a call's past the count it began with
+            uint32_t made_count;
+            uint32_t made_capacity;
         };
 
         // The functions below are the run's VM's (vm.cpp.o). The compile-time VM (vm_compile_time.h,
@@ -205,6 +253,7 @@ namespace pyco_script
         {
             returned = 0, // `results` holds the function's results, its write-backs after them
             trapped,      // the context's report says where, with the call stack in its frames
+            busy,         // nothing ran: an entry of the context's is running, which ends with `breach_t::entry`
         };
 
 #if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
@@ -229,6 +278,51 @@ namespace pyco_script
         uint32_t call_offset(const context_t *context, uint32_t frame);
 #endif
 
+#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
+        // ---- for the header's functions a host calls inside a call (plans/007-boundary 02 Q1) -----------------------
+        //
+        // What makes, counts or moves a value is the VM's, so all of it is here and the header's functions only read a
+        // call and name a type. Each type is a text form of the program's.
+
+        // The last entry's message, a copy of `text` in the context's allocator, in place of the one it has: what a
+        // breach was, once the entry has ended (T7). False when the allocator refuses, and it has none.
+        [[nodiscard]] bool set_message(context_t *context, core::string_view_t text);
+        // The call's window, an argument each: good until a function of the header is called with the call or its
+        // context.
+        const uint64_t *arguments_of(const host_call_t *call);
+        // The call of a host's function that the row at `pc` of the innermost frame makes (B3): `none`, its results in
+        // the window, or how it ends the entry, which the context's `host_trap` or `breach` then says more of.
+        // `_execute`'s, and the tests' oracles', whose frames are their own.
+        bytecode::trap_t call_host(context_t *context, const uint32_t *pc);
+        // Records a breach of the call in progress, the first alone; nothing where no function of the host's runs.
+        void breach(context_t *context, breach_t kind, uint32_t value = 0);
+        // What the context holds of its own past the first `count`, given back: what a call made, which the call itself
+        // does, and what was made with none in progress.
+        void release_made(context_t *context, uint32_t count);
+        // A string of `length` bytes, an array of `count` elements of `form`, `stride` bytes apart, each copied with a
+        // count of its own for what it holds, and an entry put into a map: `*word` is what a value of the type holds,
+        // 0 the empty one. Each is the context's until the call ends. False, and `*word` as it was, for bytes that are
+        // no UTF-8, for an element, a key or a value its type does not hold, past the most either holds, and when the
+        // run's allocator refuses. A map the call did not make is copied first, so the script's stays as it is.
+        [[nodiscard]] bool make_string(context_t *context, const char *bytes, uint64_t length, uint64_t *word);
+        [[nodiscard]] bool make_array(context_t *context, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word);
+        [[nodiscard]] bool insert_entry(context_t *context, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word);
+        // Gives the call in progress its declared result `index`: a scalar's bits, tested once the function has
+        // returned, or a record's value copied, with a count for what it holds. One of another type, or a record's
+        // value its type does not hold, is a breach, nothing written.
+        void give_scalar(host_call_t *call, uint32_t index, uint64_t bits);
+        void give_record(host_call_t *call, uint32_t index, const uint8_t *value);
+        // A value of `form` written over the one at `to`, lent for writing: what it holds counted, then what `to` held
+        // released. False, and nothing written, for one its type does not hold.
+        [[nodiscard]] bool store_value(context_t *context, uint32_t form, uint8_t *to, const uint8_t *value);
+        // The array at `slot`, lent for writing, its elements its own, so a write reaches no other holder: `*elements`
+        // their address, null for an empty array. False when the allocator refuses, the array as it was.
+        [[nodiscard]] bool own_elements(context_t *context, uint32_t form, uint8_t *slot, uint8_t **elements);
+        // A map's entry at or after `*position`, in the order its keys were inserted, and `*position` past it; false
+        // once there is none.
+        bool next_entry(uint64_t word, uint64_t *position, const uint8_t **key, const uint8_t **value);
+#endif
+
         // Where the last entry's trap is reported (plans/006-abstraction 01 R24): the innermost frame whose function
         // has a source, its function, the trapping instruction's offset or its call's, and that instruction's debug
         // range (empty without debug info). A trap inside a function with no source, a built-in's, is its caller's
@@ -242,9 +336,32 @@ namespace pyco_script
         };
 #if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         trap_place_t trap_place(const context_t *context);
+        // The same of the host's call in progress: where in the script it was called from (B3).
+        trap_place_t host_call_place(const context_t *context);
 
         // The dispatch the VM was built with, for a suite's log (R1).
         core::string_view_t dispatch_name();
 #endif
     } // namespace vm
+
+    // A call of a host's function while it runs (plans/007-boundary 02 B3), on the native stack of the routine that
+    // makes it. Its arguments are the window's registers, a scalar's bits or a record's address, found by the window's
+    // place each time they are asked for, since what the host does may move the stack. Its results stand here, apart
+    // from them, until the function has returned (N3): the scalars', then the write-backs, which begin as the arguments
+    // they go back to.
+    struct host_call_t
+    {
+        vm::context_t *context;
+        const bytecode::host_callee_t *callee;
+        uint32_t window;         // its first register's place in the context's registers
+        uint32_t function;       // among the program's
+        uint32_t made;           // where its own part of what the context's calls made begins
+        uint32_t raised;         // 1 more than the trap it raised, among the program's, or 0
+        vm::breach_t breach;     // its first
+        uint32_t breach_value;   // which of its parameters or declared results, where the breach is of one
+        // A bit for each declared result: the scalars', which `results` holds, and the records', whose addresses are
+        // among the arguments.
+        uint64_t given[(bytecode::RESULTS_MAXIMUM + bytecode::PARAMETERS_MAXIMUM + 63) / 64];
+        uint64_t results[bytecode::RESULTS_MAXIMUM];
+    };
 } // namespace pyco_script

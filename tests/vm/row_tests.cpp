@@ -446,6 +446,8 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::jump:
         case format_t::switch_table:
         case format_t::call:
+        // A host's function's needs one, which host_tests.cpp's programs give it (007-boundary 02).
+        case format_t::host_call:
         // A function value's rows need a value's slot and a signature, which function_tests.cpp's programs build
         // (006/01 R1).
         case format_t::call_function:

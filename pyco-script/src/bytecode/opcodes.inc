@@ -670,3 +670,10 @@ PYCO_SCRIPT_OPCODE(member_call_mutable, member_call, primary, none, none, TRAP_B
 // a container of one at most, so its reference pins the optional as an element's pins its array (R43): while it lives
 // nothing writes, copies or refers to the optional, whose presence can't change under it.
 PYCO_SCRIPT_OPCODE(optional_value_mutable, optional_at, extended, address, none, TRAP_NONE_UNWRAPPED, none, none, none, b, "a = a mutable reference to the value of b's optional, trapping when it is absent")
+
+// A call of a host's function (20, plans/007-boundary 02 B2), last on the primary page: the second word its index among
+// the program's `host_functions`, its window as `call`'s, by its signature. It counts no step and no level (T4), enters
+// no frame, and reads its results only once the function returned and each is what its form says (T6). It ends the
+// entry by one of the function's own traps, or where the host broke its declaration; at compile time it only ends the
+// run.
+PYCO_SCRIPT_OPCODE(host_call, host_call, primary, none, none, TRAP_HOST_TRAP | TRAP_HOST_BREACH | TRAP_NO_HOST, none, none, none, none, "call the host's function the second word names, its window at a")

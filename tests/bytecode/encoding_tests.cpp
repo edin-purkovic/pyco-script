@@ -44,6 +44,7 @@ static instruction_t _sample(opcode_t opcode)
         break;
     case format_t::branch_short:
     case format_t::call:
+    case format_t::host_call:
         instruction.a = 11;
         instruction.b = 0x34;
         instruction.c = 0x12;
@@ -366,6 +367,7 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, UINT32_MAX};
     case format_t::branch_short:
     case format_t::call:
+    case format_t::host_call:
     case format_t::call_function:
     case format_t::member_call:
         return {true, true, true, 2, UINT32_MAX};
@@ -607,6 +609,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
         {{.opcode = opcode_t::jump_table, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
         {{.opcode = opcode_t::call, .a = 4, .b = 2, .c = 3, .d = 0, .word = 0}, "45", "456", 4},
+        {{.opcode = opcode_t::host_call, .a = 4, .b = 2, .c = 3, .d = 0, .word = 0}, "45", "456", 4},
         // A call through a function value (006/01 R1): its arguments, then `d`, read; its results written; its window
         // clobbered from `a`, the captures' register a + b among it.
         {{.opcode = opcode_t::call_function, .a = 4, .b = 2, .c = 1, .d = 6, .word = 0}, "456", "4", 4},
@@ -770,7 +773,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         format_t format = bytecode::opcode_info(opcode).format;
         // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's,
         // a map's and a vector's by its row: each held by its own rows above.
-        if (format == format_t::extended || format == format_t::call || format == format_t::call_function || format == format_t::member_call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
+        if (format == format_t::extended || format == format_t::call || format == format_t::call_function || format == format_t::member_call || format == format_t::host_call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
             format == format_t::map_method || format == format_t::vector || format == format_t::math_call)
         {
             continue;

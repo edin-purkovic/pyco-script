@@ -663,3 +663,336 @@ void a_constant_held_apart_is_held_against_a_host(test::context_t *context)
     }
     bytecode::destroy(&program);
 }
+
+// ---- the functions a block calls of its host (plans/007-boundary 02 B1, N1, N9) -------------------------------------
+
+namespace
+{
+    // Over the types above: `test.holder.grow`, (&holder); `test.first`, (int32) int32; and `test.pick`, (int32,
+    // &mutable holder) (int32, ?test.a) with two traps. Each signature's own rows, so an edit reaches one alone.
+    constexpr uint32_t HOLDER_FORM = 12;
+    constexpr uint32_t INT_FORM = 13;
+    constexpr uint32_t MAYBE_FORM = 7;
+
+    struct called_t
+    {
+        type_t types[5][4];
+        bytecode::parameter_mode_t modes[5][4];
+        type_t results[5][2];
+        bytecode::slot_t slots[5][2];
+        bytecode::signature_t signatures[5];
+        uint32_t forms[4][5];
+        uint32_t traps[4];
+        bytecode::host_function_t functions[4];
+        uint32_t function_count;
+        bytecode::host_trap_t raised[2];
+        uint32_t types_listed[9];
+        uint32_t type_count;
+        instruction_t code[2];
+    };
+
+    constexpr bytecode::parameter_mode_t BY_VALUE = bytecode::parameter_mode_t::value;
+    constexpr bytecode::parameter_mode_t BY_REFERENCE = bytecode::parameter_mode_t::reference;
+    constexpr bytecode::parameter_mode_t TO_WRITE = bytecode::parameter_mode_t::mutable_reference;
+} // namespace
+
+static void _call_rows(called_t *called)
+{
+    const type_t ADDRESS = type_t::address;
+    const type_t INT = type_t::int32;
+    *called = {
+        .types = {{ADDRESS}, {INT}, {INT, ADDRESS, ADDRESS}, {INT}, {ADDRESS, INT}},
+        .modes = {{BY_REFERENCE}, {BY_VALUE}, {BY_VALUE, TO_WRITE, BY_VALUE}, {TO_WRITE}, {BY_VALUE, BY_VALUE}},
+        .results = {{}, {INT}, {INT}, {INT}, {}},
+        .slots = {{{bytecode::slot_kind_t::parameter, 5, 0}}, {}, {{bytecode::slot_kind_t::parameter, 5, 0}, {bytecode::slot_kind_t::result, 1, 0}}, {}, {{bytecode::slot_kind_t::result, 1, 0}}},
+        .signatures = {},
+        .forms = {{HOLDER_FORM}, {INT_FORM, INT_FORM}, {INT_FORM, HOLDER_FORM, INT_FORM, MAYBE_FORM}, {}},
+        .traps = {0, 1},
+        .functions = {},
+        .function_count = 3,
+        .raised = {{.module = core::text("test"), .name = core::text("lost"), .whole = {}}, {.module = core::text("test"), .name = core::text("refused"), .whole = {}}},
+        .types_listed = {0, 1, 2, 3, 4, 5, 6, HOLDER_FORM},
+        .type_count = 8,
+        .code = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}},
+    };
+    const uint32_t parameters[] = {1, 1, 3, 1, 2};
+    const uint32_t results[] = {0, 1, 1, 1, 0};
+    const uint32_t backs[] = {0, 0, 0, 1, 0};
+    const uint32_t slots[] = {1, 0, 2, 0, 1};
+    for (uint32_t index = 0; index < 5; index++)
+    {
+        called->signatures[index] = {.parameters = {called->types[index], parameters[index]}, .modes = {called->modes[index], parameters[index]}, .results = {called->results[index], results[index]}, .write_back_count = backs[index], .slots = {called->slots[index], slots[index]}};
+    }
+    called->functions[0] = {.module = {}, .type_form = HOLDER_FORM, .name = core::text("grow"), .signature = 0, .effect = bytecode::host_effect_t::reads, .forms = {called->forms[0], 1}, .traps = {}};
+    called->functions[1] = {.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("first"), .signature = 1, .effect = bytecode::host_effect_t::pure, .forms = {called->forms[1], 2}, .traps = {}};
+    called->functions[2] = {.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("pick"), .signature = 2, .effect = bytecode::host_effect_t::writes, .forms = {called->forms[2], 4}, .traps = {called->traps, 2}};
+}
+
+namespace
+{
+    enum class spoiled_t : uint32_t
+    {
+        nothing = 0,
+        a_result_before_another,
+        a_name_of_no_utf8,
+        no_name,
+        a_module_and_a_type,
+        no_module_and_no_type,
+        two_functions_of_one_name,
+        functions_out_of_order,
+        a_type_no_method_has,
+        a_type_past_the_forms,
+        another_types_receiver,
+        no_receiver,
+        a_signature_past_the_last,
+        an_effect_past_the_last,
+        a_pure_function_that_writes,
+        a_reading_function_that_writes_a_scalar,
+        a_form_too_few,
+        a_form_too_many,
+        a_form_past_the_last,
+        another_scalars_form,
+        a_scalars_form_for_a_record,
+        a_result_of_another_record,
+        a_results_place_before_an_argument,
+        a_result_of_an_unlisted_enum,
+        a_trap_past_the_last,
+        traps_out_of_order,
+        a_trap_twice,
+        a_trap_of_no_module,
+        trap_rows_out_of_order,
+        a_trap_name_of_no_utf8,
+        a_call_of_no_function,
+        a_call_with_an_argument_too_few,
+    };
+
+    struct spoiling_t
+    {
+        const char *name;
+        spoiled_t what;
+        bytecode::rule_t rule; // `block_size` for one that is accepted
+    };
+    const spoiling_t SPOILINGS[] = {
+        {"nothing", spoiled_t::nothing, bytecode::rule_t::block_size},
+        {"a record's result declared before a scalar's", spoiled_t::a_result_before_another, bytecode::rule_t::block_size},
+        {"a name of no UTF-8", spoiled_t::a_name_of_no_utf8, bytecode::rule_t::host_function},
+        {"no name", spoiled_t::no_name, bytecode::rule_t::host_function},
+        {"a module and a type", spoiled_t::a_module_and_a_type, bytecode::rule_t::host_function},
+        {"no module and no type", spoiled_t::no_module_and_no_type, bytecode::rule_t::host_function},
+        {"two functions of one name", spoiled_t::two_functions_of_one_name, bytecode::rule_t::host_function},
+        {"functions out of order", spoiled_t::functions_out_of_order, bytecode::rule_t::host_function},
+        {"a method of an optional", spoiled_t::a_type_no_method_has, bytecode::rule_t::host_function},
+        {"a method of a type past the forms", spoiled_t::a_type_past_the_forms, bytecode::rule_t::host_function},
+        {"a method whose first parameter is no value of its type", spoiled_t::another_types_receiver, bytecode::rule_t::host_function},
+        {"a method that takes nothing and gives its type", spoiled_t::no_receiver, bytecode::rule_t::host_function},
+        {"a signature past the last", spoiled_t::a_signature_past_the_last, bytecode::rule_t::host_function},
+        {"an effect past the last", spoiled_t::an_effect_past_the_last, bytecode::rule_t::host_function},
+        {"a `pure` function that writes its argument", spoiled_t::a_pure_function_that_writes, bytecode::rule_t::host_function},
+        {"a `reads` function that writes its scalar argument", spoiled_t::a_reading_function_that_writes_a_scalar, bytecode::rule_t::host_function},
+        {"a form too few", spoiled_t::a_form_too_few, bytecode::rule_t::host_function_form},
+        {"a form too many", spoiled_t::a_form_too_many, bytecode::rule_t::host_function_form},
+        {"a form past the last", spoiled_t::a_form_past_the_last, bytecode::rule_t::host_function_form},
+        {"another scalar's form", spoiled_t::another_scalars_form, bytecode::rule_t::host_function_form},
+        {"a scalar's form for a record", spoiled_t::a_scalars_form_for_a_record, bytecode::rule_t::host_function_form},
+        {"a result of another record", spoiled_t::a_result_of_another_record, bytecode::rule_t::host_function_form},
+        {"a result's place before an argument", spoiled_t::a_results_place_before_an_argument, bytecode::rule_t::host_function_form},
+        {"a result of an enum that is not listed", spoiled_t::a_result_of_an_unlisted_enum, bytecode::rule_t::host_type},
+        {"a trap past the last", spoiled_t::a_trap_past_the_last, bytecode::rule_t::host_trap},
+        {"a function's traps out of order", spoiled_t::traps_out_of_order, bytecode::rule_t::host_trap},
+        {"a function's trap twice", spoiled_t::a_trap_twice, bytecode::rule_t::host_trap},
+        {"a trap of no module", spoiled_t::a_trap_of_no_module, bytecode::rule_t::host_trap},
+        {"the traps out of order", spoiled_t::trap_rows_out_of_order, bytecode::rule_t::host_trap},
+        {"a trap's name of no UTF-8", spoiled_t::a_trap_name_of_no_utf8, bytecode::rule_t::host_trap},
+        {"a call of no function", spoiled_t::a_call_of_no_function, bytecode::rule_t::host_callee},
+        {"a call with an argument too few", spoiled_t::a_call_with_an_argument_too_few, bytecode::rule_t::call_counts},
+    };
+} // namespace
+
+static void _spoil(called_t *called, spoiled_t what)
+{
+    bytecode::host_function_t *functions = called->functions;
+    switch (what)
+    {
+    case spoiled_t::nothing:
+        break;
+    case spoiled_t::a_result_before_another:
+        called->forms[2][2] = MAYBE_FORM;
+        called->forms[2][3] = INT_FORM;
+        break;
+    case spoiled_t::a_name_of_no_utf8:
+        functions[1].name = core::text("fir\xFFst");
+        break;
+    case spoiled_t::no_name:
+        functions[1].name = {};
+        break;
+    case spoiled_t::a_module_and_a_type:
+        functions[0].module = core::text("test");
+        break;
+    case spoiled_t::no_module_and_no_type:
+        functions[0].type_form = bytecode::NO_TYPE_FORM;
+        break;
+    case spoiled_t::two_functions_of_one_name:
+        functions[2].name = core::text("first");
+        break;
+    case spoiled_t::functions_out_of_order:
+        functions[1].name = core::text("quiet");
+        break;
+    case spoiled_t::a_type_no_method_has:
+        functions[0].type_form = MAYBE_FORM;
+        break;
+    case spoiled_t::a_type_past_the_forms:
+        functions[0].type_form = 99;
+        break;
+    case spoiled_t::another_types_receiver:
+        functions[0].signature = 1;
+        functions[0].forms = {called->forms[1], 2};
+        break;
+    case spoiled_t::no_receiver:
+        called->slots[0][0].kind = bytecode::slot_kind_t::result; // whose form is its type's, as a receiver's would be
+        called->modes[0][0] = BY_VALUE;
+        break;
+    case spoiled_t::a_signature_past_the_last:
+        functions[1].signature = 9;
+        break;
+    case spoiled_t::an_effect_past_the_last:
+        functions[1].effect = static_cast<bytecode::host_effect_t>(bytecode::HOST_EFFECT_COUNT);
+        break;
+    case spoiled_t::a_pure_function_that_writes:
+        functions[2].effect = bytecode::host_effect_t::pure;
+        break;
+    case spoiled_t::a_reading_function_that_writes_a_scalar:
+        functions[1].signature = 3;
+        functions[1].forms = {called->forms[1], 1};
+        functions[1].effect = bytecode::host_effect_t::reads;
+        break;
+    case spoiled_t::a_form_too_few:
+        functions[2].forms.count = 3;
+        break;
+    case spoiled_t::a_form_too_many:
+        functions[2].forms.count = 5;
+        called->forms[2][4] = INT_FORM;
+        break;
+    case spoiled_t::a_form_past_the_last:
+        called->forms[1][1] = 99;
+        break;
+    case spoiled_t::another_scalars_form:
+        called->types[1][0] = type_t::uint32;
+        break;
+    case spoiled_t::a_scalars_form_for_a_record:
+        called->forms[2][1] = INT_FORM;
+        break;
+    case spoiled_t::a_result_of_another_record:
+        called->slots[2][1].record = 2;
+        break;
+    case spoiled_t::a_results_place_before_an_argument:
+        functions[1].signature = 4;
+        called->forms[1][0] = INT_FORM;
+        called->forms[1][1] = MAYBE_FORM;
+        break;
+    case spoiled_t::a_result_of_an_unlisted_enum:
+        // Every other type goes too, so the walk begins at the functions' forms alone.
+        called->function_count = 2;
+        functions[0] = functions[1];
+        functions[0].signature = 1;
+        called->forms[1][1] = 14 + 1; // an enum over int32 no type lists
+        functions[1] = {.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("second"), .signature = 1, .effect = bytecode::host_effect_t::pure, .forms = {called->forms[1], 2}, .traps = {}};
+        break;
+    case spoiled_t::a_trap_past_the_last:
+        called->traps[1] = 2;
+        break;
+    case spoiled_t::traps_out_of_order:
+        called->traps[0] = 1;
+        called->traps[1] = 0;
+        break;
+    case spoiled_t::a_trap_twice:
+        called->traps[1] = 0;
+        break;
+    case spoiled_t::a_trap_of_no_module:
+        called->raised[0].module = {};
+        break;
+    case spoiled_t::trap_rows_out_of_order:
+        called->raised[0].name = core::text("untold");
+        break;
+    case spoiled_t::a_trap_name_of_no_utf8:
+        called->raised[1].name = core::text("ref\xC3");
+        break;
+    case spoiled_t::a_call_of_no_function:
+        called->code[0] = {.opcode = opcode_t::host_call, .a = 0, .b = 0, .c = 0, .d = 0, .word = 3};
+        break;
+    case spoiled_t::a_call_with_an_argument_too_few:
+        called->code[0] = {.opcode = opcode_t::host_call, .a = 0, .b = 0, .c = 1, .d = 0, .word = 1};
+        break;
+    }
+}
+
+void a_block_holds_what_it_calls_of_its_host(test::context_t *context)
+{
+    // One thing wrong at a time, each refused by its rule, and the block as it stands accepted; then it is read back
+    // and written out. What no builder can write, a name or a run that stands elsewhere, the rules' table does
+    // (verifier_tests.cpp).
+    bytecode::text_child_input_t unlisted_case[] = {{core::text("zero"), 0, 0}};
+    hand_text_form_t forms[16] = {};
+    for (uint32_t index = 0; index < 15; index++)
+    {
+        forms[index] = LISTED_FORMS[index];
+    }
+    forms[15] = {text_kind_t::enumeration, core::text("test.unlisted"), INT32, {unlisted_case, 1}};
+    for (const spoiling_t &spoiling : SPOILINGS)
+    {
+        static called_t called;
+        _call_rows(&called);
+        _spoil(&called, spoiling.what);
+        bool calls = called.code[0].opcode == opcode_t::host_call;
+        const hand_memory_t memory = {.records = {LISTED_RECORDS, PYCO_SCRIPT_COUNT_OF(LISTED_RECORDS)}, .constants = {}, .strings = {}, .text_forms = {forms, spoiling.what == spoiled_t::a_result_of_an_unlisted_enum ? 16u : 15u},
+                                      .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {called.signatures, 5}, .method_tables = {}, .host_types = {called.types_listed, called.type_count}, .host_constants = {},
+                                      .host_functions = {called.functions, called.function_count}, .host_traps = {called.raised, 2}};
+        called.code[1] = {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+        const hand_function_t caller = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = calls ? 1u : 0u, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                        .code = {called.code, calls ? 2u : 1u}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
+        bytecode::program_t program = {};
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verified_t::refused;
+        bool built = build_unverified(context->allocator, &caller, 1, false, &program, &memory);
+        verified = built ? bytecode::verify(context->allocator, &program, &rejection) : verified;
+        bool accepted = spoiling.rule == bytecode::rule_t::block_size;
+        bool right = accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == spoiling.rule;
+        if (!right)
+        {
+            core::string_view_t rule = bytecode::rule_name(rejection.rule);
+            printf("%s: built %u, verified %u, %.*s\n", spoiling.name, built ? 1u : 0u, static_cast<uint32_t>(verified), static_cast<int>(rule.length), rule.data);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        if (spoiling.what == spoiled_t::nothing && right)
+        {
+            const bytecode::host_function_t grow = bytecode::host_function(&program, 0);
+            const bytecode::host_function_t pick = bytecode::host_function(&program, 2);
+            PYCO_SCRIPT_CHECK(context, bytecode::host_function_count(&program) == 3 && grow.module.length == 0 && grow.type_form == HOLDER_FORM && core::equal(grow.name, core::text("grow")) && grow.effect == bytecode::host_effect_t::reads);
+            PYCO_SCRIPT_CHECK(context, core::equal(pick.module, core::text("test")) && pick.type_form == bytecode::NO_TYPE_FORM && core::equal(pick.name, core::text("pick")) && pick.signature == 2 && pick.forms.count == 4 && pick.forms.data[3] == MAYBE_FORM &&
+                                           pick.traps.count == 2 && pick.traps.data[1] == 1);
+            PYCO_SCRIPT_CHECK(context, bytecode::host_trap_count(&program) == 2 && core::equal(bytecode::host_trap(&program, 1).whole, core::text("test.refused")) && core::equal(bytecode::host_trap(&program, 1).name, core::text("refused")));
+            core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
+            PYCO_SCRIPT_CHECK(context, bytecode::disassemble(&program, nullptr, &listing));
+            const char *const LINES[] = {"host function test.holder.grow: signature 0, reads, forms 12\n", "host function test.first: signature 1, pure, forms 13, 13\n",
+                                         "host function test.pick: signature 2, writes, forms 13, 12, 13, 7, traps test.lost, test.refused\n", "host trap test.lost\nhost trap test.refused\n"};
+            for (const char *line : LINES)
+            {
+                bool listed = false;
+                uint32_t length = static_cast<uint32_t>(strlen(line));
+                for (uint32_t at = 0; at + length <= listing.bytes.count && !listed; at++)
+                {
+                    listed = memcmp(listing.bytes.data + at, line, length) == 0;
+                }
+                if (!listed)
+                {
+                    printf("not listed: %s", line);
+                }
+                PYCO_SCRIPT_CHECK(context, listed);
+            }
+            core::destroy(&listing.bytes);
+        }
+        if (built)
+        {
+            bytecode::destroy(&program);
+        }
+    }
+}

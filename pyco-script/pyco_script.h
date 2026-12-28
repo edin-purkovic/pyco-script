@@ -853,6 +853,9 @@ namespace pyco_script
         returned,   // `results` holds the function's results, then a write-back for each `&mutable` parameter
         trapped,    // trap() says which and where, with the call stack
         mismatched, // the handle, a count or an argument's type is not the function's, or a bool is neither 0 nor 1: nothing ran
+        broken_promise, // a function of the host's did what its declaration doesn't allow: trap() says where, trap_message() what
+        busy,           // a function of the host's called this while an entry of the context ran: nothing ran, and that entry ends
+                        // `broken_promise`
     };
 
     // Calls `function` with `arguments`, one for each parameter, writing its results and then its write-backs to
@@ -886,6 +889,8 @@ namespace pyco_script
         invalid_step,        // a `for` whose `by` step is zero when the loop starts
         negative_count,      // `reserve(count)` below 0
         empty_interface,     // a member called on an interface value that holds nothing, which only a host's memory makes
+        host_trap,           // one of the host's own, by its name
+        broken_promise,      // no trap of the script's: a function of the host's broke its declaration
     };
 
     // A trap, or one frame of its call stack: the function, the offset of its instruction that trapped or of its call

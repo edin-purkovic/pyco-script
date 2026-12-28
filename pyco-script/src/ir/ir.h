@@ -88,7 +88,12 @@ namespace pyco_script
             invalid_step,        // a `for` whose `by` step is zero when the loop starts (09, plans/005-data 06 R13)
             negative_count,      // `reserve(count)` below 0 (09, plans/005-data 06-2c)
             empty_interface,     // a member called on a zero interface slot (plans/006-abstraction 02 R4)
+            host_trap,           // one of the host's own, raised by its function (20, plans/007-boundary 02)
+            host_breach,         // what a host's function did that its declaration doesn't allow (02 T7)
+            no_host,             // a host's function called in a constant's run (18, 02 B8)
         };
+
+        constexpr uint32_t TRAP_COUNT = static_cast<uint32_t>(trap_t::no_host) + 1;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -112,6 +117,9 @@ namespace pyco_script
         constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
         constexpr uint32_t TRAP_NEGATIVE_COUNT = trap_bit(trap_t::negative_count);
         constexpr uint32_t TRAP_EMPTY_INTERFACE = trap_bit(trap_t::empty_interface);
+        constexpr uint32_t TRAP_HOST_TRAP = trap_bit(trap_t::host_trap);
+        constexpr uint32_t TRAP_HOST_BREACH = trap_bit(trap_t::host_breach);
+        constexpr uint32_t TRAP_NO_HOST = trap_bit(trap_t::no_host);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -140,6 +148,7 @@ namespace pyco_script
             conversion,    // one operand; one result of the type converted to
             step,          // nothing: a count of V14's
             call,          // the callee's parameters; its results, write-backs included; the immediate is its index
+            host_call,     // as `call`; the immediate is a host's function's index (plans/007-boundary 02 B2)
             jump,          // one edge
             branch,        // a bool; an edge for true, then one for false
             switch_branch, // a selector, then a constant for each edge but the last; the edge of the first equal
@@ -262,6 +271,8 @@ namespace pyco_script
         // Whether an instruction of it has an effect beyond its results, so DCE keeps it whether or not they are used
         // (R7): every operation that may trap, `step` and `call`, and every write of a slot (005/01 R3: kept until M6).
         bool has_effect(opcode_t opcode);
+        // Whether an instruction of `form` calls a function: the program's own, or its host's.
+        bool is_call(form_t form);
         // Whether a conversion operation converts `from` to `to`, by 03's tables.
         bool converts(opcode_t opcode, type_t from, type_t to);
 
@@ -758,6 +769,31 @@ namespace pyco_script
             uint64_t value;
         };
 
+        // A function of its host's the program calls (plans/007-boundary 02 B1, N1, N9): its module's path, or for a
+        // method its type, by its text type, whose name holds the module; its own name; its signature; what it may
+        // touch; a text type for each parameter and then each declared result; and the traps it may raise, by their
+        // indexes, rising.
+        struct host_function_t
+        {
+            uint32_t names_first; // in the program's host_names: its module's path, then its own name
+            uint32_t module_length;
+            uint32_t name_length;
+            uint32_t type_text; // UINT32_MAX for none
+            signature_t signature;
+            bytecode::host_effect_t effect;
+            uint32_t first_text; // in host_function_texts, a run of its parameters' and declared results'
+            uint32_t first_trap; // in host_function_traps
+            uint32_t trap_count;
+        };
+
+        // A trap of its host's that one of them may raise: `scene.no_parent`, its two names one after the other.
+        struct host_trap_t
+        {
+            uint32_t names_first;
+            uint32_t module_length;
+            uint32_t name_length;
+        };
+
         // A program: every function of every module, in symbol id order, each called by its index here (R1). A
         // function is built by build_function alone, so a compile-time call can build its callee on demand (V15), and a
         // call needs only its callee's signature.
@@ -817,7 +853,13 @@ namespace pyco_script
             // among them; and its constants by their names, rising. The compile-time program has none.
             core::array_t<uint32_t> host_types;
             core::array_t<host_constant_t> host_constants;
-            core::array_t<char> host_names; // `test.LIMIT`, each constant's
+            // The functions of its host's it calls, by their modules, types and names, rising, and their traps by
+            // theirs (02). The compile-time program holds those a constant's run would call, each as it is met.
+            core::array_t<host_function_t> host_functions;
+            core::array_t<uint32_t> host_function_texts;
+            core::array_t<uint32_t> host_function_traps;
+            core::array_t<host_trap_t> host_traps;
+            core::array_t<char> host_names; // `test.LIMIT`, each constant's, and the functions' and the traps'
             // The distinct formats the built functions' text writes give, a text type's and a specifier each, as the
             // builder meets them (005/05 R27): a count no pass changes, which codegen holds E9913 to, so an
             // interpolation the optimizer removes changes no verdict (D19's AQ136 bullet).
@@ -1191,8 +1233,9 @@ namespace pyco_script
         constexpr uint32_t CAPABILITY_ARRAYS = 1u << 9;       // an array: a slot or a signature's type that holds one (005/06)
         constexpr uint32_t CAPABILITY_MAPS = 1u << 10;        // a map: a slot or a signature's type that holds one (005/07)
         constexpr uint32_t CAPABILITY_MATH = 1u << 11;        // one of 21's `math` operations (plans/005-data 09 R15)
-        constexpr uint32_t CAPABILITY_COUNT = 12;
-        static_assert(CAPABILITY_MATH == 1u << (CAPABILITY_COUNT - 1), "the count is the last capability's bit and one");
+        constexpr uint32_t CAPABILITY_HOST = 1u << 12;        // a call of a host's function (plans/007-boundary 02 B10)
+        constexpr uint32_t CAPABILITY_COUNT = 13;
+        static_assert(CAPABILITY_HOST == 1u << (CAPABILITY_COUNT - 1), "the count is the last capability's bit and one");
         // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
         // 01-3): a struct's slots are frame memory and references (R17, R19, R22); an enum with payloads' since 03-2's
         // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`; strings'

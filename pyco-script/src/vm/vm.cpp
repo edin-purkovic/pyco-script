@@ -1669,7 +1669,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            *made = {.count = 1, .length = 0, .used = 0, .capacity = static_cast<uint32_t>(capacity), .index_bits = bits, .key = key, .value = value, .entry_bytes = entry_bytes, .value_offset = value_offset, .reserved = {}, .seed = context->map_seed};
+            *made = {.count = 1, .length = 0, .used = 0, .capacity = static_cast<uint32_t>(capacity), .index_bits = bits, .key = key, .value = value, .entry_bytes = entry_bytes, .value_offset = value_offset, .made_at = 0, .reserved = {}, .seed = context->map_seed};
             memset(made + 1, 0, static_cast<size_t>(bytes - sizeof(bytecode::map_header_t)));
             return made;
         }
@@ -5650,6 +5650,23 @@ namespace pyco_script
                         }
                     }
                 }
+                else if constexpr (F == format_t::host_call)
+                {
+                    // A call of the host's (007-boundary 02 B2): its window inside the frame, its function one of the
+                    // program's host's, its signature's counts and its arguments canonical for its parameters.
+                    PYCO_SCRIPT_ASSERT(a + (b > c ? b : c) <= frame, "a call's window inside the frame (08 R1's 5)");
+                    bool known = pc[1] < bytecode::host_function_count(net.program);
+                    PYCO_SCRIPT_ASSERT(known, "a function of the program's host (host_callee)");
+                    if (known)
+                    {
+                        bytecode::signature_t taken = bytecode::signature(net.program, bytecode::host_function(net.program, pc[1]).signature);
+                        PYCO_SCRIPT_ASSERT(taken.parameters.count == b && taken.results.count == c, "a call's counts its signature's (host_callee)");
+                        for (uint32_t slot = 0; slot < b && slot < taken.parameters.count; slot++)
+                        {
+                            PYCO_SCRIPT_ASSERT(bytecode::is_canonical(taken.parameters.data[slot], registers[a + slot]), "an argument canonical for its parameter (08 R1's 9)");
+                        }
+                    }
+                }
                 else if constexpr (F == format_t::member_call)
                 {
                     // A member call (006/02 R6): its window, the receiver's register and the arguments, `d` inside the
@@ -6300,6 +6317,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_switch_table(format, page, result, operands, evaluation, kind, other) goto _jump_table;
 #define PYCO_SCRIPT_VM_BODY_call(format, page, result, operands, evaluation, kind, other) goto _call;
 #define PYCO_SCRIPT_VM_BODY_call_function(format, page, result, operands, evaluation, kind, other) goto _call_function;
+#define PYCO_SCRIPT_VM_BODY_host_call(format, page, result, operands, evaluation, kind, other) goto _host_call;
 // A function value's make (006/01 R1, R5): its slot, a frame's memory slot the verifier holds whole, given the
 // function's index and its captures' address, or none.
 #define PYCO_SCRIPT_VM_BODY_function_make(format, page, result, operands, evaluation, kind, other)                       \
@@ -7457,6 +7475,176 @@ namespace pyco_script
             return {.frame = frame, .registers = registers, .code = callee.code, .steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
         }
 
+        // ---- the host's functions (plans/007-boundary 02) -----------------------------------------------------------
+        //
+        // A script's memory is safe whatever the host's function does inside its call. Its arguments are read and its
+        // results given through the header's functions, which hold each to its type; what it returned is tested before
+        // a script reads it, in every build; and nothing it made outlives the call but by a count a value of the
+        // program's took.
+
+        // One count of a value the call made, given back.
+        static void _release_made(const context_t *context, const made_t &made)
+        {
+            uint64_t word = made.word;
+            switch (made.kind)
+            {
+            case made_kind_t::string:
+                _release_text(context, word);
+                break;
+            case made_kind_t::array:
+                _release_array(context, reinterpret_cast<uint8_t *>(&word));
+                break;
+            case made_kind_t::map:
+                _release_map(context, reinterpret_cast<uint8_t *>(&word));
+                break;
+            }
+        }
+
+        void release_made(context_t *context, uint32_t count)
+        {
+            while (context->made_count > count)
+            {
+                _release_made(context, context->made[--context->made_count]);
+            }
+        }
+
+        // Both stacks moved, in the test mode alone, so a pointer into them kept from before is freed memory. An
+        // allocator that refuses leaves them where they are.
+        static void _move_stacks(context_t *context)
+        {
+            const frame_t &top = context->frames[context->frame_count - 1];
+            uint32_t used = top.base + bytecode::callee(context->program, top.function).frame_size;
+            PYCO_SCRIPT_UNUSED(_grow_registers(context, used, used));
+            // At the depth's limit the frames have no more to grow by, and stay.
+            PYCO_SCRIPT_UNUSED(context->frame_count >= context->recursion_limit || _grow_frames(context));
+        }
+
+        const uint64_t *arguments_of(const host_call_t *call)
+        {
+            return call->context->registers + call->window;
+        }
+
+        void breach(context_t *context, breach_t kind, uint32_t value)
+        {
+            if (context->host_call != nullptr && context->host_call->breach == breach_t::none)
+            {
+                context->host_call->breach = kind;
+                context->host_call->breach_value = value;
+            }
+        }
+
+        // Whether what a call gave back is what its signature and its forms say: each declared result given; each
+        // register's bits canonical and, for an enum, a case's (N4); each value lent for writing one its type holds, an
+        // empty optional's value zeroed as a program's is (T6, N1).
+        static bool _results_hold(host_call_t *call)
+        {
+            const bytecode::verified_program_t *verified = call->context->program;
+            const bytecode::host_callee_t &callee = *call->callee;
+            const uint64_t *arguments = arguments_of(call);
+            for (uint32_t index = 0; index < callee.declared_count; index++)
+            {
+                const bytecode::host_place_t &place = callee.places[callee.parameter_count + index];
+                bool given = (call->given[index / 64] >> (index % 64) & 1) != 0;
+                if (!given || (place.record == bytecode::NO_RECORD && !bytecode::scalar_holds(verified, place.form, call->results[place.at])))
+                {
+                    breach(call->context, given ? breach_t::wrong_result : breach_t::missing_result, index);
+                    return false;
+                }
+            }
+            for (uint32_t parameter = 0; parameter < callee.parameter_count && (callee.walked || callee.result_count > callee.scalar_count); parameter++)
+            {
+                const bytecode::host_place_t &place = callee.places[parameter];
+                bool held = !place.writes || (place.record == bytecode::NO_RECORD ? bytecode::scalar_holds(verified, place.form, call->results[place.back])
+                                                                                  : !place.checked || bytecode::settle_value(verified, place.form, reinterpret_cast<uint8_t *>(arguments[place.at])));
+                if (!held)
+                {
+                    breach(call->context, breach_t::wrong_value, parameter);
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The call of a host's function that the row at `pc` of the innermost frame makes, out of line (B3): `none`,
+        // its results in the window, or the end it gives the entry. A constant's run has no host, and none of its
+        // program's functions is given (B8): there a call ends the run.
+        PYCO_SCRIPT_NOINLINE bytecode::trap_t call_host(context_t *context, const uint32_t *pc)
+        {
+            const bytecode::host_callee_t &callee = bytecode::host_callee(context->program, pc[1]);
+            if (callee.called == nullptr) [[unlikely]]
+            {
+                return bytecode::trap_t::no_host;
+            }
+            uint32_t base = context->frames[context->frame_count - 1].base + _a(pc[0]);
+            if (context->relocate_at_every_call) [[unlikely]]
+            {
+                _move_stacks(context);
+            }
+            host_call_t call; // its results are left as they lie, each written before it is read
+            call.context = context;
+            call.callee = &callee;
+            call.window = base;
+            call.function = pc[1];
+            call.made = context->made_count;
+            call.raised = 0;
+            call.breach = breach_t::none;
+            call.breach_value = 0;
+            for (uint32_t word = 0; word < (callee.declared_count + 63) / 64; word++)
+            {
+                call.given[word] = 0;
+            }
+            for (uint32_t parameter = 0; parameter < callee.parameter_count && callee.result_count > callee.scalar_count; parameter++)
+            {
+                const bytecode::host_place_t &place = callee.places[parameter];
+                if (place.writes && place.record == bytecode::NO_RECORD)
+                {
+                    call.results[place.back] = context->registers[base + place.at];
+                }
+            }
+            host_call_t *outer = context->host_call;
+            const uint32_t *outer_at = context->host_call_at;
+            context->host_call = &call;
+            context->host_call_at = pc;
+            callee.called(&call, callee.function_data);
+            if (core::enter_float_environment()._changed) [[unlikely]] // which gives Pyco Script's back
+            {
+                breach(context, breach_t::float_environment, 0);
+            }
+            bytecode::trap_t ended = bytecode::trap_t::none;
+            if (call.breach == breach_t::none && call.raised != 0)
+            {
+                bool named = false;
+                for (uint32_t trap = 0; trap < callee.traps.count; trap++)
+                {
+                    named = named || callee.traps.data[trap] == call.raised - 1;
+                }
+                if (named)
+                {
+                    context->host_trap = call.raised - 1;
+                    ended = bytecode::trap_t::host_trap;
+                }
+                else
+                {
+                    breach(context, breach_t::unnamed_trap, 0);
+                }
+            }
+            if (call.breach != breach_t::none || (ended == bytecode::trap_t::none && !_results_hold(&call))) [[unlikely]]
+            {
+                context->breach = call.breach;
+                context->breach_function = call.function;
+                context->breach_value = call.breach_value;
+                ended = bytecode::trap_t::host_breach;
+            }
+            for (uint32_t slot = 0; slot < callee.result_count && ended == bytecode::trap_t::none; slot++)
+            {
+                context->registers[base + slot] = call.results[slot];
+            }
+            release_made(context, call.made);
+            context->host_call = outer;
+            context->host_call_at = outer_at;
+            return ended;
+        }
+
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
         PYCO_SCRIPT_VM_EXECUTE_ALIGNED static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
         {
@@ -7669,6 +7857,23 @@ namespace pyco_script
             PYCO_SCRIPT_VM_NEXT();
         }
 
+        // A call of a host's function (plans/007-boundary 02 B2): out of line, no step and no level its own (T4). The
+        // registers are found again after it, since what the host does may move the stack.
+        _host_call:
+        {
+            _check<format_t::host_call, page_t::primary, type_class_t::none>(net, pc, registers);
+            bytecode::trap_t ended = call_host(context, pc);
+            frame = &context->frames[context->frame_count - 1];
+            registers = context->registers + frame->base;
+            if (ended != bytecode::trap_t::none) [[unlikely]]
+            {
+                trap = ended;
+                goto _trapped;
+            }
+            pc += _WORDS<format_t::host_call, page_t::primary>;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
         // A return: its values go to its window's start, in order, which is at or before them, so the caller finds its
         // call's results there; the entry's go to the host's `results`. It relies on R1's 5 and 8: its values inside
         // the frame, as many as its function's results.
@@ -7876,6 +8081,14 @@ namespace pyco_script
 
         void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget)
         {
+            if (context->running)
+            {
+                // Asked for by a function of the host's while an entry runs: the next entry's, never this one's (B5).
+                context->limits_waiting = true;
+                context->waiting_recursion_limit = recursion_limit;
+                context->waiting_step_budget = step_budget;
+                return;
+            }
             context->recursion_limit = _limit(recursion_limit);
             context->step_budget = step_budget;
         }
@@ -7956,6 +8169,7 @@ namespace pyco_script
             core::free(context->allocator, context->chunks, sizeof(memory_chunk_t) * context->chunk_capacity, alignof(memory_chunk_t));
             core::free(context->allocator, context->registers, size_t(context->register_capacity) * sizeof(uint64_t), alignof(uint64_t));
             core::free(context->allocator, context->frames, size_t(context->frame_capacity) * sizeof(frame_t), alignof(frame_t));
+            core::free(context->allocator, context->made, sizeof(made_t) * context->made_capacity, alignof(made_t));
             *context = {};
         }
 
@@ -7990,7 +8204,7 @@ namespace pyco_script
             return argument != 0 && argument % bytecode::record_layout(verified, entry.slots.data[slot].record).alignment == 0;
         }
 
-        ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator)
+        static ran_t _run_entry(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator)
         {
             const bytecode::program_t *program = bytecode::program(verified);
             PYCO_SCRIPT_ASSERT(function < bytecode::function_count(program), "a function of the program (V8: the API checks it)");
@@ -8063,6 +8277,26 @@ namespace pyco_script
             return ran;
         }
 
+        ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator)
+        {
+            // First of all, before a word of the running entry's is written over (plans/007-boundary 02 B5).
+            if (context->running)
+            {
+                breach(context, breach_t::entry, 0);
+                return ran_t::busy;
+            }
+            context->running = true;
+            context->breach = breach_t::none;
+            ran_t ran = _run_entry(context, verified, function, arguments, results, run_allocator);
+            context->running = false;
+            if (context->limits_waiting)
+            {
+                context->limits_waiting = false;
+                set_limits(context, context->waiting_recursion_limit, context->waiting_step_budget);
+            }
+            return ran;
+        }
+
         void release_area(const context_t *context, uint32_t record, uint8_t *area)
         {
             _count_record(context, record, area, _counting_t::release);
@@ -8081,13 +8315,13 @@ namespace pyco_script
             return static_cast<uint32_t>(called.call - caller.code.data);
         }
 
-        trap_place_t trap_place(const context_t *context)
+        // `place`, of the innermost frame, or that of the innermost call out of a function that has a source.
+        static trap_place_t _sourced(const context_t *context, trap_place_t place)
         {
             // A trap's walk alone reads it, so no handler's code holds it (plans/006-abstraction 01 R24). A function
             // with no source is never a host's to call, so the entry's frame always has one; each frame without one
             // gives way to its caller's call, at its offset and its range.
             const bytecode::program_t *program = bytecode::program(context->program);
-            trap_place_t place = {.frame = context->frame_count - 1, .function = context->trap_function, .offset = context->trap_offset, .range = context->trap_range};
             for (uint32_t frame = context->frame_count; frame > 1 && bytecode::function(program, context->frames[frame - 1].function).no_source; frame--)
             {
                 place.frame = frame - 2;
@@ -8098,6 +8332,270 @@ namespace pyco_script
             }
             return place;
         }
+
+        trap_place_t trap_place(const context_t *context)
+        {
+            return _sourced(context, {.frame = context->frame_count - 1, .function = context->trap_function, .offset = context->trap_offset, .range = context->trap_range});
+        }
+
+#if !PYCO_SCRIPT_VM_COMPILE_TIME
+        trap_place_t host_call_place(const context_t *context)
+        {
+            PYCO_SCRIPT_ASSERT(context->host_call != nullptr, "a call of the host's in progress");
+            const bytecode::program_t *program = bytecode::program(context->program);
+            uint32_t function = context->frames[context->frame_count - 1].function;
+            trap_place_t place = {.frame = context->frame_count - 1, .function = function, .offset = static_cast<uint32_t>(context->host_call_at - bytecode::function(program, function).code.data), .range = {}};
+            PYCO_SCRIPT_UNUSED(bytecode::debug_range(program, function, place.offset, &place.range));
+            return _sourced(context, place);
+        }
+
+        // ---- what the header's functions call inside a call of the host's (plans/007-boundary 02 Q1) ----------------
+
+        bool set_message(context_t *context, core::string_view_t text)
+        {
+            _free_message(context);
+            char *copied = text.length == 0 ? nullptr : static_cast<char *>(core::allocate(context->allocator, text.length, 1));
+            if (text.length > 0 && copied == nullptr)
+            {
+                context->message_lost = true;
+                return false;
+            }
+            if (text.length > 0)
+            {
+                memcpy(copied, text.data, text.length);
+            }
+            context->message = copied;
+            context->message_length = text.length;
+            context->has_message = true;
+            return true;
+        }
+
+        // A value made, held until the call in progress ends; given back at once when the list can't grow.
+        static bool _hold_made(context_t *context, uint64_t word, made_kind_t kind)
+        {
+            if (context->made_count == context->made_capacity)
+            {
+                uint32_t capacity = context->made_capacity == 0 ? 16 : 2 * context->made_capacity;
+                void *grown = core::reallocate(context->allocator, context->made, sizeof(made_t) * context->made_capacity, sizeof(made_t) * size_t{capacity}, alignof(made_t));
+                if (grown == nullptr)
+                {
+                    _release_made(context, {.word = word, .kind = kind});
+                    return false;
+                }
+                context->made = static_cast<made_t *>(grown);
+                context->made_capacity = capacity;
+            }
+            context->made[context->made_count++] = {.word = word, .kind = kind};
+            return true;
+        }
+
+        // In the test mode, the stacks moved by each of these too: a host's pointer to its arguments is good until it
+        // calls any (Q2).
+        static void _moved_under(context_t *context)
+        {
+            if (context->relocate_at_every_call && context->host_call != nullptr)
+            {
+                _move_stacks(context);
+            }
+        }
+
+        bool make_string(context_t *context, const char *bytes, uint64_t length, uint64_t *word)
+        {
+            _moved_under(context);
+            if (length > bytecode::STRING_BYTES_MAXIMUM || core::valid_utf8_length(bytes, static_cast<uint32_t>(length)) != length)
+            {
+                return false;
+            }
+            if (length == 0)
+            {
+                *word = 0;
+                return true;
+            }
+            uint64_t made = _new_text(context, static_cast<uint32_t>(length), static_cast<uint32_t>(length));
+            if (made == 0)
+            {
+                return false;
+            }
+            memcpy(_text(made) + 1, bytes, static_cast<size_t>(length));
+            if (!_hold_made(context, made, made_kind_t::string))
+            {
+                return false;
+            }
+            *word = made;
+            return true;
+        }
+
+        bool make_array(context_t *context, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word)
+        {
+            _moved_under(context);
+            const bytecode::verified_program_t *verified = context->program;
+            const bytecode::program_t *program = bytecode::program(verified);
+            uint32_t record = bytecode::form_type(program, form) - bytecode::RECORD_BASE;
+            PYCO_SCRIPT_ASSERT(bytecode::record(program, record).kind == bytecode::record_kind_t::array, "an array's form");
+            uint32_t type = bytecode::record(program, record).fields.data[0];
+            uint32_t element = bytecode::text_child(program, bytecode::text_form(program, form).first_child).form;
+            uint64_t size = _stride(verified, type);
+            if (count > bytecode::ARRAY_LENGTH_MAXIMUM)
+            {
+                return false;
+            }
+            for (uint64_t index = 0; index < count; index++)
+            {
+                if (!bytecode::value_holds(verified, element, elements + index * stride))
+                {
+                    return false;
+                }
+            }
+            if (count == 0)
+            {
+                *word = 0;
+                return true;
+            }
+            bytecode::array_header_t *made = _new_storage(context, type, count, count);
+            if (made == nullptr)
+            {
+                return false;
+            }
+            for (uint64_t index = 0; index < count; index++)
+            {
+                memcpy(made->elements + index * size, elements + index * stride, static_cast<size_t>(size));
+                PYCO_SCRIPT_UNUSED(bytecode::settle_value(verified, element, made->elements + index * size)); // found whole above
+            }
+            _count_elements(context, type, made->elements, static_cast<uint32_t>(count), _counting_t::retain);
+            if (!_hold_made(context, reinterpret_cast<uintptr_t>(made), made_kind_t::array))
+            {
+                return false;
+            }
+            *word = reinterpret_cast<uintptr_t>(made);
+            return true;
+        }
+
+        // A key's or a value's bits as a map's row takes them: a scalar's from its bytes, a record's its address.
+        static uint64_t _part_operand(uint32_t type, const uint8_t *at)
+        {
+            return type < bytecode::TYPE_COUNT ? _load_field(at, static_cast<uint8_t>(type)) : reinterpret_cast<uintptr_t>(at);
+        }
+
+        bool insert_entry(context_t *context, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word)
+        {
+            _moved_under(context);
+            const bytecode::verified_program_t *verified = context->program;
+            const bytecode::program_t *program = bytecode::program(verified);
+            uint32_t record = bytecode::form_type(program, form) - bytecode::RECORD_BASE;
+            uint32_t children = bytecode::text_form(program, form).first_child;
+            if (!bytecode::value_holds(verified, bytecode::text_child(program, children).form, key) || !bytecode::value_holds(verified, bytecode::text_child(program, children + 1).form, value))
+            {
+                return false;
+            }
+            // The map's own place in the call's list, or none where the call did not make it: then a count is taken, so
+            // the insertion copies it and gives that count back. Its header says the place and the list confirms it,
+            // since a map an earlier call made still says its own, so no insertion looks through the list, which holds
+            // each key made too. A map in an outer call's part is that call's, which still names it by its word.
+            uint32_t first = context->host_call == nullptr ? 0 : context->host_call->made;
+            uint64_t slot = *word;
+            uint32_t held = slot == 0 ? 0 : _map(slot)->made_at;
+            bool own = held > first && held <= context->made_count && context->made[held - 1].kind == made_kind_t::map && context->made[held - 1].word == slot;
+            if (!own && slot != 0)
+            {
+                _raise_count(&_map(slot)->count);
+            }
+            _map_types_t types = _map_types(context, record);
+            if (_map_insert(context, reinterpret_cast<uint8_t *>(&slot), _part_operand(types.key, key), _part_operand(types.value, value), record) != bytecode::trap_t::none)
+            {
+                if (!own)
+                {
+                    _release_map(context, reinterpret_cast<uint8_t *>(&slot));
+                }
+                return false;
+            }
+            if (own)
+            {
+                context->made[held - 1].word = slot;
+            }
+            else if (!_hold_made(context, slot, made_kind_t::map))
+            {
+                return false;
+            }
+            _map(slot)->made_at = own ? held : context->made_count; // a map no one else holds yet
+            *word = slot;
+            return true;
+        }
+
+        // The declared result `index` of a call, when it is one of `record`'s sort; else the breach, and null.
+        static const bytecode::host_place_t *_result_place(host_call_t *call, uint32_t index, bool record)
+        {
+            const bytecode::host_place_t *place = index < call->callee->declared_count ? &call->callee->places[call->callee->parameter_count + index] : nullptr;
+            if (place == nullptr || (place->record != bytecode::NO_RECORD) != record)
+            {
+                breach(call->context, breach_t::result, index);
+                return nullptr;
+            }
+            return place;
+        }
+
+        void give_scalar(host_call_t *call, uint32_t index, uint64_t bits)
+        {
+            const bytecode::host_place_t *place = _result_place(call, index, false);
+            if (place == nullptr)
+            {
+                return;
+            }
+            call->results[place->at] = bits;
+            call->given[index / 64] |= uint64_t{1} << (index % 64);
+        }
+
+        void give_record(host_call_t *call, uint32_t index, const uint8_t *value)
+        {
+            const bytecode::host_place_t *place = _result_place(call, index, true);
+            if (place == nullptr)
+            {
+                return;
+            }
+            if (!store_value(call->context, place->form, reinterpret_cast<uint8_t *>(arguments_of(call)[place->at]), value))
+            {
+                breach(call->context, breach_t::wrong_result, index);
+                return;
+            }
+            call->given[index / 64] |= uint64_t{1} << (index % 64);
+        }
+
+        bool store_value(context_t *context, uint32_t form, uint8_t *to, const uint8_t *value)
+        {
+            // Held to its form before a count of it is taken: a tag picks what is counted.
+            if (!bytecode::value_holds(context->program, form, value))
+            {
+                return false;
+            }
+            uint32_t type = bytecode::form_type(bytecode::program(context->program), form);
+            _put_part(context, type, to, value, true);
+            PYCO_SCRIPT_UNUSED(bytecode::settle_value(context->program, form, to));
+            return true;
+        }
+
+        bool own_elements(context_t *context, uint32_t form, uint8_t *slot, uint8_t **elements)
+        {
+            const bytecode::program_t *program = bytecode::program(context->program);
+            uint32_t length = _array_length(_word_at(slot));
+            uint32_t element = bytecode::record(program, bytecode::form_type(program, form) - bytecode::RECORD_BASE).fields.data[0];
+            bytecode::array_header_t *own = length == 0 ? nullptr : _unique(context, slot, element, length);
+            *elements = own == nullptr ? nullptr : own->elements;
+            return length == 0 || own != nullptr;
+        }
+
+        bool next_entry(uint64_t word, uint64_t *position, const uint8_t **key, const uint8_t **value)
+        {
+            uint64_t at = _map_next(word, *position);
+            if (at == UINT64_MAX)
+            {
+                return false;
+            }
+            uint8_t *entry = _map_entry(_map(word), static_cast<uint32_t>(at));
+            *key = _entry_key(entry);
+            *value = _entry_value(_map(word), entry);
+            *position = at + 1;
+            return true;
+        }
+#endif
 
 #if !PYCO_SCRIPT_VM_COMPILE_TIME
         core::string_view_t dispatch_name()

@@ -99,6 +99,10 @@ PYCO_SCRIPT_OPERATION(interface_make, "interface_make", interface_make, none, TR
 PYCO_SCRIPT_OPERATION(interface_make_value, "interface_make_value", interface_make, scalars, TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(member_call, "member_call", member_call, none, TRAP_EMPTY_INTERFACE | TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(member_call_mutable, "member_call_mutable", member_call, none, TRAP_EMPTY_INTERFACE | TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
+// A call of a host's function (20, plans/007-boundary 02 B2), the immediate its index among the program's
+// `host_functions`: its values as `call`'s, by its signature, no step and no level its own (T4). It ends by one of the
+// traps the function names, by the host's breach, or, in a constant's run, where no host is.
+PYCO_SCRIPT_OPERATION(host_call, "host_call", host_call, none, TRAP_HOST_TRAP | TRAP_HOST_BREACH | TRAP_NO_HOST, none)
 
 // A struct's slots (005/01 R3): read and written by field paths, never by an address, and evaluated by no evaluator.
 // A write is an effect, kept until M6's passes learn memory; a read is not. `equal_structures` compares field by field

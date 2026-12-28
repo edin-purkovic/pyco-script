@@ -111,6 +111,10 @@ struct hand_memory_t
     // What it uses of its host (plans/007-boundary 01 Y3), after its text forms: its types' forms and its constants.
     pyco_script::core::view_t<const uint32_t> host_types = {};
     pyco_script::core::view_t<const pyco_script::bytecode::host_constant_t> host_constants = {};
+    // The functions of its host's it calls and their traps (plans/007-boundary 02 B1), each at the index its place
+    // gives it.
+    pyco_script::core::view_t<const pyco_script::bytecode::host_function_t> host_functions = {};
+    pyco_script::core::view_t<const pyco_script::bytecode::host_trap_t> host_traps = {};
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -161,6 +165,11 @@ extern const hand_memory_t MAP_MEMORY;
 // value it made, passes an inline function's value with captures to `apply`, and calls a value it makes again at every
 // turn of a loop, returning (40, 22, 9); `twice` (1), `add_captured` (2), `apply` (3).
 extern const hand_memory_t FUNCTION_MEMORY;
+// The host's callers of programs.cpp (plans/007-boundary 02): `main`, which calls five functions of a host `test` with
+// a string, an array, a map, a span, a struct and scalars of its own, one of them a handle's method, and returns two
+// numbers they gave it; its types host_types.h's. Its host's functions are given by whoever runs it.
+extern const hand_function_t HOST_CALL_FUNCTIONS[1];
+extern const hand_memory_t HOST_CALL_MEMORY;
 extern const hand_function_t FUNCTION_FUNCTIONS[4];
 // An interface value program (plans/006-abstraction 02 R1 to R6), its rows each met: programs.cpp.
 extern const hand_memory_t INTERFACE_MEMORY;
@@ -243,6 +252,7 @@ void the_builders_maxima_only_lower_the_encodings(pyco_script::test::context_t *
 void a_refused_build_leaks_nothing(pyco_script::test::context_t *context);
 void the_block_is_bounded(pyco_script::test::context_t *context);
 void a_compile_time_program_lists_nothing_of_a_host(pyco_script::test::context_t *context);
+void a_block_holds_what_it_calls_of_its_host(pyco_script::test::context_t *context);
 void the_block_with_room_is_the_compile_time_programs_alone(pyco_script::test::context_t *context);
 
 // disassembler_tests.cpp: goldens of hand-built programs.

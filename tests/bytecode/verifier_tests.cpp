@@ -1779,7 +1779,7 @@ static const _rule_case_t HOST_CASES[] = {
     {"a constant's name after a gap", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_after_a_gap},
     {"a constant of no name", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_unnamed},
     {"a constant's name past the names", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_past_the_names},
-    {"a name's byte no constant has", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _names_past_the_host_constants},
+    {"a name's byte nothing has", bytecode::rule_t::host_trap, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _names_past_the_host_constants},
     {"a constant's name that is not UTF-8", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_not_in_utf8},
     {"a constant's name before the one before it", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _host_constants_out_of_order},
     {"a constant of a form past the forms", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_a_form_past_the_forms},
@@ -1790,6 +1790,66 @@ static const _rule_case_t HOST_CASES[] = {
     {"a constant past the struct constants", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_no_constant},
     {"a constant of another record's", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_of_another_record},
     {"a constant's index past 32 bits", bytecode::rule_t::host_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_constant_wide},
+};
+
+// The base that calls its host's functions (HOST_CALL_MEMORY, plans/007-boundary 02), each breaking what no builder can
+// write of them, a name or a run that stands elsewhere, or a call; what one can is host_tests.cpp's. Its functions:
+// `touch` of `test.object`'s 0, `give` 1, `lend` 2, `map` 3 and `sum` 4; its traps: `lost` and `refused`.
+constexpr uint32_t HOST_CALL_AT = 4; // the first call's offset in the code, after two rows of two words
+
+static uint32_t *_host_function(bytecode::program_t *program, uint32_t index)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::host_functions) + bytecode::_HOST_FUNCTION_WORDS * index;
+}
+
+static uint8_t *_host_function_name(bytecode::program_t *program, uint32_t index)
+{
+    return _section<uint8_t>(program, bytecode::_section_t::host_names) + _host_function(program, index)[0];
+}
+
+static void _a_host_function_after_a_gap(bytecode::program_t *program)
+{
+    _host_function(program, 1)[0] += 1;
+}
+
+static void _a_host_function_of_no_module(bytecode::program_t *program)
+{
+    _host_function_name(program, 4)[4] = '_'; // where its dot stood
+}
+
+static void _a_host_functions_forms_after_a_gap(bytecode::program_t *program)
+{
+    _host_function(program, 1)[6] += 1;
+}
+
+static void _a_host_functions_traps_after_a_gap(bytecode::program_t *program)
+{
+    _host_function(program, 2)[7] += 1;
+}
+
+static void _a_host_trap_after_a_gap(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::host_traps)[bytecode::_HOST_TRAP_WORDS] += 1;
+}
+
+static void _a_name_past_the_host_traps(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::host_traps)[bytecode::_HOST_TRAP_WORDS + 2] -= 1;
+}
+
+static void _a_call_past_the_host_functions(bytecode::program_t *program)
+{
+    _code(program, 0)[HOST_CALL_AT + 1] = 5;
+}
+
+static const _rule_case_t HOST_CALL_CASES[] = {
+    {"a host function's name after a gap", bytecode::rule_t::host_function, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_function_after_a_gap},
+    {"a host function's module with no dot after it", bytecode::rule_t::host_function, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_function_of_no_module},
+    {"a host function's forms after a gap", bytecode::rule_t::host_function_form, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_functions_forms_after_a_gap},
+    {"a host function's traps after a gap", bytecode::rule_t::host_trap, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_functions_traps_after_a_gap},
+    {"a host's trap's name after a gap", bytecode::rule_t::host_trap, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_host_trap_after_a_gap},
+    {"a name's byte past the traps", bytecode::rule_t::host_trap, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _a_name_past_the_host_traps},
+    {"a call of a function past the host's", bytecode::rule_t::host_callee, 0, HOST_CALL_AT, false, _a_call_past_the_host_functions},
 };
 
 // The fixed base's (FIXED_MEMORY, 005/06-2b), each breaking one rule of a fixed array's record or row alone.
@@ -3362,6 +3422,24 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, named);
         bytecode::destroy(&program);
     }
+    // The host's callers' base's, each breaking one rule of what it calls alone (plans/007-boundary 02).
+    for (const _rule_case_t &rule_case : HOST_CALL_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, HOST_CALL_FUNCTIONS, 1, rule_case.debug, &program, &HOST_CALL_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", rule_case.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, named);
+        bytecode::destroy(&program);
+    }
     // The vector base's, each breaking the encoding of its row alone (005/08 R23).
     for (const _rule_case_t &rule_case : VECTOR_CASES)
     {
@@ -3554,6 +3632,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
+        for (const _rule_case_t &rule_case : HOST_CALL_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
         for (const _rule_case_t &rule_case : HOST_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
@@ -3582,11 +3664,15 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
 void a_refusal_anywhere_in_the_verifier_ends_clean(test::context_t *context)
 {
     // A refusal at each of the verifier's allocations in turn is `refused`, with nothing left; past the last, accepted:
-    // over the base, and over the host's program, whose types take scratch of their own (plans/007-boundary 01).
-    for (uint32_t base = 0; base < 2; base++)
+    // over the base, over the host's program, whose types take scratch of their own (plans/007-boundary 01), and over
+    // the one that calls its host's functions, whose list the verifier makes (02).
+    static const char *const OVER[] = {"", " over the host's program", " over the host's callers"};
+    for (uint32_t base = 0; base < PYCO_SCRIPT_COUNT_OF(OVER); base++)
     {
         bytecode::program_t program = {};
-        PYCO_SCRIPT_REQUIRE(context, base == 0 ? _base(context, true, &program) : build_hand(context->allocator, HOST_FUNCTIONS, 1, true, &program, &HOST_MEMORY));
+        PYCO_SCRIPT_REQUIRE(context, base == 0   ? _base(context, true, &program)
+                                       : base == 1 ? build_hand(context->allocator, HOST_FUNCTIONS, 1, true, &program, &HOST_MEMORY)
+                                                   : build_hand(context->allocator, HOST_CALL_FUNCTIONS, 1, true, &program, &HOST_CALL_MEMORY));
         bool clean = true;
         uint64_t refused = 1;
         for (; refused < 10000 && clean; refused++)
@@ -3607,7 +3693,7 @@ void a_refusal_anywhere_in_the_verifier_ends_clean(test::context_t *context)
                 break;
             }
         }
-        printf("pyco-script-bytecode-tests: the verifier's refusal sweep%s: %llu allocations refused in turn\n", base == 0 ? "" : " over the host's program", static_cast<unsigned long long>(refused - 1));
+        printf("pyco-script-bytecode-tests: the verifier's refusal sweep%s: %llu allocations refused in turn\n", OVER[base], static_cast<unsigned long long>(refused - 1));
         PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
         bytecode::destroy(&program);
     }

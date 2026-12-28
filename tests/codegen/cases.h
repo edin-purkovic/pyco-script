@@ -131,6 +131,8 @@ void a_value_in_parentheses_is_the_value_it_holds(pyco_script::test::context_t *
 
 // codegen/interface_tests.cpp: interface values below the checker (plans/006-abstraction 02 R1 to R6, R12).
 void interface_values_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
+// host_tests.cpp (plans/007-boundary 02)
+void a_hosts_calls_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
 void an_empty_interface_value_traps_at_its_call(pyco_script::test::context_t *context);
 void the_ir_verifier_holds_interface_values(pyco_script::test::context_t *context);
 void the_ir_verifier_holds_the_equality_marks(pyco_script::test::context_t *context);

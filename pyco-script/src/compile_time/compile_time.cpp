@@ -364,9 +364,9 @@ namespace pyco_script
         }
 
         // A trap's labels (R8, said exactly), the routine every error a run's stack stands under takes (E1802's, and
-        // E1801's once a host call, `emit` or a coroutine can be met, X11): one a frame with a source past the
-        // expression's own, from the innermost out; past sixteen, the eight innermost and the eight outermost, and
-        // the count left out. Its message, a trap's own, kept with them.
+        // E1801's, a host's function's call and, once they can be met, `emit` and a coroutine, X11): one a frame with a
+        // source past the expression's own, from the innermost out; past sixteen, the eight innermost and the eight
+        // outermost, and the count left out. Its message, a trap's own, kept with them.
         static void _trap_labels(const vm::context_t *machine, const bytecode::program_t *block, semantic::run_report_t *report)
         {
             report->label_count = 0;
@@ -392,6 +392,24 @@ namespace pyco_script
             }
             report->labels_left_out = sourced - report->label_count;
             report->message = machine->has_message ? core::string_view_t{.data = machine->message, .length = machine->message_length} : core::string_view_t{};
+        }
+
+        // The host's function the run stopped at, named (plans/007-boundary 02 B8).
+        static void _name_host_function(const vm::context_t *machine, const bytecode::program_t *block, semantic::run_report_t *report)
+        {
+            const bytecode::function_t running = bytecode::function(block, machine->trap_function);
+            bytecode::instruction_t instruction = {};
+            uint32_t words = 0;
+            bool decoded = bytecode::decode(running.code.data, running.code.count, machine->trap_offset, &instruction, &words);
+            PYCO_SCRIPT_ASSERT(decoded && instruction.opcode == bytecode::opcode_t::host_call, "a run ends `no_host` at a host's function's call alone");
+            if (decoded && instruction.word < bytecode::host_function_count(block))
+            {
+                const bytecode::host_function_t called = bytecode::host_function(block, instruction.word);
+                bool typed = called.type_form < bytecode::text_form_count(block);
+                const bytecode::text_form_t form = typed ? bytecode::text_form(block, called.type_form) : bytecode::text_form_t{};
+                report->host_scope = typed ? bytecode::text_name(block, form.name_first, form.name_length) : called.module;
+                report->host_name = called.name;
+            }
         }
 
         // The run of a generated program's made function in the state's context, its end, and its value or report.
@@ -474,7 +492,11 @@ namespace pyco_script
                 }
                 else
                 {
-                    end = semantic::run_end_t::trapped;
+                    end = trap == bytecode::trap_t::no_host ? semantic::run_end_t::called_host : semantic::run_end_t::trapped;
+                    if (trap == bytecode::trap_t::no_host)
+                    {
+                        _name_host_function(&state->machine, bytecode::program(verified), report);
+                    }
                     _trap_labels(&state->machine, bytecode::program(verified), report); // read before `shrink` drops the frames
                 }
             }

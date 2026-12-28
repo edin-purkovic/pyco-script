@@ -66,6 +66,7 @@ static const test::case_t CASES[] = {
     {"function_values_from_source_run_alike", function_values_from_source_run_alike},
     {"a_value_in_parentheses_is_the_value_it_holds", a_value_in_parentheses_is_the_value_it_holds},
     {"interface_values_lower_from_the_ir_as_they_run_there", interface_values_lower_from_the_ir_as_they_run_there},
+    {"a_hosts_calls_lower_from_the_ir_as_they_run_there", a_hosts_calls_lower_from_the_ir_as_they_run_there},
     {"an_empty_interface_value_traps_at_its_call", an_empty_interface_value_traps_at_its_call},
     {"the_ir_verifier_holds_interface_values", the_ir_verifier_holds_interface_values},
     {"the_ir_verifier_holds_the_equality_marks", the_ir_verifier_holds_the_equality_marks},

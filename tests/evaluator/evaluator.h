@@ -12,7 +12,7 @@
 // that may be malformed, where a broken assumption is `malformed`; and trusting, for a program the verifier accepted,
 // where a broken one is a `gap`, the verifier's, in every build. Either way the outcome names the assumption.
 
-#include <pyco-script/src/bytecode/bytecode.h>
+#include "../host_caller/host_caller.h"
 
 namespace pyco_script
 {
@@ -31,6 +31,8 @@ namespace pyco_script
             // the outcome's `unpaid_bytes` either way.
             uint64_t *unpaid;
             uint64_t unpaid_limit;
+            // How it calls a host's functions (plans/007-boundary 02 B9); null for a program that calls none.
+            const host_caller::caller_t *host;
         };
 
         // R1's twelve: what the VM assumes of a program the verifier accepted, each in R1's order.

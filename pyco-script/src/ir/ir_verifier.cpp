@@ -1788,6 +1788,7 @@ namespace pyco_script
             case form_t::call_indirect:
             case form_t::function_make:
             case form_t::member_call:
+            case form_t::host_call:
                 // As their signatures and functions say, checked below (006/01 R14, 006/02 R12).
                 operand_count = row.operand_count;
                 result_count = row.result_count;
@@ -1861,6 +1862,12 @@ namespace pyco_script
                     return _fail(verifier, block, instruction, "its callee is no function");
                 }
                 return _check_call(verifier, instruction, verifier->program->functions.data[row.immediate].signature, 0);
+            case form_t::host_call:
+                if (row.immediate >= verifier->program->host_functions.count)
+                {
+                    return _fail(verifier, block, instruction, "its callee is no function of the host's");
+                }
+                return _check_call(verifier, instruction, verifier->program->host_functions.data[row.immediate].signature, 0);
             case form_t::call_indirect:
             {
                 // A function value's slot, whole, of the signature it calls by, then that signature's call (006/01
@@ -2672,12 +2679,12 @@ namespace pyco_script
             {
                 first_whole = 0; // the destination; a copy's source, its second, is read
             }
-            if (form == form_t::call || form == form_t::call_indirect || form == form_t::member_call)
+            if (is_call(form))
             {
                 // Past the struct parameters, and a call through a function value's or an interface value's value,
                 // which it reads (006/01 R14, 006/02 R12).
                 const signature_t &signature = call_signature(program, function, held);
-                uint32_t parameters = form == form_t::call ? 0 : 1;
+                uint32_t parameters = form == form_t::call || form == form_t::host_call ? 0 : 1;
                 for (uint32_t index = 0; index < signature.parameter_count; index++)
                 {
                     parameters += is_structure(types[signature.first_type + index]) ? 1 : 0;
@@ -2691,7 +2698,7 @@ namespace pyco_script
         {
             form_t form = operation_info(row.opcode).form;
             const access_t &access = function->accesses.data[row.first_access + index];
-            return index >= _first_whole(program, function, row) && (form == form_t::call || form == form_t::call_indirect || form == form_t::member_call || index == 0) && access.index_count == 0 &&
+            return index >= _first_whole(program, function, row) && (is_call(form) || index == 0) && access.index_count == 0 &&
                    (function->slots.data[access.slot].kind != slot_kind_t::element || form == form_t::element_reference);
         }
 
@@ -2773,7 +2780,7 @@ namespace pyco_script
                             // An element slot's whole write other than its binding was refused above, so it never
                             // reaches here.
                             const access_t &access = function->accesses.data[held.first_access + index];
-                            if ((form == form_t::call || form == form_t::call_indirect || form == form_t::member_call || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
+                            if ((is_call(form) || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
                             {
                                 written.data[access.slot] = level;
                                 log.data[logged++] = access.slot;
@@ -2850,6 +2857,7 @@ namespace pyco_script
             case form_t::call:
             case form_t::call_indirect:
             case form_t::member_call:
+            case form_t::host_call:
             {
                 // A call through a function value reads its value first, then passes as a call does (006/01 R14). A
                 // member call passes the held value by `&`, or by `&mutable` for a `mutable` member, whose block it
@@ -2863,7 +2871,7 @@ namespace pyco_script
                 {
                     return row.opcode == opcode_t::member_call_mutable ? touch_t::refers_mutable : touch_t::refers;
                 }
-                index -= form == form_t::call ? 0 : 1;
+                index -= form == form_t::call || form == form_t::host_call ? 0 : 1;
                 const signature_t &signature = call_signature(program, function, row);
                 const type_t *types = program->types.data + signature.first_type;
                 const semantic::parameter_mode_t *modes = program->modes.data + signature.first_mode;
@@ -3381,7 +3389,7 @@ namespace pyco_script
             {
                 const instruction_t &row = function->instructions.data[instruction];
                 form_t form = operation_info(row.opcode).form;
-                if (form != form_t::call && form != form_t::call_indirect && form != form_t::member_call)
+                if (!is_call(form))
                 {
                     continue;
                 }

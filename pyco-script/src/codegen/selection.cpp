@@ -287,7 +287,7 @@ namespace pyco_script
                 selection.shape = _shape_t::step;
                 return selection;
             }
-            if (info.form == ir::form_t::call || info.form == ir::form_t::call_indirect || info.form == ir::form_t::member_call)
+            if (ir::is_call(info.form))
             {
                 selection.shape = _shape_t::call;
                 return selection;

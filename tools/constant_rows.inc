@@ -515,6 +515,7 @@ static const constant_charge_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(member_call, "chain-member-call, fixed-member-call, lone-interface, row-interface-make-array-pop-record, row-interface-make-scalar", ""),
     CONSTANT_OPCODE_ROW(member_call_mutable, "row-member-call-mutable", ""),
     CONSTANT_OPCODE_ROW(optional_value_mutable, "", "an optional's presence tested and its address kept"),
+    CONSTANT_OPCODE_ROW(host_call, "", "ends the run, so it runs once"),
 };
 
 static const constant_charge_row_t CONSTANT_MATH_FLOAT32_ROWS[] = {

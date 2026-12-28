@@ -859,6 +859,41 @@ void a_hosts_modules_name_each_others_types(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _is(core::view(&ended.said), "4"));
     core::destroy(&ended.said.bytes);
     destroy(host);
+    // Each way a type is made of another alone, since a second field brought the module in all the same (NED1 of
+    // 007-01-6's rows): the module met through that one field, its type written out by the script's text.
+    const struct
+    {
+        const char *type;
+        uint32_t size;
+        uint32_t alignment;
+    } alone[] = {{"physics.shapes.place", 12, 4}, {"physics.shapes.layer", 1, 1},   {"physics.shapes.thing", 8, 8},     {"?physics.shapes.place", 16, 4},
+                 {"[2]physics.shapes.layer", 2, 1}, {"[]physics.shapes.place", 8, 8}, {"[physics.shapes.layer: int]", 8, 8}, {"[int: physics.shapes.place]", 8, 8}};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(alone); index++)
+    {
+        host_t *lone = create_host(context->allocator);
+        module_t shapes = add_module(lone, "physics.shapes");
+        module_t scene_alone = add_module(lone, "scene");
+        const field_row_t place_field = {.name = "position", .type = _written("vec3"), .offset = 0, .size = 0};
+        const type_row_t place = {.name = "place", .size = 12, .alignment = 4, .fields = &place_field, .field_count = 1, .identity = nullptr, .spelling = nullptr};
+        add_type(shapes, &place);
+        add_enum<level_t>(shapes, "layer", {{"low", level_t::low}, {"high", level_t::high}});
+        add_handle<object_t>(shapes, "thing");
+        const field_row_t only = {.name = "held", .type = _written(alone[index].type), .offset = 0, .size = 0};
+        const type_row_t holder = {.name = "holder", .size = alone[index].size, .alignment = alone[index].alignment, .fields = &only, .field_count = 1, .identity = nullptr, .spelling = nullptr};
+        add_type(scene_alone, &holder);
+        const char *const HOLDS = "import scene\n\nmain :: function() int {\n    held := scene.holder{}\n    return \"{held}\".length()\n}\n";
+        const api_file_t lone_file = {"main.pyco", HOLDS};
+        const api_files_t lone_files = {.files = &lone_file, .count = 1};
+        ended_t held = _end(context, &lone_files, lone, false);
+        bool ran = is_valid(lone) && held.said.bytes.count > 0 && held.said.bytes.data[0] >= '1' && held.said.bytes.data[0] <= '9';
+        if (!ran)
+        {
+            printf("%s alone: %.*s\n", alone[index].type, static_cast<int>(held.said.bytes.count), held.said.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, ran);
+        core::destroy(&held.said.bytes);
+        destroy(lone);
+    }
 }
 
 void a_note_writes_a_hosts_declaration_out(test::context_t *context)

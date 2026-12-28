@@ -22,6 +22,8 @@
 
 namespace pyco_script
 {
+    struct host_call_t; // a call of the host's while its function runs (vm.h)
+
     namespace bytecode
     {
         // ---- types --------------------------------------------------------------------------------------------------
@@ -119,9 +121,15 @@ namespace pyco_script
             // A member called on a zero interface slot (plans/006-abstraction 02 R4): no source program makes one
             // until host memory holds interface values (M5), but a trap half way and a forged program do.
             empty_interface,
+            // A host's function called (plans/007-boundary 02): one of its own traps, which the context names; a
+            // promise of its declaration it broke (T7), which ends the entry with a status of its own; and a call where
+            // no host is, which the compile-time program's run alone meets (B8).
+            host_trap,
+            host_breach,
+            no_host,
         };
 
-        constexpr uint32_t TRAP_COUNT = static_cast<uint32_t>(trap_t::empty_interface) + 1;
+        constexpr uint32_t TRAP_COUNT = static_cast<uint32_t>(trap_t::no_host) + 1;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -145,6 +153,9 @@ namespace pyco_script
         constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
         constexpr uint32_t TRAP_NEGATIVE_COUNT = trap_bit(trap_t::negative_count);
         constexpr uint32_t TRAP_EMPTY_INTERFACE = trap_bit(trap_t::empty_interface);
+        constexpr uint32_t TRAP_HOST_TRAP = trap_bit(trap_t::host_trap);
+        constexpr uint32_t TRAP_HOST_BREACH = trap_bit(trap_t::host_breach);
+        constexpr uint32_t TRAP_NO_HOST = trap_bit(trap_t::no_host);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -173,6 +184,7 @@ namespace pyco_script
             call,                    // a the window's start; b arguments, c results; the second word a function
             call_function,           // as `call`; the second word's low byte `d` a reference to a function value's slot,
                                      // the signature's index above it (plans/006-abstraction 01 R1)
+            host_call,               // as `call`; the second word a host function's index (plans/007-boundary 02 B2)
             function_make,           // extended: a a mutable reference read, a function value's slot; the second word
                                      // a function's index
             function_make_captures,  // extended: as function_make, and b a reference read, the captures' slot
@@ -868,6 +880,7 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::branch_short:
             case format_t::call:
+            case format_t::host_call:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::call_function:
                 // `d` in the low byte, the signature above it (006/01 R1).
@@ -1385,7 +1398,10 @@ namespace pyco_script
             uint32_t value;      // its value's type, likewise
             uint32_t entry_bytes;
             uint32_t value_offset;
-            uint32_t reserved[3]; // 0, the header's room to 56 bytes
+            // 1 past its place in the list of what a host's call makes, where one made or last grew it (vm.h's
+            // `insert_entry`, plans/007-boundary 02 AQ705), or 0: good only where that list still names the map there.
+            uint32_t made_at;
+            uint32_t reserved[2]; // 0, the header's room to 56 bytes
             uint64_t seed;
         };
 
@@ -1589,7 +1605,7 @@ namespace pyco_script
         // constants' references (06 R36), the maps' directory and bytes (07 R15), the signatures and their slots
         // (plans/006-abstraction 01 R3), the method tables and their functions (plans/006-abstraction 02 R3), and the
         // layouts of a host's structs (plans/007-boundary 01 H5).
-        constexpr uint32_t SECTION_COUNT = 35;
+        constexpr uint32_t SECTION_COUNT = 39;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1766,6 +1782,50 @@ namespace pyco_script
         };
         uint32_t host_constant_count(const program_t *program);
         host_constant_t host_constant(const program_t *program, uint32_t index);
+
+        // What a function of the host's may touch, as its declaration says it (20 "Effects"), in the public header's
+        // order.
+        enum class host_effect_t : uint32_t
+        {
+            writes = 0,      // every call happens, in order
+            reads,           // reads the host's state: a call nobody uses may go
+            pure,            // its arguments alone
+            may_call_script, // may start an entry before it returns (03)
+        };
+        constexpr uint32_t HOST_EFFECT_COUNT = static_cast<uint32_t>(host_effect_t::may_call_script) + 1;
+
+        // No type, for a host's function that is its module's own and no type's method.
+        constexpr uint32_t NO_TYPE_FORM = UINT32_MAX;
+
+        // A function of the host's the program calls (plans/007-boundary 02 B1, N1, N9): its module's path, or for a
+        // method its type's form, which names the module too; its own name; its signature, whose struct results'
+        // addresses are its last parameters; a form for each parameter but those, then for each declared result, a
+        // scalar's among the signature's results and a record's a result slot, each kind in its order; and the traps
+        // it may raise, by their indexes, rising. Its names are empty in a block no verifier took, where they have no
+        // place.
+        struct host_function_t
+        {
+            core::string_view_t module;
+            uint32_t type_form; // NO_TYPE_FORM for none
+            core::string_view_t name;
+            uint32_t signature;
+            host_effect_t effect;
+            core::view_t<const uint32_t> forms;
+            core::view_t<const uint32_t> traps;
+        };
+        uint32_t host_function_count(const program_t *program);
+        host_function_t host_function(const program_t *program, uint32_t index);
+        core::string_view_t host_effect_name(host_effect_t effect); // as the header has it: "may_call_script"
+
+        // A trap of the host's that a function the program calls may raise: `scene.no_parent`.
+        struct host_trap_t
+        {
+            core::string_view_t module;
+            core::string_view_t name;
+            core::string_view_t whole; // both, as a script would write it, `host_trap`'s alone
+        };
+        uint32_t host_trap_count(const program_t *program);
+        host_trap_t host_trap(const program_t *program, uint32_t index);
         // Every record of `program`, in containment order (layout.cpp): each one's layout into `layouts` (a record's
         // count) and each field's offset into `offsets` (record_fields' count), saturating, each field placed as
         // `lay_out` places it (R6). Each field's record must come before its own, which the verifier checks first.
@@ -1888,10 +1948,14 @@ namespace pyco_script
             core::array_t<text_child_t> text_children; // each form's, a run, in the forms' order
             core::array_t<text_format_t> text_formats;
             core::array_t<char> text_names; // each form's name and then its children's, in the forms' order
-            // What the program uses of its host (plans/007-boundary 01): the types' forms, the constants' words and
-            // their names (block.h).
+            // What the program uses of its host (plans/007-boundary 01, 02): the types' forms, the constants' words,
+            // the functions', their forms and their traps, the traps', and all their names (block.h).
             core::array_t<uint32_t> host_types;
             core::array_t<uint32_t> host_constants;
+            core::array_t<uint32_t> host_functions;
+            core::array_t<uint32_t> host_function_forms;
+            core::array_t<uint32_t> host_function_traps;
+            core::array_t<uint32_t> host_traps;
             core::array_t<char> host_names;
             // The signatures (plans/006-abstraction 01 R3): six words each (block.h), their types and modes laid in
             // `types` and `modes` after every function's, their slots in `signature_slots`; interned by content, each
@@ -2015,6 +2079,15 @@ namespace pyco_script
         // an allocator refuses.
         [[nodiscard]] bool add_host_type(builder_t *builder, uint32_t form);
         [[nodiscard]] bool add_host_constant(builder_t *builder, const host_constant_t &constant);
+        // The words of one in the builder's `host_functions` and `host_traps`.
+        constexpr uint32_t HOST_FUNCTION_WORDS = 9;
+        constexpr uint32_t HOST_TRAP_WORDS = 3;
+        // Records a function of the host's the program calls, and a trap of the host's, as `host_function` and
+        // `host_trap` give them back: after every constant, the functions by their modules, their types' names and
+        // their own, rising, and then the traps by theirs. A compile-time program's stand in any order. False when an
+        // allocator refuses.
+        [[nodiscard]] bool add_host_function(builder_t *builder, const host_function_t &function);
+        [[nodiscard]] bool add_host_trap(builder_t *builder, const host_trap_t &trap);
         // The format of `form` and `specifier` (R27), interned by both, and its index. Limited past TEXT_FORMS_MAXIMUM.
         [[nodiscard]] built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index);
         // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a
@@ -2195,6 +2268,37 @@ namespace pyco_script
             uint32_t counted_bytes;
         };
 
+        // Where a value of a host's function's call stands (plans/007-boundary 02), one for each parameter and then one
+        // for each declared result, as `host_function_t::forms` gives them: made once, so a call reads no section.
+        struct host_place_t
+        {
+            uint32_t form;
+            uint32_t record; // its record, or NO_RECORD for a scalar
+            type_t type;     // a scalar's; `address` for a record's
+            bool result;
+            bool writes;  // lent for writing, or a result
+            bool checked; // its form holds a `bool`, a presence, a tag or an enum's value, which T6's walk tests (N1)
+            uint8_t at;   // its register in the window; for a scalar result, its place among the results
+            uint8_t back; // a scalar `&mutable` parameter's place among the results, where its value goes back
+        };
+
+        // A host's function as the run calls it (B1): the address and what it is given, which no block holds, set by
+        // `set_host_function`, and the places of its values.
+        struct host_callee_t
+        {
+            void (*called)(host_call_t *call, void *function_data);
+            void *function_data;
+            const type_t *results; // the registers' types it gives back: its scalar results', then its write-backs'
+            const host_place_t *places;
+            uint32_t parameter_count; // of `places`, the declared results' after them
+            uint32_t declared_count;
+            uint32_t argument_count; // the window's, its struct results' addresses among them
+            uint32_t result_count;   // the registers it gives back
+            uint32_t scalar_count;   // of those, its declared results', before its write-backs
+            bool walked;             // whether what it is lent for writing holds a byte T6's walk tests
+            core::view_t<const uint32_t> traps; // those it may raise, rising
+        };
+
         // How a whole write of a record counts (plans/005-data 05 R4, 06 R3, R26): not at all; a string's word or an
         // array's word, a leaf the VM counts where it stands; or a record holding one or more, its fields walked.
         enum class counting_t : uint8_t
@@ -2273,6 +2377,18 @@ namespace pyco_script
             uint32_t _map_count;
             const allocator_t *_allocator;
             uint32_t _record_count;
+            // The host's functions the program calls, in `host_function`'s order, all their places in one array, and
+            // for each text form whether a value of it holds a byte T6's walk tests; and in place of each enum's
+            // cases among the text children, their values in rising order, so one is found by halves (AQ706). None
+            // where it calls none.
+            host_callee_t *_host_callees;
+            host_place_t *_host_places;
+            bool *_checked_forms;
+            uint64_t *_case_values;
+            uint32_t _host_callee_count;
+            uint32_t _host_place_count;
+            uint32_t _checked_form_count;
+            uint32_t _case_value_count;
             uint32_t _field_count;
             uint32_t _function_count;
             // The compile-time program's, whose tables grow with it (plans/006-abstraction 04 R3 (b), R19): each
@@ -2295,6 +2411,33 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < verified->_function_count, "a function of the program");
             return verified->_callees[index];
         }
+
+        // The host's function at `index`, as the run calls it.
+        inline const host_callee_t &host_callee(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_host_callee_count, "a function of the program's host");
+            return verified->_host_callees[index];
+        }
+        // Gives the program the host's function at `index`: its address and what each call of it is given. Before the
+        // program is run, and once; `host_functions_given` is whether each has its own, without which no entry runs.
+        void set_host_function(verified_program_t *verified, uint32_t index, void (*called)(host_call_t *call, void *function_data), void *function_data);
+        bool host_functions_given(const verified_program_t *verified);
+
+        // ---- what a host wrote, held to its type (host_values.cpp, plans/007-boundary 02 T6, N1) --------------------
+        //
+        // Each names a type by its text form, of a program that calls its host's functions. A value of a wrong byte, a
+        // `bool` or a presence neither 0 nor 1, a tag or an enum's value of no case, would be trusted by every read.
+
+        // What a form's value is in a register or a field: a scalar type, or RECORD_BASE plus a record.
+        uint32_t form_type(const program_t *program, uint32_t form);
+        // Whether a scalar's bits are canonical and, for an enum, one of its cases'.
+        bool scalar_holds(const verified_program_t *verified, uint32_t form, uint64_t bits);
+        // Whether the value at `at`, laid out as its record, holds what its type can.
+        bool value_holds(const verified_program_t *verified, uint32_t form, const uint8_t *at);
+        // The same, and where it does, every byte of it that holds nothing made zero, an empty optional's value and
+        // what is past a case's payload, as every write of a program's leaves them, since equality reads some by their
+        // bytes.
+        bool settle_value(const verified_program_t *verified, uint32_t form, uint8_t *at);
 
         // Verifies `program` as `verify` does; when it is accepted, moves its block into `verified`, `program` then
         // holding nothing, and otherwise leaves `program` as it was and `verified` empty.

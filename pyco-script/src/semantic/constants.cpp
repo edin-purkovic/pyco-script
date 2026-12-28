@@ -3308,10 +3308,11 @@ namespace pyco_script
             return row.kind == symbol_kind_t::enum_case ? enumeration_underlying(&checker->model->types, _row(checker, row.target).type) : row.type;
         }
 
-        // An error a run's stack stands under, at `range` (R8, said exactly): E1802 for a trap, and E1801's once a host
-        // call, `emit` or a coroutine can be met (X11), each by this one routine. A label for each frame the runner
-        // kept, innermost first, naming its function, and the function with no source a call through a value reached;
-        // the trap's own message in a note, the same text a run's trap carries; the count of frames left out in one.
+        // An error a run's stack stands under, at `range` (R8, said exactly): E1802 for a trap, and E1801 for a host's
+        // function's call and, once they can be met, `emit` and a coroutine (X11), each by this one routine. A label
+        // for each frame the runner kept, innermost first, naming its function, and the function with no source a call
+        // through a value reached; the trap's own message in a note, the same text a run's trap carries; the count of
+        // frames left out in one.
         static void _report_run_stack(_checker_t *checker, code_t code, source::range_t range, core::string_view_t what, const run_report_t &report)
         {
             diagnostics::report(checker->diagnostics, code, range, what);
@@ -3322,7 +3323,7 @@ namespace pyco_script
                 core::string_builder_t *text = _scratch(checker);
                 if (label.trapped)
                 {
-                    kept = core::append(text, core::text("trapped here, in `"));
+                    kept = core::append(text, core::text(report.host_name.length > 0 ? "called here, in `" : "trapped here, in `"));
                 }
                 else if (label.through.length > 0)
                 {
@@ -3408,7 +3409,7 @@ namespace pyco_script
                                       .memory = checker->folded_bytes,
                                       .diagnostics = checker->diagnostics},
                                      &values, &report);
-                    if (end == run_end_t::ran || end == run_end_t::trapped || end == run_end_t::limited)
+                    if (end == run_end_t::ran || end == run_end_t::trapped || end == run_end_t::called_host || end == run_end_t::limited)
                     {
                         _growth_kept(checker, growth); // the runner kept what it added (R3 (b))
                     }
@@ -3458,6 +3459,19 @@ namespace pyco_script
                 if (end == run_end_t::trapped)
                 {
                     _report_run_stack(checker, code_t::e1802, report.at.end._value != 0 ? report.at : expression, bytecode::trap_name(static_cast<bytecode::trap_t>(report.trap)), report);
+                }
+                else if (end == run_end_t::called_host)
+                {
+                    // 18, 02 B8: at the constant, naming the host's function, each call of the stack a label.
+                    core::string_builder_t *called = _scratch(checker);
+                    if (core::append(called, report.host_scope) && core::append(called, core::text(".")) && core::append(called, report.host_name))
+                    {
+                        _report_run_stack(checker, code_t::e1801, report.at.end._value != 0 ? report.at : expression, core::view(called), report);
+                    }
+                    else
+                    {
+                        _refused(checker);
+                    }
                 }
                 else if (end == run_end_t::limited)
                 {

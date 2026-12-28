@@ -287,15 +287,14 @@ namespace pyco_script
         // copy, a zero, a comparison and a call do; a load and a store name a memory slot by its offset.
         static bool _takes_references(ir::form_t form)
         {
-            return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || form == ir::form_t::call || form == ir::form_t::make_case ||
+            return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || ir::is_call(form) || form == ir::form_t::make_case ||
                    form == ir::form_t::unpack_case || form == ir::form_t::append || form == ir::form_t::join || form == ir::form_t::measure || form == ir::form_t::byte || form == ir::form_t::slice ||
                    form == ir::form_t::decode || form == ir::form_t::move || form == ir::form_t::text || form == ir::form_t::find || form == ir::form_t::trim || form == ir::form_t::strings_call || form == ir::form_t::trap_message ||
                    form == ir::form_t::array_measure || form == ir::form_t::array_load || form == ir::form_t::array_store || form == ir::form_t::array_push || form == ir::form_t::array_pop || form == ir::form_t::array_slice ||
                    form == ir::form_t::array_record_load || form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::array_record_pop || form == ir::form_t::array_split ||
                    form == ir::form_t::fixed_load || form == ir::form_t::fixed_store || form == ir::form_t::fixed_record_load || form == ir::form_t::fixed_record_store || form == ir::form_t::fixed_fill ||
                    form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice || form == ir::form_t::array_call || form == ir::form_t::element_reference || form == ir::form_t::map_call ||
-                   form == ir::form_t::map_measure || form == ir::form_t::span_call || form == ir::form_t::vector_call || form == ir::form_t::function_make || form == ir::form_t::call_indirect ||
-                   form == ir::form_t::interface_make || form == ir::form_t::member_call;
+                   form == ir::form_t::map_measure || form == ir::form_t::span_call || form == ir::form_t::vector_call || form == ir::form_t::function_make || form == ir::form_t::interface_make;
         }
 
         // Whether access `access` of `row` only reads its place, so a program constant's read-only reference serves it
@@ -1116,6 +1115,7 @@ namespace pyco_script
                     case ir::form_t::call:
                     case ir::form_t::call_indirect:
                     case ir::form_t::member_call:
+                    case ir::form_t::host_call:
                     case ir::form_t::return_values:
                         // A constant goes straight into its window's or its return's register.
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
@@ -1758,7 +1758,7 @@ namespace pyco_script
                 }
                 uint32_t instruction = position < positions ? state->stack.data[position] : _NONE;
                 ir::form_t called = instruction != _NONE ? ir::operation_info(_instruction(state, instruction).opcode).form : ir::form_t::step;
-                if (called == ir::form_t::call || called == ir::form_t::call_indirect || called == ir::form_t::member_call)
+                if (ir::is_call(called))
                 {
                     // The window starts one past the highest register still in use once the arguments the call reads
                     // last are freed: only what lives across the call is below it, and a dying argument's register may
@@ -2021,6 +2021,9 @@ namespace pyco_script
             // A member call may write what it passes, and a `mutable` one its interface value's block word (R6).
             case ir::opcode_t::member_call:
             case ir::opcode_t::member_call_mutable:
+            // A host's function writes what its signature lends for writing, whatever its effect says of the host (007
+            // 02 B6).
+            case ir::opcode_t::host_call:
             case ir::opcode_t::store:
             case ir::opcode_t::array_store:
             case ir::opcode_t::array_push:

@@ -44,9 +44,9 @@ static uint32_t _without(uint32_t capability)
 }
 
 // M3's capabilities, every one but structs' (005/01), an enum with payloads' (005/03), strings' (005/05), arrays'
-// (005/06), maps' (005/07) and `math`'s (005/09).
+// (005/06), maps' (005/07), `math`'s (005/09) and a host's functions' (007-boundary 02).
 static const uint32_t M3_CAPABILITIES =
-    ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS | ir::CAPABILITY_STRINGS | ir::CAPABILITY_ARRAYS | ir::CAPABILITY_MAPS | ir::CAPABILITY_MATH);
+    ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS | ir::CAPABILITY_STRINGS | ir::CAPABILITY_ARRAYS | ir::CAPABILITY_MAPS | ir::CAPABILITY_MATH | ir::CAPABILITY_HOST);
 
 void capabilities_are_read_from_the_ir(test::context_t *context)
 {
@@ -113,18 +113,20 @@ void every_trap_kind_needs_its_capability(test::context_t *context)
     // From the operation table, not from programs picked by hand: each operation in turn as the one instruction of
     // `main`, which uses what its row's kinds need, `traps` for 03's four, 04's `assertion_failed` and 08's two (005/04
     // R11), and 10's two (005/05), `array_empty`, `empty_separator`, `invalid_step` and `negative_count` (005/06), and
-    // an interface value's `empty_interface` (006/02 R4); and `counts` for V14's budget and depth and a call's room.
-    // Every kind is one or the other, and some row gives each, so each is held.
+    // an interface value's `empty_interface` (006/02 R4); and `counts` for V14's budget and depth and a call's room;
+    // and `host` for a host's function's ends (007-boundary 02). Every kind is one of the three, and some row gives
+    // each, so each is held.
     const uint32_t trapping = ir::TRAP_INTEGER_OVERFLOW | ir::TRAP_DIVISION_BY_ZERO | ir::TRAP_SHIFT_OUT_OF_RANGE | ir::TRAP_CONVERSION_OUT_OF_RANGE | ir::TRAP_ASSERTION_FAILED | ir::TRAP_NONE_UNWRAPPED |
                               ir::TRAP_FAILURE_UNWRAPPED | ir::TRAP_INDEX_OUT_OF_BOUNDS | ir::TRAP_STRING_BOUNDARY | ir::TRAP_ARRAY_EMPTY | ir::TRAP_EMPTY_SEPARATOR | ir::TRAP_INVALID_STEP | ir::TRAP_NEGATIVE_COUNT |
                               ir::TRAP_EMPTY_INTERFACE;
     const uint32_t counting = ir::TRAP_BUDGET_EXHAUSTED | ir::TRAP_STACK_OVERFLOW | ir::TRAP_OUT_OF_MEMORY;
+    const uint32_t hosted = ir::TRAP_HOST_TRAP | ir::TRAP_HOST_BREACH | ir::TRAP_NO_HOST;
     uint32_t every = 0;
-    for (uint32_t kind = static_cast<uint32_t>(ir::trap_t::integer_overflow); kind <= static_cast<uint32_t>(ir::trap_t::empty_interface); kind++)
+    for (uint32_t kind = static_cast<uint32_t>(ir::trap_t::integer_overflow); kind < ir::TRAP_COUNT; kind++)
     {
         every |= ir::trap_bit(static_cast<ir::trap_t>(kind));
     }
-    PYCO_SCRIPT_CHECK(context, (trapping | counting) == every && (trapping & counting) == 0);
+    PYCO_SCRIPT_CHECK(context, (trapping | counting | hosted) == every && (trapping & counting) == 0 && ((trapping | counting) & hosted) == 0);
     built_program_t built = {};
     build_text(context->allocator, "main :: function() int {\n    return 1\n}\n", &built);
     PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1 && built.ir.functions.data[0].instructions.count == 1);
@@ -136,7 +138,7 @@ void every_trap_kind_needs_its_capability(test::context_t *context)
         const ir::operation_info_t &info = ir::operation_info(opcode);
         only->opcode = opcode;
         // A call's immediate, 0, is `main` itself.
-        uint32_t expected = ((info.traps & trapping) != 0 ? ir::CAPABILITY_TRAPS : 0) | ((info.traps & counting) != 0 ? ir::CAPABILITY_COUNTS : 0) |
+        uint32_t expected = ((info.traps & trapping) != 0 ? ir::CAPABILITY_TRAPS : 0) | ((info.traps & counting) != 0 ? ir::CAPABILITY_COUNTS : 0) | ((info.traps & hosted) != 0 ? ir::CAPABILITY_HOST : 0) |
                             (opcode == ir::opcode_t::call ? ir::CAPABILITY_RECURSION : 0) | (ir::is_math_operation(opcode) ? ir::CAPABILITY_MATH : 0);
         ir::capabilities_t found = {};
         bool held = ir::check_capabilities(&built.ir, ir::CAPABILITIES_BYTECODE, &found) && found.used == expected && found.lacking == 0;

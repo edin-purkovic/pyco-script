@@ -419,7 +419,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < function->instructions.count; index++)
             {
                 const ir::instruction_t &row = function->instructions.data[index];
-                uint64_t call = row.opcode == ir::opcode_t::call ? uint64_t{row.operand_count} + row.access_count + row.result_count : 0;
+                uint64_t call = ir::is_call(ir::operation_info(row.opcode).form) ? uint64_t{row.operand_count} + row.access_count + row.result_count : 0;
                 window = call > window ? call : window;
             }
             return uint64_t{function->values.count} + function->operands.count + function->accesses.count + window + _parameters_and_results(function) + 2;
@@ -548,6 +548,13 @@ namespace pyco_script
                      sizeof(bytecode::text_format_t) * uint64_t{ir->format_count};
             // The structs' given layouts, and what it uses of its host (plans/007-boundary 01).
             bytes += sizeof(uint32_t) * (uint64_t{ir->layout_words.count} + ir->host_types.count + 5 * uint64_t{ir->host_constants.count}) + ir->host_names.count;
+            // Its functions and their traps (02 B1): a row each, their forms and traps, a dot in each name, and their
+            // signatures, six words, a type and a mode a value and a slot of three words.
+            bytes += sizeof(uint32_t) * (15 * uint64_t{ir->host_functions.count} + uint64_t{ir->host_function_texts.count} + ir->host_function_traps.count + 3 * uint64_t{ir->host_traps.count}) + ir->host_functions.count + ir->host_traps.count;
+            for (uint32_t index = 0; index < ir->host_functions.count; index++)
+            {
+                bytes += 14 * (uint64_t{ir->host_functions.data[index].signature.parameter_count} + ir->host_functions.data[index].signature.result_count);
+            }
             for (uint32_t file = 0; debug && registry != nullptr && file < source::file_count(registry); file++)
             {
                 bytes += 16 + source::file(registry, file).path.length;
@@ -1059,6 +1066,10 @@ namespace pyco_script
                 }
             }
             open->structures = ir->structures.count;
+            if (generated == generated_t::generated && !_add_host_functions(state, state->builder->host_functions.count / bytecode::HOST_FUNCTION_WORDS))
+            {
+                generated = _state_ended(state);
+            }
             for (uint32_t index = first; index < ir->functions.count && generated == generated_t::generated; index++)
             {
                 _function_result_t result = _one_function(generation, &ir->functions.data[index], index, open->registry, diagnostics);

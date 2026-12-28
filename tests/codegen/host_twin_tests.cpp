@@ -6,6 +6,7 @@
 #include "programs.h"
 
 #include "differential/host_bridge.h"
+#include "scalars/scalars.h"
 
 #include <pyco-script/pyco_script.h>
 #include <pyco-script/src/api/api.h>

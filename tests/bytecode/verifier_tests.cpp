@@ -424,8 +424,26 @@ static void _unsorted_names(bytecode::program_t *program)
 {
     uint32_t *index = _section<uint32_t>(program, bytecode::_section_t::name_index);
     uint32_t kept = index[0];
-    index[0] = index[1];
-    index[1] = kept;
+    index[0] = index[bytecode::_CALLABLE_WORDS];
+    index[bytecode::_CALLABLE_WORDS] = kept;
+}
+
+// `loop`'s first form, the first of all, another type's.
+static void _entry_of_another_type(bytecode::program_t *program)
+{
+    uint32_t *form = _section<uint32_t>(program, bytecode::_section_t::entry_forms);
+    form[0] = form[0] == 0 ? 1 : 0;
+}
+
+// The second function's forms where the first's are.
+static void _entry_forms_of_another(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::name_index)[bytecode::_CALLABLE_WORDS + 1] = 0;
+}
+
+static void _root_path_cut(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::root_path)[0] = 0xFF;
 }
 
 static void _unknown_opcode(bytecode::program_t *program)
@@ -2984,6 +3002,9 @@ static const _rule_case_t CASES[] = {
     {"a table's word no table's", bytecode::rule_t::table_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _table_word_unheld},
     {"names out of order", bytecode::rule_t::name_index, 0, bytecode::NO_OFFSET, true, _unsorted_names},
     {"a name's function past the functions", bytecode::rule_t::name_index, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _name_index_past_the_functions},
+    {"an entry's value of another type's form", bytecode::rule_t::entry_form, 0, bytecode::NO_OFFSET, true, _entry_of_another_type},
+    {"an entry's forms where another's are", bytecode::rule_t::entry_form, 2, bytecode::NO_OFFSET, true, _entry_forms_of_another},
+    {"a root module's path of no text", bytecode::rule_t::root_path, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _root_path_cut},
     {"the paths' count past their places", bytecode::rule_t::debug_paths, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _paths_past_their_places},
     {"a path one byte on", bytecode::rule_t::debug_paths, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _path_one_byte_on},
     {"an empty path", bytecode::rule_t::debug_paths, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _path_empty},
@@ -3570,8 +3591,11 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
     // rejects it before a place is read; the places' loop alone would read path 0's past the section and the block,
     // which ASan sees on `sanitize`.
     {
+        // No function of it is a host's to call, so nothing stands past the paths.
         bytecode::program_t program = {};
-        PYCO_SCRIPT_REQUIRE(context, _base(context, true, &program));
+        hand_memory_t unlisted = {};
+        unlisted.unlisted = true;
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, BASE, PYCO_SCRIPT_COUNT_OF(BASE), true, &program, &unlisted));
         bytecode::_extent_t &paths = _header(&program)->sections[static_cast<uint32_t>(bytecode::_section_t::paths)];
         PYCO_SCRIPT_REQUIRE(context, paths.size >= sizeof(uint32_t) + sizeof(bytecode::_path_t) && paths.offset + paths.size <= program.size);
         paths.size = 6;

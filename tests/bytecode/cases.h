@@ -115,6 +115,8 @@ struct hand_memory_t
     // gives it.
     pyco_script::core::view_t<const pyco_script::bytecode::host_function_t> host_functions = {};
     pyco_script::core::view_t<const pyco_script::bytecode::host_trap_t> host_traps = {};
+    // Whether none of its functions is a host's to call; else each of scalars alone is (03-2).
+    bool unlisted = false;
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -309,6 +311,7 @@ void the_evaluator_holds_a_calls_arguments_apart(pyco_script::test::context_t *c
 void function_values_hold_their_pins_and_records(pyco_script::test::context_t *context);
 // Interface values below the checker (plans/006-abstraction 02 R1 to R6): interface_tests.cpp.
 void interface_values_are_made_and_called(pyco_script::test::context_t *context);
+void no_format_reaches_an_interface(pyco_script::test::context_t *context);
 void interface_rules_refuse_their_programs(pyco_script::test::context_t *context);
 void interface_slots_are_no_scalars_and_no_equalities(pyco_script::test::context_t *context);
 // 07 R7: a reference into an array or a map in a map's value pins the map by its chain.

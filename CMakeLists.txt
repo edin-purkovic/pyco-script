@@ -148,6 +148,7 @@ pyco_script_add_module(bytecode
 pyco_script_add_module(host
     pyco-script/src/host/host.cpp
     pyco-script/src/host/registry.cpp
+    pyco-script/src/host/entries.cpp
     pyco-script/src/host/type_text.cpp)
 pyco_script_add_module(vm
     pyco-script/src/vm/vm.cpp)
@@ -241,7 +242,8 @@ pyco_script_add_module(compile_time
 pyco_script_add_module(api
     pyco-script/src/api/host_calls.cpp
     pyco-script/src/api/compiler.cpp
-    pyco-script/src/api/api_calls.cpp)
+    pyco-script/src/api/api_calls.cpp
+    pyco-script/src/api/entry_calls.cpp)
 
 set(PYCO_SCRIPT_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_SCRIPT_MODULES)

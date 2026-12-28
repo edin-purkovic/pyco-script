@@ -1110,6 +1110,9 @@ void constant_indexes_fold_to_offsets(test::context_t *context)
     // keeps `fixed_load`, which traps when it runs.
     const char *const TEXT = "pick :: function(at int) int {\n    grid := [4]int{}\n    grid[2] = 7\n    return grid[2] + grid[at]\n}\n\nmain :: function() int {\n    return pick(3)\n}\n";
     const char *const EXPECTED = "record 0: fixed 4 of int32\n"
+                                 "text form 0: scalar, int32\n"
+                                 "callable main: forms 0\n"
+                                 "callable pick: forms 0, 0\n"
                                  "function 0 pick (int32) -> (int32), frame 3, memory 16\n"
                                  "  slot 0: memory, record 0 at 0\n"
                                  "     0  address_of r1, [frame + 0]\n"

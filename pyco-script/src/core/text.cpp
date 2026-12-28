@@ -688,6 +688,74 @@ namespace pyco_script
             return size != 0 && append(builder, {.data = bytes, .length = size});
         }
 
+        void append(clipped_t *out, string_view_t text)
+        {
+            uint32_t room = out->capacity - out->length;
+            uint32_t taken = out->cut || out->bytes == nullptr ? 0 : text.length < room ? text.length : room;
+            if (taken > 0)
+            {
+                memcpy(out->bytes + out->length, text.data, taken);
+                out->length += taken;
+            }
+            out->cut = out->cut || taken < text.length;
+        }
+
+        void append(clipped_t *out, const char *text)
+        {
+            append(out, core::text(text));
+        }
+
+        void append_unsigned(clipped_t *out, uint64_t number)
+        {
+            char digits[20] = {};
+            uint32_t first = sizeof(digits);
+            do
+            {
+                digits[--first] = static_cast<char>('0' + number % 10);
+                number /= 10;
+            } while (number > 0);
+            append(out, string_view_t{.data = digits + first, .length = static_cast<uint32_t>(sizeof(digits)) - first});
+        }
+
+        void append_shown(clipped_t *out, string_view_t text)
+        {
+            uint32_t at = 0;
+            while (at < text.length)
+            {
+                uint32_t whole = valid_utf8_length(text.data + at, text.length - at);
+                uint32_t plain = 0;
+                while (plain < whole && static_cast<uint8_t>(text.data[at + plain]) >= 0x20 && text.data[at + plain] != 0x7F)
+                {
+                    plain++;
+                }
+                append(out, slice(text, at, at + plain));
+                at += plain;
+                if (at < text.length)
+                {
+                    append(out, "?");
+                    at++;
+                }
+            }
+        }
+
+        uint32_t finish(clipped_t *out)
+        {
+            static const char MORE[] = "...";
+            constexpr uint32_t MORE_LENGTH = sizeof(MORE) - 1;
+            if (out->cut && out->bytes != nullptr && out->capacity >= MORE_LENGTH)
+            {
+                uint32_t kept = out->capacity - MORE_LENGTH;
+                kept = kept < out->length ? kept : out->length;
+                while (kept > 0 && (static_cast<uint8_t>(out->bytes[kept]) & 0xC0) == 0x80)
+                {
+                    kept--;
+                }
+                memcpy(out->bytes + kept, MORE, MORE_LENGTH);
+                out->length = kept + MORE_LENGTH;
+            }
+            return out->length;
+        }
+
         string_view_t view(const string_builder_t *builder)
         {
             return {.data = builder->bytes.data, .length = builder->bytes.count};

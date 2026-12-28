@@ -354,22 +354,31 @@ namespace pyco_script
             };
         }
 
-        core::view_t<const uint32_t> callable_functions(const program_t *program)
+        uint32_t callable_count(const program_t *program)
         {
-            return {.data = _section<uint32_t>(program, _section_t::name_index), .count = _header(program)->sections[static_cast<uint32_t>(_section_t::name_index)].size / static_cast<uint32_t>(sizeof(uint32_t))};
+            return _elements<uint32_t>(program, _section_t::name_index) / _CALLABLE_WORDS;
         }
 
-        bool find(const program_t *program, core::string_view_t name, uint32_t *index)
+        callable_t callable(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < callable_count(program), "a function a host can call");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::name_index) + _CALLABLE_WORDS * index;
+            const _function_record_t &record = _section<_function_record_t>(program, _section_t::functions)[entry[0]];
+            // A form for each parameter and declared result: its results' slots are among its parameters.
+            return {.function = entry[0], .forms = _words_from(program, _section_t::entry_forms, entry[1], record.parameter_count + record.result_count - record.write_back_count)};
+        }
+
+        bool find_callable(const program_t *program, core::string_view_t name, uint32_t *index)
         {
             const uint32_t *by_name = _section<uint32_t>(program, _section_t::name_index);
-            uint32_t count = _header(program)->sections[static_cast<uint32_t>(_section_t::name_index)].size / sizeof(uint32_t);
+            uint32_t count = callable_count(program);
             uint32_t low = 0;
             uint32_t high = count;
             // The first name not below `name`, among the callable functions, whose names are unique.
             while (low < high)
             {
                 uint32_t middle = low + (high - low) / 2;
-                if (_compare_names(function(program, by_name[middle]).name, name) < 0)
+                if (_compare_names(function(program, by_name[_CALLABLE_WORDS * middle]).name, name) < 0)
                 {
                     low = middle + 1;
                 }
@@ -378,12 +387,25 @@ namespace pyco_script
                     high = middle;
                 }
             }
-            if (low == count || _compare_names(function(program, by_name[low]).name, name) != 0)
+            if (low == count || _compare_names(function(program, by_name[_CALLABLE_WORDS * low]).name, name) != 0)
             {
                 return false;
             }
-            *index = by_name[low];
+            *index = low;
             return true;
+        }
+
+        bool find(const program_t *program, core::string_view_t name, uint32_t *index)
+        {
+            uint32_t at = 0;
+            bool found = find_callable(program, name, &at);
+            *index = found ? callable(program, at).function : *index;
+            return found;
+        }
+
+        core::string_view_t root_path(const program_t *program)
+        {
+            return {.data = _section<char>(program, _section_t::root_path), .length = _elements<char>(program, _section_t::root_path)};
         }
 
         bool has_debug(const program_t *program)
@@ -482,7 +504,7 @@ namespace pyco_script
         }
 
         built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
-                               uint32_t write_back_count, bool callable)
+                               uint32_t write_back_count)
         {
             PYCO_SCRIPT_ASSERT(builder->_made, "a builder make_builder made, every container on its allocator (005/05 AQ134)");
             PYCO_SCRIPT_ASSERT(!builder->_open, "a function ended before the next begins");
@@ -545,7 +567,7 @@ namespace pyco_script
                 kept = core::push(&builder->modes, static_cast<uint8_t>(modes.count > 0 ? modes.data[index] : parameter_mode_t::value));
             }
             uint32_t index = builder->functions.count;
-            if (!kept || !core::push(&builder->functions, record) || (callable && !core::push(&builder->callable, index)))
+            if (!kept || !core::push(&builder->functions, record))
             {
                 // What was pushed for it is left past the record's counts, which no other record covers.
                 builder->names.count = record.name_first;
@@ -1055,6 +1077,8 @@ namespace pyco_script
                     .names = {.allocator = allocator},
                     .entries = {.allocator = allocator},
                     .callable = {.allocator = allocator},
+                    .entry_forms = {.allocator = allocator},
+                    .root_path = {.allocator = allocator},
                     .records = {.allocator = allocator},
                     .record_fields = {.allocator = allocator},
                     .record_alignments = {.allocator = allocator},
@@ -1368,6 +1392,40 @@ namespace pyco_script
             return kept;
         }
 
+        // The builder's words for a function a host can call: its index, its first form and their count.
+        constexpr uint32_t _LISTED_WORDS = 3;
+
+        bool add_callable(builder_t *builder, uint32_t function, core::view_t<const uint32_t> forms)
+        {
+            PYCO_SCRIPT_ASSERT(!builder->_open && function < builder->functions.count, "a function ended already");
+            uint32_t listed = builder->callable.count;
+            uint32_t first = builder->entry_forms.count;
+            const uint32_t entry[] = {function, first, forms.count};
+            static_assert(PYCO_SCRIPT_COUNT_OF(entry) == _LISTED_WORDS, "a callable function's words");
+            bool kept = _push_words(&builder->callable, entry);
+            for (uint32_t index = 0; index < forms.count && kept; index++)
+            {
+                kept = core::push(&builder->entry_forms, forms.data[index]);
+            }
+            if (!kept)
+            {
+                builder->callable.count = listed;
+                builder->entry_forms.count = first;
+            }
+            return kept;
+        }
+
+        bool set_root_path(builder_t *builder, core::string_view_t path)
+        {
+            PYCO_SCRIPT_ASSERT(builder->root_path.count == 0, "the root module's path given once");
+            bool kept = true;
+            for (uint32_t at = 0; at < path.length && kept; at++)
+            {
+                kept = core::push(&builder->root_path, path.data[at]);
+            }
+            return kept;
+        }
+
         bool add_host_trap(builder_t *builder, const host_trap_t &trap)
         {
             uint32_t names = builder->host_names.count;
@@ -1444,10 +1502,6 @@ namespace pyco_script
             builder->table_directory.count = record.tables_first;
             builder->entries.count = record.debug_first * 8;
             builder->slots.count = record.slots_first;
-            if (builder->callable.count > 0 && builder->callable.data[builder->callable.count - 1] == index)
-            {
-                builder->callable.count--;
-            }
             builder->functions.count = index;
             core::clear(&builder->_pool);
             builder->_open = false;
@@ -1466,10 +1520,18 @@ namespace pyco_script
             return {.data = builder->names.data + record.name_first, .length = record.name_length};
         }
 
-        static bool _name_less(const uint32_t &first, const uint32_t &second, void *user_data)
+        // A function a host can call, as the builder's words have it.
+        struct _listed_t
+        {
+            uint32_t function;
+            uint32_t first_form;
+            uint32_t form_count;
+        };
+
+        static bool _name_less(const _listed_t &first, const _listed_t &second, void *user_data)
         {
             const builder_t *builder = static_cast<const _sorting_t *>(user_data)->builder;
-            return _compare_names(_name_of(builder, first), _name_of(builder, second)) < 0;
+            return _compare_names(_name_of(builder, first.function), _name_of(builder, second.function)) < 0;
         }
 
         bool lay_out_block(const uint64_t (&sizes)[SECTION_COUNT], block_layout_t *layout)
@@ -1580,7 +1642,7 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->table_directory.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->tables.count) * sizeof(uint32_t),
                 builder->names.count,
-                static_cast<uint64_t>(builder->callable.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->callable.count / _LISTED_WORDS) * _CALLABLE_WORDS * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->entries.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->modes.count) + builder->signature_modes.count,
                 paths.count,
@@ -1615,6 +1677,8 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->host_function_traps.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->host_traps.count) * sizeof(uint32_t),
                 builder->host_names.count,
+                static_cast<uint64_t>(builder->entry_forms.count) * sizeof(uint32_t),
+                builder->root_path.count,
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size + builder->counted_bytes > program_bytes_maximum(builder))
@@ -1628,18 +1692,29 @@ namespace pyco_script
                 header.sections[section] = {.offset = layout.offsets[section], .size = layout.sizes[section]};
             }
             // The callable functions by name, which a host finds them by: a root module's names are unique (E0201).
-            uint32_t callable = builder->callable.count;
+            // Each one's forms follow in that order.
+            uint32_t callable = builder->callable.count / _LISTED_WORDS;
+            core::array_t<_listed_t> listed = {.allocator = builder->allocator};
             core::array_t<uint32_t> by_name = {.allocator = builder->allocator};
-            bool kept = core::resize(&by_name, callable);
+            core::array_t<uint32_t> entry_forms = {.allocator = builder->allocator};
+            bool kept = core::resize(&listed, callable) && core::resize(&by_name, _CALLABLE_WORDS * callable) && core::resize(&entry_forms, builder->entry_forms.count);
             for (uint32_t index = 0; index < callable && kept; index++)
             {
-                by_name.data[index] = builder->callable.data[index];
+                const uint32_t *words = builder->callable.data + _LISTED_WORDS * index;
+                listed.data[index] = {.function = words[0], .first_form = words[1], .form_count = words[2]};
             }
             _sorting_t sorting = {.builder = builder};
-            kept = kept && core::stable_sort<uint32_t>({.data = by_name.data, .count = callable}, _name_less, &sorting, builder->allocator);
-            for (uint32_t index = 1; index < callable && kept; index++)
+            kept = kept && core::stable_sort<_listed_t>({.data = listed.data, .count = callable}, _name_less, &sorting, builder->allocator);
+            for (uint32_t index = 0, forms = 0; index < callable && kept; index++)
             {
-                PYCO_SCRIPT_ASSERT(_compare_names(_name_of(builder, by_name.data[index - 1]), _name_of(builder, by_name.data[index])) < 0, "a callable function's name is unique");
+                const _listed_t &row = listed.data[index];
+                PYCO_SCRIPT_ASSERT(index == 0 || _name_less(listed.data[index - 1], row, &sorting), "a callable function's name is unique");
+                by_name.data[_CALLABLE_WORDS * index] = row.function;
+                by_name.data[_CALLABLE_WORDS * index + 1] = forms;
+                for (uint32_t form = 0; form < row.form_count; form++)
+                {
+                    entry_forms.data[forms++] = builder->entry_forms.data[row.first_form + form];
+                }
             }
             uint8_t *block = kept ? static_cast<uint8_t *>(core::allocate(builder->allocator, layout.size, PLACE_ALIGNMENT)) : nullptr;
             if (block)
@@ -1695,9 +1770,13 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_function_traps)], builder->host_function_traps.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_traps)], builder->host_traps.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::host_names)], builder->host_names.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::entry_forms)], entry_forms.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::root_path)], builder->root_path.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
+            core::destroy(&listed);
+            core::destroy(&entry_forms);
             core::destroy(&paths);
             return block ? built_t::kept : built_t::refused;
         }
@@ -1783,6 +1862,10 @@ namespace pyco_script
                 return _bytes_of(builder->host_traps);
             case _section_t::host_names:
                 return _bytes_of(builder->host_names);
+            case _section_t::entry_forms:
+                return _bytes_of(builder->entry_forms);
+            case _section_t::root_path:
+                return _bytes_of(builder->root_path);
             case _section_t::types:
             case _section_t::modes:
             case _section_t::name_index:
@@ -1995,6 +2078,8 @@ namespace pyco_script
             core::destroy(&builder->names);
             core::destroy(&builder->entries);
             core::destroy(&builder->callable);
+            core::destroy(&builder->entry_forms);
+            core::destroy(&builder->root_path);
             core::destroy(&builder->records);
             core::destroy(&builder->record_fields);
             core::destroy(&builder->record_alignments);

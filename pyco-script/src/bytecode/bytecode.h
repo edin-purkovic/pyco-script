@@ -18,6 +18,7 @@
 //   to its source range (R7, D18). Every function has a name, a root module's its own and any other's qualified by its
 //   module's path (`physics.queries.raycast`), but a host finds only the root module's (20's entry points).
 
+#include "../core/atomic.h"
 #include "../source/source.h"
 
 namespace pyco_script
@@ -1604,8 +1605,9 @@ namespace pyco_script
         // formats and their names (05 R25, R27), the arrays' directory and bytes (plans/005-data 06 R1), the struct
         // constants' references (06 R36), the maps' directory and bytes (07 R15), the signatures and their slots
         // (plans/006-abstraction 01 R3), the method tables and their functions (plans/006-abstraction 02 R3), and the
-        // layouts of a host's structs (plans/007-boundary 01 H5).
-        constexpr uint32_t SECTION_COUNT = 39;
+        // layouts of a host's structs (plans/007-boundary 01 H5), what the program uses of its host (01, 02), and the
+        // forms of the functions a host can call and the root module's path (03-2).
+        constexpr uint32_t SECTION_COUNT = 41;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1838,9 +1840,21 @@ namespace pyco_script
         // The callable function named `name`, a root module's, by a binary search of their sorted names, each unique
         // (V8's handle is its index). Another module's function is never found, whatever its name.
         bool find(const program_t *program, core::string_view_t name, uint32_t *index);
-        // The callable functions, by their sorted names, each an index: the name index `find` searches, which a host's
-        // handle checks against once, when its program is made (plans/003 11 AQ22).
-        core::view_t<const uint32_t> callable_functions(const program_t *program);
+        // A function a host can call (plans/007-boundary 03-2): its index, and a form for each parameter but its struct
+        // results' addresses, which are its last, then for each declared result, as a host's function has them.
+        struct callable_t
+        {
+            uint32_t function;
+            core::view_t<const uint32_t> forms;
+        };
+        // Those the program has, by their sorted names: the name index `find` searches.
+        uint32_t callable_count(const program_t *program);
+        callable_t callable(const program_t *program, uint32_t index);
+        // The place of `name` among them; false for a name of none.
+        bool find_callable(const program_t *program, core::string_view_t name, uint32_t *index);
+        // The root module's path, `main`, which a type of its own is named by to a host (03 Q6): its text forms name
+        // one alone. Empty in a program no compiler wrote.
+        core::string_view_t root_path(const program_t *program);
         bool has_debug(const program_t *program);
         // The range of the instruction at `offset` of the function at `function`: false without debug info, or when it
         // has no entry, which an instruction that can't trap never has.
@@ -1929,7 +1943,9 @@ namespace pyco_script
             core::array_t<uint32_t> tables;
             core::array_t<char> names;
             core::array_t<uint32_t> entries;            // the debug entries: offset, start, end and the position's five words for each
-            core::array_t<uint32_t> callable;           // the functions a host can call, by index
+            core::array_t<uint32_t> callable;           // the functions a host can call, each its index, its first form and their count
+            core::array_t<uint32_t> entry_forms;        // each one's forms, a run
+            core::array_t<char> root_path;              // the root module's
             core::array_t<uint32_t> records;            // each record's first field and field count
             core::array_t<uint32_t> record_fields;
             core::array_t<uint32_t> record_alignments; // each record's, 8 at least, which a constant of it starts at
@@ -1987,12 +2003,11 @@ namespace pyco_script
         // when `debug`, its maxima as builder_t's say, and `map_seed` the seed of its maps (V13): the one way a builder
         // is made, so no part of a program's build escapes the allocator it is given (plans/005-data 05 R13).
         builder_t make_builder(const allocator_t *allocator, bool debug, const source::registry_t *registry, uint32_t function_words_maximum, uint64_t program_bytes_maximum, uint64_t map_seed);
-        // Begins a function: its name, its name's range, for a trap at its entry, its signature, and whether a host can
-        // call it, which `find` then finds it by its name. The modes are one for each parameter, or none for every
-        // parameter by value, the `&mutable` ones `write_back_count`. Limited past PARAMETERS_MAXIMUM or
-        // RESULTS_MAXIMUM.
+        // Begins a function: its name, its name's range, for a trap at its entry, and its signature. The modes are one
+        // for each parameter, or none for every parameter by value, the `&mutable` ones `write_back_count`. Limited
+        // past PARAMETERS_MAXIMUM or RESULTS_MAXIMUM.
         [[nodiscard]] built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
-                                             uint32_t write_back_count, bool callable);
+                                             uint32_t write_back_count);
         // The open function's next instruction's word offset, where a branch to it points.
         uint32_t here(const builder_t *builder);
         // Appends an instruction, and with debug info its range when it can trap or is a `step` or a `call`. Limited
@@ -2088,6 +2103,11 @@ namespace pyco_script
         // allocator refuses.
         [[nodiscard]] bool add_host_function(builder_t *builder, const host_function_t &function);
         [[nodiscard]] bool add_host_trap(builder_t *builder, const host_trap_t &trap);
+        // Lists a function made already among those a host can call, which `find` then finds by its name, with its
+        // forms (`callable_t`). False when an allocator refuses.
+        [[nodiscard]] bool add_callable(builder_t *builder, uint32_t function, core::view_t<const uint32_t> forms);
+        // The root module's path (`root_path`), given once. False when an allocator refuses.
+        [[nodiscard]] bool set_root_path(builder_t *builder, core::string_view_t path);
         // The format of `form` and `specifier` (R27), interned by both, and its index. Limited past TEXT_FORMS_MAXIMUM.
         [[nodiscard]] built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index);
         // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a
@@ -2268,16 +2288,20 @@ namespace pyco_script
             uint32_t counted_bytes;
         };
 
-        // Where a value of a host's function's call stands (plans/007-boundary 02), one for each parameter and then one
-        // for each declared result, as `host_function_t::forms` gives them: made once, so a call reads no section.
+        // Where a value of a host's function's call, or of an entry's, stands (plans/007-boundary 02, 03-2), one for
+        // each parameter and then one for each declared result, as their forms are given: made once, so a call reads no
+        // section.
         struct host_place_t
         {
             uint32_t form;
             uint32_t record; // its record, or NO_RECORD for a scalar
             type_t type;     // a scalar's; `address` for a record's
+            parameter_mode_t mode; // a parameter's; `value` for a result
             bool result;
             bool writes;  // lent for writing, or a result
             bool checked; // its form holds a `bool`, a presence, a tag or an enum's value, which T6's walk tests (N1)
+            bool counted; // it, or for a span an element, holds a string, an array, a map or an interface value
+            bool own;     // an entry reads it in bytes of its own: a struct by value, a span's slot, a text's string
             uint8_t at;   // its register in the window; for a scalar result, its place among the results
             uint8_t back; // a scalar `&mutable` parameter's place among the results, where its value goes back
         };
@@ -2298,6 +2322,20 @@ namespace pyco_script
             bool walked;             // whether what it is lent for writing holds a byte T6's walk tests
             bool nests;              // `may_call_script`: it may start an entry before it returns (03)
             core::view_t<const uint32_t> traps; // those it may raise, rising
+        };
+
+        // A function a host can call, as `call` reads it (03-2).
+        struct entry_callee_t
+        {
+            uint32_t function;
+            uint32_t parameter_count; // of `places`, the declared results' after them
+            uint32_t declared_count;
+            const host_place_t *places;
+            uint32_t written_count; // what the entry writes: its results, and its `&mutable` parameters
+            bool plain;   // each parameter holds nothing T4's walk tests
+            bool writes;  // a record is written, in place or as a result
+            bool counted; // something written is `counted`, so what the entry makes may outlive it (T1)
+            uint64_t own_size; // the bytes of its `own` places, each from a multiple of PLACE_ALIGNMENT
         };
 
         // How a whole write of a record counts (plans/005-data 05 R4, 06 R3, R26): not at all; a string's word or an
@@ -2322,9 +2360,18 @@ namespace pyco_script
             uint32_t stride;
         };
 
+        // Who holds a program (plans/007-boundary 03 Q1): its host, and each context where a result of an entry of its,
+        // a value made for one or the report of one's trap still stands, on any thread. Whoever lets go last frees it.
+        struct holds_t
+        {
+            uint32_t count;
+            void (*let_go)(holds_t *holds); // the last time: the program's own, given back by who made it
+        };
+
         struct verified_program_t
         {
             program_t _program;
+            holds_t *_holds; // null for a program nobody shares, which lives as long as its maker lets it
             callee_t *_callees; // each function's, as `function` reads it
             layout_t *_layouts; // each record's, laid out by `lay_out_records` (R6)
             uint32_t *_offsets; // each record field's, as record_fields numbers them
@@ -2384,11 +2431,15 @@ namespace pyco_script
             // where it calls none.
             host_callee_t *_host_callees;
             host_place_t *_host_places;
+            entry_callee_t *_entry_callees; // the callable functions', in the name index's order
+            host_place_t *_entry_places;
             bool *_checked_forms;
             uint64_t *_case_values;
             uint64_t *_given_traps; // for each trap of its host's, its whole name's hash, by which a function raises it
             uint32_t _host_callee_count;
             uint32_t _host_place_count;
+            uint32_t _entry_callee_count;
+            uint32_t _entry_place_count;
             uint32_t _checked_form_count;
             uint32_t _case_value_count;
             uint32_t _given_trap_count;
@@ -2407,14 +2458,31 @@ namespace pyco_script
             uint32_t _map_room;
             core::array_t<uint64_t> _grown_blocks;
             // What `host::give_functions` keeps of the host for the functions a call uses, by names alone, since a host
-            // may be gone and another stand at its address (AQ714): each type's text form here by its name's hash; the
-            // names of its functions' parameters, one after the other, with where each ends, in the order of
-            // `_host_places`; and the types its functions make values of, whose names follow those.
+            // may be gone and another stand at its address (AQ714), and `host::keep_types` of the program's own (03-2):
+            // each type's text form here by its name's hash; the names of its functions' parameters, one after the
+            // other, with where each ends, in the order of `_host_places`; and the types a host makes values of, whose
+            // names follow those.
             core::hash_map_t<uint64_t, uint32_t> _given_types;
             core::array_t<char> _given_names;
             core::array_t<uint32_t> _given_name_ends;
             core::array_t<uint64_t> _asked_types;
         };
+
+        inline void hold(const verified_program_t *verified)
+        {
+            if (verified->_holds != nullptr)
+            {
+                core::add_relaxed(&verified->_holds->count, 1); // by one that holds it already
+            }
+        }
+        inline void let_go(const verified_program_t *verified)
+        {
+            holds_t *holds = verified->_holds;
+            if (holds != nullptr && core::subtract_ordered(&holds->count, 1) == 1)
+            {
+                holds->let_go(holds);
+            }
+        }
 
         // The function at `index`'s call record, inline, since every call reads it.
         inline const callee_t &callee(const verified_program_t *verified, uint32_t index)
@@ -2429,6 +2497,12 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < verified->_host_callee_count, "a function of the program's host");
             return verified->_host_callees[index];
         }
+        // The function a host can call at `index` of the name index's (`callable`).
+        inline const entry_callee_t &entry_callee(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_entry_callee_count, "a function a host can call");
+            return verified->_entry_callees[index];
+        }
         // Gives the program the host's function at `index`: its address and what each call of it is given. Before the
         // program is run, and once; `host_functions_given` is whether each has its own, without which no entry runs.
         void set_host_function(verified_program_t *verified, uint32_t index, void (*called)(host_call_t *call, void *function_data), void *function_data);
@@ -2440,9 +2514,9 @@ namespace pyco_script
         uint64_t host_trap_hash(const verified_program_t *verified, uint32_t index); // of the program's trap `index`
         // What a hash that two types are asked for by has for its form: neither's.
         constexpr uint32_t TWO_TYPE_FORMS = NO_TYPE_FORM - 1;
-        // The text form of each of the host's types that the functions it calls take, give or hold (N5), by its name's
-        // hash; NO_TYPE_FORM for any other. Given a host anew, the last's are forgotten first, the names below too.
-        // False when the allocator refuses.
+        // The text form of each type that the functions the program calls and those a host can call take, give or hold
+        // (N5, 03-2), by its name's hash; NO_TYPE_FORM for any other. Given a host anew, the last's are forgotten
+        // first, the names below too. False when the allocator refuses.
         void forget_host(verified_program_t *verified);
         [[nodiscard]] bool set_host_type_form(verified_program_t *verified, uint64_t type, uint32_t form);
         uint32_t host_type_form(const verified_program_t *verified, uint64_t type);
@@ -2464,12 +2538,18 @@ namespace pyco_script
         // Each names a type by its text form, of a program that calls its host's functions. A value of a wrong byte, a
         // `bool` or a presence neither 0 nor 1, a tag or an enum's value of no case, would be trusted by every read.
 
+        // Whether a string's, an array's or a map's word names one of the program's own, which counts nothing: by its
+        // place alone, so a word that names no block any more may be asked about.
+        bool is_programs(const verified_program_t *verified, uint64_t word);
         // What a form's value is in a register or a field: a scalar type, or RECORD_BASE plus a record.
         uint32_t form_type(const program_t *program, uint32_t form);
         // Whether a scalar's bits are canonical and, for an enum, one of its cases'.
         bool scalar_holds(const verified_program_t *verified, uint32_t form, uint64_t bits);
         // Whether the value at `at`, laid out as its record, holds what its type can.
         bool value_holds(const verified_program_t *verified, uint32_t form, const uint8_t *at);
+        // What is wrong of one that doesn't, where its first wrong byte stands and what it is, at the end of `said`:
+        // `, element 7, its field `kind` holds 9, which is no case of `tag``.
+        void say_wrong_value(const verified_program_t *verified, uint32_t form, const uint8_t *at, core::clipped_t *said);
         // The same, and where it does, every byte of it that holds nothing made zero, an empty optional's value and
         // what is past a case's payload, as every write of a program's leaves them, since equality reads some by their
         // bytes.

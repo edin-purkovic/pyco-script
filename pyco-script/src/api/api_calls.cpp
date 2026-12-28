@@ -1,7 +1,6 @@
-// api/api_calls.cpp - calling a program through the public API (pyco-script/pyco_script.h, plans/003 09 R6, R9): a
-// function found once by name and signature, an execution context, and a call by handle with scalar values, checked at
-// the boundary (V8) and run by the VM, whose trap is read back with its call stack and positions from the block's debug
-// info (R15).
+// api/api_calls.cpp - an execution context of the public API (pyco-script/pyco_script.h, plans/003 09 R6, R9), what a
+// host's function calls while a script's call of it is in progress (plans/007-boundary 02), and the last call's trap,
+// read back with its call stack and positions from the block's debug info (R15). entry_calls.cpp calls a script.
 
 #include "api.h"
 
@@ -91,44 +90,6 @@ namespace pyco_script
         return {};
     }
 
-    // The program a handle names and its function there, a function a host can call; false for any other handle. The
-    // program says which are callable, a byte each, filled when it was made, so no name is compared (AQ22).
-    static bool _callable(function_t function, const bytecode::program_t **block, bytecode::function_t *found)
-    {
-        const program_t *program = function._program;
-        if (!program || function._index >= program->function_count || !program->callable[function._index])
-        {
-            return false;
-        }
-        *block = bytecode::program(&program->verified);
-        *found = bytecode::function(*block, function._index);
-        return true;
-    }
-
-    function_t find(const program_t *program, text_t name, const signature_t &signature)
-    {
-        const bytecode::program_t *block = bytecode::program(&program->verified);
-        uint32_t index = 0;
-        if (!bytecode::find(block, api::view(name), &index))
-        {
-            return {};
-        }
-        // The signature, each parameter's mode included (R14), and the declared results: a write-back follows them
-        // for each `&mutable` parameter, which the modes already say.
-        bytecode::function_t found = bytecode::function(block, index);
-        bool same = found.parameters.count == signature.parameter_count && found.results.count - found.write_back_count == signature.result_count;
-        for (uint32_t parameter = 0; parameter < signature.parameter_count && same; parameter++)
-        {
-            same = api::value_type(found.parameters.data[parameter]) == signature.parameters[parameter].type &&
-                   static_cast<uint32_t>(found.modes.data[parameter]) == static_cast<uint32_t>(signature.parameters[parameter].mode);
-        }
-        for (uint32_t result = 0; result < signature.result_count && same; result++)
-        {
-            same = api::value_type(found.results.data[result]) == signature.results[result];
-        }
-        return same ? function_t{._program = program, ._index = index} : function_t{};
-    }
-
     context_t *create_context(const context_options_t &options)
     {
         const allocator_t *allocator = options.allocator;
@@ -137,7 +98,7 @@ namespace pyco_script
         {
             return nullptr;
         }
-        *context = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = options.user_data};
+        *context = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = options.user_data, .refusal = {}, .refusal_length = 0};
         vm::options_t machine = {.allocator = allocator, .recursion_limit = options.recursion_limit, .step_budget = options.step_budget, .register_capacity = options.register_capacity, .relocate_at_every_call = false};
         if (!vm::create(machine, &context->machine))
         {
@@ -269,6 +230,13 @@ namespace pyco_script
         call->results[place->back] = bits;
     }
 
+    // What a function would have left in argument `index` is no value of its type, or one of another program's.
+    static void _left_wrong(host_call_t *call, uint32_t index, uint32_t form, const void *value)
+    {
+        bool held = bytecode::value_holds(call->context->program, form, static_cast<const uint8_t *>(value));
+        vm::breach(call->context, held ? vm::breach_t::anothers_value : vm::breach_t::wrong_value, index);
+    }
+
     void write_bytes(host_call_t *call, uint32_t index, const void *value, uint32_t size)
     {
         const bytecode::host_place_t *place = _argument_place(call, index, false);
@@ -290,27 +258,13 @@ namespace pyco_script
         }
         else if (!vm::store_value(call->context, lent.form, to, static_cast<const uint8_t *>(value)))
         {
-            vm::breach(call->context, vm::breach_t::wrong_value, index);
+            _left_wrong(call, index, lent.form, value);
         }
-    }
-
-    // The program's text form of a type of its host's that a value is made of; NO_TYPE_FORM, and the breach, for one
-    // the program has no form of.
-    static uint32_t _form_of(const host_call_t *call, host_type_t type)
-    {
-        const bytecode::verified_program_t *program = call->context->program;
-        uint32_t form = bytecode::host_type_form(program, type._name);
-        if (form == bytecode::NO_TYPE_FORM || form == bytecode::TWO_TYPE_FORMS)
-        {
-            vm::breach(call->context, form == bytecode::TWO_TYPE_FORMS ? vm::breach_t::two_types : vm::breach_t::unused_type, bytecode::asked_type(program, type._name));
-        }
-        return form == bytecode::TWO_TYPE_FORMS ? bytecode::NO_TYPE_FORM : form;
     }
 
     // The bytes a value of the form's child takes, an array's element's, a map's key's or its value's.
-    static uint64_t _part_size(const host_call_t *call, uint32_t form, uint32_t part)
+    static uint64_t _part_size(const bytecode::verified_program_t *program, uint32_t form, uint32_t part)
     {
-        const bytecode::verified_program_t *program = call->context->program;
         const bytecode::program_t *block = bytecode::program(program);
         uint32_t type = bytecode::form_type(block, bytecode::text_child(block, bytecode::text_form(block, form).first_child + part).form);
         return type < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size : bytecode::record_layout(program, type - bytecode::RECORD_BASE).size;
@@ -323,15 +277,27 @@ namespace pyco_script
         return word;
     }
 
-    // Whether a value of `form` is of `kind` and made of parts of these sizes; else the breach.
-    static bool _made_of(const host_call_t *call, host_type_t type, uint32_t form, bytecode::text_kind_t kind, uint32_t first_size, uint32_t second_size)
+    // The program's text form of a type that a value is made of, where it is of `kind` and its parts have these sizes;
+    // else NO_TYPE_FORM, with what is wrong of it.
+    static uint32_t _form_of(const bytecode::verified_program_t *program, host_type_t type, bytecode::text_kind_t kind, uint32_t first_size, uint32_t second_size, vm::breach_t *wrong)
     {
-        bool same = bytecode::text_form(bytecode::program(call->context->program), form).kind == kind && _part_size(call, form, 0) == first_size && (kind != bytecode::text_kind_t::map || _part_size(call, form, 1) == second_size);
-        if (!same)
+        uint32_t form = bytecode::host_type_form(program, type._name);
+        bool known = form != bytecode::NO_TYPE_FORM && form != bytecode::TWO_TYPE_FORMS;
+        bool same = known && bytecode::text_form(bytecode::program(program), form).kind == kind && _part_size(program, form, 0) == first_size && (kind != bytecode::text_kind_t::map || _part_size(program, form, 1) == second_size);
+        *wrong = same ? vm::breach_t::none : known ? vm::breach_t::wrong_parts : form == bytecode::TWO_TYPE_FORMS ? vm::breach_t::two_types : vm::breach_t::unused_type;
+        return same ? form : bytecode::NO_TYPE_FORM;
+    }
+
+    // The same for a value a function of the host's makes, whose mistake it is.
+    static uint32_t _form_of(const host_call_t *call, host_type_t type, bytecode::text_kind_t kind, uint32_t first_size, uint32_t second_size)
+    {
+        vm::breach_t wrong = vm::breach_t::none;
+        uint32_t form = _form_of(call->context->program, type, kind, first_size, second_size, &wrong);
+        if (form == bytecode::NO_TYPE_FORM)
         {
-            vm::breach(call->context, vm::breach_t::wrong_parts, bytecode::asked_type(call->context->program, type._name));
+            vm::breach(call->context, wrong, bytecode::asked_type(call->context->program, type._name));
         }
-        return same;
+        return form;
     }
 
     void *lent_elements(host_call_t *call, uint32_t index, uint32_t element_size, uint32_t *count)
@@ -339,7 +305,7 @@ namespace pyco_script
         *count = 0;
         const bytecode::host_place_t *place = _argument_place(call, index, true);
         const bytecode::program_t *block = bytecode::program(call->context->program);
-        if (place == nullptr || !place->writes || bytecode::text_form(block, place->form).kind != bytecode::text_kind_t::array || _part_size(call, place->form, 0) != element_size)
+        if (place == nullptr || !place->writes || bytecode::text_form(block, place->form).kind != bytecode::text_kind_t::array || _part_size(call->context->program, place->form, 0) != element_size)
         {
             _wrong_argument(call, index);
             return nullptr;
@@ -371,7 +337,7 @@ namespace pyco_script
         const bytecode::program_t *block = bytecode::program(call->context->program);
         bytecode::text_kind_t kind = place != nullptr ? bytecode::text_form(block, place->form).kind : bytecode::text_kind_t::string;
         bool parts = kind == bytecode::text_kind_t::span || kind == bytecode::text_kind_t::array || kind == bytecode::text_kind_t::fixed;
-        if (!parts || !place->writes || _part_size(call, place->form, 0) != size)
+        if (!parts || !place->writes || _part_size(call->context->program, place->form, 0) != size)
         {
             _wrong_argument(call, index);
             return;
@@ -411,7 +377,7 @@ namespace pyco_script
         uint32_t form = bytecode::text_child(block, bytecode::text_form(block, place->form).first_child).form;
         if (!vm::store_value(call->context, form, first + uint64_t{element} * size, static_cast<const uint8_t *>(value)))
         {
-            vm::breach(call->context, vm::breach_t::wrong_value, index);
+            _left_wrong(call, index, form, value);
         }
     }
 
@@ -428,9 +394,9 @@ namespace pyco_script
 
     bool make_array(host_call_t *call, host_type_t type, const void *elements, uint32_t count, uint32_t element_size, void *array)
     {
-        uint32_t form = _form_of(call, type);
+        uint32_t form = _form_of(call, type, bytecode::text_kind_t::array, element_size, 0);
         uint64_t word = 0;
-        if (form == bytecode::NO_TYPE_FORM || !_made_of(call, type, form, bytecode::text_kind_t::array, element_size, 0) || !vm::make_array(call->context, form, static_cast<const uint8_t *>(elements), count, element_size, &word))
+        if (form == bytecode::NO_TYPE_FORM || !vm::make_array(call->context, call->context->program, form, static_cast<const uint8_t *>(elements), count, element_size, &word))
         {
             return false;
         }
@@ -440,15 +406,187 @@ namespace pyco_script
 
     bool insert_entry(host_call_t *call, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map)
     {
-        uint32_t form = _form_of(call, type);
+        uint32_t form = _form_of(call, type, bytecode::text_kind_t::map, key_size, value_size);
         uint64_t word = _word_at(map);
-        if (form == bytecode::NO_TYPE_FORM || !_made_of(call, type, form, bytecode::text_kind_t::map, key_size, value_size) || !vm::insert_entry(call->context, form, static_cast<const uint8_t *>(key), static_cast<const uint8_t *>(value), &word))
+        if (form == bytecode::NO_TYPE_FORM || !vm::insert_entry(call->context, call->context->program, form, static_cast<const uint8_t *>(key), static_cast<const uint8_t *>(value), &word))
         {
             return false;
         }
         memcpy(map, &word, sizeof(word));
         return true;
     }
+
+    // ---- a value made for an entry (plans/007-boundary 03 Q2) -------------------------------------------------------
+
+    // A reason's words, written in its caller's memory where the caller asked for one, and their length.
+    static core::clipped_t _room_for(reason_t *why)
+    {
+        return {.bytes = why != nullptr ? why->text : nullptr, .capacity = why != nullptr ? static_cast<uint32_t>(sizeof(why->text)) : 0, .length = 0, .cut = false};
+    }
+
+    static void _end_reason(reason_t *why, core::clipped_t *said)
+    {
+        if (why != nullptr)
+        {
+            why->length = core::finish(said);
+        }
+    }
+
+    // Why no value of `type` is made of `program`'s, of parts of these sizes, a map's second alone.
+    static void _say_wrong(core::clipped_t *said, const bytecode::verified_program_t *program, host_type_t type, vm::breach_t wrong, bytecode::text_kind_t kind, uint32_t first_size, uint32_t second_size)
+    {
+        if (wrong != vm::breach_t::wrong_parts)
+        {
+            core::string_view_t name = bytecode::asked_type_name(program, bytecode::asked_type(program, type._name));
+            core::append(said, type._name == 0 ? "the type given is none" : wrong == vm::breach_t::two_types ? "two types are called as the one given" : "no function that the program calls, nor one a host can call, takes, gives or holds a value of the type given");
+            core::append(said, name.length > 0 ? ", `" : "");
+            core::append(said, name);
+            core::append(said, name.length > 0 ? "`" : "");
+            return;
+        }
+        uint32_t form = bytecode::host_type_form(program, type._name);
+        bool map = kind == bytecode::text_kind_t::map;
+        core::append(said, "`");
+        host::append_type(said, bytecode::program(program), form);
+        if (bytecode::text_form(bytecode::program(program), form).kind != kind)
+        {
+            core::append(said, map ? "` is no map" : "` is no array");
+            return;
+        }
+        core::append(said, map ? "` takes a key and a value of " : "` takes elements of ");
+        core::append_unsigned(said, _part_size(program, form, 0));
+        core::append(said, map ? " and " : "");
+        if (map)
+        {
+            core::append_unsigned(said, _part_size(program, form, 1));
+        }
+        core::append(said, " bytes, and was given ");
+        core::append_unsigned(said, first_size);
+        if (map)
+        {
+            core::append(said, " and ");
+            core::append_unsigned(said, second_size);
+        }
+    }
+
+    constexpr const char *_NO_MEMORY = "the allocator gave no memory for it";
+
+    bool make_text(context_t *context, text_t text, string_t *string, reason_t *why)
+    {
+        core::clipped_t said = _room_for(why);
+        uint64_t word = 0;
+        bool made = vm::make_string(&context->machine, text.data, text.length, &word);
+        if (made)
+        {
+            memcpy(string, &word, sizeof(word));
+        }
+        else
+        {
+            bool addressed = text.data != nullptr || text.length == 0;
+            core::append(&said, !addressed ? "the text has no address" : text.length > bytecode::STRING_BYTES_MAXIMUM ? "the text is longer than a string can be" : core::valid_utf8_length(text.data, text.length) != text.length ? "the text is no UTF-8" : _NO_MEMORY);
+        }
+        _end_reason(why, &said);
+        return made;
+    }
+
+    bool make_array(context_t *context, const program_t *program, host_type_t type, const void *elements, uint32_t count, uint32_t element_size, void *array, reason_t *why)
+    {
+        core::clipped_t said = _room_for(why);
+        vm::breach_t wrong = vm::breach_t::unused_type;
+        uint32_t form = program != nullptr ? _form_of(&program->verified, type, bytecode::text_kind_t::array, element_size, 0, &wrong) : bytecode::NO_TYPE_FORM;
+        const uint8_t *given = static_cast<const uint8_t *>(elements);
+        uint64_t word = 0;
+        bool made = form != bytecode::NO_TYPE_FORM && vm::make_array(&context->machine, &program->verified, form, given, count, element_size, &word);
+        if (made)
+        {
+            memcpy(array, &word, sizeof(word));
+        }
+        else if (program == nullptr)
+        {
+            core::append(&said, "there is no program: the compile gave none");
+        }
+        else if (form == bytecode::NO_TYPE_FORM)
+        {
+            _say_wrong(&said, &program->verified, type, wrong, bytecode::text_kind_t::array, element_size, 0);
+        }
+        else
+        {
+            const bytecode::program_t *block = bytecode::program(&program->verified);
+            uint32_t element = bytecode::text_child(block, bytecode::text_form(block, form).first_child).form;
+            uint32_t at = 0;
+            while (count <= bytecode::ARRAY_LENGTH_MAXIMUM && at < count && bytecode::value_holds(&program->verified, element, given + uint64_t{at} * element_size))
+            {
+                at++;
+            }
+            bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+            uint32_t anothers = 0; // the first that is another program's, where each is one its type has
+            while (at == count && anothers < count && !vm::is_anothers(&program->verified, bytecode::form_type(block, element), given + uint64_t{anothers} * element_size, &kind))
+            {
+                anothers++;
+            }
+            bool foreign = at == count && anothers < count;
+            bool memory = at == count && !foreign;
+            at = foreign ? anothers : at;
+            core::append(&said, memory ? _NO_MEMORY : count > bytecode::ARRAY_LENGTH_MAXIMUM ? "it is given more elements than an array can have" : "element ");
+            if (!memory && count <= bytecode::ARRAY_LENGTH_MAXIMUM)
+            {
+                core::append_unsigned(&said, at);
+                bytecode::say_wrong_value(&program->verified, element, given + uint64_t{at} * element_size, &said);
+                core::append(&said, foreign ? " is of another program's, or holds what is" : "");
+            }
+        }
+        _end_reason(why, &said);
+        return made;
+    }
+
+    bool insert_entry(context_t *context, const program_t *program, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map, reason_t *why)
+    {
+        core::clipped_t said = _room_for(why);
+        vm::breach_t wrong = vm::breach_t::unused_type;
+        uint32_t form = program != nullptr ? _form_of(&program->verified, type, bytecode::text_kind_t::map, key_size, value_size, &wrong) : bytecode::NO_TYPE_FORM;
+        uint64_t word = _word_at(map);
+        bool made = form != bytecode::NO_TYPE_FORM && vm::insert_entry(&context->machine, &program->verified, form, static_cast<const uint8_t *>(key), static_cast<const uint8_t *>(value), &word);
+        if (made)
+        {
+            memcpy(map, &word, sizeof(word));
+        }
+        else if (program == nullptr)
+        {
+            core::append(&said, "there is no program: the compile gave none");
+        }
+        else if (form == bytecode::NO_TYPE_FORM)
+        {
+            _say_wrong(&said, &program->verified, type, wrong, bytecode::text_kind_t::map, key_size, value_size);
+        }
+        else
+        {
+            const bytecode::program_t *block = bytecode::program(&program->verified);
+            const uint8_t *const given[2] = {static_cast<const uint8_t *>(key), static_cast<const uint8_t *>(value)};
+            uint32_t part = 0;
+            uint32_t of = 0;
+            bool anothers = false;
+            for (; part < 2; part++)
+            {
+                of = bytecode::text_child(block, bytecode::text_form(block, form).first_child + part).form;
+                bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+                anothers = bytecode::value_holds(&program->verified, of, given[part]) && vm::is_anothers(&program->verified, bytecode::form_type(block, of), given[part], &kind);
+                if (anothers || !bytecode::value_holds(&program->verified, of, given[part]))
+                {
+                    break;
+                }
+            }
+            core::append(&said, part == 2 ? _NO_MEMORY : part == 0 ? "the key" : "the value");
+            if (part < 2)
+            {
+                bytecode::say_wrong_value(&program->verified, of, given[part], &said);
+                core::append(&said, anothers ? " is of another program's, or holds what is" : "");
+            }
+        }
+        _end_reason(why, &said);
+        return made;
+    }
+
+    // ---- what a value holds -----------------------------------------------------------------------------------------
 
     text_t text_of(const string_t &string)
     {
@@ -587,7 +725,7 @@ namespace pyco_script
     // An argument's name after its number, where its declaration gives one, before what follows it.
     static bool _say_named(core::string_builder_t *said, const bytecode::verified_program_t *program, const vm::context_t &machine, const char *after)
     {
-        bool argument = machine.breach == vm::breach_t::argument || machine.breach == vm::breach_t::wrong_value || machine.breach == vm::breach_t::counted_value || machine.breach == vm::breach_t::past_the_last;
+        bool argument = machine.breach == vm::breach_t::argument || machine.breach == vm::breach_t::wrong_value || machine.breach == vm::breach_t::anothers_value || machine.breach == vm::breach_t::counted_value || machine.breach == vm::breach_t::past_the_last;
         bool given = argument && machine.breach_value < bytecode::host_callee(program, machine.breach_function).parameter_count;
         core::string_view_t name = given ? bytecode::host_value_name(program, machine.breach_function, machine.breach_value) : core::string_view_t{};
         return name.length == 0 || (core::append(said, core::text(", `")) && core::append(said, name) && core::append(said, core::text(*after == 0 ? "`" : "`,")));
@@ -597,7 +735,7 @@ namespace pyco_script
     // counted from 0 as the call's functions count it, and an argument with its name where its declaration gives one,
     // `test.log read argument 0, `text`, as another type than its own`: the context's until its next entry. Refused by
     // the allocator, the breach stands with no message.
-    static void _say_breach(context_t *context)
+    void api::say_breach(context_t *context)
     {
         vm::context_t &machine = context->machine;
         const bytecode::program_t *block = bytecode::program(&context->program->verified);
@@ -631,6 +769,14 @@ namespace pyco_script
             break;
         case vm::breach_t::wrong_value:
             before = " left a value its type doesn't have in argument ";
+            after = "";
+            break;
+        case vm::breach_t::anothers_result:
+            before = " gave a value of another program's as result ";
+            after = "";
+            break;
+        case vm::breach_t::anothers_value:
+            before = " left a value of another program's in argument ";
             after = "";
             break;
         case vm::breach_t::past_the_last:
@@ -678,57 +824,6 @@ namespace pyco_script
             kept = vm::set_message(&machine, core::view(&said));
         }
         core::destroy(&said.bytes);
-    }
-
-    call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const call_options_t &options)
-    {
-        // The boundary (V8): the handle a function a host can call, an argument for each parameter of its type, and
-        // room for each result and write-back. Anything else is the host's error, and nothing runs (R6). A mismatched
-        // call is the last call, so the last trap is cleared, and the context holds no program a host may since have
-        // destroyed.
-        //
-        // First of all, a call made by a function of the host's while the context runs an entry, before a word of that
-        // entry's is touched (plans/007-boundary 02 B5).
-        if (!vm::may_enter(&context->machine))
-        {
-            vm::breach(&context->machine, vm::breach_t::entry);
-            return call_status_t::busy;
-        }
-        context->program = nullptr;
-        const bytecode::program_t *block = nullptr;
-        bytecode::function_t callee = {};
-        if (!_callable(function, &block, &callee) || argument_count != callee.parameters.count || result_count != callee.results.count)
-        {
-            return call_status_t::mismatched;
-        }
-        uint64_t bits[bytecode::PARAMETERS_MAXIMUM] = {};
-        for (uint32_t index = 0; index < argument_count; index++)
-        {
-            if (arguments[index].type != api::value_type(callee.parameters.data[index]) || !_bits_of(arguments[index], &bits[index]))
-            {
-                return call_status_t::mismatched;
-            }
-        }
-        uint64_t returned[bytecode::RESULTS_MAXIMUM] = {};
-        context->program = function._program;
-        // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
-        // (R7).
-        vm::ran_t ran = vm::run(&context->machine, &function._program->verified, function._index, {bits, argument_count}, returned, options.run_allocator, options.step_budget);
-        context->program = function._program; // the last entry's to have ended, whatever others it had inside it
-        if (ran == vm::ran_t::trapped)
-        {
-            if (context->machine.trap == bytecode::trap_t::host_breach)
-            {
-                _say_breach(context);
-                return call_status_t::broken_promise;
-            }
-            return call_status_t::trapped;
-        }
-        for (uint32_t index = 0; index < result_count; index++)
-        {
-            results[index] = _value_of(callee.results.data[index], returned[index]);
-        }
-        return call_status_t::returned;
     }
 
     // The last trap's name: one of the host's by its own, `scene.no_parent`.
@@ -815,7 +910,8 @@ namespace pyco_script
     {
         const vm::context_t &machine = context->machine;
         bool shown = context->program && machine.trap != bytecode::trap_t::none && machine.has_message;
-        return shown ? api::text({.data = machine.message, .length = machine.message_length}) : text_t{};
+        // Or why the last call ran nothing (03-2), which left no trap.
+        return shown ? api::text({.data = machine.message, .length = machine.message_length}) : api::text({.data = context->refusal, .length = context->refusal_length});
     }
 
     bool trap_message_lost(const context_t *context)

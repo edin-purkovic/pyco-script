@@ -543,13 +543,16 @@ main :: function() int {
   other kind is E2007.
 - *Pending user review (AQ505):* **a call's values may take their memory from an allocator the host gives that call
   alone**, such as an arena. Every value the call makes takes its memory from it (strings, arrays, maps, interface
-  values), and so does the scratch of its sorts, equality walks and text forms. Each is given back by the time the
-  call returns or traps, so the host may reset the arena after every call. The context's stacks, its frames' memory
-  and a trap's message stay with the context's own allocator. A value that needs more than the arena has left traps
-  with `out_of_memory` ([05](05-functions.md#limits-the-host-sets)).
-- **A host that registers nothing** can still look up any function of a root module when it runs the program. The
-  lookup checks the function's signature against the host's typed binding, and fails the lookup on a mismatch: a call is
-  never made with the wrong types.
+  values), and so does the scratch of its sorts, equality walks and text forms. Each is given back by the time the call
+  returns or traps, so the host may reset the arena after every call. The context's stacks, its frames' memory and a
+  trap's message stay with the context's own allocator. A call that writes or gives a value holding a string, an array,
+  a map or an interface value takes no such allocator, since that value outlives it, and an entry inside a call that has
+  one writes no such value of the host's own. A value that needs more than the arena has left traps with
+  `out_of_memory` ([05](05-functions.md#limits-the-host-sets)).
+- **A host that registers nothing** can still look up any function of a root module when it runs the program, by its
+  name and its signature. A type the script declares is written with its module's path, `main.mover`; the root module's
+  own may leave it out. The lookup fails where the function has another signature, or is an instance, async, or one that
+  takes a function value, and says why: a call is never made with the wrong types.
 - The example runner registers `main` as required, with no parameters and any results, async or not, and the test
   host's annotation `@test_entry` marks entry points of the signature `function()`.
 
@@ -597,6 +600,38 @@ main :: function() int {
     return 1
 }
 ```
+
+### What an entry is given
+
+*Pending user review (plans/007-boundary 03).* The host gives each parameter and each result by its address, and the
+call is held to the signature before anything runs. Where it doesn't hold, nothing runs, and the host is told which
+value and why.
+
+- **Each value is one its type has:** of its type's size, at its alignment, a `bool` that is 0 or 1, an enum's value of
+  one of its cases, a string of valid UTF-8. Memory a host lends is checked here, where it is lent, and never again
+  where it is read.
+- **What an entry writes lies over nothing else it is given.** That is each `&mutable` parameter and each result,
+  against every other and every `&` one. What is given by value may lie anywhere: the entry has a copy of its own, and
+  reads that whatever becomes of the host's while it runs.
+- **An entry inside another is given nothing that one holds for writing,** and writes nothing it holds at all, but what
+  the script lent to the host function that starts it. That may be handed on, for writing where the script lent it by
+  `&mutable`. So while `mover.update` runs on a state, a host function it calls can't start `mover.on_hit` on the same
+  state, since `update` holds it by `&mutable this`: the host starts it once `update` has ended, or `update` passes its
+  state to that function.
+- **A result that holds a string, an array or a map** is the host's to read until the next entry on that context has
+  ended, so it can be the next one's argument. The host copies what it keeps longer.
+- **What an entry writes into a string, an array or a map it was lent** has one holder. Where the host says the value is
+  its own, as a state's is, the entry writes it where it stands, and the host gives it back. Any other is the context's:
+  the entry writes a copy, and what it leaves there stands as a result does, until the next entry has ended. A value
+  that isn't held as its host says is refused: the context's lent as the host's own would be freed twice, and the
+  host's own lent as the context's read once it is gone. So a host fills an array by one call after another and frees
+  nothing, and lends what a script changes every frame as its own.
+- **A value that holds a string, an array, a map or an interface's value is its program's,** since a constant of it
+  stands in that program and its blocks name that program's types. The program outlives it, but for what a context
+  holds, which holds the program too. An entry of another program is given a string by its text, and the rest made anew;
+  a value of the wrong program is refused where that can be told.
+- **After a trap,** what an entry was lent for writing holds a value of its type and nothing more is promised of it, and
+  a string, an array or a map that isn't the host's own is as it was. No result was given.
 
 ## Batches
 
@@ -690,9 +725,9 @@ A type is **shareable** when it is made only of the kinds below other than spans
 | Type | In memory |
 |---|---|
 | Integers and floats | C's types of the same width |
-| `bool` | One byte, which a script writes as 0 or 1. A `bool` read from host memory is true for any byte that is not 0, so a stray 2 can't make two true values unequal |
+| `bool` | One byte, 0 or 1. Memory that holds another there is refused where the host lends it ([above](#what-an-entry-is-given)) |
 | Vectors, quaternions, matrices | [15](15-vectors-and-matrices.md#types)'s layouts, which are C's `float[n]` and `int32_t[n]` |
-| An enum without payloads | Its underlying integer type, `int` unless the enum names another ([07](07-enums-and-match.md#enums-without-payloads)). A value read from host memory that no case has traps with `conversion_out_of_range` where it is read, so a `match` never meets a case that does not exist |
+| An enum without payloads | Its underlying integer type, `int` unless the enum names another ([07](07-enums-and-match.md#enums-without-payloads)). A value that no case has is refused where the host lends it, so a `match` never meets one |
 | An enum with payloads | A C struct of a `uint32` tag, the case's position from 0, and a union of each case's payload laid out as a struct |
 | `?T` | `struct { T value; uint8 present; }`, laid out by C's rules |
 | `T or E` | As an enum with payloads of two cases ([08](08-optionals-and-results.md#results)): `ok`, its success values laid out as a struct, then `failed`, its error |

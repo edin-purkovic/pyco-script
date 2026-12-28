@@ -234,8 +234,27 @@ namespace pyco_script
         held_t held_against(const bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch, core::string_builder_t *difference);
 
         // Each function of the host's a program calls given its address and its `function_data`, which the program
-        // keeps, so the host may be destroyed (P1). The program is held to the host already, or was compiled with it.
-        // False when `scratch` refuses.
+        // keeps, so the host may be destroyed (P1), and `keep_types`, with the types a host asked for. The program is
+        // held to the host already, or was compiled with it; or with none, `declarations` then null, and it has its own
+        // types alone. False when `scratch` refuses.
         [[nodiscard]] bool give_functions(bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch);
+
+        // ---- a program's functions, asked for by a host (entries.cpp, plans/007-boundary 03-2) ----------------------
+
+        // The function a host can call by `name` and `signature`, written as a function's of its own is
+        // (`function(&mutable this main.mover, dt float) int`), and its place among them; false with the reason, one
+        // sentence, in `reason`'s `*reason_length` bytes, which then are how many it took, cut at a whole character. A
+        // null `reason` asks for none. It allocates nothing and writes nothing else, so any number of threads may ask
+        // at once.
+        bool find_entry(const bytecode::program_t *program, core::string_view_t name, core::string_view_t signature, char *reason, uint32_t *reason_length, uint32_t *index);
+        // Each type of a value that the functions a program calls of its host's, and those a host can call of its own,
+        // take or give, and each type one of those holds, kept by its name's hash (`bytecode::host_type_form`), whole
+        // and as the root module writes it, `[]main.mover` and `[]mover`: of what a host makes a value of, for either,
+        // a host's own types and a script's alike. False when `scratch` refuses.
+        [[nodiscard]] bool keep_types(bytecode::verified_program_t *program, const allocator_t *scratch);
+        // The type of a form as the root module writes it, `[]mover`, at the end of `out`.
+        void append_type(core::clipped_t *out, const bytecode::program_t *program, uint32_t form);
+        // A callable function's declared parameters, its struct results' addresses left out.
+        uint32_t parameter_count(const bytecode::program_t *program, const bytecode::callable_t &entry);
     } // namespace host
 } // namespace pyco_script

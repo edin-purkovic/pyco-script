@@ -100,6 +100,8 @@ namespace pyco_script
             missing_result,    // a result never given
             wrong_result,      // a result its type does not hold: a `bool` of 2, an enum's value no case has
             wrong_value,       // the same in what it was lent for writing
+            anothers_result,   // a result that holds a string, an array or a map of another program's (03 T3)
+            anothers_value,    // the same in what it was lent for writing
             unnamed_trap,      // a trap its declaration does not name
             entry,             // an entry started while it runs
             destroyed_context, // the context's destruction asked for while it runs
@@ -116,18 +118,27 @@ namespace pyco_script
         // What `host_call_t::raised` is for a function that ran out of memory: the entry ends as a script's own does.
         constexpr uint32_t RAISED_OUT_OF_MEMORY = UINT32_MAX - 1;
 
-        // A string, an array or a map a host's function made in the call in progress, one count of it the context's
-        // until the call ends (02): what is returned or stored takes a count of its own.
+        // What stands on a context and holds a count or a block of it: a string, an array or a map a host's function
+        // made in the call in progress, until that call ends (02), what is returned or stored taking a count of its
+        // own; one made between entries, and what an entry gave its host, until the next entry has ended, or for an
+        // entry inside another until the host's function it was started by has returned (03 T11).
         enum class made_kind_t : uint32_t
         {
             string = 0,
             array,
             map,
+            record, // a struct result's bytes with the counts in them (plans/007-boundary 03-2): a block of its own
+            elements, // an array of what an entry left in the elements of a span its host lent it for writing
+            value,  // the counts in an entry's own copy of what it was given by value, for as long as it runs
         };
         struct made_t
         {
             uint64_t word;
             made_kind_t kind;
+            bool holds;    // its program too (`bytecode::holds_t`): it may outlive the entry it was made in
+            uint32_t size; // a record's index among its program's
+            const bytecode::verified_program_t *program; // whose types it is made of; null for a string
+            const allocator_t *allocator;                // what gave it, and gets it back
         };
 
         // A context's compile-time count (plans/006-abstraction 04 R6, X10): what a constant's run makes, in the
@@ -158,18 +169,36 @@ namespace pyco_script
             allocator_t storing;
         };
 
+        // What the bytes an entry is lent for writing hold, by the counts of each string, array, map and interface
+        // value that stands in them (03 T11): what their host says they do; a block no count of which is but the
+        // context's, in what the host calls its own; or one that the context doesn't hold, in what it doesn't. It holds
+        // what its list does and what that reaches; `unknown` when there was no memory to look.
+        enum class held_t : uint32_t
+        {
+            right = 0,
+            borrowed,
+            foreign,
+            unknown,
+        };
+
         // An entry while it runs (plans/007-boundary 03-1): where its own part of the context's stacks begins, and what
         // stood in the context before it, which its end puts back. It stands on the native stack of the `run` that
         // made it, so an entry inside an entry allocates nothing to begin.
         struct entry_t
         {
             entry_t *outer; // the one it stands in, whose host function started it; null for the outermost
+            // What its host lent it, for the entries that come to stand inside it (03 T6); null for one by `run`.
+            const bytecode::entry_callee_t *callee;
+            const argument_t *values;
+            uint32_t made; // how many stood on the context's list before it
+            uint32_t kept; // how many after those it leaves its host: its results' counts, and what it wrote's
             uint32_t depth; // how many stand, itself counted
             uint32_t first_frame;
             const bytecode::verified_program_t *program;
             const allocator_t *run_allocator;
             uint64_t step_budget;
             uint64_t steps;
+            bool own_steps; // counted from 0, none of them the outer's
             uint32_t chunk;
             uint64_t used;
         };
@@ -246,6 +275,7 @@ namespace pyco_script
             // The report's program and its frames, which stand where they stood until the context's next call: a nested
             // entry's lie past the entry's it stood in (03 B3).
             const bytecode::verified_program_t *trap_program;
+            const bytecode::verified_program_t *reported; // the same, held for as long as the report stands; or null
             uint32_t trap_first;
             uint32_t trap_frames;
         };
@@ -301,6 +331,29 @@ namespace pyco_script
         // released to it by the time the run returns, a trap's too, but for what a struct area holds (release_area).
         // `step_budget` is this entry's alone, 0 the context's, or for an entry inside another what that one has left.
         [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator = nullptr, uint64_t step_budget = 0);
+        // `run` of a function a host can call, by `call`'s own list (03-2): each value at its address, held to its
+        // place by the caller, as T4 to T6 and T1 have it. A scalar is read from there and written back there, a record
+        // is read and written where it stands, and a result that holds a count is copied there, its counts the
+        // context's (`made_kind_t::record`). What is given by value, and a text's string, is the entry's own copy with
+        // counts of its own, whatever becomes of the host's while it runs (AQ727).
+        [[nodiscard]] ran_t enter(context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget);
+        // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
+        // in progress, `program`'s: a variable of the script's, which holds its counts.
+        bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);
+        // How each string, array, map and interface value in what an entry is lent for writing is held, by what its
+        // host says of it: `right`, or how the first that isn't is, its argument in `*index` and what it is in `*kind`.
+        held_t held_by(const context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t *index, bytecode::record_kind_t *kind);
+        // Whether a value of `type` at `at` is of another program's (03 T3): a string, an array or a map that is a
+        // constant of none of `program`'s, or an array or a map whose types are numbered otherwise, for the value that
+        // is one itself; and with asserts for each that stands in it, `*kind` then saying what. Two programs of one
+        // text number their types alike, so of theirs the constants alone are told.
+        bool is_anothers(const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at, bytecode::record_kind_t *kind);
+        // The same of what an entry is given, its argument in `*index`: those that are one themselves in every build.
+        bool is_given_anothers(const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t *index, bytecode::record_kind_t *kind);
+        // Gives back what stands on the context between entries: what its host made and what its last entry gave.
+        void release_results(context_t *context);
+        // The last entry's report gone, its message with it, and the program it was read by let go.
+        void forget_report(context_t *context);
         // Whether an entry may start on the context: none runs, or a function of the host's that may call script does
         // (20 "Nested entries"), whose entry then stands inside the one that called it.
         bool may_enter(const context_t *context);
@@ -336,14 +389,16 @@ namespace pyco_script
         // What the context holds of its own past the first `count`, given back: what a call made, which the call itself
         // does, and what was made with none in progress.
         void release_made(context_t *context, uint32_t count);
-        // A string of `length` bytes, an array of `count` elements of `form`, `stride` bytes apart, each copied with a
-        // count of its own for what it holds, and an entry put into a map: `*word` is what a value of the type holds,
-        // 0 the empty one. Each is the context's until the call ends. False, and `*word` as it was, for bytes that are
-        // no UTF-8, for an element, a key or a value its type does not hold, past the most either holds, and when the
-        // run's allocator refuses. A map the call did not make is copied first, so the script's stays as it is.
+        // A string of `length` bytes, an array of `count` elements, `stride` bytes apart, each copied with a count of
+        // its own for what it holds, and an entry put into a map, the last two of `form` among the forms of `program`,
+        // the running entry's or another: `*word` is what a value of the type holds, 0 the empty one. Each is the
+        // context's until the call ends, and one made between entries, of the context's allocator, until the next
+        // entry has (03 Q2). False, and `*word` as it was, for bytes that are no UTF-8, for an element, a key or a
+        // value its type does not hold, past the most either holds, and when the allocator refuses. A map that was not
+        // made here since is copied first, so the script's stays as it is.
         [[nodiscard]] bool make_string(context_t *context, const char *bytes, uint64_t length, uint64_t *word);
-        [[nodiscard]] bool make_array(context_t *context, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word);
-        [[nodiscard]] bool insert_entry(context_t *context, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word);
+        [[nodiscard]] bool make_array(context_t *context, const bytecode::verified_program_t *program, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word);
+        [[nodiscard]] bool insert_entry(context_t *context, const bytecode::verified_program_t *program, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word);
         // Gives the call in progress its declared result `index`: a scalar's bits, tested once the function has
         // returned, or a record's value copied, with a count for what it holds. One of another type, or a record's
         // value its type does not hold, is a breach, nothing written.

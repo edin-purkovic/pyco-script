@@ -118,7 +118,8 @@ static bool _captures(ir::program_t *program, uint32_t function, uint32_t slot)
     return kept;
 }
 
-// The struct `type` made a function value's of signature `signature`: two leaves, 16 bytes, no fields.
+// The struct `type` made a function value's of signature `signature`: two leaves, 16 bytes, no fields. A function that
+// takes one is no host's to call, as the builder has it.
 static void _function_value(ir::program_t *program, ir::type_t type, uint32_t signature)
 {
     ir::structure_t *structure = &program->structures.data[type._value - ir::TYPE_COUNT];
@@ -128,6 +129,14 @@ static void _function_value(ir::program_t *program, ir::type_t type, uint32_t si
     structure->leaves = 2;
     structure->bytes = 16;
     structure->alignment = 8;
+    for (uint32_t index = 0; index < program->functions.count; index++)
+    {
+        ir::function_t *taking = &program->functions.data[index];
+        for (uint32_t parameter = 0; parameter < taking->signature.parameter_count; parameter++)
+        {
+            taking->callable = taking->callable && program->types.data[taking->signature.first_type + parameter]._value != type._value;
+        }
+    }
 }
 
 // VALUES_TEXT's IR made a program of function values by hand, as 01-2's builder will make it (AQ381): `value` a
@@ -207,10 +216,10 @@ void function_values_lower_from_the_ir_as_they_run_there(test::context_t *contex
         bytecode::verified_program_t program = {};
         held = held && bytecode_runs_alike(context, &built, limits, &message, &program);
         // add_captured, a root function whose captures are no part of its signature, is no host's to call (AQ384).
-        core::view_t<const uint32_t> callable = held ? bytecode::callable_functions(bytecode::program(&program)) : core::view_t<const uint32_t>{};
-        for (uint32_t index = 0; index < callable.count && held; index++)
+        uint32_t callable = held ? bytecode::callable_count(bytecode::program(&program)) : 0;
+        for (uint32_t index = 0; index < callable && held; index++)
         {
-            held = !core::equal(bytecode::function(bytecode::program(&program), callable.data[index]).name, core::text("add_captured"));
+            held = !core::equal(bytecode::function(bytecode::program(&program), bytecode::callable(bytecode::program(&program), index).function).name, core::text("add_captured"));
         }
         interpreter::outcome_t outcome = {.allocator = context->allocator};
         held = held && interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0}, limits, &outcome) == interpreter::ran_t::ran && outcome.results.count == 1 &&

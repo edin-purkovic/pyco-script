@@ -44,15 +44,13 @@ namespace pyco_script
     };
 
     // A program: its verified block (bytecode::verified_program_t, the proof the VM takes), whose debug info holds the
-    // positions and paths a trap renders with (plans/003 09 R15), and whether each of its functions is one a host can
-    // call, a byte each, from the block's name index when the program is made, so a call checks its handle in O(1)
-    // and compares no name (plans/003 11 AQ22, D10).
+    // positions and paths a trap renders with (plans/003 09 R15). A host's handle is a function's place among those it
+    // can call, so a call checks it in O(1) and compares no name (plans/003 11 AQ22, D10).
     struct program_t
     {
+        bytecode::holds_t holds; // first, so its place is the program's (compiler.cpp)
         const allocator_t *allocator;
         bytecode::verified_program_t verified;
-        uint8_t *callable;       // one for each function: 1 when a host can call it
-        uint32_t function_count; // `callable`'s
     };
 
     // An execution context: the VM's, and the program its last call ran, whose names and positions its trap reads.
@@ -63,19 +61,23 @@ namespace pyco_script
         const program_t *program;
         core::string_builder_t rendered; // render_trap's
         void *user_data;                 // the host's own (context_options_t)
+        char refusal[256];               // why the last call ran nothing, one sentence, for a `mismatched` one (007-boundary 03-2)
+        uint32_t refusal_length;
     };
 
     namespace api
     {
-        // A program made from a verified block, which it takes over, its callable bytes filled from the block's name
-        // index: the one way a program is made, by a compile now and by a loader of a block later (D18). Null when an
-        // allocation is refused, the block then destroyed.
+        // A program made from a verified block, which it takes over: the one way a program is made, by a compile now
+        // and by a loader of a block later (D18). Null when an allocation is refused, the block then destroyed.
         [[nodiscard]] program_t *make_program(const allocator_t *allocator, bytecode::verified_program_t *verified);
         // The tests' options of the compiler's compile-time programs (04 R19): its later compiles' runs under them.
         void grow_tested(compiler_t *compiler, const codegen::grown_options_t &options);
         // The tests' hosts' alone (host::later_t): a name of `module`, or of its type `type` when that isn't null, that
         // this version can't use yet. False when the type isn't the module's, or the allocator refuses.
         bool add_later(module_t module, const char *type, const char *name, host::later_kind_t kind);
+
+        // The message of an entry that ended by a function of its host's that broke its promise (api_calls.cpp).
+        void say_breach(context_t *context);
 
         inline core::string_view_t view(text_t text)
         {

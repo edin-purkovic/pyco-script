@@ -623,7 +623,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
     if (free_code < 256)
     {
         bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
-        PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, {}, 0, true) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, {}, 0) == bytecode::built_t::kept);
         PYCO_SCRIPT_CHECK(context, bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept && bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept);
         builder.code.data[builder.code.count - 1] = free_code;
         PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept);

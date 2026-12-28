@@ -243,6 +243,9 @@ namespace pyco_script
                     memcpy(&word, top ? reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(register_bits)) : at, sizeof(word));
                     return _write_string(writer, word, direct) && _write_closings(writer, closings);
                 }
+                case text_kind_t::interface:
+                    PYCO_SCRIPT_ASSERT(false, "no format reaches an interface's form (03-2)");
+                    return false;
                 default:
                     break;
                 }

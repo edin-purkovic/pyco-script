@@ -6237,6 +6237,9 @@ namespace pyco_script
                     }
                     return written && _text_write(writer, core::text(")")) && _text_close(writer, closings);
                 }
+                case bytecode::text_kind_t::interface: // no format reaches one (03-2)
+                    writer->broken = writer->broken || !_assumed(machine, assumption_t::memory, false);
+                    return false;
                 case bytecode::text_kind_t::string:
                 {
                     uint64_t word = 0;

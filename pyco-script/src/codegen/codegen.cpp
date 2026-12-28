@@ -275,9 +275,6 @@ namespace pyco_script
             {
                 return _function_result_t::refused;
             }
-            // A function whose signature holds a struct is no host's to call in stage 01 (R10): `find` gives the zero
-            // handle. Nor is one that takes captures, an address no part of its signature (006/01 R6).
-            bool callable = function->callable && !_has_structures(ir, signature) && ir::captures_slot(function) == 0 && !function->no_source;
             // A root module's function is named as written, which a host finds it by (20); any other has its module's
             // path before its name, and no host finds it.
             core::clear(name);
@@ -298,7 +295,7 @@ namespace pyco_script
             }
             bytecode::built_t begun = measured ? (parameters->count > bytecode::PARAMETERS_MAXIMUM || results->count > bytecode::RESULTS_MAXIMUM ? bytecode::built_t::limited : bytecode::built_t::kept)
                                                : bytecode::begin_function(state->builder, core::view(name), function->name, {.data = parameters->data, .count = parameters->count}, {.data = modes->data, .count = modes->count},
-                                                                          {.data = results->data, .count = results->count}, signature.write_back_count, callable);
+                                                                          {.data = results->data, .count = results->count}, signature.write_back_count);
             if (begun == bytecode::built_t::refused)
             {
                 return _function_result_t::refused;

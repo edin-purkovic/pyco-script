@@ -63,22 +63,19 @@ static text_t _text(const char *text)
 // kept.
 static int32_t _entered(host_call_t *call, const program_t *program, const char *name, int32_t given, uint64_t step_budget = 0)
 {
-    static const parameter_t NUMBER = {.type = value_type_t::int32, .mode = parameter_mode_t::value};
-    static const value_type_t GIVES = value_type_t::int32;
     nest_t *nest = _nest(call);
     context_t *context = context_of(call);
-    function_t entry = find(program, _text(name), {.parameters = &NUMBER, .parameter_count = 1, .results = &GIVES, .result_count = 1});
-    const value_t argument = {.type = value_type_t::int32, .as = {.int32 = given}};
-    value_t result = {};
-    char value_at = 0;
+    function_t entry = find(program, name, "function(n int) int");
+    int32_t result = 0;
+    const argument_t values[] = {{.address = &given, .size = sizeof(given), .kind = argument_kind_t::value}, {.address = &result, .size = sizeof(result), .kind = argument_kind_t::value}};
     nest->standing++;
     if (nest->standing + 1 > nest->deepest)
     {
         nest->deepest = nest->standing + 1;
-        nest->deep = reinterpret_cast<uintptr_t>(&value_at);
+        nest->deep = reinterpret_cast<uintptr_t>(&result);
         nest->shallow = nest->standing == 1 ? nest->deep : nest->shallow;
     }
-    nest->ended = pyco_script::call(context, entry, &argument, 1, &result, 1, {.run_allocator = nullptr, .step_budget = step_budget});
+    nest->ended = pyco_script::call(context, entry, values, 2, {.run_allocator = nullptr, .step_budget = step_budget});
     nest->standing--;
     nest->frames = trap_frame_count(context);
     nest->line = trap(context).position.line;
@@ -90,7 +87,7 @@ static int32_t _entered(host_call_t *call, const program_t *program, const char 
     snprintf(nest->message, sizeof(nest->message), "%.*s", static_cast<int>(message.length), message.data);
     bool named = strcmp(nest->name, "stack_overflow") == 0 && nest->frames == 1 && strcmp(nest->function, name) == 0;
     nest->refused += nest->ended == call_status_t::trapped && named ? 1 : 0;
-    return nest->ended == call_status_t::returned ? result.as.int32 : 0;
+    return nest->ended == call_status_t::returned ? result : 0;
 }
 
 // `again(n int) int`: the program's `step` entered with `n`; -1 for one that trapped.
@@ -321,7 +318,7 @@ void an_entry_stands_inside_another(test::context_t *context)
         {"spent", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 25, ""},
         {"stopped", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 3, ""},
         {"after", 6, call_status_t::returned, 7, "", "", 0, 0, ""},
-        {"unknown", 2, call_status_t::returned, 5, "", "", 0, 0, ""},
+        {"unknown", 2, call_status_t::returned, 5, "", "", 0, 0, "the handle names no function: `find` gave none"},
         {"undeclared", 2, call_status_t::broken_promise, 0, "broken_promise", "", 0, 0, ""},
         {"after", 7, call_status_t::returned, 8, "", "", 0, 0, ""},
         {"elsewhere_bad", 2, call_status_t::returned, 70, "", "index_out_of_bounds", 2, 14, ""},

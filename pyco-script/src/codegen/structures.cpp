@@ -442,6 +442,40 @@ namespace pyco_script
             return bytecode::add_host_constant(state->builder, made);
         }
 
+        // The forms of a signature's values, a run of `texts` from `first`: a parameter's each, then a declared
+        // result's.
+        static bool _forms_of(_function_state_t *state, const core::array_t<uint32_t> &texts, uint32_t first, const ir::signature_t &signature, core::array_t<uint32_t> *forms)
+        {
+            bool kept = true;
+            for (uint32_t at = 0; at < signature.parameter_count + signature.result_count - signature.write_back_count && kept; at++)
+            {
+                uint32_t form = 0;
+                kept = _text_form_of(state, texts.data[first + at], &form) && core::push(forms, form);
+            }
+            return kept;
+        }
+
+        // The functions a host can call, each with its values' forms, and the root module's path (007-boundary 03-2).
+        static bool _add_callables(_function_state_t *state)
+        {
+            const ir::program_t *ir = state->ir;
+            core::array_t<uint32_t> forms = {.allocator = state->allocator};
+            bool kept = bytecode::set_root_path(state->builder, {.data = ir->root_path.data, .length = ir->root_path.count});
+            for (uint32_t index = 0; index < ir->functions.count && kept; index++)
+            {
+                const ir::function_t &function = ir->functions.data[index];
+                // One with captures has a parameter more than a source gives it, and its caller's memory to read
+                // (AQ384).
+                if (function.callable && ir::captures_slot(&function) == 0 && !function.no_source)
+                {
+                    core::clear(&forms);
+                    kept = _forms_of(state, ir->entry_texts, function.first_text, function.signature, &forms) && bytecode::add_callable(state->builder, index, {.data = forms.data, .count = forms.count});
+                }
+            }
+            core::destroy(&forms);
+            return kept;
+        }
+
         // A function of the host's, its signature and its forms as the block names them (`bytecode::host_function_t`).
         static bool _add_host_function(_function_state_t *state, const ir::host_function_t &row)
         {
@@ -449,14 +483,8 @@ namespace pyco_script
             const char *names = ir->host_names.data + row.names_first;
             bytecode::host_function_t made = {.module = {.data = names, .length = row.module_length}, .type_form = bytecode::NO_TYPE_FORM, .name = {.data = names + row.module_length, .length = row.name_length},
                                               .signature = 0, .effect = row.effect, .forms = {}, .traps = {.data = ir->host_function_traps.data + row.first_trap, .count = row.trap_count}};
-            uint32_t texts = row.signature.parameter_count + row.signature.result_count - row.signature.write_back_count;
             core::array_t<uint32_t> forms = {.allocator = state->allocator};
-            bool kept = _signature_made(state, row.signature, &made.signature) && (row.type_text == UINT32_MAX || _text_form_of(state, row.type_text, &made.type_form));
-            for (uint32_t at = 0; at < texts && kept; at++)
-            {
-                uint32_t form = 0;
-                kept = _text_form_of(state, ir->host_function_texts.data[row.first_text + at], &form) && core::push(&forms, form);
-            }
+            bool kept = _signature_made(state, row.signature, &made.signature) && (row.type_text == UINT32_MAX || _text_form_of(state, row.type_text, &made.type_form)) && _forms_of(state, ir->host_function_texts, row.first_text, row.signature, &forms);
             made.forms = {.data = forms.data, .count = forms.count};
             kept = kept && bytecode::add_host_function(state->builder, made);
             core::destroy(&forms);
@@ -500,7 +528,7 @@ namespace pyco_script
                 kept = _add_host_constant(state, ir->host_constants.data[index]);
             }
             core::destroy(&forms);
-            return kept && _add_host_functions(state, 0);
+            return kept && _add_host_functions(state, 0) && _add_callables(state);
         }
 
         // `text` onto the forms' walk, waited on by the type below it, or an array's element or a map's value. The walk
@@ -607,6 +635,7 @@ namespace pyco_script
                 case ir::text_kind_t::map:
                 case ir::text_kind_t::span:
                 case ir::text_kind_t::vector:
+                case ir::text_kind_t::interface:
                     if (!_record_of(state, row.type, &operand))
                     {
                         return false;
@@ -1214,18 +1243,6 @@ namespace pyco_script
             }
             state->constant_indices.data[constant] = *index;
             return true;
-        }
-
-        bool _has_structures(const ir::program_t *ir, const ir::signature_t &signature)
-        {
-            for (uint32_t index = 0; index < signature.parameter_count + signature.result_count; index++)
-            {
-                if (ir::is_structure(ir->types.data[signature.first_type + index]))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         bool _signature_of(const ir::program_t *ir, const ir::signature_t &signature, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::parameter_mode_t> *modes, core::array_t<bytecode::type_t> *results)

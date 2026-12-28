@@ -78,6 +78,8 @@ PYCO_SCRIPT_RULE(signature_slots, "a signature's slots are not where the previou
 
 // ---- the tables, the names and the debug info's paths ---------------------------------------------------------------
 PYCO_SCRIPT_RULE(table_extent, "a jump table is not where the previous one ended, or passes the tables, or the last does not end them")
+PYCO_SCRIPT_RULE(root_path, "the root module's path is not valid UTF-8")
+PYCO_SCRIPT_RULE(entry_form, "a callable function's forms are not where the one before's ended, one for each parameter and declared result of its signature and of that type, its struct results' addresses its last parameters, or it takes captures; or the forms hold more than the functions' (03-2)")
 PYCO_SCRIPT_RULE(name_index, "the name index names no function, or its names are not strictly increasing")
 PYCO_SCRIPT_RULE(debug_paths, "the debug info's paths are not each where the previous one ended in their section, or one is empty, or they do not end the section, or a block without debug info has some")
 

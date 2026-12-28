@@ -57,7 +57,7 @@ namespace pyco_script
                     kept = _raw(bridge, element, bytes.data + index * stride, &elements);
                 }
                 uint64_t word = 0;
-                kept = kept && vm::make_array(machine, form, bytes.data, count, stride, &word);
+                kept = kept && vm::make_array(machine, machine->program, form, bytes.data, count, stride, &word);
                 memcpy(to, &word, sizeof(word));
                 core::destroy(&bytes);
                 return kept;
@@ -81,7 +81,7 @@ namespace pyco_script
                         memset(bytes[part].data, 0, bytes[part].count);
                         kept = _raw(bridge, parts[part], bytes[part].data, &entries);
                     }
-                    kept = kept && vm::insert_entry(machine, form, bytes[0].data, bytes[1].data, &word);
+                    kept = kept && vm::insert_entry(machine, machine->program, form, bytes[0].data, bytes[1].data, &word);
                 }
                 memcpy(to, &word, sizeof(word));
                 core::destroy(&bytes[0]);
@@ -125,8 +125,9 @@ namespace pyco_script
                 }
                 return kept;
             }
-            case bytecode::text_kind_t::span:
-                break; // an argument's alone, below
+            case bytecode::text_kind_t::span:      // an argument's alone, below
+            case bytecode::text_kind_t::interface: // no host's function's
+                break;
             }
             return false;
         }

@@ -58,7 +58,7 @@ static ir::verified_t _checked(test::context_t *context, built_program_t *built,
     state.hoisting = true;
     ir::verified_t checked = ir::verified_t::refused;
     bool kept = state.moves != nullptr &&
-                bytecode::begin_function(&builder, core::text("checked"), function->name, {.data = types, .count = parameters}, {.data = modes, .count = parameters}, {.data = types + parameters, .count = results}, function->signature.write_back_count, function->callable) == bytecode::built_t::kept &&
+                bytecode::begin_function(&builder, core::text("checked"), function->name, {.data = types, .count = parameters}, {.data = modes, .count = parameters}, {.data = types + parameters, .count = results}, function->signature.write_back_count) == bytecode::built_t::kept &&
                 codegen::_allocate(&state) && !state.out_of_registers;
     if (kept && breakage == _breakage_t::shared_register)
     {

@@ -464,10 +464,14 @@ namespace pyco_script
             source::range_t limited_at;
             uint32_t limit_note_first;
             uint32_t limit_note_length;
-            // Whether a host can call it: a module-level function of the root module (20's entry points). Any other
+            // Whether a host can call it: a function or a method of the root module that takes no function value and is
+            // no instance (20's entry points). Any other
             // is named in bytecode by its module's dotted path before its own name, the path at `module_path` in the
             // program's `module_paths`.
             bool callable;
+            // Of one a host can call, in `entry_texts`: its run of text types, each parameter's and then each declared
+            // result's (plans/007-boundary 03-2).
+            uint32_t first_text;
             // A function with no source of its own (plans/006-abstraction 01 R24): a built-in's the compiler makes,
             // every instruction's range empty, never callable; a trap inside it is reported at its caller's call.
             bool no_source;
@@ -859,6 +863,8 @@ namespace pyco_script
             core::array_t<uint32_t> host_function_texts;
             core::array_t<uint32_t> host_function_traps;
             core::array_t<host_trap_t> host_traps;
+            core::array_t<char> root_path;       // the root module's dotted path, `main`
+            core::array_t<uint32_t> entry_texts; // of the functions a host can call, each one's a run (03-2)
             core::array_t<char> host_names; // `test.LIMIT`, each constant's, and the functions' and the traps'
             // The distinct formats the built functions' text writes give, a text type's and a specifier each, as the
             // builder meets them (005/05 R27): a count no pass changes, which codegen holds E9913 to, so an

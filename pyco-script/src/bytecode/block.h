@@ -33,8 +33,9 @@ namespace pyco_script
         // bytes (006/05 R16); 19 from 007/01-1: the block and its sections at multiples of 16, a constant at its
         // record's alignment, a map's header 56 bytes, a struct's layout as its host declares it, a handle's text and
         // what the program uses of its host (plans/007-boundary 01); 20 from 007/02-1: the functions of its host's it
-        // calls and their traps, `host_call`, last on the primary page, and the three ends it has (007-boundary 02).
-        constexpr uint32_t _VERSION = 20;
+        // calls and their traps, `host_call`, last on the primary page, and the three ends it has (007-boundary 02); 21
+        // from 007/03-2: the forms of each function a host can call, and an interface's.
+        constexpr uint32_t _VERSION = 21;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;
@@ -47,6 +48,8 @@ namespace pyco_script
         // A called function's words in the `host_functions` section, and a trap's in `host_traps` (007-boundary 02 B1).
         constexpr uint32_t _HOST_FUNCTION_WORDS = HOST_FUNCTION_WORDS;
         constexpr uint32_t _HOST_TRAP_WORDS = HOST_TRAP_WORDS;
+        // A callable function's words in the `name_index` section (007-boundary 03-2).
+        constexpr uint32_t _CALLABLE_WORDS = 2;
 
         enum class _section_t : uint32_t
         {
@@ -57,7 +60,8 @@ namespace pyco_script
             table_directory,
             tables,
             names,
-            name_index,
+            name_index,       // two words a function a host can call, by their names, rising: its index, and its first form
+                              // in `entry_forms`
             debug,
             modes,
             paths,
@@ -112,6 +116,9 @@ namespace pyco_script
                                  // path's length and its own name's, a dot after it
             host_names,          // the constants' names, `test.LIMIT`, in their order, then the functions' and then the
                                  // traps', each after the previous
+            entry_forms,         // a word a form, each callable function's a run, as `host_function_forms` holds them, in
+                                 // the name index's order (03-2)
+            root_path,           // the root module's path, `main` (03 Q6)
             count,               // not a section: how many there are, which a section added moves (AQ249)
         };
 
@@ -209,7 +216,7 @@ namespace pyco_script
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, record_layouts), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_types), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_constants),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_functions), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_function_forms),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_function_traps), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_traps),
-                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_names)};
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_names), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, entry_forms), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, root_path)};
         static_assert(sizeof(_FINGERPRINT_SECTIONS) / sizeof(_FINGERPRINT_SECTIONS[0]) == SECTION_COUNT, "every section in the fingerprint (AQ380)");
         constexpr _fingerprint_member_t _FINGERPRINT_RECORD_KINDS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, structure), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, enumeration), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, optional), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, string), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, array), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, fixed),
                                                                PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, map), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, span), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, vector), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, quaternion), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, matrix), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, function),
@@ -298,7 +305,7 @@ namespace pyco_script
             {
                 hash = _fingerprint_name(hash, name);
             }
-            const uint64_t sizes[] = {_RECORD_WORDS, _SIGNATURE_WORDS, sizeof(_header_t), sizeof(_function_record_t), sizeof(slot_t), sizeof(string_header_t), sizeof(text_form_t), sizeof(text_child_t),
+            const uint64_t sizes[] = {_RECORD_WORDS, _SIGNATURE_WORDS, _CALLABLE_WORDS, sizeof(_header_t), sizeof(_function_record_t), sizeof(slot_t), sizeof(string_header_t), sizeof(text_form_t), sizeof(text_child_t),
                                       sizeof(text_format_t), sizeof(debug_entry_t), sizeof(array_header_t), sizeof(map_header_t), sizeof(span_slot_t), sizeof(function_slot_t)};
             for (uint64_t size : sizes)
             {
@@ -307,7 +314,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xf75f6007f510a1d9ull; // 007/02-1, version 20
+        constexpr uint64_t _FINGERPRINT = 0xf0db99b6eff9005cull; // 007/03-2, version 21
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

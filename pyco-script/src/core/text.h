@@ -173,6 +173,25 @@ namespace pyco_script
         // past its last such; an empty range at 0 when every byte is one.
         void trim_range(string_view_t text, uint32_t *first, uint32_t *end);
         string_view_t view(const string_builder_t *builder);
+
+        // ---- words in memory of a fixed size ------------------------------------------------------------------------
+
+        // A text written into its caller's memory, for words said where nothing may be allocated: what doesn't fit is
+        // cut at a whole character, and `...` ends it (`finish`). Null `bytes` take none.
+        struct clipped_t
+        {
+            char *bytes;
+            uint32_t capacity;
+            uint32_t length;
+            bool cut;
+        };
+        void append(clipped_t *out, string_view_t text);
+        void append(clipped_t *out, const char *text);
+        void append_unsigned(clipped_t *out, uint64_t number);
+        // A text from outside, one line whatever it holds: a control byte and one of no character as `?`.
+        void append_shown(clipped_t *out, string_view_t text);
+        // Its length, once cut as said.
+        uint32_t finish(clipped_t *out);
         // The text with a NUL after it, not counted, for C functions such as fprintf; 0 when the allocator refuses.
         const char *c_string(string_builder_t *builder);
         void clear(string_builder_t *builder);

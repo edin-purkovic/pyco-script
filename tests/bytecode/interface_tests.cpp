@@ -522,3 +522,55 @@ void interface_slots_are_no_scalars_and_no_equalities(test::context_t *context)
         }
     }
 }
+
+void no_format_reaches_an_interface(test::context_t *context)
+{
+    // An interface's form is an entry's values' alone (plans/007-boundary 03-2), since 10 writes no value of one as
+    // text: a program has one beside a format of an int, and none whose format is of one or of what holds one, a
+    // struct's field, an array's element, a map's value and an optional's.
+    enum : uint32_t
+    {
+        NUMBER = 0,
+        SHOWN,
+        LISTED,
+        HOLDER,
+        BY_NUMBER,
+        MAYBE,
+    };
+    const uint32_t MEMBER[] = {0};
+    const uint32_t LISTS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t HOLDS[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 1};
+    const uint32_t MAPS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + 1};
+    const uint32_t PAYLOAD[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t OPTIONAL[] = {bytecode::RECORD_BASE + 4};
+    const hand_record_t records[] = {{{MEMBER, 1}, bytecode::record_kind_t::interface, 0}, {{LISTS, 1}, bytecode::record_kind_t::array, 0}, {{HOLDS, 2}}, {{MAPS, 2}, bytecode::record_kind_t::map, 0}, {{PAYLOAD, 1}}, {{OPTIONAL, 1}, bytecode::record_kind_t::optional, 0}};
+    const bytecode::text_child_input_t OF_HOLDER[] = {{core::text("what"), SHOWN, 0}, {core::text("all"), LISTED, 0}};
+    const bytecode::text_child_input_t OF_LISTED[] = {{{}, SHOWN, 0}};
+    const bytecode::text_child_input_t OF_MAP[] = {{{}, NUMBER, 0}, {{}, LISTED, 0}};
+    const bytecode::text_child_input_t OF_MAYBE[] = {{{}, SHOWN, 0}};
+    const hand_text_form_t forms[] = {{bytecode::text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::int32), {}},
+                                      {bytecode::text_kind_t::interface, core::text("shown"), 0, {}},
+                                      {bytecode::text_kind_t::array, core::text("[]shown"), 1, {OF_LISTED, 1}},
+                                      {bytecode::text_kind_t::structure, core::text("holder"), 2, {OF_HOLDER, 2}},
+                                      {bytecode::text_kind_t::map, core::text("[int: []shown]"), 3, {OF_MAP, 2}},
+                                      {bytecode::text_kind_t::optional, {}, 5, {OF_MAYBE, 1}}};
+    const instruction_t NOTHING[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NOTHING, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+    for (uint32_t form = NUMBER; form <= MAYBE; form++)
+    {
+        const hand_text_format_t formats[] = {{NUMBER, {}}, {form, {}}};
+        const hand_memory_t memory = {.records = {records, 6}, .constants = {}, .strings = {}, .text_forms = {forms, 6}, .text_formats = {formats, form == NUMBER ? 1u : 2u}, .arrays = {}, .maps = {}, .signatures = {SIGNATURES, 1}};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &program, &memory));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool right = form == NUMBER ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::text_format;
+        if (!right)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a format of form %u: verified %u, %.*s\n", form, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        bytecode::destroy(&program);
+    }
+}

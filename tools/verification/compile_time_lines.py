@@ -23,7 +23,7 @@
 #   - the forms' own locals (`pyco_script_charged_steps`, `pyco_script_settled_<name>`) named outside the forms'
 #     definitions (R28 item 1);
 #   - R30's block made and AQ517's walks: a write to the count's members (counter_t's `owed`, `inner`, `counting`,
-#     `storing`) anywhere but the one routine that owes (`_owe`), its one settle (`_charge_owed`) and `_run_entry`, where the
+#     `storing`) anywhere but the one routine that owes (`_owe`), its one settle (`_charge_owed`) and `_open_entry`, where the
 #     counting allocator is put in front of the run's allocator and nothing is owed yet (MEMBER_WRITES); an allocation in
 #     vm.cpp through another allocator than the run's, which the counting allocator sees, but the context's own storage
 #     in the routines KEPT_ROUTINES names; and, in every file that defines a function vm.cpp hands the run's allocator
@@ -105,20 +105,20 @@ CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRI
             'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE')
 # R25's statement blocks under `#if PYCO_SCRIPT_VM_COMPILE_TIME`, by the routine each stands in.
 KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)", '_map_row_counted': "the map row's budget (R25)",
-                '_run_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
+                '_open_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
 # R30's counting allocator, a compile-time block of these functions alone.
 COUNTING = {'_owe', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
 # The one directive its block may hold, and its end (AQ596): moving storage (core/containers.h) asks again for the size a
 # block has, and that move is none of the run's.
 COUNTING_DIRECTIVES = ['#if PYCO_SCRIPT_MOVED_BELOW', '#endif']
 # The writes to the count's members R30 allows, each (member, routine) once.
-MEMBER_WRITES = {('owed', '_owe'), ('owed', '_owed_charged'), ('owed', '_charge_owed'), ('owed', '_run_entry'), ('inner', '_run_entry'), ('counting', '_run_entry'), ('storing', '_run_entry')}
+MEMBER_WRITES = {('owed', '_owe'), ('owed', '_owed_charged'), ('owed', '_charge_owed'), ('owed', '_open_entry'), ('inner', '_open_entry'), ('counting', '_open_entry'), ('storing', '_open_entry')}
 MEMBER_WRITE = re.compile(r'(?:->|\.)\s*(owed|inner|counting|storing)\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?:\+\+|--)\s*[\w>.\-]*?(?:->|\.)(owed|inner|counting|storing)\b')
 # The routines that allocate the context's own storage, its stacks, its frames' memory and a trap's message, which no
 # constant's value lives in (frames' words are charged as R24's frame word); every other allocation in vm.cpp goes
 # through the run's allocator.
 KEPT_ROUTINES = {'_take_message': "a trap's message", '_next_chunk': "the frames' memory", '_grow_registers': 'the register stack', '_grow_frames': 'the frame stack',
-                 'create': "the context's stacks and first chunk", 'shrink': "the context's stacks", '_hold_made': "the list of what a host's call made", 'set_message': "a breach's message"}
+                 'create': "the context's stacks and first chunk", 'shrink': "the context's stacks", '_room_for_made': "the list of what stands on a context", '_kept_bytes': "what an entry leaves its host", 'set_message': "a breach's message"}
 # What vm.cpp may hand the run's allocator, or a builder made on it, to without its being an allocator's user: core's
 # free and destroy, which only give back, and the C library's copies.
 NOT_ALLOCATING = {'allocate', 'reallocate', 'free', 'destroy', 'memcpy', 'memmove', 'memset', 'static_cast', 'if', 'while', 'return'}
@@ -128,8 +128,11 @@ HEAP = re.compile(r'\bheap_allocator\s*\(\s*\)|\b(?:allocate|reallocate)\s*\(\s*
 # The functions the run's object alone defines, each under `#if !PYCO_SCRIPT_VM_COMPILE_TIME`.
 # What the public header's functions call inside a call of the host's, which a constant's run never makes
 # (plans/007-boundary 02 B8), is all of it such.
-RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_hold_made', '_moved_under', 'make_string', 'make_array', '_part_operand', 'insert_entry', '_result_place', 'give_scalar',
-            'give_record', 'store_value', 'own_elements', 'next_entry')
+RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_room_for_made', '_is_between', '_begin_making', '_end_making', '_hold_made', '_moved_under', '_made_string', 'make_string',
+            '_made_array', 'make_array', '_part_operand', '_inserted_entry', 'insert_entry', '_result_place', 'give_scalar', 'give_record', 'store_value', 'own_elements', 'next_entry',
+            # An entry by its values' addresses, which a constant's run is never (plans/007-boundary 03-2).
+            '_kept_bytes', '_is_span', '_span_at', 'is_lent_on', '_is_in_place', '_kept_copy', '_take_own', '_take_values', '_give_values', 'enter', '_begin_standing', '_next_standing', '_next_listed', '_next_lent', '_keyed', '_listed_count', '_count_of', '_reach', '_meet', '_count_reach', '_is_anothers_block', 'is_anothers', 'is_given_anothers', '_held_as', 'held_by',
+            'release_results')
 LOCALS = re.compile(r'\bpyco_script_(charged_steps|settled_\w+)\b')
 HELPER = re.compile(r'^\s*static\s+uint64_t\s+(_charge_\w+)\s*\((.*)\)\s*$')
 FORM_USE = re.compile(r'\b(PYCO_SCRIPT_VM_[A-Z_]+)\b')

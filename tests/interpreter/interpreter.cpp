@@ -3388,6 +3388,9 @@ namespace pyco_script
                 }
                 case ir::text_kind_t::string:
                     return _text_string(writer, leaves[at], direct) && _text_close(writer, closings);
+                case ir::text_kind_t::interface:
+                    PYCO_SCRIPT_ASSERT(false, "no value of an interface is written as text (10)");
+                    return false;
                 case ir::text_kind_t::vector:
                 {
                     // `vec3(1.0, 2.0, 3.0)` (10, 005/08 Q11): its name, then its components in order.

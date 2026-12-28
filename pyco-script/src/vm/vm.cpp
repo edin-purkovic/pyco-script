@@ -2743,6 +2743,21 @@ namespace pyco_script
             context->message_lost = false;
         }
 
+        void forget_report(context_t *context)
+        {
+            _free_message(context);
+            context->trap = bytecode::trap_t::none;
+            context->trap_at_entry = false;
+            context->trap_frames = 0;
+            context->breach = breach_t::none;
+            const bytecode::verified_program_t *reported = context->reported;
+            context->reported = nullptr;
+            if (reported != nullptr)
+            {
+                bytecode::let_go(reported);
+            }
+        }
+
         // The retained message's bytes into the context's allocator, then the string released: after the frames' own
         // strings are, before the run returns to its host.
         static void _take_message(context_t *context)
@@ -7492,8 +7507,13 @@ namespace pyco_script
         // program's took.
 
         // One count of a value the call made, given back.
-        static void _release_made(const context_t *context, const made_t &made)
+        static void _release_made(context_t *context, const made_t &made)
         {
+            // By its own program's types and to its own allocator, whichever run stands on the context.
+            const bytecode::verified_program_t *program = context->program;
+            const allocator_t *run_allocator = context->run_allocator;
+            context->program = made.program;
+            context->run_allocator = made.allocator;
             uint64_t word = made.word;
             switch (made.kind)
             {
@@ -7501,11 +7521,28 @@ namespace pyco_script
                 _release_text(context, word);
                 break;
             case made_kind_t::array:
+            case made_kind_t::elements:
                 _release_array(context, reinterpret_cast<uint8_t *>(&word));
                 break;
             case made_kind_t::map:
                 _release_map(context, reinterpret_cast<uint8_t *>(&word));
                 break;
+            case made_kind_t::record:
+            {
+                uint8_t *bytes = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(word));
+                _count_record(context, made.size, bytes, _counting_t::release);
+                core::free(context->allocator, bytes, static_cast<size_t>(bytecode::record_layout(made.program, made.size).size), bytecode::PLACE_ALIGNMENT);
+                break;
+            }
+            case made_kind_t::value: // its bytes are the frames'
+                _count_record(context, made.size, reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(word)), _counting_t::release);
+                break;
+            }
+            context->program = program;
+            context->run_allocator = run_allocator;
+            if (made.holds)
+            {
+                bytecode::let_go(made.program);
             }
         }
 
@@ -7516,6 +7553,86 @@ namespace pyco_script
                 _release_made(context, context->made[--context->made_count]);
             }
         }
+
+        // The first `count` that stand on the context given back, the rest kept in their order.
+        static void _release_first(context_t *context, uint32_t count)
+        {
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _release_made(context, context->made[index]);
+            }
+            for (uint32_t index = count; index < context->made_count && count > 0; index++)
+            {
+                context->made[index - count] = context->made[index];
+            }
+            context->made_count -= count;
+        }
+
+        // What a maker has in place of the run's while it makes (03 Q2): the program whose types the value is of, and
+        // between entries the context's allocator, since the last entry's own may be gone.
+        struct _making_t
+        {
+            const bytecode::verified_program_t *program;
+            const allocator_t *run_allocator;
+        };
+
+#if !PYCO_SCRIPT_VM_COMPILE_TIME
+        // Room on the context's list for one more; false when its allocator refuses.
+        static bool _room_for_made(context_t *context)
+        {
+            if (context->made_count < context->made_capacity)
+            {
+                return true;
+            }
+            uint32_t capacity = context->made_capacity == 0 ? 16 : 2 * context->made_capacity;
+            void *grown = core::reallocate(context->allocator, context->made, sizeof(made_t) * context->made_capacity, sizeof(made_t) * size_t{capacity}, alignof(made_t));
+            context->made = grown != nullptr ? static_cast<made_t *>(grown) : context->made;
+            context->made_capacity = grown != nullptr ? capacity : context->made_capacity;
+            return grown != nullptr;
+        }
+
+        // Whether no call of the host's is in progress, nor an entry: a host at work of its own accord.
+        static bool _is_between(const context_t *context)
+        {
+            return context->entry == nullptr && context->host_call == nullptr;
+        }
+
+        static _making_t _begin_making(context_t *context, const bytecode::verified_program_t *program)
+        {
+            const _making_t standing = {.program = context->program, .run_allocator = context->run_allocator};
+            context->program = program;
+            context->run_allocator = _is_between(context) ? context->allocator : context->run_allocator;
+            return standing;
+        }
+
+        static void _end_making(context_t *context, const _making_t &standing)
+        {
+            context->program = standing.program;
+            context->run_allocator = standing.run_allocator;
+        }
+
+        // A value made, held until the call in progress ends, or between entries the next one's; given back at once
+        // when the list can't grow. One of a program that no entry here keeps alive holds it.
+        static bool _hold_made(context_t *context, const _making_t &standing, uint64_t word, made_kind_t kind)
+        {
+            const bytecode::verified_program_t *program = kind == made_kind_t::string ? nullptr : context->program;
+            const made_t made = {.word = word, .kind = kind, .holds = program != nullptr && (_is_between(context) || program != standing.program), .size = 0, .program = program, .allocator = context->run_allocator};
+            if (made.holds)
+            {
+                bytecode::hold(made.program);
+            }
+            bool held = _room_for_made(context);
+            if (held)
+            {
+                context->made[context->made_count++] = made;
+            }
+            else
+            {
+                _release_made(context, made);
+            }
+            return held;
+        }
+#endif
 
         // Both stacks moved, in the test mode alone, so a pointer into them kept from before is freed memory. An
         // allocator that refuses leaves them where they are.
@@ -7619,11 +7736,7 @@ namespace pyco_script
             {
                 // What an entry it started left to be read is this function's alone: the outer's report is empty again
                 // (03 B4, B5).
-                _free_message(context);
-                context->trap = bytecode::trap_t::none;
-                context->trap_at_entry = false;
-                context->trap_frames = 0;
-                context->breach = breach_t::none;
+                forget_report(context);
             }
             if (core::enter_float_environment()._changed) [[unlikely]] // which gives Pyco Script's back
             {
@@ -7920,9 +8033,10 @@ namespace pyco_script
             }
             if (frame->call == nullptr) // the entry's, whichever stands below it (03 B2)
             {
+                uint64_t *given = results != nullptr ? results : registers; // where they stand, for `enter` to read
                 for (uint32_t slot = 0; slot < count; slot++)
                 {
-                    results[slot] = registers[first + slot];
+                    given[slot] = registers[first + slot];
                 }
                 context->frame_count--;
                 context->steps = steps;
@@ -8190,11 +8304,12 @@ namespace pyco_script
 
         void destroy(context_t *context)
         {
-            _free_message(context);
+            forget_report(context);
             _free_chunks(context);
             core::free(context->allocator, context->chunks, sizeof(memory_chunk_t) * context->chunk_capacity, alignof(memory_chunk_t));
             core::free(context->allocator, context->registers, size_t(context->register_capacity) * sizeof(uint64_t), alignof(uint64_t));
             core::free(context->allocator, context->frames, size_t(context->frame_capacity) * sizeof(frame_t), alignof(frame_t));
+            release_made(context, 0);
             core::free(context->allocator, context->made, sizeof(made_t) * context->made_capacity, alignof(made_t));
             *context = {};
         }
@@ -8267,16 +8382,305 @@ namespace pyco_script
             return argument != 0 && argument % bytecode::record_layout(verified, entry.slots.data[slot].record).alignment == 0;
         }
 
-        static ran_t _run_entry(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator)
+        // The words of the strings, arrays, maps and interface values that stand in the bytes of a record, one after
+        // the other: what those hold themselves is theirs.
+        struct _standing_t
+        {
+            const bytecode::verified_program_t *program;
+            _count_entry_t walk[_RECORD_WALK];
+            uint32_t depth;
+            uint32_t record; // of the word last given
+        };
+
+        // The words the context's list holds itself, one after the other: what is made, what stands in a result, and
+        // what an entry left in the elements of a span, which are results like any other.
+        struct _listed_t
+        {
+            uint32_t index;   // of what is made
+            uint32_t element; // of a span's
+            bool within;      // `standing` has more
+            _standing_t standing;
+        };
+
+        // The words that stand in what an entry is lent for writing, one after the other, but in what the script lent
+        // on, whose counts are its own; and inside another entry in no `value` either, which may be the script's.
+        struct _lent_t
+        {
+            uint32_t index; // of the argument
+            uint32_t element;
+            bool owned;
+            bool within;
+            _standing_t standing;
+        };
+
+        // The list's own counts of what stands in it. A few words are looked for one by one, and past `_LOOKED_MOST` of
+        // them in a table, so what is lent costs its own words and the list's, never their product (AQ721).
+        constexpr uint64_t _LOOKED_MOST = 4096;
+        struct _counts_t
+        {
+            core::hash_map_t<uint64_t, uint32_t> words;
+            uint64_t looked;
+            bool whole; // `words` holds the list's
+        };
+
+        // A block that what the list holds reaches, its own words still to be read.
+        struct _reached_t
+        {
+            const bytecode::verified_program_t *program; // whose types they are of
+            uint64_t word;
+            bytecode::record_kind_t kind;
+        };
+
+        struct _reach_t
+        {
+            core::hash_map_t<uint64_t, uint32_t> *wanted; // how often each word looked for was met
+            core::hash_map_t<uint64_t, uint32_t> entered;
+            core::array_t<_reached_t> waiting;
+        };
+
+#if !PYCO_SCRIPT_VM_COMPILE_TIME
+        // Bytes of the context's for a value of `record`, zero, on its list and with their program held, since they
+        // stand past the entry; null when its allocator refuses.
+        static uint8_t *_kept_bytes(context_t *context, uint32_t record)
+        {
+            const size_t bytes = static_cast<size_t>(bytecode::record_layout(context->program, record).size);
+            uint8_t *made = _room_for_made(context) ? static_cast<uint8_t *>(core::allocate(context->allocator, bytes, bytecode::PLACE_ALIGNMENT)) : nullptr;
+            if (made != nullptr)
+            {
+                memset(made, 0, bytes);
+                context->made[context->made_count++] = {.word = reinterpret_cast<uintptr_t>(made), .kind = made_kind_t::record, .holds = true, .size = record, .program = context->program, .allocator = context->run_allocator};
+                bytecode::hold(context->program);
+            }
+            return made;
+        }
+
+        static bool _is_span(const bytecode::verified_program_t *verified, const bytecode::host_place_t &place)
+        {
+            return bytecode::record(bytecode::program(verified), place.record).kind == bytecode::record_kind_t::span;
+        }
+
+        static bytecode::span_slot_t _span_at(const void *at)
+        {
+            bytecode::span_slot_t span = {};
+            memcpy(&span, at, sizeof(span));
+            return span;
+        }
+
+        bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size)
+        {
+            const host_call_t *call = context->host_call;
+            const uint8_t *from = static_cast<const uint8_t *>(at);
+            bool lent = false;
+            for (uint32_t index = 0; call != nullptr && index < call->callee->parameter_count && !lent; index++)
+            {
+                const bytecode::host_place_t &place = call->callee->places[index];
+                if (!place.writes || place.record == bytecode::NO_RECORD)
+                {
+                    continue;
+                }
+                const uint8_t *given = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(arguments_of(call)[place.at]));
+                const bytecode::span_slot_t span = _is_span(program, place) ? _span_at(given) : bytecode::span_slot_t{};
+                uint64_t bytes = _is_span(program, place) ? uint64_t{span.length} * span.size : bytecode::record_layout(program, place.record).size;
+                given = _is_span(program, place) ? span.address : given;
+                lent = from >= given && from + size <= given + bytes;
+            }
+            return lent;
+        }
+
+        // Whether what an entry is lent for writing is written where it stands: what holds no count, what its host
+        // owns, and a variable of the script's that the host's function hands on. Any other is written in a copy the
+        // context keeps, as a result is (03 T11).
+        static bool _is_in_place(const context_t *context, const bytecode::verified_program_t *verified, const bytecode::host_place_t &place, const argument_t &value)
+        {
+            if (!place.counted || value.kind == argument_kind_t::owned)
+            {
+                return true;
+            }
+            const bytecode::span_slot_t span = _is_span(verified, place) ? _span_at(value.address) : bytecode::span_slot_t{};
+            return _is_span(verified, place) ? span.length == 0 || is_lent_on(context, context->entry->program, span.address, uint64_t{span.length} * span.size) : is_lent_on(context, context->entry->program, value.address, value.size);
+        }
+
+        // A copy of what an entry writes for its host, on the context's list, with a count of its own for all it
+        // holds; for a span an array of its elements. Null when an allocator refuses.
+        static uint8_t *_kept_copy(context_t *context, const bytecode::host_place_t &place, const argument_t &value)
+        {
+            const bytecode::verified_program_t *verified = context->program;
+            if (!_is_span(verified, place))
+            {
+                uint8_t *made = _kept_bytes(context, place.record);
+                if (made != nullptr)
+                {
+                    memcpy(made, value.address, value.size);
+                    _count_record(context, place.record, made, _counting_t::retain);
+                }
+                return made;
+            }
+            const bytecode::span_slot_t span = _span_at(value.address);
+            uint32_t element = bytecode::record(bytecode::program(verified), place.record).fields.data[0];
+            bytecode::array_header_t *made = _room_for_made(context) ? _new_storage(context, element, span.length, span.length) : nullptr;
+            if (made == nullptr)
+            {
+                return nullptr;
+            }
+            memcpy(made->elements, span.address, static_cast<size_t>(uint64_t{span.length} * span.size));
+            _count_elements(context, element, made->elements, span.length, _counting_t::retain);
+            context->made[context->made_count++] = {.word = reinterpret_cast<uintptr_t>(made), .kind = made_kind_t::elements, .holds = true, .size = 0, .program = verified, .allocator = context->run_allocator};
+            bytecode::hold(verified);
+            return made->elements;
+        }
+
+        // The entry's own copies, at `own`, below its frame's memory until it ends: each struct, string, array and map
+        // it is given by value, with a count more for all that stands in it, so the host may write its own over or
+        // let it go meanwhile (AQ727); a text's string; and a span's slot. False when an allocator refuses.
+        static bool _take_own(context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t base, uint8_t *own)
+        {
+            const bytecode::verified_program_t *verified = context->program;
+            for (uint32_t at = 0; at < callee.parameter_count; at++)
+            {
+                const bytecode::host_place_t &place = callee.places[at];
+                if (!place.own)
+                {
+                    continue;
+                }
+                uint64_t *from = &context->registers[base + place.at];
+                uint64_t size = values[at].size; // its type's, which `call` held it to
+                if (values[at].kind == argument_kind_t::text)
+                {
+                    text_t text = {};
+                    memcpy(&text, values[at].address, sizeof(text));
+                    uint64_t word = 0;
+                    if (!make_string(context, text.data, text.length, &word))
+                    {
+                        return false;
+                    }
+                    size = sizeof(word);
+                    memcpy(own, &word, sizeof(word));
+                    *from = reinterpret_cast<uintptr_t>(own);
+                }
+                else if (place.mode == bytecode::parameter_mode_t::value)
+                {
+                    if (place.counted && !_room_for_made(context))
+                    {
+                        return false;
+                    }
+                    memcpy(own, values[at].address, static_cast<size_t>(size));
+                    if (place.counted)
+                    {
+                        // Its last count may be this one, of a block the context's allocator gave the host (T1).
+                        _count_record(context, place.record, own, _counting_t::retain);
+                        context->made[context->made_count++] = {.word = reinterpret_cast<uintptr_t>(own), .kind = made_kind_t::value, .holds = false, .size = place.record, .program = verified, .allocator = context->allocator};
+                    }
+                    *from = reinterpret_cast<uintptr_t>(own);
+                }
+                else if (_is_span(verified, place))
+                {
+                    bytecode::span_slot_t span = _span_at(values[at].address);
+                    bool kept = place.writes && !_is_in_place(context, verified, place, values[at]);
+                    span.address = kept ? reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(*from)) : span.address;
+                    memcpy(own, &span, sizeof(span));
+                    *from = reinterpret_cast<uintptr_t>(own);
+                }
+                own += bytecode::place_aligned(size);
+            }
+            return true;
+        }
+
+        // The entry's registers set from its host's addresses (03-2), at `base`: a scalar's bits, a record's address. A
+        // struct result that holds a count, and what the entry writes and its host doesn't own, stand in memory the
+        // context keeps, on its list first, so what the entry alone needs, taken last, is given back before them.
+        // False when an allocator refuses.
+        static bool _take_values(context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t base, uint8_t *own)
+        {
+            const bytecode::verified_program_t *verified = context->program;
+            for (uint32_t at = callee.parameter_count; at < callee.parameter_count + callee.declared_count; at++)
+            {
+                const bytecode::host_place_t &place = callee.places[at];
+                if (place.record == bytecode::NO_RECORD)
+                {
+                    continue;
+                }
+                const void *to = values[at].address;
+                if (place.counted)
+                {
+                    to = _kept_bytes(context, place.record);
+                    if (to == nullptr)
+                    {
+                        return false;
+                    }
+                    context->entry->kept++;
+                }
+                context->registers[base + place.at] = reinterpret_cast<uintptr_t>(to);
+            }
+            for (uint32_t at = 0; at < callee.parameter_count; at++)
+            {
+                const bytecode::host_place_t &place = callee.places[at];
+                if (place.record == bytecode::NO_RECORD)
+                {
+                    context->registers[base + place.at] = _load_field(static_cast<const uint8_t *>(values[at].address), static_cast<uint8_t>(place.type));
+                    continue;
+                }
+                const void *from = values[at].address;
+                if (place.writes && !_is_in_place(context, verified, place, values[at]))
+                {
+                    from = _kept_copy(context, place, values[at]);
+                    if (from == nullptr)
+                    {
+                        return false;
+                    }
+                    context->entry->kept++;
+                }
+                context->registers[base + place.at] = reinterpret_cast<uintptr_t>(from);
+            }
+            return callee.own_size == 0 || _take_own(context, callee, values, base, own);
+        }
+
+        // What an entry that returned gives its host, at the host's addresses: its scalars from the registers at
+        // `base`, where the return left them, and what the context keeps, from its list's `kept` on, in the order
+        // `_take_values` put it there, the results' first.
+        static void _give_values(context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t base, uint32_t kept)
+        {
+            const bytecode::verified_program_t *verified = context->program;
+            uint32_t count = callee.parameter_count + callee.declared_count;
+            for (uint32_t turn = 0; turn < count; turn++)
+            {
+                uint32_t at = turn < callee.declared_count ? callee.parameter_count + turn : turn - callee.declared_count;
+                const bytecode::host_place_t &place = callee.places[at];
+                if (!place.writes)
+                {
+                    continue;
+                }
+                // The host's own memory, which it gave for writing.
+                void *to = const_cast<void *>(values[at].address);
+                if (place.record == bytecode::NO_RECORD)
+                {
+                    uint64_t bits = context->registers[base + (place.result ? place.at : place.back)];
+                    memcpy(to, &bits, static_cast<size_t>(bytecode::scalar_layout(place.type).size));
+                }
+                else if (place.result ? place.counted : !_is_in_place(context, verified, place, values[at]))
+                {
+                    const made_t &made = context->made[kept++];
+                    const uint8_t *from = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(made.word));
+                    if (made.kind == made_kind_t::elements)
+                    {
+                        const bytecode::span_slot_t span = _span_at(to);
+                        memcpy(span.address, reinterpret_cast<const bytecode::array_header_t *>(from)->elements, static_cast<size_t>(uint64_t{span.length} * span.size));
+                        continue;
+                    }
+                    memcpy(to, from, static_cast<size_t>(bytecode::record_layout(verified, place.record).size));
+                }
+            }
+        }
+
+#endif
+
+        // An entry of `function` opened, its frame standing and its registers from `*registers` on, where the entry's
+        // values go, and `own_size` bytes of its own at `*own`, below its frame's memory: `returned` then, though
+        // nothing has run yet, or the trap it ends by.
+        static ran_t _open_entry(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, const allocator_t *run_allocator, uint64_t own_size, uint8_t **own_bytes, uint32_t *registers)
         {
             const bytecode::program_t *program = bytecode::program(verified);
             PYCO_SCRIPT_ASSERT(function < bytecode::function_count(program), "a function of the program (V8: the API checks it)");
             bytecode::function_t entry = bytecode::function(program, function);
-            PYCO_SCRIPT_ASSERT(arguments.count == entry.parameters.count, "an argument for each parameter (V8: the API checks it)");
-            for (uint32_t index = 0; index < arguments.count; index++)
-            {
-                PYCO_SCRIPT_ASSERT(_argument_fits(verified, entry, index, arguments.data[index]), "an argument canonical for its parameter, or a struct's address at its record's alignment (V8: the API checks it)");
-            }
             entry_t *own = context->entry;
             const frame_t *below = own->first_frame == 0 ? nullptr : &context->frames[own->first_frame - 1];
             uint32_t base = below == nullptr ? 0 : below->base + bytecode::callee(own->program, below->function).frame_size;
@@ -8292,14 +8696,11 @@ namespace pyco_script
             context->counter->storing = {.allocate = _storing_allocate, .reallocate = _storing_reallocate, .free = _storing_free, .user_data = context->counter};
             context->run_allocator = &context->counter->counting;
 #endif
-            _free_message(context);
+            forget_report(context);
             context->message_word = 0;
-            context->trap = bytecode::trap_t::none;
             context->trap_function = function;
             context->trap_offset = 0;
             context->trap_range = {};
-            context->trap_at_entry = false;
-            context->trap_frames = 0;
             // The host's call is a call: one level, then one step (06 R5), its frame the first record, which create
             // always gives room for; one inside another entry's takes the next. The limit and a budget are at least 1,
             // so only an interrupt stops the outermost here. An entry that doesn't begin is reported at its function,
@@ -8330,19 +8731,27 @@ namespace pyco_script
             {
                 _close_memory(context, 0, 0); // a trap left its frames open
             }
-            if (!_hold_registers(context, base + entry.frame_size, base) || !_hold_memory(context, &context->frames[own->first_frame], entry.memory_size))
+            frame_t below_frame = {}; // what the entry's own bytes are held as, closed with the entry
+            if (own_size > UINT32_MAX || !_hold_registers(context, base + entry.frame_size, base) || !_hold_memory(context, &below_frame, static_cast<uint32_t>(own_size)) ||
+                !_hold_memory(context, &context->frames[own->first_frame], entry.memory_size))
             {
                 return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
             }
+            *own_bytes = below_frame.memory;
             frame_t &made = context->frames[own->first_frame];
             _zero_counted(bytecode::callee(verified, function), made.memory);
             made.counted = entry.counted_count;
             PYCO_SCRIPT_ASSERT(uint64_t{base} + entry.frame_size <= context->register_capacity, "the entry's frame inside the registers held (09 R2)");
-            for (uint32_t index = 0; index < arguments.count; index++)
-            {
-                context->registers[base + index] = arguments.data[index];
-            }
-            _poison(context->registers + base, arguments.count, entry.frame_size);
+            *registers = base;
+            return ran_t::returned;
+        }
+
+        // The entry that stands open, its values in its registers from `base` on, run to its end.
+        static ran_t _run_open(context_t *context, uint32_t base, uint64_t *results)
+        {
+            const bytecode::program_t *program = bytecode::program(context->program);
+            const bytecode::function_t entry = bytecode::function(program, context->frames[context->entry->first_frame].function);
+            _poison(context->registers + base, entry.parameters.count, entry.frame_size);
             // The run computes in Pyco Script's float environment, whatever the host set, and the host's is back when
             // it returns or traps (R7): _execute has no other way out.
             core::float_environment_t entered = core::enter_float_environment();
@@ -8356,46 +8765,69 @@ namespace pyco_script
             return context->entry == nullptr || (context->host_call != nullptr && context->host_call->callee->nests);
         }
 
-        ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator, uint64_t step_budget)
+        // Whether an entry may start, and then its record set and standing, the context's innermost; else the breach.
+        static bool _begin_entry(context_t *context, entry_t *entry, const bytecode::entry_callee_t *callee, const argument_t *values, uint64_t step_budget)
         {
             // First of all, before a word of the running entry's is written over (plans/007-boundary 02 B5).
             entry_t *outer = context->entry;
             if (!may_enter(context))
             {
                 breach(context, breach_t::entry, 0);
-                return ran_t::busy;
+                return false;
             }
-            entry_t entry = {.outer = outer,
-                             .depth = outer == nullptr ? 1 : outer->depth + 1,
-                             .first_frame = outer == nullptr ? 0 : context->frame_count,
-                             .program = context->program,
-                             .run_allocator = context->run_allocator,
-                             .step_budget = context->step_budget,
-                             .steps = context->steps,
-                             .chunk = context->chunk,
-                             .used = context->used};
-            context->entry = &entry;
-            context->breach = breach_t::none;
             // The outermost's steps are its own, and so are those of one that is given a budget; one inside another
             // that is given none counts on in the other's and is held to what that one has left (03 T8).
-            bool own_steps = outer == nullptr || step_budget != 0;
+            *entry = {.outer = outer,
+                      .callee = callee,
+                      .values = values,
+                      .made = context->made_count,
+                      .kept = 0,
+                      .depth = outer == nullptr ? 1 : outer->depth + 1,
+                      .first_frame = outer == nullptr ? 0 : context->frame_count,
+                      .program = context->program,
+                      .run_allocator = context->run_allocator,
+                      .step_budget = context->step_budget,
+                      .steps = context->steps,
+                      .own_steps = outer == nullptr || step_budget != 0,
+                      .chunk = context->chunk,
+                      .used = context->used};
+            context->entry = entry;
             context->step_budget = step_budget != 0 ? step_budget : context->step_budget;
-            context->steps = own_steps ? 0 : context->steps;
+            context->steps = entry->own_steps ? 0 : context->steps;
             context->deepest = outer == nullptr ? 0 : context->deepest;
-            ran_t ran = _run_entry(context, verified, function, arguments, results, run_allocator);
+            return true;
+        }
+
+        // The innermost entry, of `verified`, ended as `ran`: its report made, and the context as it stood before it.
+        static void _end_entry(context_t *context, const bytecode::verified_program_t *verified, ran_t ran)
+        {
+            const entry_t &entry = *context->entry;
+            entry_t *outer = entry.outer;
+            // What the entry alone needed, and after a trap what it would have given; then, where no entry stands
+            // outside it, what stood on the context before it began (03 T11).
+            release_made(context, entry.made + (ran == ran_t::returned ? entry.kept : 0));
+            _release_first(context, outer == nullptr ? entry.made : 0);
             context->trap_program = verified;
             context->trap_first = entry.first_frame;
             context->trap_frames = ran != ran_t::trapped ? 0 : context->trap_at_entry ? 1 : context->frame_count - entry.first_frame;
+            if (ran == ran_t::trapped)
+            {
+                bytecode::hold(verified); // whose names and places the report is read by
+                context->reported = verified;
+            }
             context->entry = outer;
             context->step_budget = entry.step_budget;
+            if (outer != nullptr || ran == ran_t::returned)
+            {
+                _close_memory(context, entry.chunk, entry.used); // the outermost's after a trap by the next that opens
+            }
             if (outer != nullptr)
             {
-                _close_memory(context, entry.chunk, entry.used);
                 context->frame_count = entry.first_frame;
                 context->program = entry.program;
                 context->run_allocator = entry.run_allocator;
-                context->steps = own_steps ? entry.steps : context->steps;
-                return ran;
+                context->steps = entry.own_steps ? entry.steps : context->steps;
+                return;
             }
             if (context->interrupt_met) [[unlikely]]
             {
@@ -8407,8 +8839,485 @@ namespace pyco_script
                 context->limits_waiting = false;
                 set_limits(context, context->waiting_recursion_limit, context->waiting_step_budget);
             }
+        }
+
+        ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator, uint64_t step_budget)
+        {
+            entry_t entry;
+            if (!_begin_entry(context, &entry, nullptr, nullptr, step_budget))
+            {
+                return ran_t::busy;
+            }
+            [[maybe_unused]] const bytecode::function_t called = bytecode::function(bytecode::program(verified), function);
+            PYCO_SCRIPT_ASSERT(arguments.count == called.parameters.count, "an argument for each parameter (V8: the API checks it)");
+            for (uint32_t index = 0; index < arguments.count; index++)
+            {
+                PYCO_SCRIPT_ASSERT(_argument_fits(verified, called, index, arguments.data[index]), "an argument canonical for its parameter, or a struct's address at its record's alignment (V8: the API checks it)");
+            }
+            uint32_t base = 0;
+            uint8_t *own = nullptr;
+            ran_t ran = _open_entry(context, verified, function, run_allocator, 0, &own, &base);
+            if (ran == ran_t::returned)
+            {
+                for (uint32_t index = 0; index < arguments.count; index++)
+                {
+                    context->registers[base + index] = arguments.data[index];
+                }
+                ran = _run_open(context, base, results);
+            }
+            _end_entry(context, verified, ran);
             return ran;
         }
+
+#if !PYCO_SCRIPT_VM_COMPILE_TIME
+        ran_t enter(context_t *context, const bytecode::verified_program_t *verified, const bytecode::entry_callee_t &callee, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget)
+        {
+            entry_t entry;
+            if (!_begin_entry(context, &entry, &callee, values, step_budget))
+            {
+                return ran_t::busy;
+            }
+            uint32_t base = 0;
+            uint8_t *own = nullptr;
+            ran_t ran = _open_entry(context, verified, callee.function, run_allocator, callee.own_size, &own, &base);
+            if (ran == ran_t::returned && !_take_values(context, callee, values, base, own))
+            {
+                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), callee.function), bytecode::trap_t::out_of_memory);
+            }
+            ran = ran == ran_t::returned ? _run_open(context, base, nullptr) : ran;
+            if (ran == ran_t::returned)
+            {
+                _give_values(context, callee, values, base, entry.made);
+            }
+            _end_entry(context, verified, ran);
+            return ran;
+        }
+
+        static void _begin_standing(_standing_t *standing, const bytecode::verified_program_t *program, uint32_t record, const uint8_t *at)
+        {
+            standing->program = program;
+            standing->walk[0] = {.at = const_cast<uint8_t *>(at), .type = record, .next = 0};
+            standing->depth = 1;
+        }
+
+        static bool _next_standing(_standing_t *standing, uint64_t *word, bytecode::record_kind_t *kind)
+        {
+            while (standing->depth > 0)
+            {
+                _count_entry_t &top = standing->walk[standing->depth - 1];
+                if (!bytecode::record_counted(standing->program, top.type))
+                {
+                    standing->depth--;
+                    continue;
+                }
+                const bytecode::record_t row = bytecode::record(bytecode::program(standing->program), top.type);
+                switch (row.kind)
+                {
+                case bytecode::record_kind_t::string:
+                case bytecode::record_kind_t::array:
+                case bytecode::record_kind_t::map:
+                case bytecode::record_kind_t::interface: // its block's word is its first
+                    memcpy(word, top.at, sizeof(*word));
+                    *kind = row.kind;
+                    standing->record = top.type;
+                    standing->depth--;
+                    if (*word != 0)
+                    {
+                        return true;
+                    }
+                    continue;
+                case bytecode::record_kind_t::span:
+                case bytecode::record_kind_t::function:
+                    standing->depth--; // counted nowhere
+                    continue;
+                case bytecode::record_kind_t::optional: // an empty one's value is zero
+                    top = {.at = top.at, .type = row.fields.data[0] - bytecode::RECORD_BASE, .next = 0};
+                    continue;
+                case bytecode::record_kind_t::enumeration:
+                {
+                    uint32_t tag = 0;
+                    memcpy(&tag, top.at, sizeof(tag));
+                    top = {.at = top.at + bytecode::field_offset(standing->program, top.type, tag), .type = row.fields.data[tag] - bytecode::RECORD_BASE, .next = 0};
+                    continue;
+                }
+                case bytecode::record_kind_t::structure:
+                case bytecode::record_kind_t::vector:
+                case bytecode::record_kind_t::quaternion:
+                case bytecode::record_kind_t::matrix:
+                case bytecode::record_kind_t::fixed:
+                    break; // its fields, below
+                }
+                bool fixed = row.kind == bytecode::record_kind_t::fixed;
+                if (top.next == (fixed ? row.length : row.fields.count))
+                {
+                    standing->depth--;
+                    continue;
+                }
+                uint32_t field = top.next++;
+                uint32_t type = row.fields.data[fixed ? 0 : field];
+                if (type >= bytecode::TYPE_COUNT)
+                {
+                    uint64_t at = fixed ? uint64_t{field} * _stride(standing->program, type) : bytecode::field_offset(standing->program, top.type, field);
+                    standing->walk[standing->depth++] = {.at = top.at + at, .type = type - bytecode::RECORD_BASE, .next = 0};
+                }
+            }
+            return false;
+        }
+
+        static bool _next_listed(const context_t *context, _listed_t *listed, uint64_t *word, bytecode::record_kind_t *kind)
+        {
+            while (listed->within || listed->index < context->made_count)
+            {
+                if (listed->within)
+                {
+                    if (_next_standing(&listed->standing, word, kind))
+                    {
+                        return true;
+                    }
+                    listed->within = false;
+                    continue;
+                }
+                const made_t &made = context->made[listed->index];
+                switch (made.kind)
+                {
+                case made_kind_t::string:
+                case made_kind_t::array:
+                case made_kind_t::map:
+                    listed->index++;
+                    *word = made.word;
+                    *kind = made.kind == made_kind_t::string ? bytecode::record_kind_t::string : made.kind == made_kind_t::array ? bytecode::record_kind_t::array : bytecode::record_kind_t::map;
+                    return true;
+                case made_kind_t::record:
+                case made_kind_t::value:
+                    listed->index++;
+                    listed->within = true;
+                    _begin_standing(&listed->standing, made.program, made.size, reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(made.word)));
+                    break;
+                case made_kind_t::elements:
+                {
+                    const bytecode::array_header_t *held = _array(made.word);
+                    listed->within = listed->element < held->length;
+                    if (listed->within)
+                    {
+                        _begin_standing(&listed->standing, made.program, held->element - bytecode::RECORD_BASE, held->elements + uint64_t{listed->element} * _stride(made.program, held->element));
+                        listed->element++;
+                        break;
+                    }
+                    listed->index++;
+                    listed->element = 0;
+                    break;
+                }
+                }
+            }
+            return false;
+        }
+
+        static bool _next_lent(const context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, _lent_t *lent, uint64_t *word, bytecode::record_kind_t *kind)
+        {
+            while (lent->within || lent->index < callee.parameter_count)
+            {
+                if (lent->within)
+                {
+                    if (_next_standing(&lent->standing, word, kind))
+                    {
+                        return true;
+                    }
+                    lent->within = false;
+                    continue;
+                }
+                const bytecode::host_place_t &place = callee.places[lent->index];
+                const argument_t &value = values[lent->index];
+                lent->owned = value.kind == argument_kind_t::owned;
+                bool span = place.counted && _is_span(program, place);
+                const bytecode::span_slot_t elements = span ? _span_at(value.address) : bytecode::span_slot_t{};
+                const uint8_t *at = span ? elements.address : static_cast<const uint8_t *>(value.address);
+                uint32_t count = span ? elements.length : 1;
+                uint64_t size = span ? uint64_t{elements.length} * elements.size : value.size;
+                bool asked = place.writes && place.counted && lent->element < count;
+                asked = asked && (context->entry == nullptr || (lent->owned && (lent->element > 0 || !is_lent_on(context, context->program, at, size))));
+                if (!asked)
+                {
+                    lent->index++;
+                    lent->element = 0;
+                    continue;
+                }
+                uint32_t record = span ? bytecode::record(bytecode::program(program), place.record).fields.data[0] - bytecode::RECORD_BASE : place.record;
+                _begin_standing(&lent->standing, program, record, at + uint64_t{lent->element} * elements.size);
+                lent->element++;
+                lent->within = true;
+            }
+            return false;
+        }
+
+        // A word as it is looked for, what it names with it in the bits every block's alignment leaves, so a word kept
+        // past its time is not taken for a block of another kind that stands there now.
+        static uint64_t _keyed(uint64_t word, bytecode::record_kind_t kind)
+        {
+            return word | (kind == bytecode::record_kind_t::string ? 0u : kind == bytecode::record_kind_t::array ? 1u : kind == bytecode::record_kind_t::map ? 2u : 3u);
+        }
+
+        // How many counts the list has itself of the block that `key` names.
+        static uint32_t _listed_count(const context_t *context, _counts_t *counts, uint64_t key)
+        {
+            uint64_t held = 0;
+            bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+            if (!counts->whole && counts->looked > _LOOKED_MOST)
+            {
+                counts->whole = true;
+                _listed_t listed = {};
+                while (counts->whole && _next_listed(context, &listed, &held, &kind))
+                {
+                    const uint32_t *known = core::find(&counts->words, _keyed(held, kind));
+                    counts->whole = core::insert(&counts->words, _keyed(held, kind), known != nullptr ? *known + 1 : 1);
+                }
+                counts->looked = counts->whole ? counts->looked : 0; // refused, so one by one for as long again
+                if (!counts->whole)
+                {
+                    core::clear(&counts->words);
+                }
+            }
+            if (counts->whole)
+            {
+                const uint32_t *known = core::find(&counts->words, key);
+                return known != nullptr ? *known : 0;
+            }
+            uint32_t count = 0;
+            _listed_t listed = {};
+            while (_next_listed(context, &listed, &held, &kind))
+            {
+                count += _keyed(held, kind) == key ? 1 : 0;
+                counts->looked++;
+            }
+            return count;
+        }
+
+        // A block's first word is its count, a program's with the one no copy changes (STRING_PROGRAMS and the
+        // others').
+        static uint32_t _count_of(uint64_t word)
+        {
+            uint32_t count = 0;
+            memcpy(&count, reinterpret_cast<const void *>(static_cast<uintptr_t>(word)), sizeof(count));
+            return count;
+        }
+
+        // A block entered once, however many hold it, where it may hold others. False when an allocator refuses.
+        static bool _reach(_reach_t *reach, const bytecode::verified_program_t *program, uint64_t word, bytecode::record_kind_t kind)
+        {
+            if (kind == bytecode::record_kind_t::string || _count_of(word) == bytecode::ARRAY_PROGRAMS || core::find(&reach->entered, word) != nullptr)
+            {
+                return true;
+            }
+            const _reached_t reached = {.program = program, .word = word, .kind = kind};
+            return core::insert(&reach->entered, word, uint32_t{1}) && core::push(&reach->waiting, reached);
+        }
+
+        // The words that stand in one value of `type` met: each counted where it is looked for, and its block entered.
+        static bool _meet(_reach_t *reach, const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at)
+        {
+            if (type < bytecode::TYPE_COUNT)
+            {
+                return true;
+            }
+            _standing_t standing;
+            _begin_standing(&standing, program, type - bytecode::RECORD_BASE, at);
+            uint64_t word = 0;
+            bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+            bool kept = true;
+            while (kept && _next_standing(&standing, &word, &kind))
+            {
+                uint32_t *met = core::find(reach->wanted, _keyed(word, kind));
+                if (met != nullptr)
+                {
+                    *met += 1;
+                }
+                kept = _reach(reach, program, word, kind);
+            }
+            return kept;
+        }
+
+        // How often each word of `wanted` stands in what the list's arrays, maps and interface values hold, to any
+        // depth, each block of theirs read once. False when the context's allocator refuses.
+        static bool _count_reach(const context_t *context, core::hash_map_t<uint64_t, uint32_t> *wanted)
+        {
+            _reach_t reach = {.wanted = wanted, .entered = {.allocator = context->allocator}, .waiting = {.allocator = context->allocator}};
+            bool kept = true;
+            _listed_t listed = {};
+            uint64_t word = 0;
+            bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+            while (kept && _next_listed(context, &listed, &word, &kind))
+            {
+                // Its program is that of the thing the word stood in, the one before `index` where that has moved on.
+                const made_t &made = context->made[listed.within && listed.element > 0 ? listed.index : listed.index - 1];
+                kept = _reach(&reach, made.program, word, kind);
+            }
+            while (kept && reach.waiting.count > 0)
+            {
+                const _reached_t block = reach.waiting.data[--reach.waiting.count];
+                if (block.kind == bytecode::record_kind_t::array)
+                {
+                    const bytecode::array_header_t *array = _array(block.word);
+                    bool counted = _element_counted(block.program, array->element);
+                    for (uint32_t index = 0; counted && index < array->length && kept; index++)
+                    {
+                        kept = _meet(&reach, block.program, array->element, array->elements + uint64_t{index} * _stride(block.program, array->element));
+                    }
+                }
+                else if (block.kind == bytecode::record_kind_t::map)
+                {
+                    uint64_t position = 0;
+                    const uint8_t *key = nullptr;
+                    const uint8_t *value = nullptr;
+                    while (kept && next_entry(block.word, &position, &key, &value))
+                    {
+                        kept = _meet(&reach, block.program, _map(block.word)->key, key) && _meet(&reach, block.program, _map(block.word)->value, value);
+                    }
+                }
+                else
+                {
+                    const uint8_t *at = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(block.word));
+                    kept = _meet(&reach, block.program, reinterpret_cast<const bytecode::interface_block_t *>(at)->held, at + bytecode::INTERFACE_VALUE_OFFSET);
+                }
+            }
+            core::destroy(&reach.entered);
+            core::destroy(&reach.waiting);
+            return kept;
+        }
+
+        // Whether the block that `word` names, where a value of `record` stands, is another program's.
+        static bool _is_anothers_block(const bytecode::verified_program_t *program, uint32_t record, uint64_t word)
+        {
+            const bytecode::record_t row = bytecode::record(bytecode::program(program), record);
+            if (word == 0 || row.kind == bytecode::record_kind_t::interface) // whose table was tested (T4)
+            {
+                return false;
+            }
+            if (_count_of(word) == bytecode::STRING_PROGRAMS)
+            {
+                return !bytecode::is_programs(program, word);
+            }
+            if (row.kind == bytecode::record_kind_t::map)
+            {
+                return _map(word)->key != row.fields.data[0] || _map(word)->value != row.fields.data[1];
+            }
+            return row.kind == bytecode::record_kind_t::array && _array(word)->element != row.fields.data[0];
+        }
+
+        bool is_anothers(const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at, bytecode::record_kind_t *kind)
+        {
+            if (type < bytecode::TYPE_COUNT || !bytecode::record_counted(program, type - bytecode::RECORD_BASE))
+            {
+                return false;
+            }
+            *kind = bytecode::record(bytecode::program(program), type - bytecode::RECORD_BASE).kind;
+            bool itself = *kind == bytecode::record_kind_t::string || *kind == bytecode::record_kind_t::array || *kind == bytecode::record_kind_t::map;
+            bool anothers = false;
+            if (itself || PYCO_SCRIPT_ASSERTS != 0)
+            {
+                _standing_t standing;
+                _begin_standing(&standing, program, type - bytecode::RECORD_BASE, at);
+                uint64_t word = 0;
+                while (!anothers && _next_standing(&standing, &word, kind))
+                {
+                    anothers = _is_anothers_block(program, standing.record, word);
+                }
+            }
+            return anothers;
+        }
+
+        bool is_given_anothers(const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t *index, bytecode::record_kind_t *kind)
+        {
+            for (uint32_t at = 0; at < callee.parameter_count; at++)
+            {
+                const bytecode::host_place_t &place = callee.places[at];
+                if (!place.counted || values[at].kind == argument_kind_t::text)
+                {
+                    continue;
+                }
+                *index = at;
+                if (!_is_span(program, place))
+                {
+                    if (is_anothers(program, bytecode::RECORD_BASE + place.record, static_cast<const uint8_t *>(values[at].address), kind))
+                    {
+                        return true;
+                    }
+                    continue;
+                }
+                const bytecode::span_slot_t span = _span_at(values[at].address);
+                uint32_t element = bytecode::record(bytecode::program(program), place.record).fields.data[0];
+                for (uint32_t which = 0; which < span.length && PYCO_SCRIPT_ASSERTS != 0; which++)
+                {
+                    if (is_anothers(program, element, span.address + uint64_t{which} * span.size, kind))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // How the word an entry is lent is held, `listed` of its counts the list's own and `reached` those of what the
+        // list holds.
+        static held_t _held_as(const bytecode::verified_program_t *program, bool owned, uint64_t word, uint32_t listed, uint32_t reached)
+        {
+            if (!owned)
+            {
+                return listed > 0 || reached > 0 || bytecode::is_programs(program, word) ? held_t::right : held_t::foreign;
+            }
+            uint32_t count = _count_of(word);
+            return count != bytecode::STRING_PROGRAMS && count <= listed + reached ? held_t::borrowed : held_t::right;
+        }
+
+        held_t held_by(const context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t *index, bytecode::record_kind_t *kind)
+        {
+            // By the list itself first. What it doesn't hold it may still reach, through an array, a map or an
+            // interface value it does: looked for in one walk of all of them, for a `value` in every build, and for
+            // what is `owned` with asserts alone, since a state is lent every frame and what a last entry gave may be
+            // large (AQ722).
+            _counts_t counts = {.words = {.allocator = context->allocator}, .looked = 0, .whole = false};
+            core::hash_map_t<uint64_t, uint32_t> wanted = {.allocator = context->allocator};
+            held_t held = held_t::right;
+            uint64_t word = 0;
+            bool walked = false;
+            bool needed = false; // by a `value`
+            for (uint32_t turn = 0; turn < 2 && held == held_t::right; turn++)
+            {
+                _lent_t lent = {};
+                while (held == held_t::right && _next_lent(context, program, callee, values, &lent, &word, kind))
+                {
+                    const uint64_t key = _keyed(word, *kind);
+                    uint32_t listed = _listed_count(context, &counts, key);
+                    const uint32_t *reached = walked ? core::find(&wanted, key) : nullptr;
+                    held_t now = _held_as(program, lent.owned, word, listed, reached != nullptr ? *reached : 0);
+                    bool looked_for = !walked && (lent.owned ? PYCO_SCRIPT_ASSERTS != 0 && context->made_count > 0 && now == held_t::right : now == held_t::foreign);
+                    held = looked_for ? held_t::right : now;
+                    // A check that asserts alone make is left out where there is no memory for it.
+                    held = looked_for && !core::insert(&wanted, key, uint32_t{0}) && !lent.owned ? held_t::unknown : held;
+                    needed = needed || (looked_for && !lent.owned);
+                    *index = lent.index;
+                }
+                if (wanted.count == 0 || held != held_t::right || walked)
+                {
+                    break;
+                }
+                walked = _count_reach(context, &wanted);
+                if (!walked)
+                {
+                    held = needed ? held_t::unknown : held_t::right;
+                    break;
+                }
+            }
+            core::destroy(&counts.words);
+            core::destroy(&wanted);
+            return held;
+        }
+
+        void release_results(context_t *context)
+        {
+            PYCO_SCRIPT_ASSERT(context->entry == nullptr, "no entry running");
+            release_made(context, 0);
+            forget_report(context);
+        }
+#endif
 
         void release_area(const context_t *context, uint32_t record, uint8_t *area)
         {
@@ -8484,25 +9393,6 @@ namespace pyco_script
             return true;
         }
 
-        // A value made, held until the call in progress ends; given back at once when the list can't grow.
-        static bool _hold_made(context_t *context, uint64_t word, made_kind_t kind)
-        {
-            if (context->made_count == context->made_capacity)
-            {
-                uint32_t capacity = context->made_capacity == 0 ? 16 : 2 * context->made_capacity;
-                void *grown = core::reallocate(context->allocator, context->made, sizeof(made_t) * context->made_capacity, sizeof(made_t) * size_t{capacity}, alignof(made_t));
-                if (grown == nullptr)
-                {
-                    _release_made(context, {.word = word, .kind = kind});
-                    return false;
-                }
-                context->made = static_cast<made_t *>(grown);
-                context->made_capacity = capacity;
-            }
-            context->made[context->made_count++] = {.word = word, .kind = kind};
-            return true;
-        }
-
         // In the test mode, the stacks moved by each of these too: a host's pointer to its arguments is good until it
         // calls any (Q2).
         static void _moved_under(context_t *context)
@@ -8513,10 +9403,23 @@ namespace pyco_script
             }
         }
 
+        static uint64_t _made_string(context_t *context, const char *bytes, uint32_t length)
+        {
+            const _making_t standing = _begin_making(context, context->program);
+            uint64_t made = _new_text(context, length, length);
+            if (made != 0)
+            {
+                memcpy(_text(made) + 1, bytes, length);
+                made = _hold_made(context, standing, made, made_kind_t::string) ? made : 0;
+            }
+            _end_making(context, standing);
+            return made;
+        }
+
         bool make_string(context_t *context, const char *bytes, uint64_t length, uint64_t *word)
         {
             _moved_under(context);
-            if (length > bytecode::STRING_BYTES_MAXIMUM || core::valid_utf8_length(bytes, static_cast<uint32_t>(length)) != length)
+            if ((bytes == nullptr && length > 0) || length > bytecode::STRING_BYTES_MAXIMUM || core::valid_utf8_length(bytes, static_cast<uint32_t>(length)) != length)
             {
                 return false;
             }
@@ -8525,23 +9428,13 @@ namespace pyco_script
                 *word = 0;
                 return true;
             }
-            uint64_t made = _new_text(context, static_cast<uint32_t>(length), static_cast<uint32_t>(length));
-            if (made == 0)
-            {
-                return false;
-            }
-            memcpy(_text(made) + 1, bytes, static_cast<size_t>(length));
-            if (!_hold_made(context, made, made_kind_t::string))
-            {
-                return false;
-            }
-            *word = made;
-            return true;
+            uint64_t made = _made_string(context, bytes, static_cast<uint32_t>(length));
+            *word = made != 0 ? made : *word;
+            return made != 0;
         }
 
-        bool make_array(context_t *context, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word)
+        static bool _made_array(context_t *context, const _making_t &standing, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word)
         {
-            _moved_under(context);
             const bytecode::verified_program_t *verified = context->program;
             const bytecode::program_t *program = bytecode::program(verified);
             uint32_t record = bytecode::form_type(program, form) - bytecode::RECORD_BASE;
@@ -8555,7 +9448,8 @@ namespace pyco_script
             }
             for (uint64_t index = 0; index < count; index++)
             {
-                if (!bytecode::value_holds(verified, element, elements + index * stride))
+                bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+                if (!bytecode::value_holds(verified, element, elements + index * stride) || is_anothers(verified, type, elements + index * stride, &kind))
                 {
                     return false;
                 }
@@ -8576,12 +9470,21 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(bytecode::settle_value(verified, element, made->elements + index * size)); // found whole above
             }
             _count_elements(context, type, made->elements, static_cast<uint32_t>(count), _counting_t::retain);
-            if (!_hold_made(context, reinterpret_cast<uintptr_t>(made), made_kind_t::array))
+            if (!_hold_made(context, standing, reinterpret_cast<uintptr_t>(made), made_kind_t::array))
             {
                 return false;
             }
             *word = reinterpret_cast<uintptr_t>(made);
             return true;
+        }
+
+        bool make_array(context_t *context, const bytecode::verified_program_t *program, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word)
+        {
+            _moved_under(context);
+            const _making_t standing = _begin_making(context, program);
+            bool made = _made_array(context, standing, form, elements, count, stride, word);
+            _end_making(context, standing);
+            return made;
         }
 
         // A key's or a value's bits as a map's row takes them: a scalar's from its bytes, a record's its address.
@@ -8590,25 +9493,28 @@ namespace pyco_script
             return type < bytecode::TYPE_COUNT ? _load_field(at, static_cast<uint8_t>(type)) : reinterpret_cast<uintptr_t>(at);
         }
 
-        bool insert_entry(context_t *context, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word)
+        static bool _inserted_entry(context_t *context, const _making_t &standing, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word)
         {
-            _moved_under(context);
             const bytecode::verified_program_t *verified = context->program;
             const bytecode::program_t *program = bytecode::program(verified);
             uint32_t record = bytecode::form_type(program, form) - bytecode::RECORD_BASE;
             uint32_t children = bytecode::text_form(program, form).first_child;
-            if (!bytecode::value_holds(verified, bytecode::text_child(program, children).form, key) || !bytecode::value_holds(verified, bytecode::text_child(program, children + 1).form, value))
+            const uint32_t forms[2] = {bytecode::text_child(program, children).form, bytecode::text_child(program, children + 1).form};
+            bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+            if (!bytecode::value_holds(verified, forms[0], key) || !bytecode::value_holds(verified, forms[1], value) || is_anothers(verified, bytecode::form_type(program, forms[0]), key, &kind) ||
+                is_anothers(verified, bytecode::form_type(program, forms[1]), value, &kind))
             {
                 return false;
             }
             // The map's own place in the call's list, or none where the call did not make it: then a count is taken, so
             // the insertion copies it and gives that count back. Its header says the place and the list confirms it,
             // since a map an earlier call made still says its own, so no insertion looks through the list, which holds
-            // each key made too. A map in an outer call's part is that call's, which still names it by its word.
+            // each key made too. A map in an outer call's part is that call's, which still names it by its word, and
+            // one of another program's is that program's to release.
             uint32_t first = context->host_call == nullptr ? 0 : context->host_call->made;
             uint64_t slot = *word;
             uint32_t held = slot == 0 ? 0 : _map(slot)->made_at;
-            bool own = held > first && held <= context->made_count && context->made[held - 1].kind == made_kind_t::map && context->made[held - 1].word == slot;
+            bool own = held > first && held <= context->made_count && context->made[held - 1].kind == made_kind_t::map && context->made[held - 1].word == slot && context->made[held - 1].program == verified;
             if (!own && slot != 0)
             {
                 _raise_count(&_map(slot)->count);
@@ -8626,13 +9532,22 @@ namespace pyco_script
             {
                 context->made[held - 1].word = slot;
             }
-            else if (!_hold_made(context, slot, made_kind_t::map))
+            else if (!_hold_made(context, standing, slot, made_kind_t::map))
             {
                 return false;
             }
             _map(slot)->made_at = own ? held : context->made_count; // a map no one else holds yet
             *word = slot;
             return true;
+        }
+
+        bool insert_entry(context_t *context, const bytecode::verified_program_t *program, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word)
+        {
+            _moved_under(context);
+            const _making_t standing = _begin_making(context, program);
+            bool made = _inserted_entry(context, standing, form, key, value, word);
+            _end_making(context, standing);
+            return made;
         }
 
         // The declared result `index` of a call, when it is one of `record`'s sort; else the breach, and null.
@@ -8667,7 +9582,7 @@ namespace pyco_script
             }
             if (!store_value(call->context, place->form, reinterpret_cast<uint8_t *>(arguments_of(call)[place->at]), value))
             {
-                breach(call->context, breach_t::wrong_result, index);
+                breach(call->context, bytecode::value_holds(call->context->program, place->form, value) ? breach_t::anothers_result : breach_t::wrong_result, index);
                 return;
             }
             call->given[index / 64] |= uint64_t{1} << (index % 64);
@@ -8676,11 +9591,12 @@ namespace pyco_script
         bool store_value(context_t *context, uint32_t form, uint8_t *to, const uint8_t *value)
         {
             // Held to its form before a count of it is taken: a tag picks what is counted.
-            if (!bytecode::value_holds(context->program, form, value))
+            uint32_t type = bytecode::form_type(bytecode::program(context->program), form);
+            bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
+            if (!bytecode::value_holds(context->program, form, value) || is_anothers(context->program, type, value, &kind))
             {
                 return false;
             }
-            uint32_t type = bytecode::form_type(bytecode::program(context->program), form);
             _put_part(context, type, to, value, true);
             PYCO_SCRIPT_UNUSED(bytecode::settle_value(context->program, form, to));
             return true;

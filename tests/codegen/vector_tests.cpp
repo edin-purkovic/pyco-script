@@ -216,6 +216,10 @@ void a_constant_splat_costs_no_row(test::context_t *context)
 struct constant 0: record 0, 00 00 00 00 00 00 00 00 00 00 00 00
 struct constant 1: record 0, 00 00 80 3f 00 00 80 3f 00 00 80 3f
 struct constant 2: record 0, 00 00 00 40 00 00 80 bf 00 00 00 3f
+text form 0: scalar, float32
+text form 1: vector vec3, record 0: form 0, form 0, form 0
+callable main: forms 0, 0, 0
+callable shade: forms 1, 1
 function 0 shade (address, address) -> (), frame 5, memory 12
   slot 0: memory, record 0 at 0
   slot 1: parameter 0, record 0

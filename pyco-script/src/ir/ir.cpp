@@ -344,6 +344,8 @@ namespace pyco_script
             core::destroy(&program->host_constants);
             core::destroy(&program->host_functions);
             core::destroy(&program->host_function_texts);
+            core::destroy(&program->entry_texts);
+            core::destroy(&program->root_path);
             core::destroy(&program->host_function_traps);
             core::destroy(&program->host_traps);
             core::destroy(&program->host_names);

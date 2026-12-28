@@ -143,13 +143,13 @@ void a_program_reads_as_it_was_built(test::context_t *context)
     uint32_t third = 0;
     for (uint32_t index = 0; index < 2; index++)
     {
-        PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, {}, 0, index == 1) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, {}, 0) == bytecode::built_t::kept);
         PYCO_SCRIPT_CHECK(context, bytecode::add_constant(&builder, 7, &first) && bytecode::add_constant(&builder, 9, &second) && bytecode::add_constant(&builder, 7, &third));
         PYCO_SCRIPT_CHECK(context, first == 0 && second == 1 && third == 0);
         PYCO_SCRIPT_CHECK(context, bytecode::emit(&builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept);
         PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0, 0) == bytecode::built_t::kept);
     }
-    PYCO_SCRIPT_REQUIRE(context, bytecode::finish(&builder, &program) == bytecode::built_t::kept);
+    PYCO_SCRIPT_REQUIRE(context, bytecode::add_callable(&builder, 1, {}) && bytecode::finish(&builder, &program) == bytecode::built_t::kept);
     PYCO_SCRIPT_CHECK(context, bytecode::find(&program, core::text("same"), &found) && found == 1 && bytecode::function(&program, 0).constants.count == 2);
     bytecode::destroy(&program);
     bytecode::destroy(&builder);
@@ -191,9 +191,9 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
     // words, within a branch offset's reach both ways. Each is limited one past its number, and kept at it.
     static type_t many[bytecode::PARAMETERS_MAXIMUM + 1] = {};
     bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
-    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, {}, 0, true) == bytecode::built_t::limited);
-    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
-    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
+    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, {}, 0) == bytecode::built_t::limited);
+    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0) == bytecode::built_t::limited);
+    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {}, {many, bytecode::RESULTS_MAXIMUM}, 0) == bytecode::built_t::kept);
     PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM + 1, 0) == bytecode::built_t::limited);
     PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM, 0) == bytecode::built_t::kept);
     bytecode::destroy(&builder);
@@ -212,7 +212,7 @@ static bytecode::builder_t _builder(const allocator_t *allocator, uint32_t funct
 // One function of `steps` one-word steps and a return, finished into `program`: how the builder ended.
 static bytecode::built_t _build_steps(bytecode::builder_t *builder, uint32_t steps, bytecode::program_t *program)
 {
-    bytecode::built_t built = bytecode::begin_function(builder, core::text("steps"), {}, {}, {}, {}, 0, true);
+    bytecode::built_t built = bytecode::begin_function(builder, core::text("steps"), {}, {}, {}, {}, 0);
     for (uint32_t step = 0; step < steps && built == bytecode::built_t::kept; step++)
     {
         built = bytecode::emit(builder, {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {});
@@ -339,7 +339,7 @@ void the_block_is_bounded(test::context_t *context)
 static bool _grown_function(bytecode::builder_t *builder, uint32_t value)
 {
     uint32_t constant = 0;
-    return bytecode::begin_function(builder, core::text("made"), {.start = {1}, .end = {1}}, {}, {}, {INT32, 1}, 0, false) == bytecode::built_t::kept && bytecode::add_constant(builder, value, &constant) &&
+    return bytecode::begin_function(builder, core::text("made"), {.start = {1}, .end = {1}}, {}, {}, {INT32, 1}, 0) == bytecode::built_t::kept && bytecode::add_constant(builder, value, &constant) &&
            bytecode::emit(builder, {.opcode = opcode_t::load_constant, .a = 0, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = constant}, {}) == bytecode::built_t::kept &&
            bytecode::emit(builder, {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept && bytecode::end_function(builder, 1, 0) == bytecode::built_t::kept;
 }

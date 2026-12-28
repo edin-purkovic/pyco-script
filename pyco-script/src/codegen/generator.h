@@ -432,7 +432,7 @@ namespace pyco_script
         // builder refused, or `records_past` when the encoding names no more.
         [[nodiscard]] bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form);
         // The types and the constants of its host the program uses, recorded (plans/007-boundary 01 Y3), their forms
-        // and values made first; false as `_text_form_of` is.
+        // and values made first, and the functions a host can call (03-2); false as `_text_form_of` is.
         [[nodiscard]] bool _add_host_uses(_function_state_t *state);
         // The functions of its host's from `first` on, in the IR's order, so a call names one by the same index, and
         // the traps not yet added (02 B1): `_add_host_uses` adds every one last, a growth of the compile-time program's
@@ -450,8 +450,6 @@ namespace pyco_script
         // The signature's bytecode parameters and results (01-2 design §2): each declared parameter, a struct's an
         // address, then an address for each struct result; the scalar results and the write-backs. Their modes.
         [[nodiscard]] bool _signature_of(const ir::program_t *ir, const ir::signature_t &signature, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::parameter_mode_t> *modes, core::array_t<bytecode::type_t> *results);
-        // Whether a signature holds a struct, so no host calls its function (R10).
-        bool _has_structures(const ir::program_t *ir, const ir::signature_t &signature);
         // Declares the open function's slots: its frame slots in their offsets' order, then its struct parameters'
         // and its results' (01-2 design, "Changed while building"). False when refused.
         [[nodiscard]] bool _declare_slots(_function_state_t *state);

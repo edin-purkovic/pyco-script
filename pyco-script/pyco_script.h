@@ -122,28 +122,12 @@ namespace pyco_script
         scalar_t as;
     };
 
-    // How a parameter is passed (docs/language/05, "Parameters"): by value, `&`, or `&mutable`, whose value a call
-    // writes back after the function's results.
+    // How a parameter is passed (docs/language/05, "Parameters"): by value, `&`, or `&mutable`.
     enum class parameter_mode_t : uint32_t
     {
         value = 0,
         reference,
         mutable_reference,
-    };
-
-    struct parameter_t
-    {
-        value_type_t type;
-        parameter_mode_t mode;
-    };
-
-    // A function's signature as a host expects it: its parameters with their modes, and its declared results.
-    struct signature_t
-    {
-        const parameter_t *parameters;
-        uint32_t parameter_count;
-        const value_type_t *results;
-        uint32_t result_count;
     };
 
     // A place in a program's source: its file's path, and the start's and the end's line and column, from 1, columns
@@ -926,8 +910,9 @@ namespace pyco_script
     text_t unsupported_feature(const compiler_t *compiler);
     text_t fault(const compiler_t *compiler);
 
-    // Destroys a program no context is running. The trap of a call that ran it is then no longer read: trap(),
-    // trap_frame() and render_trap() read the program the last call ran.
+    // Destroys a program no context is running. What a context still holds of it stays good: the results of its last
+    // entry, and its trap's report. So the program's allocator gets its memory back when the last of those is gone,
+    // maybe later than this and on that context's thread; `release_results` lets go of them now.
     void destroy(program_t *program);
 
     // ---- calling ------------------------------------------------------------------------------------------------
@@ -940,13 +925,22 @@ namespace pyco_script
         uint32_t _index;
     };
 
-    // The function `name` a host can call, a root module's module-level function (docs/language/20, "Entry points"),
-    // when its signature is `signature`, each parameter's mode included; a zero handle for any other name or signature,
-    // so a call is never made with the wrong types. A function whose signature holds a struct or an enum is no host's
-    // to call until M5 gives hosts structs' layouts and enums' checks (docs/language/20): find gives it the zero handle
-    // under every signature.
-    // [[nodiscard]]: the handle is the only answer.
-    [[nodiscard]] function_t find(const program_t *program, text_t name, const signature_t &signature);
+    // Why a function wasn't found, or a value not made, in its caller's memory: one sentence, cut at a whole character
+    // where it is longer.
+    struct reason_t
+    {
+        uint32_t length;
+        char text[508];
+    };
+
+    // The function `name` a host can call, any function of the root module's and any method of its types, exported or
+    // not (docs/language/20, "Entry points"), when `signature` is its own: a text as a script writes it, each
+    // parameter's name before its type, `function(&mutable this main.mover, dt float) int`. A type of a script's is
+    // written with its module's path; the root module's own with it or without. A zero handle for any other, with the
+    // reason in `*why`, so a call is never made with the wrong types. No generic function's instance is found, no async
+    // one, and none that takes a function value. It reads the program and writes `*why` alone, so any number of threads
+    // may ask at once. [[nodiscard]]: the handle is the only answer.
+    [[nodiscard]] function_t find(const program_t *program, const char *name, const char *signature, reason_t *why = nullptr);
 
     struct context_options_t
     {
@@ -972,12 +966,30 @@ namespace pyco_script
     enum class call_status_t : uint32_t
     {
         none = 0,
-        returned,   // `results` holds the function's results, then a write-back for each `&mutable` parameter
+        returned,   // each result stands at its address
         trapped,    // trap() says which and where, with the call stack
-        mismatched, // the handle, a count or an argument's type is not the function's, or a bool is neither 0 nor 1: nothing ran
+        mismatched, // the handle, or a value isn't what the function takes: nothing ran, and trap_message() says why
         broken_promise, // a function of the host's did what its declaration doesn't allow: trap() says where, trap_message() what
         busy,           // a function of the host's that isn't `may_call_script` called this while an entry of the context
                         // ran: nothing ran, and that entry ends `broken_promise`
+    };
+
+    // What an entry takes and gives, by its address: one for each of its parameters and then one for each of its
+    // results, in the order its signature has them. An address is at its type's alignment; a `&mutable` parameter's and
+    // a result's is where the entry writes.
+    enum class argument_kind_t : uint32_t
+    {
+        value = 0, // as its type lies in memory: a `float32_t`, a `vector3_t`, a struct; for a span, its `span_t`
+        text,      // a `text_t`, where the parameter is a string by value or by `&`: the entry's own copy
+        owned,     // a value of the host's own that holds its strings, arrays and maps itself, a state or an array it copied:
+                   // what an entry is lent by `&mutable` it then writes where it stands (`call`)
+    };
+
+    struct argument_t
+    {
+        const void *address;
+        uint32_t size; // the value's, or a `text_t`'s: held to the signature's, so a call never reads past what it was given
+        argument_kind_t kind;
     };
 
     struct call_options_t
@@ -993,17 +1005,66 @@ namespace pyco_script
         uint64_t step_budget;
     };
 
-    // Calls `function` with `arguments`, one for each parameter, writing its results and then its write-backs to
-    // `results`, in Pyco Script's float environment whatever the thread's, which is the host's again when it returns or
-    // traps. The entry counts one level and one step. [[nodiscard]]: a trap, among them budget_exhausted and
+    // Calls `function` with `values`, `count` of them: one for each of its parameters and then one for each of its
+    // results. The entry runs in Pyco Script's float environment whatever the thread's, which is the host's again when
+    // it returns or traps, and counts one level and one step. [[nodiscard]]: a trap, among them budget_exhausted and
     // out_of_memory, or a mismatch is seen only here.
+    //
+    // Nothing runs where a value isn't what the signature has: of another size, at no address or one of no multiple of
+    // its type's alignment, holding a byte its type has no value for, a text that is no UTF-8; or where something the
+    // entry writes lies over anything else it is given but by value: of that the entry has a copy of its own.
+    // The call answers `mismatched`, and trap_message() says which value and why.
+    //
+    // **A value that holds a string, an array, a map or an interface's value is its program's,** whose constants it may
+    // name and whose types its blocks do: the program outlives it, but for what a context holds, which holds the
+    // program too. An entry of another program is given a string as a `text` and the rest made anew. A string, an array
+    // or a map that is itself an argument is refused there wherever it can be told; one that stands in another value,
+    // by a build of the library with asserts alone.
+    //
+    // A struct, an array, a map or a string by value or by `&` stays the host's. By value the entry reads a copy of
+    // its own, with a count of its own for each string, array and map in it, so the host may write its value over or
+    // let it go while the entry runs; what is lent by `&` or `&mutable` stays as it is until the entry has ended. **A
+    // result that holds a string, an array or a map is the host's to read until the next entry on the context has
+    // ended,** for an entry inside another until the host's function that started it returns; so it may be the next
+    // call's argument, and a host that keeps one longer copies it. The context gives it back, and the host nothing.
+    //
+    // A `&mutable` value is written where it stands; after a trap it holds a value of its type and nothing more is
+    // promised of it. One that holds a string, an array or a map, or a span of such elements, is one of two kinds:
+    //
+    //   - `value`, what a maker or an earlier entry gave, or was read out of it: the entry writes a copy the context
+    //     keeps, and as it returns the host's bytes become that copy's. So what the script leaves there stands as a
+    //     result does, and after a trap the host's bytes are as they were. The context's own hold is a second one, so
+    //     a script that writes into a lent array, a string or a map copies it whole, once a call. An outermost entry
+    //     refuses one the context doesn't hold.
+    //   - `owned`, the host's own: written where it stands, and the host gives it back. What a script changes every
+    //     frame is lent so. One that the context alone holds is refused. An element read out of an array or a map is
+    //     the array's or the map's, and never the host's own until it is copied.
+    //
+    // What the script lent by `&mutable` to the host's function that starts an entry is written where it stands, of
+    // either kind. An entry inside another can't tell a `value` of the host's own from one the script gave it.
     //
     // A function of the host's that is `may_call_script` may call this for the context that runs it (`context_of`),
     // and the entry stands inside the one that called it (docs/language/20, "Nested entries"): on the same stack, so
     // under the same recursion limit, and at most VM_NESTED_ENTRIES deep, past which it traps with stack_overflow and
-    // nothing ran. Its trap is that function's to read with trap(), to handle or to raise as one of its own; what was
-    // read is gone once the function returns, or starts another entry.
-    [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const call_options_t &options = {});
+    // nothing ran. It may be lent what the script lent that function, and nothing else the entries outside it hold for
+    // writing. Its trap is that function's to read with trap(), to handle or to raise as one of its own; what was read
+    // is gone once the function returns, or starts another entry.
+    [[nodiscard]] call_status_t call(context_t *context, function_t function, const argument_t *values, uint32_t count, const call_options_t &options = {});
+    // Gives back now what the last entry's results and what the host made since hold, and its trap's report, for a host
+    // that destroys a program with its allocator and keeps the context; the next entry does it otherwise.
+    void release_results(context_t *context);
+
+    // A string, an array or a map made for an entry of `program`, an argument or a part of one, by the makers that a
+    // function a script called has for its own ("inside a function a script called", below), whose words on `type`,
+    // `array` and `map` stand here. **What is made between entries is for the next one alone, and gone once that one
+    // has ended:** a host that passes a value twice makes it twice, or copies it into memory of its own. What a
+    // function of the host's makes so, for an entry it starts, is that call's as all it makes is. A type is one that
+    // the program's entry points or the functions it calls of its host's take, give or hold: a host's, which `type_of`
+    // gave, or a script's own, `type_spelled("[]main.mover")`. Each answers false, and leaves what it was to write as
+    // it was, for any other, and where the makers below do, with the reason in `*why`.
+    [[nodiscard]] bool make_text(context_t *context, text_t text, string_t *string, reason_t *why = nullptr);
+    [[nodiscard]] bool make_array(context_t *context, const program_t *program, host_type_t type, const void *elements, uint32_t count, uint32_t element_size, void *array, reason_t *why = nullptr);
+    [[nodiscard]] bool insert_entry(context_t *context, const program_t *program, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map, reason_t *why = nullptr);
 
     // ---- inside a function a script called --------------------------------------------------------------------------
     //
@@ -1046,8 +1107,9 @@ namespace pyco_script
     // gives, writes or puts into another holds it from then on. Each answers false, and leaves what it was to write as
     // it was, where the context's allocator refuses, where the value is past the most a script's may hold, where a text
     // is no UTF-8, and where an element, a key or a value is one its type doesn't have, as a `bool` of 2 is. A type
-    // that no function the program calls takes, gives or holds, the zero type among them, or parts of another size are
-    // the function's mistake: they end the entry `broken_promise`, whose message names the type.
+    // that neither a function the program calls of its host's nor one a host can call takes, gives or holds, the zero
+    // type among them, or parts of another size are the function's mistake: they end the entry `broken_promise`, whose
+    // message names the type.
     [[nodiscard]] bool make_text(host_call_t *call, text_t text, string_t *string);
     // `array` an `array_t`, `type` its own, `[]scene.node`, and `elements` its elements side by side, `element_size`
     // bytes each.
@@ -1056,9 +1118,11 @@ namespace pyco_script
     // script's own map stays as it is, and `map` is then another.
     [[nodiscard]] bool insert_entry(host_call_t *call, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map);
 
-    // The type of an array or a map that one of the host's rows gave a `text` for, what its own language calls it: for
-    // the makers above, where a function kept no `host_type_t`. Where two types are called so, as an array of each of
-    // two files' own `spot_t` is, a maker given it ends the entry `broken_promise`, and `type_of` tells them apart.
+    // The type of an array or a map by its name, for the makers: as a script writes it whole, `[]scene.node`, with the
+    // root module's path before a type of its own or without, `[string: main.mover]`; or what one of the host's rows
+    // gave as its `text`, what its own language calls it, where a function kept no `host_type_t`. Where two types are
+    // called so, as an array of each of two files' own `spot_t` is, a maker given it ends the entry `broken_promise`,
+    // and `type_of` tells them apart.
     host_type_t type_spelled(const char *spelling);
 
     // What a string, an `array_t` or a `map_t` holds, to read: good as long as it is, and no longer than the call. A

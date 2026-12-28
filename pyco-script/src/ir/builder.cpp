@@ -44,35 +44,13 @@ namespace pyco_script
             return type_in(ir, semantic::lowered(&model->types, type));
         }
 
-        // Whether a type is one no host passes or takes yet, a distinct one's included: an enum (005/03 R10) or a
-        // handle, which the signature a host gives can't name (plans/007-boundary 03 gives it both), an optional or a
-        // result (005/04 R9), an array (005/06), an interface value (006/02, AQ438: its block is the run's).
-        static bool _off_the_host(const semantic::type_table_t *types, semantic::type_t type)
+        // Whether a signature takes a function value, which no host passes yet (plans/007-boundary 03): a parameter's
+        // type alone, since a function gives none.
+        static bool _takes_a_function(const semantic::type_table_t *types, semantic::type_t signature)
         {
-            type = semantic::representation(types, type);
-            return semantic::is_enumeration(types, type) || semantic::is_handle(types, type) || semantic::is_optional(types, type) || semantic::is_result(types, type) || semantic::is_array(types, type) ||
-                   semantic::is_interface(types, type);
-        }
-
-        // Whether a signature holds such a type.
-        static bool _holds_off_the_host(const semantic::type_table_t *types, semantic::type_t signature)
-        {
-            uint32_t parameters = semantic::parameter_count(types, signature);
-            for (uint32_t index = 0; index < parameters; index++)
+            for (uint32_t index = 0; index < semantic::parameter_count(types, signature); index++)
             {
-                if (_off_the_host(types, semantic::parameter_type(types, signature, index)))
-                {
-                    return true;
-                }
-            }
-            semantic::type_t result = semantic::result_type(types, signature);
-            if (semantic::kind_of(types, result) != semantic::type_kind_t::results)
-            {
-                return _off_the_host(types, result);
-            }
-            for (uint32_t index = 0; index < semantic::result_count(types, result); index++)
-            {
-                if (_off_the_host(types, semantic::result_at(types, result, index)))
+                if (semantic::is_signature(types, semantic::parameter_type(types, signature, index)))
                 {
                     return true;
                 }
@@ -916,6 +894,8 @@ namespace pyco_script
             ir->host_types.allocator = ir->allocator;
             ir->host_constants.allocator = ir->allocator;
             ir->host_names.allocator = ir->allocator;
+            ir->entry_texts.allocator = ir->allocator;
+            ir->root_path.allocator = ir->allocator;
             ir->method_tables.allocator = ir->allocator;
             ir->method_table_functions.allocator = ir->allocator;
             ir->names.allocator = ir->allocator;
@@ -952,7 +932,8 @@ namespace pyco_script
                 .symbol = {symbol},
                 .file = place_of(row).file,
                 .name = name,
-                .callable = module == 0 && !method && !(row.flags & semantic::SYMBOL_INSTANCE) && !_holds_off_the_host(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10) or an optional (005/04 R9), nor an instance (14)
+                .callable = module == 0 && !(row.flags & semantic::SYMBOL_INSTANCE) && !_takes_a_function(types, row.type), // a method too, `mover.update`; an instance is never a host's to call (14)
+                .first_text = 0,
                 .module_path_first = path_first,
                 .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
                 .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
@@ -5280,13 +5261,13 @@ namespace pyco_script
             case semantic::type_kind_t::float64:
             case semantic::type_kind_t::string:
             case semantic::type_kind_t::handle:
+            case semantic::type_kind_t::interface:
                 return 0;
             // None of these has a text form: 10 refuses an interpolation of one, and no value is of the rest.
             case semantic::type_kind_t::none:
             case semantic::type_kind_t::error:
             case semantic::type_kind_t::untyped_integer:
             case semantic::type_kind_t::untyped_float:
-            case semantic::type_kind_t::interface:
             case semantic::type_kind_t::parameter:
             case semantic::type_kind_t::results:
             case semantic::type_kind_t::signature:
@@ -5510,6 +5491,10 @@ namespace pyco_script
                     made.kind = text_kind_t::handle;
                     named = {semantic::handle_symbol(types, type)};
                     break;
+                case semantic::type_kind_t::interface: // for an entry's values alone: 10 writes none as text
+                    made.kind = text_kind_t::interface;
+                    named = {semantic::interface_symbol(types, type)};
+                    break;
                 case semantic::type_kind_t::boolean:
                 case semantic::type_kind_t::int8:
                 case semantic::type_kind_t::int16:
@@ -5528,7 +5513,6 @@ namespace pyco_script
                 case semantic::type_kind_t::error:
                 case semantic::type_kind_t::untyped_integer:
                 case semantic::type_kind_t::untyped_float:
-                case semantic::type_kind_t::interface:
                 case semantic::type_kind_t::parameter:
                 case semantic::type_kind_t::results:
                 case semantic::type_kind_t::signature:
@@ -5841,6 +5825,25 @@ namespace pyco_script
             return kept;
         }
 
+        // A text type for each parameter of a signature and then each declared result (N1), a run of `texts` from
+        // `*first`: each made first, since making one may add others.
+        static bool _signature_texts(_builder_t *builder, semantic::type_t signature, core::array_t<uint32_t> *texts, uint32_t *first)
+        {
+            const semantic::type_table_t *types = &builder->model->types;
+            semantic::type_t result = semantic::result_type(types, signature);
+            bool several = semantic::kind_of(types, result) == semantic::type_kind_t::results;
+            uint32_t parameters = semantic::parameter_count(types, signature);
+            uint32_t values = parameters + (several ? semantic::result_count(types, result) : 1);
+            *first = texts->count;
+            bool kept = true;
+            for (uint32_t at = 0; at < values && kept && !_stopped(builder); at++)
+            {
+                semantic::type_t type = at < parameters ? semantic::parameter_type(types, signature, at) : several ? semantic::result_at(types, result, at - parameters) : result;
+                kept = core::push(texts, _text_type(builder, type));
+            }
+            return kept;
+        }
+
         // The row of a host's function: its signature, and a text type for each parameter and declared result (N1). Its
         // traps are added by `_add_host_functions`, whose program's they are numbered by.
         static bool _add_host_function(_builder_t *builder, uint32_t symbol)
@@ -5850,30 +5853,13 @@ namespace pyco_script
             const host::function_t &function = _host_function(builder, symbol);
             core::string_view_t path = _host_path(builder, function);
             semantic::type_t signature = semantic::symbol(builder->model, {symbol}).type;
-            semantic::type_t result = semantic::result_type(types, signature);
-            bool several = semantic::kind_of(types, result) == semantic::type_kind_t::results;
-            uint32_t results = several ? semantic::result_count(types, result) : 1;
             host_function_t made = {.names_first = ir->host_names.count, .module_length = path.length, .name_length = function.name.length, .type_text = UINT32_MAX, .signature = {}, .effect = function.effect, .first_text = 0, .first_trap = 0, .trap_count = 0};
             bool kept = _add_host_names(ir, path, function.name) && _signature_run(builder->model, ir, signature, &made.signature);
             if (function.type != host::NO_TYPE)
             {
                 made.type_text = _text_type(builder, semantic::parameter_type(types, signature, 0)); // a method's receiver's
             }
-            // Each text type made first, since making one may add others; then the run of them.
-            core::array_t<uint32_t> texts = {.allocator = builder->allocator};
-            uint32_t parameters = semantic::parameter_count(types, signature);
-            for (uint32_t at = 0; at < parameters + results && kept && !_stopped(builder); at++)
-            {
-                semantic::type_t type = at < parameters ? semantic::parameter_type(types, signature, at) : several ? semantic::result_at(types, result, at - parameters) : result;
-                uint32_t text = _text_type(builder, type);
-                kept = core::push(&texts, text);
-            }
-            made.first_text = ir->host_function_texts.count;
-            for (uint32_t at = 0; at < texts.count && kept; at++)
-            {
-                kept = core::push(&ir->host_function_texts, texts.data[at]);
-            }
-            core::destroy(&texts);
+            kept = kept && _signature_texts(builder, signature, &ir->host_function_texts, &made.first_text);
             uint32_t index = ir->host_functions.count;
             kept = kept && core::push(&ir->host_functions, made) && core::insert(&ir->_by_host, symbol, index);
             if (!kept)
@@ -5998,7 +5984,30 @@ namespace pyco_script
             return kept;
         }
 
-        // What the program uses of its host (plans/007-boundary 01 Y3, D18; 02 B1).
+        // The text types of each function a host may find (03-2): what each value an entry takes and gives is made of,
+        // by which it is held to the host's.
+        static bool _declare_entry_texts(_builder_t *builder)
+        {
+            program_t *ir = builder->ir;
+            core::string_view_t root = core::at(&builder->program->modules, 0).path;
+            bool kept = true;
+            for (uint32_t at = 0; at < root.length && kept; at++)
+            {
+                kept = core::push(&ir->root_path, root.data[at]);
+            }
+            for (uint32_t index = 0; index < ir->functions.count && kept && !_stopped(builder); index++)
+            {
+                function_t &function = ir->functions.data[index];
+                kept = !function.callable || _signature_texts(builder, semantic::symbol(builder->model, function.symbol).type, &ir->entry_texts, &function.first_text);
+            }
+            if (!kept)
+            {
+                _refused(builder);
+            }
+            return !_stopped(builder);
+        }
+
+        // What the program uses of its host (plans/007-boundary 01 Y3, D18; 02 B1), and what a host may call of it.
         static bool _declare_host_uses(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir)
         {
             _builder_t builder = {};
@@ -6007,7 +6016,7 @@ namespace pyco_script
             builder.registry = registry;
             builder.ir = ir;
             builder.allocator = ir->allocator;
-            return _declare_host_types(&builder) && _declare_host_constants(&builder) && _declare_host_functions(&builder);
+            return _declare_host_types(&builder) && _declare_host_constants(&builder) && _declare_host_functions(&builder) && _declare_entry_texts(&builder);
         }
 
         // An interpolation's specifier, read again from its token's text (R7), the checker having held it.

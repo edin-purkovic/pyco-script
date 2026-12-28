@@ -26,6 +26,13 @@ namespace pyco_script
             uint32_t count;
         };
 
+        bool is_programs(const verified_program_t *verified, uint64_t word)
+        {
+            const uint8_t *at = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(word));
+            const program_t *program = &verified->_program;
+            return (at >= program->block && at < program->block + program->size) || (at >= verified->_arrays && at < verified->_arrays + verified->_array_bytes) || (at >= verified->_maps && at < verified->_maps + verified->_map_bytes);
+        }
+
         uint32_t form_type(const program_t *program, uint32_t form)
         {
             const text_form_t *shown = &text_form(program, form);
@@ -79,9 +86,77 @@ namespace pyco_script
             return is_signed(type) ? static_cast<uint64_t>(static_cast<int64_t>(bits << unused) >> unused) : bits;
         }
 
-        // The walk of both entries: `settling`, it also leaves every byte that no value holds zero, which is only ever
-        // done to a value that was found whole.
-        static bool _walk(const verified_program_t *verified, uint32_t form, uint8_t *at, bool settling)
+        // Whether an interface's slot holds nothing, or a value with one of the program's own tables for `interface`,
+        // whose first entry its second word names (T4 of plans/007-boundary 03): any other would run what stands there.
+        static bool _holds_table(const program_t *program, uint32_t interface, const uint8_t *at)
+        {
+            interface_slot_t slot = {};
+            memcpy(&slot, at, sizeof(slot));
+            if (slot.block == nullptr || slot.table == nullptr)
+            {
+                return slot.block == nullptr && slot.table == nullptr;
+            }
+            // The tables' entries stand one table after the other, so their places rise.
+            uint32_t low = 0;
+            uint32_t high = method_table_count(program);
+            uintptr_t place = reinterpret_cast<uintptr_t>(slot.table);
+            while (low < high)
+            {
+                uint32_t middle = low + (high - low) / 2;
+                bool before = reinterpret_cast<uintptr_t>(method_table(program, middle).functions.data) < place;
+                low = before ? middle + 1 : low;
+                high = before ? high : middle;
+            }
+            bool found = false;
+            for (uint32_t index = low; index < method_table_count(program) && !found && method_table(program, index).functions.data == slot.table; index++)
+            {
+                found = method_table(program, index).interface == interface; // one of no member may stand where the next does
+            }
+            return found;
+        }
+
+        // What a byte at `at` that no value of `form` holds is, after where it stands: `, element 7, its field `kind`
+        // holds 9, which is no case of `tag``.
+        static void _say_wrong(const program_t *program, const _walked_t *walk, uint32_t depth, const text_form_t &form, uint64_t held, core::clipped_t *said)
+        {
+            for (uint32_t level = 0; level < depth; level++)
+            {
+                const text_form_t &whole = text_form(program, walk[level].form);
+                uint32_t part = walk[level].next - 1;
+                if (whole.kind == text_kind_t::structure)
+                {
+                    const text_child_t &field = text_child(program, whole.first_child + part);
+                    core::append(said, ", its field `");
+                    core::append(said, text_name(program, field.name_first, field.name_length));
+                    core::append(said, "`");
+                    continue;
+                }
+                core::append(said, whole.kind == text_kind_t::payload ? ", its case's value " : ", element ");
+                core::append_unsigned(said, part);
+            }
+            if (form.kind == text_kind_t::interface)
+            {
+                core::append(said, " holds an interface's value that this program didn't make");
+                return;
+            }
+            bool optional = form.kind == text_kind_t::optional;
+            bool tagged = form.kind == text_kind_t::cases || form.kind == text_kind_t::result;
+            bool negative = form.kind == text_kind_t::enumeration && is_signed(static_cast<type_t>(form.operand)) && static_cast<int64_t>(held) < 0;
+            core::append(said, optional ? " has a presence of " : tagged ? " has a tag of " : negative ? " holds -" : " holds ");
+            core::append_unsigned(said, negative ? 0 - held : held);
+            if (form.kind == text_kind_t::enumeration || form.kind == text_kind_t::cases)
+            {
+                core::append(said, ", which is no case of `");
+                core::append(said, text_name(program, form.name_first, form.name_length));
+                core::append(said, "`");
+                return;
+            }
+            core::append(said, optional ? ", which is 0 for `none` and 1 for a value" : tagged ? ", which is 0 for its success and 1 for its failure" : ", and a `bool` is 0 or 1");
+        }
+
+        // The walk of all three entries: `settling`, it also leaves every byte that no value holds zero, which is only
+        // ever done to a value that was found whole; and with `said` it writes there what the first wrong byte is.
+        static bool _walk(const verified_program_t *verified, uint32_t form, uint8_t *at, bool settling, core::clipped_t *said = nullptr)
         {
             const program_t *program = &verified->_program;
             _walked_t walk[RECORD_DEPTH_MAXIMUM + 1];
@@ -92,19 +167,17 @@ namespace pyco_script
                 if (verified->_checked_forms[form])
                 {
                     const text_form_t &shown = text_form(program, form);
+                    uint64_t wrong = 0;
+                    bool right = true;
                     switch (shown.kind)
                     {
                     case text_kind_t::scalar: // a bool's alone is checked
-                        if (*at > 1)
-                        {
-                            return false;
-                        }
+                        wrong = *at;
+                        right = *at <= 1;
                         break;
                     case text_kind_t::enumeration:
-                        if (!_has_case(verified, shown, _bits_at(static_cast<type_t>(shown.operand), at)))
-                        {
-                            return false;
-                        }
+                        wrong = _bits_at(static_cast<type_t>(shown.operand), at);
+                        right = _has_case(verified, shown, wrong);
                         break;
                     case text_kind_t::distinct:
                         form = shown.operand;
@@ -112,17 +185,15 @@ namespace pyco_script
                     case text_kind_t::optional:
                     {
                         uint32_t presence = presence_offset(verified, shown.operand);
-                        if (at[presence] > 1)
-                        {
-                            return false;
-                        }
-                        if (at[presence] == 1)
+                        wrong = at[presence];
+                        right = wrong <= 1;
+                        if (wrong == 1)
                         {
                             // The value at the payload's one field, at its start (plans/005-data 04 R5).
                             form = text_child(program, shown.first_child).form;
                             continue;
                         }
-                        if (settling)
+                        if (settling && right)
                         {
                             memset(at, 0, presence); // an empty one's value is zero, which its equality reads (R5)
                         }
@@ -135,7 +206,9 @@ namespace pyco_script
                         memcpy(&tag, at, sizeof(tag));
                         if (tag >= shown.child_count)
                         {
-                            return false;
+                            wrong = tag;
+                            right = false;
+                            break;
                         }
                         uint32_t payload = record(program, shown.operand).fields.data[tag] - RECORD_BASE;
                         uint32_t first = field_offset(verified, shown.operand, tag);
@@ -169,12 +242,23 @@ namespace pyco_script
                         walk[depth++] = {.at = span.address, .form = form, .record = NO_RECORD, .stride = span.size, .next = 0, .count = span.length};
                         break;
                     }
+                    case text_kind_t::interface:
+                        right = _holds_table(program, shown.operand, at);
+                        break;
                     case text_kind_t::string:
                     case text_kind_t::vector:
                     case text_kind_t::handle:
                     case text_kind_t::array:
                     case text_kind_t::map:
                         break; // never marked
+                    }
+                    if (!right)
+                    {
+                        if (said != nullptr)
+                        {
+                            _say_wrong(program, walk, depth, shown, wrong, said);
+                        }
+                        return false;
                     }
                 }
                 while (depth > 0 && walk[depth - 1].next == walk[depth - 1].count)
@@ -196,6 +280,11 @@ namespace pyco_script
         bool value_holds(const verified_program_t *verified, uint32_t form, const uint8_t *at)
         {
             return _walk(verified, form, const_cast<uint8_t *>(at), false);
+        }
+
+        void say_wrong_value(const verified_program_t *verified, uint32_t form, const uint8_t *at, core::clipped_t *said)
+        {
+            PYCO_SCRIPT_UNUSED(_walk(verified, form, const_cast<uint8_t *>(at), false, said));
         }
 
         bool settle_value(const verified_program_t *verified, uint32_t form, uint8_t *at)

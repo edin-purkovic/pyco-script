@@ -4,6 +4,7 @@
 // a refusal ends, with nothing leaked. The generator's fuzz and the spec suite's source fuzzes share it.
 
 #include "differential/differential.h"
+#include "scalars/scalars.h"
 #include "test_host/test_host.h"
 
 #include <pyco-script/pyco_script.h>

@@ -11,6 +11,32 @@ using namespace pyco_script;
 // characters and a line feed, so every range build_unverified gives has a position, from its file and its lines.
 constexpr uint32_t HAND_SOURCE_SIZE = 4096;
 
+// Lists a hand-built function of scalars alone among those a host can call, each value's form its type's, made once.
+static bool _listed(bytecode::builder_t *builder, uint32_t index, const hand_function_t &hand)
+{
+    uint32_t forms[bytecode::PARAMETERS_MAXIMUM + bytecode::RESULTS_MAXIMUM] = {};
+    uint32_t declared = hand.results.count - hand.write_back_count;
+    for (uint32_t at = 0; at < hand.parameters.count + declared; at++)
+    {
+        bytecode::type_t type = at < hand.parameters.count ? hand.parameters.data[at] : hand.results.data[at - hand.parameters.count];
+        if (type == bytecode::type_t::address)
+        {
+            return true;
+        }
+        uint32_t form = 0;
+        while (form < builder->text_forms.count && !(builder->text_forms.data[form].kind == bytecode::text_kind_t::scalar && builder->text_forms.data[form].operand == static_cast<uint32_t>(type)))
+        {
+            form++;
+        }
+        if (form == builder->text_forms.count && bytecode::add_text_form(builder, bytecode::text_kind_t::scalar, {}, static_cast<uint32_t>(type), {}, &form) != bytecode::built_t::kept)
+        {
+            return false;
+        }
+        forms[at] = form;
+    }
+    return bytecode::add_callable(builder, index, {.data = forms, .count = hand.parameters.count + declared});
+}
+
 bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program, const hand_memory_t *memory, bool every_row)
 {
     // The registry from the heap, so a sweep of the builder's allocations counts the builder's alone.
@@ -141,7 +167,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         // A compiled function always has its name's range, which debug info places (R15): one given none takes the
         // empty range at the file's start.
         source::range_t name_range = debug && hand.name_range.start._value == 0 ? source::range_t{.start = {1}, .end = {1}} : hand.name_range;
-        kept = bytecode::begin_function(&builder, core::text(hand.name), name_range, hand.parameters, {modes, parameters}, hand.results, hand.write_back_count, true) == bytecode::built_t::kept;
+        kept = bytecode::begin_function(&builder, core::text(hand.name), name_range, hand.parameters, {modes, parameters}, hand.results, hand.write_back_count) == bytecode::built_t::kept;
         for (uint32_t constant = 0; constant < hand.constants.count && kept; constant++)
         {
             uint32_t at = 0;
@@ -160,6 +186,11 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         }
         kept = kept && bytecode::end_function(&builder, hand.frame_size, hand.memory_size, hand.counted_first, hand.counted_count) == bytecode::built_t::kept;
     }
+    for (uint32_t index = 0; index < count && kept && !(memory && memory->unlisted); index++)
+    {
+        kept = _listed(&builder, index, functions[index]);
+    }
+    kept = kept && ((memory && memory->unlisted) || bytecode::set_root_path(&builder, core::text("main")));
     kept = kept && bytecode::finish(&builder, program) == bytecode::built_t::kept;
     bytecode::destroy(&builder);
     source::destroy(&registry);

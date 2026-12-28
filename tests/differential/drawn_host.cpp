@@ -109,13 +109,13 @@ namespace pyco_script
                     if (map)
                     {
                         _drawn_value(drawing, parts[1], bytes[1]);
-                        PYCO_SCRIPT_UNUSED(vm::insert_entry(drawing->context, form, bytes[0], bytes[1], &word));
+                        PYCO_SCRIPT_UNUSED(vm::insert_entry(drawing->context, drawing->context->program, form, bytes[0], bytes[1], &word));
                         memset(bytes, 0, sizeof(bytes));
                     }
                 }
                 if (!map)
                 {
-                    PYCO_SCRIPT_UNUSED(vm::make_array(drawing->context, form, bytes[0], count, strides[0], &word));
+                    PYCO_SCRIPT_UNUSED(vm::make_array(drawing->context, drawing->context->program, form, bytes[0], count, strides[0], &word));
                 }
                 memcpy(to, &word, sizeof(word));
                 return;
@@ -156,6 +156,7 @@ namespace pyco_script
                 return;
             }
             case bytecode::text_kind_t::span:
+            case bytecode::text_kind_t::interface: // no host's function takes one
                 return;
             }
         }

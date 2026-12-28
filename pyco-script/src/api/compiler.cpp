@@ -204,7 +204,7 @@ namespace pyco_script
             bytecode::destroy(&verified);
             return compiled;
         }
-        if (options.host && !host::give_functions(&verified, &declared, allocator))
+        if (!host::give_functions(&verified, options.host ? &declared : nullptr, allocator))
         {
             bytecode::destroy(&verified);
             return compiled_t::refused;
@@ -375,28 +375,25 @@ namespace pyco_script
         return api::text(core::view(&compiler->fault));
     }
 
+    // The last hold on a program gone, on whichever thread held it last.
+    static void _let_go(bytecode::holds_t *holds)
+    {
+        static_assert(__builtin_offsetof(program_t, holds) == 0, "a program's holds stand first, at its own address");
+        program_t *program = reinterpret_cast<program_t *>(holds);
+        bytecode::destroy(&program->verified);
+        core::free(program->allocator, program, sizeof(program_t), alignof(program_t));
+    }
+
     program_t *api::make_program(const allocator_t *allocator, bytecode::verified_program_t *verified)
     {
-        const bytecode::program_t *block = bytecode::program(verified);
-        uint32_t count = bytecode::function_count(block);
         program_t *made = static_cast<program_t *>(core::allocate(allocator, sizeof(program_t), alignof(program_t)));
-        uint8_t *callable = made && count > 0 ? static_cast<uint8_t *>(core::allocate(allocator, count, 1)) : nullptr;
-        if (!made || (count > 0 && !callable))
+        if (!made)
         {
-            core::free(allocator, made, sizeof(program_t), alignof(program_t));
             bytecode::destroy(verified);
             return nullptr;
         }
-        if (count > 0)
-        {
-            memset(callable, 0, count); // a program of no function has no bytes, and memset of a null pointer is undefined (AQ44)
-        }
-        core::view_t<const uint32_t> listed = bytecode::callable_functions(block);
-        for (uint32_t at = 0; at < listed.count; at++)
-        {
-            callable[listed.data[at]] = 1;
-        }
-        *made = {.allocator = allocator, .verified = *verified, .callable = callable, .function_count = count};
+        *made = {.holds = {.count = 1, .let_go = _let_go}, .allocator = allocator, .verified = *verified};
+        made->verified._holds = &made->holds;
         *verified = {};
         return made;
     }
@@ -405,9 +402,7 @@ namespace pyco_script
     {
         if (program)
         {
-            bytecode::destroy(&program->verified);
-            core::free(program->allocator, program->callable, program->function_count, 1);
-            core::free(program->allocator, program, sizeof(program_t), alignof(program_t));
+            bytecode::let_go(&program->verified); // the host's own hold
         }
     }
 } // namespace pyco_script

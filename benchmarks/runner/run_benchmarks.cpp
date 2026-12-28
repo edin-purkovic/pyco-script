@@ -39,15 +39,13 @@ const char *benchmark_dispatch();
 
 namespace
 {
-    const parameter_t _INT = {.type = value_type_t::int32, .mode = parameter_mode_t::value};
-    const parameter_t _ONE_INT[] = {_INT};
-    const parameter_t _THREE_INTS[] = {_INT, _INT, _INT};
-    const parameter_t _FOUR_INTS[] = {_INT, _INT, _INT, _INT};
-    const value_type_t _INT32_RESULT[] = {value_type_t::int32};
-    const value_type_t _TWO_INT32_RESULTS[] = {value_type_t::int32, value_type_t::int32};
-    const value_type_t _INT64_RESULT[] = {value_type_t::int64};
-    const value_type_t _UINT32_RESULT[] = {value_type_t::uint32};
-    const value_type_t _UINT64_RESULT[] = {value_type_t::uint64};
+    // A benchmark's entry: its signature as a host writes it, how many ints it takes, and what it gives.
+    struct _signature_t
+    {
+        const char *text;
+        uint32_t parameter_count;
+        value_type_t result;
+    };
 
     // One benchmark: its directory and program under benchmarks/, its entry, the sizes it runs at, the results checked
     // in at the two small ones (from its references at the build that added it, and the auditor's run of them for the
@@ -59,7 +57,7 @@ namespace
     {
         const char *name;
         const char *entry;
-        signature_t signature;
+        _signature_t signature;
         int32_t full[3];
         int32_t guard[3]; // about an eighth of the full size's work, which R7's growth guard times beside it
         int32_t ctest[3];
@@ -73,77 +71,72 @@ namespace
     };
 
     const _benchmark_t _BENCHMARKS[] = {
-        {"fib", "fib", {_ONE_INT, 1, _INT32_RESULT, 1}, {35}, {31}, {20}, {10}, 6765, 55, benchmarks::fib, benchmarks::fib_checked, benchmarks::fib_both_calls},
-        {"fib_iterative", "fib_iterative", {_ONE_INT, 1, _UINT64_RESULT, 1}, {50000000}, {6250000}, {90}, {45}, 2880067194370816120ull, 1134903170, benchmarks::fib_iterative, benchmarks::fib_iterative_checked, nullptr},
-        {"tak", "tak", {_THREE_INTS, 3, _INT32_RESULT, 1}, {32, 16, 8}, {28, 14, 7}, {12, 8, 4}, {9, 6, 2}, 5, 6, benchmarks::tak, benchmarks::tak_checked, nullptr},
-        {"loops", "loops", {_ONE_INT, 1, _INT64_RESULT, 1}, {5000}, {1768}, {100}, {50}, 25581, 6321, benchmarks::loops, benchmarks::loops_checked, nullptr},
-        {"primes", "primes", {_ONE_INT, 1, _INT32_RESULT, 1}, {400000}, {100000}, {2000}, {1000}, 303, 168, benchmarks::primes, benchmarks::primes_checked, nullptr},
-        {"collatz", "collatz", {_ONE_INT, 1, _INT32_RESULT, 1}, {200000}, {25000}, {2000}, {1000}, 1161, 871, benchmarks::collatz, benchmarks::collatz_checked, nullptr},
-        {"hash", "hash", {_ONE_INT, 1, _UINT32_RESULT, 1}, {20000000}, {2500000}, {10000}, {5000}, 268611349, 2368165789u, benchmarks::hash, benchmarks::hash_checked, nullptr},
-        {"mandelbrot", "mandelbrot", {_ONE_INT, 1, _INT32_RESULT, 1}, {500}, {177}, {40}, {20}, 423, 110, benchmarks::mandelbrot, benchmarks::mandelbrot_checked, nullptr},
+        {"fib", "fib", {"function(n int) int", 1, value_type_t::int32}, {35}, {31}, {20}, {10}, 6765, 55, benchmarks::fib, benchmarks::fib_checked, benchmarks::fib_both_calls},
+        {"fib_iterative", "fib_iterative", {"function(n int) uint64", 1, value_type_t::uint64}, {50000000}, {6250000}, {90}, {45}, 2880067194370816120ull, 1134903170, benchmarks::fib_iterative, benchmarks::fib_iterative_checked, nullptr},
+        {"tak", "tak", {"function(a int, b int, c int) int", 3, value_type_t::int32}, {32, 16, 8}, {28, 14, 7}, {12, 8, 4}, {9, 6, 2}, 5, 6, benchmarks::tak, benchmarks::tak_checked, nullptr},
+        {"loops", "loops", {"function(n int) int64", 1, value_type_t::int64}, {5000}, {1768}, {100}, {50}, 25581, 6321, benchmarks::loops, benchmarks::loops_checked, nullptr},
+        {"primes", "primes", {"function(n int) int", 1, value_type_t::int32}, {400000}, {100000}, {2000}, {1000}, 303, 168, benchmarks::primes, benchmarks::primes_checked, nullptr},
+        {"collatz", "collatz", {"function(n int) int", 1, value_type_t::int32}, {200000}, {25000}, {2000}, {1000}, 1161, 871, benchmarks::collatz, benchmarks::collatz_checked, nullptr},
+        {"hash", "hash", {"function(n int) uint32", 1, value_type_t::uint32}, {20000000}, {2500000}, {10000}, {5000}, 268611349, 2368165789u, benchmarks::hash, benchmarks::hash_checked, nullptr},
+        {"mandelbrot", "mandelbrot", {"function(n int) int", 1, value_type_t::int32}, {500}, {177}, {40}, {20}, 423, 110, benchmarks::mandelbrot, benchmarks::mandelbrot_checked, nullptr},
         // A counted value's costs (plans/005-data 06 R26), sized from the shipped VM's figures
         // (snapshots/005-05-measure/ run_vm.log, 06-1b at 17:57 on 2026-11-13); calls_16 by README's rule from 12-1's
         // first run (C++ 6.70 ms at 9,000,000, Pyco Script 192 ms, 12 R1), so 15,000,000 as the others.
-        {"appended", "appended", {_ONE_INT, 1, _INT32_RESULT, 1}, {40000000}, {5000000}, {1000}, {500}, 1000, 500, benchmarks::appended, benchmarks::appended_checked, nullptr, "counted/counted.pyco"},
-        {"passed", "passed", {_ONE_INT, 1, _INT32_RESULT, 1}, {9000000}, {1125000}, {1000}, {500}, 3000, 1500, benchmarks::passed, benchmarks::passed_checked, nullptr, "counted/counted.pyco"},
-        {"calls_0", "calls_0", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
-        {"calls_1", "calls_1", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
-        {"calls_4", "calls_4", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
-        {"calls_16", "calls_16", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"appended", "appended", {"function(n int) int", 1, value_type_t::int32}, {40000000}, {5000000}, {1000}, {500}, 1000, 500, benchmarks::appended, benchmarks::appended_checked, nullptr, "counted/counted.pyco"},
+        {"passed", "passed", {"function(n int) int", 1, value_type_t::int32}, {9000000}, {1125000}, {1000}, {500}, 3000, 1500, benchmarks::passed, benchmarks::passed_checked, nullptr, "counted/counted.pyco"},
+        {"calls_0", "calls_0", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_1", "calls_1", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_4", "calls_4", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_16", "calls_16", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
         // R7's array kernels (06 R7, R26), sized from R7's design figures (snapshots/005-06-measure/run.log) until the
         // stage's run alone measures the shipped VM's.
-        {"sum_index", "sum_index", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
-        {"sum_for", "sum_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
-        {"pushed", "pushed", {_ONE_INT, 1, _INT32_RESULT, 1}, {32000}, {4000}, {20}, {10}, 20190, 10045, benchmarks::pushed, benchmarks::pushed_checked, nullptr, "arrays/arrays.pyco"},
-        {"sieve", "sieve", {_ONE_INT, 1, _INT32_RESULT, 1}, {9000000}, {1125000}, {2000}, {1000}, 303, 168, benchmarks::sieve, benchmarks::sieve_checked, nullptr, "arrays/arrays.pyco"},
+        {"sum_index", "sum_index", {"function(n int) int", 1, value_type_t::int32}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
+        {"sum_for", "sum_for", {"function(n int) int", 1, value_type_t::int32}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
+        {"pushed", "pushed", {"function(n int) int", 1, value_type_t::int32}, {32000}, {4000}, {20}, {10}, 20190, 10045, benchmarks::pushed, benchmarks::pushed_checked, nullptr, "arrays/arrays.pyco"},
+        {"sieve", "sieve", {"function(n int) int", 1, value_type_t::int32}, {9000000}, {1125000}, {2000}, {1000}, 303, 168, benchmarks::sieve, benchmarks::sieve_checked, nullptr, "arrays/arrays.pyco"},
         // A fixed array's (005/06-2c), sum_index's sizes until the stage's run alone measures them; its reference.
-        {"fixed_index", "fixed_index", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
-        {"fixed_for", "fixed_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
+        {"fixed_index", "fixed_index", {"function(n int) int", 1, value_type_t::int32}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
+        {"fixed_for", "fixed_for", {"function(n int) int", 1, value_type_t::int32}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
         // R36's kernels, sized by README's rule in 06-2a's window (C++ 15.8 and 61.2 ns a copy); n(n+1)/2 mod 65536.
-        {"copied_under", "copied_under", {_ONE_INT, 1, _INT32_RESULT, 1}, {700000}, {87500}, {20}, {10}, 210, 55, benchmarks::copied_under, benchmarks::copied_under_checked, nullptr, "constants/constants.pyco"},
-        {"copied_over", "copied_over", {_ONE_INT, 1, _INT32_RESULT, 1}, {200000}, {25000}, {20}, {10}, 210, 55, benchmarks::copied_over, benchmarks::copied_over_checked, nullptr, "constants/constants.pyco"},
+        {"copied_under", "copied_under", {"function(n int) int", 1, value_type_t::int32}, {700000}, {87500}, {20}, {10}, 210, 55, benchmarks::copied_under, benchmarks::copied_under_checked, nullptr, "constants/constants.pyco"},
+        {"copied_over", "copied_over", {"function(n int) int", 1, value_type_t::int32}, {200000}, {25000}, {20}, {10}, 210, 55, benchmarks::copied_over, benchmarks::copied_over_checked, nullptr, "constants/constants.pyco"},
         // Q6's kernel on 08-1's rows (plans/005-data 08): 10,000 particles, the full size by README's rule from Q6's
         // C++ figure (2.84 ms for 500 steps, snapshots/005-08-1-plan.md), so 2,000 steps; its results from the C++
         // references.
-        {"particles", "particles", {_ONE_INT, 1, _UINT32_RESULT, 1}, {3100}, {388}, {4}, {2}, 941628277, 2892580877u, benchmarks::particles, benchmarks::particles_checked, nullptr},
+        {"particles", "particles", {"function(n int) uint32", 1, value_type_t::uint32}, {3100}, {388}, {4}, {2}, 941628277, 2892580877u, benchmarks::particles, benchmarks::particles_checked, nullptr},
         // Q6's matrix kernels on 08-2's rows: `m * v` over 1,000 points and `m * r` over 100 frames, the full sizes by
         // README's rule from 12-1's first run (C++ 3.22 ms at 3,000 and 6.72 ms at 21,000 rounds, 12 R1), so 11,000 and
         // 35,000; their results from the C++ references.
-        {"transforms", "transforms", {_ONE_INT, 1, _UINT32_RESULT, 1}, {11000}, {1375}, {4}, {2}, 2157707845u, 3449553477u, benchmarks::transforms, benchmarks::transforms_checked, nullptr, "matrices/matrices.pyco"},
-        {"compositions", "compositions", {_ONE_INT, 1, _UINT32_RESULT, 1}, {35000}, {4375}, {4}, {2}, 129708389, 1681600869, benchmarks::compositions, benchmarks::compositions_checked, nullptr, "matrices/matrices.pyco"},
+        {"transforms", "transforms", {"function(n int) uint32", 1, value_type_t::uint32}, {11000}, {1375}, {4}, {2}, 2157707845u, 3449553477u, benchmarks::transforms, benchmarks::transforms_checked, nullptr, "matrices/matrices.pyco"},
+        {"compositions", "compositions", {"function(n int) uint32", 1, value_type_t::uint32}, {35000}, {4375}, {4}, {2}, 129708389, 1681600869, benchmarks::compositions, benchmarks::compositions_checked, nullptr, "matrices/matrices.pyco"},
         // W13's kernels (plans/005-data 12 R2), their full sizes by README's rule from 12-1's first run (12 R1, the
         // README's set gives each figure), their guard sizes an eighth of that, their results from the C++ references.
-        {"nbody", "nbody", {_ONE_INT, 1, _UINT32_RESULT, 1}, {3500}, {438}, {4}, {2}, 3489524275u, 2534046579u, benchmarks::nbody, benchmarks::nbody_checked, nullptr},
-        {"words", "words", {_ONE_INT, 1, _UINT32_RESULT, 1}, {230000}, {28750}, {100}, {50}, 4130638859u, 333478230, benchmarks::words, benchmarks::words_checked, nullptr},
-        {"sorted_structs", "sorted_structs", {_ONE_INT, 1, _UINT32_RESULT, 1}, {330000}, {41250}, {100}, {50}, 1586736692, 2442673782u, benchmarks::sorted_structs, benchmarks::sorted_structs_checked, nullptr, "sorted/sorted.pyco"},
-        {"sorted_keys", "sorted_keys", {_ONE_INT, 1, _UINT32_RESULT, 1}, {340000}, {42500}, {100}, {50}, 3265865914u, 3521170469u, benchmarks::sorted_keys, benchmarks::sorted_keys_checked, nullptr, "sorted/sorted.pyco"},
-        {"built", "built", {_ONE_INT, 1, _UINT32_RESULT, 1}, {80000}, {10000}, {100}, {50}, 2120311223, 3552820392u, benchmarks::built, benchmarks::built_checked, nullptr},
-        {"states", "states", {_ONE_INT, 1, _UINT32_RESULT, 1}, {4200}, {525}, {4}, {2}, 3458304882u, 806186045, benchmarks::states, benchmarks::states_checked, nullptr},
+        {"nbody", "nbody", {"function(n int) uint32", 1, value_type_t::uint32}, {3500}, {438}, {4}, {2}, 3489524275u, 2534046579u, benchmarks::nbody, benchmarks::nbody_checked, nullptr},
+        {"words", "words", {"function(n int) uint32", 1, value_type_t::uint32}, {230000}, {28750}, {100}, {50}, 4130638859u, 333478230, benchmarks::words, benchmarks::words_checked, nullptr},
+        {"sorted_structs", "sorted_structs", {"function(n int) uint32", 1, value_type_t::uint32}, {330000}, {41250}, {100}, {50}, 1586736692, 2442673782u, benchmarks::sorted_structs, benchmarks::sorted_structs_checked, nullptr, "sorted/sorted.pyco"},
+        {"sorted_keys", "sorted_keys", {"function(n int) uint32", 1, value_type_t::uint32}, {340000}, {42500}, {100}, {50}, 3265865914u, 3521170469u, benchmarks::sorted_keys, benchmarks::sorted_keys_checked, nullptr, "sorted/sorted.pyco"},
+        {"built", "built", {"function(n int) uint32", 1, value_type_t::uint32}, {80000}, {10000}, {100}, {50}, 2120311223, 3552820392u, benchmarks::built, benchmarks::built_checked, nullptr},
+        {"states", "states", {"function(n int) uint32", 1, value_type_t::uint32}, {4200}, {525}, {4}, {2}, 3458304882u, 806186045, benchmarks::states, benchmarks::states_checked, nullptr},
         // calls_1's loop through a function value (plans/006-abstraction 01 R2), its sizes calls_1's, held to 1.12 of
         // it in the stage's window.
-        {"calls_through", "calls_through", {_ONE_INT, 1, _INT32_RESULT, 1}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
+        {"calls_through", "calls_through", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
         // M4b's kernels (plans/006-abstraction 05 X13), their sizes by the same rule, their results from the C++
         // references.
-        {"sorted_by", "sorted_by", {_ONE_INT, 1, _UINT32_RESULT, 1}, {240000}, {30000}, {100}, {50}, 3214509021u, 1437346885, benchmarks::sorted_by, benchmarks::sorted_by_checked, nullptr, "sorted_by/sorted_by.pyco"},
-        {"sorted_by_captured", "sorted_by_captured", {_ONE_INT, 1, _UINT32_RESULT, 1}, {240000}, {30000}, {100}, {50}, 3214509021u, 1437346885, benchmarks::sorted_by_captured, benchmarks::sorted_by_captured_checked, nullptr, "sorted_by/sorted_by.pyco"},
-        {"shapes", "shapes", {_ONE_INT, 1, _UINT32_RESULT, 1}, {20000}, {2500}, {4}, {2}, 1207093320, 1203910816, benchmarks::shapes, benchmarks::shapes_checked, nullptr, "shapes/shapes.pyco"},
-        {"shapes_grown", "shapes_grown", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000}, {1250}, {4}, {2}, 1215368976, 1212209216, benchmarks::shapes_grown, benchmarks::shapes_grown_checked, nullptr, "shapes/shapes.pyco"},
-        {"baked", "baked", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::baked, benchmarks::baked_checked, nullptr, "baked/baked.pyco"},
-        {"unbaked", "unbaked", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::unbaked, benchmarks::unbaked_checked, nullptr, "baked/baked.pyco"},
+        {"sorted_by", "sorted_by", {"function(n int) uint32", 1, value_type_t::uint32}, {240000}, {30000}, {100}, {50}, 3214509021u, 1437346885, benchmarks::sorted_by, benchmarks::sorted_by_checked, nullptr, "sorted_by/sorted_by.pyco"},
+        {"sorted_by_captured", "sorted_by_captured", {"function(n int) uint32", 1, value_type_t::uint32}, {240000}, {30000}, {100}, {50}, 3214509021u, 1437346885, benchmarks::sorted_by_captured, benchmarks::sorted_by_captured_checked, nullptr, "sorted_by/sorted_by.pyco"},
+        {"shapes", "shapes", {"function(n int) uint32", 1, value_type_t::uint32}, {20000}, {2500}, {4}, {2}, 1207093320, 1203910816, benchmarks::shapes, benchmarks::shapes_checked, nullptr, "shapes/shapes.pyco"},
+        {"shapes_grown", "shapes_grown", {"function(n int) uint32", 1, value_type_t::uint32}, {10000}, {1250}, {4}, {2}, 1215368976, 1212209216, benchmarks::shapes_grown, benchmarks::shapes_grown_checked, nullptr, "shapes/shapes.pyco"},
+        {"baked", "baked", {"function(n int) uint32", 1, value_type_t::uint32}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::baked, benchmarks::baked_checked, nullptr, "baked/baked.pyco"},
+        {"unbaked", "unbaked", {"function(n int) uint32", 1, value_type_t::uint32}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::unbaked, benchmarks::unbaked_checked, nullptr, "baked/baked.pyco"},
         // A host's functions called from a script (plans/007-boundary 02), their sizes by the same rule.
-        {"host_numbers", "host_numbers", {_ONE_INT, 1, _INT32_RESULT, 1}, {21000000}, {2625000}, {1000}, {500}, 500, 250, benchmarks::host_numbers, benchmarks::host_numbers_checked, nullptr, "hosted/hosted.pyco"},
-        {"host_struct", "host_struct", {_ONE_INT, 1, _INT32_RESULT, 1}, {21000000}, {2625000}, {1000}, {500}, 999, 499, benchmarks::host_struct, benchmarks::host_struct_checked, nullptr, "hosted/hosted.pyco"},
-        {"host_property", "host_property", {_ONE_INT, 1, _INT32_RESULT, 1}, {13000000}, {1625000}, {1000}, {500}, 500, 250, benchmarks::host_property, benchmarks::host_property_checked, nullptr, "hosted/hosted.pyco"},
-        {"host_interface", "host_interface", {_ONE_INT, 1, _INT32_RESULT, 1}, {21000000}, {2625000}, {1000}, {500}, 2500, 1250, benchmarks::host_interface, benchmarks::host_interface_checked, nullptr, "hosted/hosted.pyco"},
-        {"host_text", "host_text", {_ONE_INT, 1, _INT32_RESULT, 1}, {1000000}, {125000}, {1000}, {500}, 5000, 2500, benchmarks::host_text, benchmarks::host_text_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_numbers", "host_numbers", {"function(n int) int", 1, value_type_t::int32}, {21000000}, {2625000}, {1000}, {500}, 500, 250, benchmarks::host_numbers, benchmarks::host_numbers_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_struct", "host_struct", {"function(n int) int", 1, value_type_t::int32}, {21000000}, {2625000}, {1000}, {500}, 999, 499, benchmarks::host_struct, benchmarks::host_struct_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_property", "host_property", {"function(n int) int", 1, value_type_t::int32}, {13000000}, {1625000}, {1000}, {500}, 500, 250, benchmarks::host_property, benchmarks::host_property_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_interface", "host_interface", {"function(n int) int", 1, value_type_t::int32}, {21000000}, {2625000}, {1000}, {500}, 2500, 1250, benchmarks::host_interface, benchmarks::host_interface_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_text", "host_text", {"function(n int) int", 1, value_type_t::int32}, {1000000}, {125000}, {1000}, {500}, 5000, 2500, benchmarks::host_text, benchmarks::host_text_checked, nullptr, "hosted/hosted.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
-
-    text_t _text(const char *text)
-    {
-        return {.data = text, .length = static_cast<uint32_t>(strlen(text))};
-    }
 
     // A value's bits as benchmarks.h gives a reference's: a signed type's sign-extended, an unsigned one's
     // zero-extended.
@@ -201,7 +194,7 @@ namespace
         function_t entry;
     };
 
-    bool _compile(test::context_t *context, const char *path, const char *entry, const signature_t &signature, bool unoptimized, _compiled_t *compiled)
+    bool _compile(test::context_t *context, const char *path, const char *entry, const char *signature, bool unoptimized, _compiled_t *compiled)
     {
         *compiled = {};
         uint32_t length = 0;
@@ -219,11 +212,12 @@ namespace
             printf("pyco-script-benchmark-tests: %s did not compile (%u): %.*s\n", path, static_cast<uint32_t>(status), static_cast<int>(diagnostics.length), diagnostics.data);
             return false;
         }
-        compiled->entry = find(compiled->program, _text(entry), signature);
+        reason_t why = {};
+        compiled->entry = find(compiled->program, entry, signature, &why);
         compiled->machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
         if (!compiled->entry._program || !compiled->machine)
         {
-            printf("pyco-script-benchmark-tests: %s's entry %s not found with its signature, or no context\n", path, entry);
+            printf("pyco-script-benchmark-tests: %s: %.*s, or no context\n", path, static_cast<int>(why.length), why.text);
             return false;
         }
         return true;
@@ -237,16 +231,24 @@ namespace
         *compiled = {};
     }
 
-    // The entry called with `arguments`: its result's bits into `bits`; false when it did not return.
-    bool _run(const _compiled_t &compiled, const signature_t &signature, const int32_t *arguments, uint64_t *bits)
+    // A host's value for an entry, by its address.
+    template <typename T> argument_t _given(const T *value)
     {
-        value_t values[3] = {};
+        return {.address = value, .size = sizeof(T), .kind = argument_kind_t::value};
+    }
+
+    // The entry called with `arguments`: its result's bits into `bits`; false when it did not return.
+    bool _run(const _compiled_t &compiled, const _signature_t &signature, const int32_t *arguments, uint64_t *bits)
+    {
+        argument_t values[4] = {};
         for (uint32_t index = 0; index < signature.parameter_count; index++)
         {
-            values[index] = {.type = value_type_t::int32, .as = {.int32 = arguments[index]}};
+            values[index] = _given(&arguments[index]);
         }
-        value_t result = {};
-        call_status_t status = call(compiled.machine, compiled.entry, values, signature.parameter_count, &result, 1);
+        value_t result = {.type = signature.result, .as = {}};
+        bool wide = signature.result == value_type_t::int64 || signature.result == value_type_t::uint64;
+        values[signature.parameter_count] = {.address = &result.as, .size = wide ? 8u : 4u, .kind = argument_kind_t::value};
+        call_status_t status = call(compiled.machine, compiled.entry, values, signature.parameter_count + 1);
         *bits = _bits_of(result);
         return status == call_status_t::returned;
     }
@@ -515,7 +517,7 @@ namespace
         {
             uint64_t ctest_result = 0;
             uint64_t second_result = 0;
-            if (!_compile(context, program, benchmark.entry, benchmark.signature, level == 0, &levels[level]))
+            if (!_compile(context, program, benchmark.entry, benchmark.signature.text, level == 0, &levels[level]))
             {
                 wrong = _UNCOMPILED;
             }
@@ -569,9 +571,10 @@ namespace
         _boundary_t *boundary = static_cast<_boundary_t *>(user_data);
         for (uint32_t index = 0; index < _BOUNDARY_CALLS; index++)
         {
-            value_t result = {};
-            boundary->returned = call(boundary->compiled->machine, boundary->nothing, nullptr, 0, &result, 1) == call_status_t::returned && boundary->returned;
-            boundary->sum += result.as.int32;
+            int32_t result = 0;
+            const argument_t values[] = {_given(&result)};
+            boundary->returned = call(boundary->compiled->machine, boundary->nothing, values, 1) == call_status_t::returned && boundary->returned;
+            boundary->sum += result;
         }
     }
 
@@ -581,10 +584,11 @@ namespace
         for (uint32_t index = 0; index < _BOUNDARY_CALLS; index++)
         {
             int32_t first = static_cast<int32_t>(index & 0xFFFF);
-            value_t arguments[4] = {{.type = value_type_t::int32, .as = {.int32 = first}}, {.type = value_type_t::int32, .as = {.int32 = 1}}, {.type = value_type_t::int32, .as = {.int32 = 2}}, {.type = value_type_t::int32, .as = {.int32 = 3}}};
-            value_t results[2] = {};
-            boundary->returned = call(boundary->compiled->machine, boundary->four, arguments, 4, results, 2) == call_status_t::returned && boundary->returned;
-            boundary->sum += results[0].as.int32 + results[1].as.int32;
+            const int32_t arguments[4] = {first, 1, 2, 3};
+            int32_t results[2] = {};
+            const argument_t values[] = {_given(&arguments[0]), _given(&arguments[1]), _given(&arguments[2]), _given(&arguments[3]), _given(&results[0]), _given(&results[1])};
+            boundary->returned = call(boundary->compiled->machine, boundary->four, values, 6) == call_status_t::returned && boundary->returned;
+            boundary->sum += results[0] + results[1];
         }
     }
 
@@ -619,22 +623,20 @@ namespace
 // `--benchmark`, in nanoseconds a call.
 void the_boundary_is_timed(test::context_t *context)
 {
-    const parameter_t *no_parameters = nullptr;
-    const signature_t nothing_signature = {no_parameters, 0, _INT32_RESULT, 1};
-    const signature_t four_signature = {_FOUR_INTS, 4, _TWO_INT32_RESULTS, 2};
     _compiled_t compiled = {};
-    bool made = _compile(context, "boundary/boundary.pyco", "nothing", nothing_signature, false, &compiled);
+    bool made = _compile(context, "boundary/boundary.pyco", "nothing", "function() int", false, &compiled);
     PYCO_SCRIPT_CHECK(context, made);
     if (!made)
     {
         _release(&compiled);
         return;
     }
-    _boundary_t boundary = {.compiled = &compiled, .nothing = compiled.entry, .four = find(compiled.program, _text("four"), four_signature), .sum = 0, .returned = true};
+    _boundary_t boundary = {.compiled = &compiled, .nothing = compiled.entry, .four = find(compiled.program, "four", "function(a int, b int, c int, d int) (int, int)"), .sum = 0, .returned = true};
     PYCO_SCRIPT_CHECK(context, boundary.four._program != nullptr);
-    value_t arguments[4] = {{.type = value_type_t::int32, .as = {.int32 = 5}}, {.type = value_type_t::int32, .as = {.int32 = 6}}, {.type = value_type_t::int32, .as = {.int32 = 7}}, {.type = value_type_t::int32, .as = {.int32 = 8}}};
-    value_t results[2] = {};
-    PYCO_SCRIPT_CHECK(context, boundary.four._program && call(compiled.machine, boundary.four, arguments, 4, results, 2) == call_status_t::returned && results[0].as.int32 == 11 && results[1].as.int32 == 15);
+    const int32_t arguments[4] = {5, 6, 7, 8};
+    int32_t results[2] = {};
+    const argument_t values[] = {_given(&arguments[0]), _given(&arguments[1]), _given(&arguments[2]), _given(&arguments[3]), _given(&results[0]), _given(&results[1])};
+    PYCO_SCRIPT_CHECK(context, boundary.four._program && call(compiled.machine, boundary.four, values, 6) == call_status_t::returned && results[0] == 11 && results[1] == 15);
     if (_benchmarking && boundary.four._program)
     {
         _times_t nothing = _time(_call_nothing, &boundary);
@@ -904,7 +906,7 @@ void the_compile_is_timed(test::context_t *context)
 // fixtures are benchmarks/runner/fixtures/ and fixtures.cpp.
 void the_runner_reports_a_wrong_benchmark(test::context_t *context)
 {
-    const signature_t one_int = {_ONE_INT, 1, _INT32_RESULT, 1};
+    const _signature_t one_int = {"function(n int) int", 1, value_type_t::int32};
     const _benchmark_t right = {"identity", "identity", one_int, {5}, {5}, {5}, {6}, 5, 6, benchmarks::identity, benchmarks::identity_checked, nullptr, "runner/fixtures/identity.pyco"};
     const _benchmark_t wrong_result = {"off_by_one", "off_by_one", one_int, {5}, {5}, {5}, {6}, 5, 6, benchmarks::identity, benchmarks::identity_checked, nullptr, "runner/fixtures/off_by_one.pyco"};
     const _benchmark_t wrong_checked_in = {"identity", "identity", one_int, {5}, {5}, {5}, {6}, 5, 7, benchmarks::identity, benchmarks::identity_checked, nullptr, "runner/fixtures/identity.pyco"};

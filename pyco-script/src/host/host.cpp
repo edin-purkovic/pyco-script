@@ -833,52 +833,12 @@ namespace pyco_script
             return _same_traps(held, called, function);
         }
 
-        // Each type of the host's that `form` and `type`, one type to both, are made of, its form kept by its name:
-        // a value of it is what a function may have to make, an array of a struct's field's type included. Each type is
-        // gone into once, so a struct that names another many times costs its fields.
-        static bool _keep_forms(bytecode::verified_program_t *program, const declarations_t *declarations, uint32_t form, uint32_t type, core::array_t<uint32_t> *pairs)
-        {
-            const bytecode::program_t *block = bytecode::program(program);
-            core::clear(pairs);
-            bool kept = core::push(pairs, form) && core::push(pairs, type);
-            while (kept && pairs->count > 0)
-            {
-                uint32_t number = pairs->data[pairs->count - 1];
-                uint32_t own = pairs->data[pairs->count - 2];
-                pairs->count -= 2;
-                const type_t &host = declarations->types.data[number];
-                uint64_t known = bytecode::name_hash(host.name);
-                if (bytecode::host_type_form(program, known) != bytecode::NO_TYPE_FORM)
-                {
-                    continue;
-                }
-                kept = bytecode::set_host_type_form(program, known, own);
-                const bytecode::text_form_t shown = bytecode::text_form(block, own);
-                bool structure = host.kind == type_kind_t::structure;
-                for (uint32_t child = 0; structure && child < shown.child_count && kept; child++)
-                {
-                    kept = core::push(pairs, bytecode::text_child(block, shown.first_child + child).form) && core::push(pairs, declarations->fields.data[host.first + child].type);
-                }
-                const uint32_t parts[2] = {host.element, host.value};
-                bool pair = host.kind == type_kind_t::map || host.kind == type_kind_t::result;
-                bool made = pair || host.kind == type_kind_t::optional || host.kind == type_kind_t::fixed || host.kind == type_kind_t::array || host.kind == type_kind_t::span;
-                for (uint32_t part = 0; made && part < (pair ? 2u : 1u) && kept; part++)
-                {
-                    uint32_t child = bytecode::text_child(block, shown.first_child + part).form;
-                    child = host.kind == type_kind_t::result ? bytecode::text_child(block, bytecode::text_form(block, child).first_child).form : child; // a payload's one value
-                    kept = core::push(pairs, child) && core::push(pairs, parts[part]);
-                }
-            }
-            return kept;
-        }
-
         bool give_functions(bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch)
         {
             const bytecode::program_t *block = bytecode::program(program);
             uint32_t functions = bytecode::host_function_count(block);
             bool refused = false;
             bytecode::forget_host(program);
-            core::array_t<uint32_t> pairs = {.allocator = scratch};
             for (uint32_t index = 0; index < functions && !refused; index++)
             {
                 const bytecode::host_function_t called = bytecode::host_function(block, index);
@@ -891,15 +851,13 @@ namespace pyco_script
                     bytecode::set_host_function(program, index, function.called, function.function_data);
                     for (uint32_t at = 0; at < called.forms.count && !refused; at++)
                     {
-                        uint32_t taken = at < function.parameter_count ? declarations->parameters.data[function.first_parameter + at].type : declarations->results.data[function.first_result + at - function.parameter_count];
-                        core::string_view_t name = at < function.parameter_count ? declarations->parameters.data[function.first_parameter + at].name : core::string_view_t{};
-                        refused = !_keep_forms(program, declarations, called.forms.data[at], taken, &pairs) || !bytecode::keep_host_name(program, name);
+                        refused = !bytecode::keep_host_name(program, at < function.parameter_count ? declarations->parameters.data[function.first_parameter + at].name : core::string_view_t{});
                     }
                 }
             }
-            core::destroy(&pairs);
-            // The names of the types its functions make values of, for a breach that says which one it was.
-            for (uint32_t at = 0; at < declarations->asked.count && functions > 0 && !refused; at++)
+            refused = refused || !keep_types(program, scratch);
+            // The names of the types a host makes values of, for a breach that says which one it was.
+            for (uint32_t at = 0; declarations != nullptr && at < declarations->asked.count && functions + bytecode::callable_count(block) > 0 && !refused; at++)
             {
                 const asked_t &asked = declarations->asked.data[at];
                 core::string_view_t name = declarations->types.data[asked.type].name;

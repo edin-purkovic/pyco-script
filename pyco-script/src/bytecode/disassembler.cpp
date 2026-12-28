@@ -1462,6 +1462,19 @@ namespace pyco_script
                 _host_trap_name(disassembly, index);
                 _text(disassembly, core::text("\n"));
             }
+            // `callable main: forms 0, 2`, a function a host can call, its values' forms (03-2).
+            for (uint32_t index = 0; index < callable_count(program); index++)
+            {
+                const callable_t entry = callable(program, index);
+                _text(disassembly, core::text("callable "));
+                disassembly->kept = disassembly->kept && core::append_escaped(disassembly->out, function(program, entry.function).name);
+                for (uint32_t at = 0; at < entry.forms.count; at++)
+                {
+                    _text(disassembly, core::text(at == 0 ? ": forms " : ", "));
+                    _unsigned(disassembly, entry.forms.data[at]);
+                }
+                _text(disassembly, core::text("\n"));
+            }
         }
 
         bool disassemble(const program_t *program, const source::registry_t *registry, core::string_builder_t *out)

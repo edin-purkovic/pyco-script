@@ -3,6 +3,7 @@
 // (programs.cpp): a host's files in memory, as the public API's source_files_t reads them, and a text compiled through
 // the API.
 
+#include "scalars/scalars.h"
 #include "test/test.h"
 
 #include <pyco-script/pyco_script.h>
@@ -53,7 +54,7 @@ void nested_optionals_compile_to_their_limit(pyco_script::test::context_t *conte
 void a_method_is_found_by_no_host(pyco_script::test::context_t *context);
 void a_distinct_scalar_is_called_as_its_base(pyco_script::test::context_t *context);
 void a_function_with_an_enum_is_found_by_no_host(pyco_script::test::context_t *context);
-void a_function_with_an_interface_is_found_by_no_host(pyco_script::test::context_t *context);
+void a_function_with_an_interface_is_a_hosts_to_call(pyco_script::test::context_t *context);
 void compiling_runs_in_pycos_float_environment(pyco_script::test::context_t *context);
 void a_compilation_and_its_run_never_default_to_the_heap(pyco_script::test::context_t *context);
 void every_limit_is_decided_alike_at_both_levels(pyco_script::test::context_t *context);
@@ -100,6 +101,33 @@ void a_functions_type_is_its_signature(pyco_script::test::context_t *context);
 void typed_functions_take_and_give_every_value(pyco_script::test::context_t *context);
 // nested_tests.cpp: an entry a host's function starts inside the one that called it.
 void an_entry_stands_inside_another(pyco_script::test::context_t *context);
+// entry_tests.cpp: a host's call of a script's function, every value by its address.
+void a_function_is_found_by_its_signature(pyco_script::test::context_t *context);
+void an_entry_takes_and_gives_every_kind_of_value(pyco_script::test::context_t *context);
+void an_entry_is_refused_before_it_runs(pyco_script::test::context_t *context);
+void an_entry_inside_another_takes_what_it_was_lent(pyco_script::test::context_t *context);
+void what_an_entry_gave_stands_until_the_next_has_ended(pyco_script::test::context_t *context);
+void a_program_lives_while_what_it_gave_stands(pyco_script::test::context_t *context);
+
+// keeping_tests.cpp: whose a string, an array or a map is once it has crossed to a host and back.
+void what_a_script_fills_is_the_contexts_or_its_hosts(pyco_script::test::context_t *context);
+void what_is_lent_for_writing_is_held_as_its_host_says(pyco_script::test::context_t *context);
+void what_a_host_makes_is_for_the_next_entry(pyco_script::test::context_t *context);
+void what_a_host_makes_of_another_program_holds_it(pyco_script::test::context_t *context);
+void what_a_host_owns_outlives_the_entry_around(pyco_script::test::context_t *context);
+void what_is_read_out_of_a_result_is_the_contexts(pyco_script::test::context_t *context);
+void a_call_grows_with_what_it_is_lent(pyco_script::test::context_t *context);
+
+// crossing_tests.cpp: a value of every type through every mode of an entry.
+void every_type_crosses_by_every_mode(pyco_script::test::context_t *context);
+void drawn_types_cross_by_every_mode(pyco_script::test::context_t *context);
+
+// program_tests.cpp: a value given to an entry of another program than its own.
+void a_value_is_its_programs(pyco_script::test::context_t *context);
+void a_hosts_function_gives_values_of_its_callers_program(pyco_script::test::context_t *context);
+
+// range_tests.cpp: what an entry is lent beside what it writes, against a map of the host's bytes.
+void an_entrys_ranges_are_apart_as_their_bytes_are(pyco_script::test::context_t *context);
 // function_tests.cpp's own `spot_t`, in a module that has typed_tests.cpp's: `other_spot`, and a function that gives an
 // array of them.
 bool offer_another_spot(pyco_script::module_t scene);

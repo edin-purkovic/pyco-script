@@ -58,7 +58,11 @@ void the_disassembly_shows_every_format(test::context_t *context)
     };
     bytecode::program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, functions, PYCO_SCRIPT_COUNT_OF(functions), false, &program));
-    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &program, R"text(function 0 formats (& int32, float64) -> (int32), frame 7
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &program, R"text(text form 0: scalar, int32
+text form 1: scalar, float64
+callable callee: forms 0
+callable formats: forms 0, 1, 0
+function 0 formats (& int32, float64) -> (int32), frame 7
   constant 0: 0x4004000000000000
   table 0: from 3, default 5, entries 0 2
      0  load_immediate r4, int32 -1
@@ -98,6 +102,9 @@ void the_disassembly_shows_records_and_slots(test::context_t *context)
 record 1: record 0, float64, bool
 struct constant 0: record 0, 01 00 00 00 02 00 00 00
 struct constant 1: record 1, 03 00 00 00 04 00 00 00 00 00 00 00 00 00 04 40 01 00 00 00 00 00 00 00
+text form 0: scalar, bool
+text form 1: scalar, int32
+callable main: forms 0, 1
 function 0 shift (address, &mutable address, address) -> (int32), frame 5
   slot 0: parameter 0, record 0
   slot 1: parameter 1, record 0
@@ -150,6 +157,11 @@ record 5: enum of record 4
 record 6: int32, record 3
 struct constant 0: record 3, 01 00 00 00 00 00 00 00 07 00 00 00 00 00 00 00 09 00 00 00 00 00 00 00
 struct constant 1: record 3, 00 00 00 00 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+text form 0: scalar, uint32
+text form 1: scalar, int64
+text form 2: scalar, bool
+text form 3: scalar, int32
+callable main: forms 0, 1, 2, 3, 0
 function 0 main () -> (uint32, int64, bool, int32, uint32), frame 11, memory 104
   slot 0: memory, record 3 at 0
   slot 1: memory, record 1 at 24
@@ -323,6 +335,7 @@ host constant test.ORIGIN: form 3, constant 0
 host constant test.START: form 11, constant 1
 host constant test.UP: form 1, constant 2
 host constant test.WARNING: form 9, case 1
+callable main: forms 10, 2
 function 0 main () -> (bool, int32), frame 8, memory 160, counted slots 0 to 2
   slot 0: memory, record 0 at 0
   slot 1: memory, record 7 at 16
@@ -383,6 +396,8 @@ text form 8: enum level, int32: low 0, high 5
 text form 9: distinct meters, form 3
 text form 10: scalar, float32
 text form 11: vector vec2, record 7: form 10, form 10
+text form 12: scalar, bool
+text form 13: scalar, uint8
 format 0: form 2
 format 1: form 6
 format 2: form 7
@@ -390,6 +405,7 @@ format 3: form 0 :05x
 format 4: form 8
 format 5: form 9
 format 6: form 11
+callable main: forms 12, 0, 12, 12, 12, 0, 13, 0
 function 0 main () -> (bool, int32, bool, bool, bool, int32, uint8, int32), frame 17, memory 64, counted slots 0 to 2
   slot 0: memory, record 0 at 0
   slot 1: memory, record 1 at 8
@@ -473,6 +489,9 @@ void the_disassembly_shows_a_malformed_program_by_number(test::context_t *contex
 record 1: record 0, float64, bool
 struct constant 0: record 0, 01 00 00 00 02 00 00 00
 struct constant 1: record 1, 03 00 00 00 04 00 00 00 00 00 00 00 00 00 04 40 01 00 00 00 00 00 00 00
+text form 0: scalar, bool
+text form 1: scalar, int32
+callable main: forms 0, 1
 function 0 shift (address, &mutable address, address) -> (int32), frame 5
   slot 0: parameter 0, record 0
   slot 1: parameter 1, record 0

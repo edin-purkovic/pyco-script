@@ -360,8 +360,8 @@ void a_method_is_found_by_no_host(test::context_t *context)
 
 void a_distinct_scalar_is_called_as_its_base(test::context_t *context)
 {
-    // R7 (005/02): a function whose signature holds a distinct scalar is a host's to call as its base, the API naming
-    // the type by its base; one of a distinct struct is not, as one of a struct is not (005/01 R10).
+    // A function whose signature holds a distinct type is found by that type's name and given a value of its base,
+    // whose bytes are the same (007-boundary 03-2): of a scalar's and of a struct's.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     const char *text = "meters :: distinct float\npoint :: struct { x int }\npose :: distinct point\n\nscaled :: function(d meters, by_much float) meters {\n    return d * meters(by_much)\n}\n\n"
@@ -369,18 +369,17 @@ void a_distinct_scalar_is_called_as_its_base(test::context_t *context)
     compiled_t compiled = compiled_t::none;
     program_t *program = compile_printed(compiler, text, {}, &compiled);
     PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
-    const parameter_t TAKES[] = {{.type = value_type_t::float32, .mode = parameter_mode_t::value}, {.type = value_type_t::float32, .mode = parameter_mode_t::value}};
-    const value_type_t GIVES[] = {value_type_t::float32};
-    function_t scaled = find(program, text_of("scaled"), {.parameters = TAKES, .parameter_count = 2, .results = GIVES, .result_count = 1});
-    PYCO_SCRIPT_CHECK(context, scaled._program == program);
+    function_t scaled = find(program, "scaled", "function(d meters, by_much float) main.meters");
+    PYCO_SCRIPT_CHECK(context, scaled._program == program && find(program, "scaled", "function(d float, by_much float) meters")._program == nullptr);
     context_t *machine = create_context({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
     const value_t arguments[] = {{.type = value_type_t::float32, .as = {.float32 = 1.5f}}, {.type = value_type_t::float32, .as = {.float32 = 2.0f}}};
     value_t result = {};
     PYCO_SCRIPT_CHECK(context, call(machine, scaled, arguments, 2, &result, 1) == call_status_t::returned && result.type == value_type_t::float32 && result.as.float32 == 3.0f);
-    const parameter_t STRUCTURE[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
-    const value_type_t RETURNS[] = {value_type_t::int32};
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("first"), {.parameters = STRUCTURE, .parameter_count = 1, .results = RETURNS, .result_count = 1})._program == nullptr);
+    const int32_t point = 41;
+    int32_t x = 0;
+    const argument_t values[] = {{.address = &point, .size = sizeof(point), .kind = argument_kind_t::value}, {.address = &x, .size = sizeof(x), .kind = argument_kind_t::value}};
+    PYCO_SCRIPT_CHECK(context, find(program, "first", "function(p point) int")._program == nullptr && call(machine, find(program, "first", "function(p pose) int"), values, 2) == call_status_t::returned && x == 41);
     destroy(machine);
     destroy(program);
     destroy(compiler);
@@ -401,21 +400,22 @@ void a_function_with_an_enum_is_found_by_no_host(test::context_t *context)
     const parameter_t TAKES[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
     const value_type_t GIVES[] = {value_type_t::int32};
     const signature_t integer = {.parameters = TAKES, .parameter_count = 1, .results = GIVES, .result_count = 1};
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("level"), integer)._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("weight"), integer)._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("ranked"), integer)._program == nullptr);
+    // Each by its own types alone, an enum being no integer to a host; the reason has both signatures.
+    reason_t why = {};
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("level"), integer)._program == nullptr && find(program, "level", "function(n int) priority", &why)._program == program && why.length == 0);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("weight"), integer)._program == nullptr && find(program, "weight", "function(p main.priority) int")._program == program);
+    PYCO_SCRIPT_CHECK(context, find(program, "ranked", "function(r priority) int", &why)._program == nullptr && find(program, "ranked", "function(r rank) int")._program == program);
+    PYCO_SCRIPT_CHECK(context, same_text({.data = why.text, .length = why.length}, "`ranked` is `function(rank) int`, and was asked for as `function(r priority) int`"));
     PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), integer)._program == program);
     destroy(program);
     destroy(compiler);
 }
 
-void a_function_with_an_interface_is_found_by_no_host(test::context_t *context)
+void a_function_with_an_interface_is_a_hosts_to_call(test::context_t *context)
 {
-    // plans/006-abstraction 02, AQ438: no function whose signature holds an interface value, a distinct one's included,
-    // is a host's to call until M5, a parameter's, a result's or one of several results': its block is the run's, which
-    // outlives no call, and 20 gives a host one only through M5's API. A struct that holds one is as a struct that
-    // holds an array is today; a function of integers beside them is the host's, so the refusal is the interface's
-    // alone.
+    // A function whose signature holds an interface value, a distinct one's included, a parameter's, a result's or one
+    // of several results', is found by the interface's name (plans/007-boundary 03): a host gives one only where an
+    // entry gave it that value.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     const char *text = "measured :: interface {\n    size :: function() int,\n}\n\nline :: struct { length int }\n\nline.size :: function() int {\n    return this.length\n}\n\n"
@@ -427,19 +427,11 @@ void a_function_with_an_interface_is_found_by_no_host(test::context_t *context)
     compiled_t compiled = compiled_t::none;
     program_t *program = compile_printed(compiler, text, {}, &compiled);
     PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
-    const bytecode::program_t *block = bytecode::program(&program->verified);
-    struct expected_t
+    static const char *const EXPECTED[][2] = {{"take", "function(item measured) int"}, {"give", "function(n int) main.measured"}, {"both", "function(n int) (int, measured)"}, {"held", "function(item handle) int"}, {"plain", "function(n int) int"}, {"main", "function() int"}};
+    for (const char *const *one : EXPECTED)
     {
-        const char *name;
-        bool callable;
-    };
-    const expected_t EXPECTED[] = {{"take", false}, {"give", false}, {"both", false}, {"held", false}, {"plain", true}, {"main", true}};
-    for (const expected_t &one : EXPECTED)
-    {
-        // The block names the functions a host may call alone, so one that is not is not found by its name.
-        uint32_t found = 0;
-        bool callable = bytecode::find(block, core::text(one.name), &found) && found < program->function_count && program->callable[found] != 0;
-        PYCO_SCRIPT_CHECK(context, callable == one.callable);
+        reason_t why = {};
+        PYCO_SCRIPT_CHECK(context, find(program, one[0], one[1], &why)._program == program && why.length == 0);
     }
     const parameter_t TAKES[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
     PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), {.parameters = TAKES, .parameter_count = 1, .results = INT32, .result_count = 1})._program == program);

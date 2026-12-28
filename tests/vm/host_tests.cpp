@@ -755,7 +755,7 @@ static void _gives_levels(host_call_t *call, void *)
 {
     const uint8_t levels[] = {5, 9, 1, 9, 2, 9}; // every second one, `stride` apart
     uint64_t made = 0;
-    if (_or_lost(call, vm::make_array(call->context, LEVELS, levels, 3, 2, &made)))
+    if (_or_lost(call, vm::make_array(call->context, call->context->program, LEVELS, levels, 3, 2, &made)))
     {
         vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
     }
@@ -769,7 +769,7 @@ static void _gives_strings(host_call_t *call, void *)
     if (_text(call, "one", &words[0]) && _text(call, "two", &words[1]))
     {
         words[2] = words[0];
-        if (_or_lost(call, vm::make_array(call->context, STRINGS, reinterpret_cast<const uint8_t *>(words), 3, sizeof(uint64_t), &made)))
+        if (_or_lost(call, vm::make_array(call->context, call->context->program, STRINGS, reinterpret_cast<const uint8_t *>(words), 3, sizeof(uint64_t), &made)))
         {
             vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
         }
@@ -786,7 +786,7 @@ static void _gives_a_map(host_call_t *call, void *)
         snprintf(name, sizeof(name), "k%u", index % 10);
         uint64_t key = 0;
         const uint8_t level = index == 10 ? 5 : 1;
-        if (!_text(call, name, &key) || !_or_lost(call, vm::insert_entry(call->context, BY_NAME, reinterpret_cast<const uint8_t *>(&key), &level, &made)))
+        if (!_text(call, name, &key) || !_or_lost(call, vm::insert_entry(call->context, call->context->program, BY_NAME, reinterpret_cast<const uint8_t *>(&key), &level, &made)))
         {
             return;
         }
@@ -799,9 +799,11 @@ static void _gives_a_longer_map(host_call_t *call, void *)
 {
     uint64_t made = 0;
     memcpy(&made, reinterpret_cast<const void *>(vm::arguments_of(call)[0]), sizeof(made));
+    const uint64_t given = made;
+    const uint32_t length = given == 0 ? 0 : _map_at(given)->length;
     uint64_t key = 0;
     const uint8_t two = 2;
-    if (_text(call, "more", &key) && _or_lost(call, vm::insert_entry(call->context, BY_NAME, reinterpret_cast<const uint8_t *>(&key), &two, &made)))
+    if (_text(call, "more", &key) && _or_lost(call, vm::insert_entry(call->context, call->context->program, BY_NAME, reinterpret_cast<const uint8_t *>(&key), &two, &made)) && _or_lost(call, given != made && (given == 0 || _map_at(given)->length == length)))
     {
         vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
     }
@@ -961,17 +963,17 @@ void what_a_host_makes_lasts_as_long_as_its_call(test::context_t *context)
         uint64_t longer = 0;
         PYCO_SCRIPT_CHECK(context, _makes(&machine, &relays, LONGER, values, &map, &longer) == returned && longer != map);
         // A map that an outer call made and lends to an inner one stays the outer's, as it was (AQ707): here the
-        // outer's part of the list is what is made with no call in progress.
+        // outer's part of the list is what is made between entries, which goes once the entry it was made for ends.
         uint64_t outer = 0;
         uint64_t mine = 0;
         uint64_t inner = 0;
         const uint8_t one = 1;
-        machine.run_allocator = values;
-        PYCO_SCRIPT_CHECK(context, vm::make_string(&machine, "mine", 4, &mine) && vm::insert_entry(&machine, BY_NAME, reinterpret_cast<const uint8_t *>(&mine), &one, &outer) && machine.made_count == 2);
-        PYCO_SCRIPT_CHECK(context, _makes(&machine, &relays, LONGER, values, &outer, &inner) == returned && inner != outer && machine.made_count == 2 && machine.made[1].word == outer);
-        PYCO_SCRIPT_CHECK(context, _map_at(outer)->length == 1 && _map_at(outer)->count == 1 && _map_at(inner)->length == 2);
+        PYCO_SCRIPT_CHECK(context, vm::make_string(&machine, "mine", 4, &mine) && vm::insert_entry(&machine, machine.program, BY_NAME, reinterpret_cast<const uint8_t *>(&mine), &one, &outer) && machine.made_count == 2);
+        // The entry's values are the context's allocator's too: one that shares a key with what it was lent outlives
+        // it.
+        PYCO_SCRIPT_CHECK(context, _makes(&machine, &relays, LONGER, nullptr, &outer, &inner) == returned && inner != outer && machine.made_count == 0 && _map_at(inner)->length == 2);
         _release(&machine, BY_NAME, &inner);
-        vm::release_made(&machine, 0);
+        machine.run_allocator = values; // whose what is left is
         // Each map read in the order its keys were inserted, `k0` first and written last.
         for (uint32_t which = 0; which < 2; which++)
         {
@@ -1028,7 +1030,7 @@ static void _fills_two_maps(host_call_t *call, void *function_data)
         char text[16];
         uint64_t key = 0;
         int length = snprintf(text, sizeof(text), "%u", index);
-        kept = vm::make_string(call->context, text, static_cast<uint64_t>(length), &key) && vm::insert_entry(call->context, BY_NAME, reinterpret_cast<const uint8_t *>(&key), &level, &maps[index % 2]);
+        kept = vm::make_string(call->context, text, static_cast<uint64_t>(length), &key) && vm::insert_entry(call->context, call->context->program, BY_NAME, reinterpret_cast<const uint8_t *>(&key), &level, &maps[index % 2]);
     }
     if (_or_lost(call, kept))
     {

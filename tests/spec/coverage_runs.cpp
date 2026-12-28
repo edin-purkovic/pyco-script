@@ -188,7 +188,7 @@ namespace
             // None callable, so no name need be unique: the block is only verified.
             // With no branch, no parameter or result either, so the most functions fit: a function's smallest.
             uint32_t typed = branches > 0 ? 1 : 0;
-            made = bytecode::begin_function(&builder, core::text("f"), {}, {int32, typed}, {}, {int32, typed}, 0, false) == bytecode::built_t::kept;
+            made = bytecode::begin_function(&builder, core::text("f"), {}, {int32, typed}, {}, {int32, typed}, 0) == bytecode::built_t::kept;
             for (uint32_t branch = 0; branch < branches && made; branch++)
             {
                 made = bytecode::emit(&builder, {.opcode = bytecode::opcode_t::branch_equal_signed_short, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept;

@@ -114,7 +114,7 @@ namespace pyco_script
                     const range_t held = stride != 0 ? range_of_elements(place, value.address, value.size, stride, given.count) : range_of(program, place, value.address, value.size);
                     if (((range.writes || held.writes) && overlaps(range, held)) || (reached && _is_reached(machine, program, place, given, at, range)))
                     {
-                        return {.how = lent_t::held, .holder = bytecode::function(bytecode::program(program), entry->callee->function).name, .writes = held.writes};
+                        return {.how = lent_t::held, .holder = bytecode::function(bytecode::program(program), entry->function).name, .writes = held.writes};
                     }
                 }
             }

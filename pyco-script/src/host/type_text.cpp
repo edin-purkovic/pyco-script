@@ -153,18 +153,10 @@ namespace pyco_script
             return false;
         }
 
-        // The text from the token at `first` to the last read.
-        static core::string_view_t _read_from(const _reading_t *reading, uint32_t first)
-        {
-            source::range_t range = syntax::range(core::at(&reading->tokens->tokens, first));
-            range.end = syntax::range(core::at(&reading->tokens->tokens, reading->at - 1)).end;
-            return source::text(reading->registry, range);
-        }
-
         static bool _function(_reading_t *reading, uint32_t level, bool named, core::array_t<parameter_t> *parameters, core::array_t<uint32_t> *results);
 
         // A parameter's type: any that is shared, or one of the two that a signature alone has beside a result's, a
-        // span and a function's type, which is kept as its text (`type_kind_t::function`).
+        // span and a function's type.
         static uint32_t _parameter_type(_reading_t *reading, uint32_t level)
         {
             uint32_t first = reading->at;
@@ -175,9 +167,10 @@ namespace pyco_script
                 core::array_t<uint32_t> results = {.allocator = allocator};
                 reading->at++;
                 bool read = level < _NESTING_MAXIMUM ? _function(reading, level + 1, false, &parameters, &results) : _no_signature(reading);
+                const uint32_t made = read ? function_type(reading->host, {.data = parameters.data, .count = parameters.count}, {.data = results.data, .count = results.count}, reading->reason, reading->refused) : UINT32_MAX;
                 core::destroy(&parameters);
                 core::destroy(&results);
-                return read ? function_type(reading->host, _read_from(reading, first), reading->refused) : UINT32_MAX;
+                return made;
             }
             bool span = _kind(reading, first) == syntax::token_kind_t::identifier && _kind(reading, first + 1) == syntax::token_kind_t::left_bracket &&
                         core::equal(source::text(reading->registry, syntax::range(core::at(&reading->tokens->tokens, first))), core::text("span"));

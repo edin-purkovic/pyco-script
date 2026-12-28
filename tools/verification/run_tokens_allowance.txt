@@ -1,59 +1,36 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-04-2 (plans/007-boundary 04): what a batch may hold for each element, a string, an array, a map or an interface
-# value; the turn of a short element; and the typed line, `each` and `run_batch`.
-cut 007-04-2
-<namespace>
-<none>
-EACH
-SAME_FOR_ALL
-_FLAT_MOST
-_asks_program
-_bound
-_bound_plainly
-_bound_short
-_end_entry
-_flat_words
-_give_plainly
-_held
-_is_certain
-_is_elements
-_kept_copy
-_kept_elements
+# 007-04-3 (plans/007-boundary 04): a function of the script's in its host's hands: the handle, the entry of a
+# function apart from its callee, and the C++ type of a parameter that is one.
+cut 007-04-3
+FUNCTION_RESULT
+IS_GIVEN
+TEXT_KIND_COUNT
+_begin_entry
 _make_rows
-_next_element
-_next_lent
-_next_plainly
-_own_text
-_take_element
-_take_own
 _take_values
-batch_kind_t
-batch_line_t
-batch_row_t
-batch_t
-batched_t
-call
-counted_value_t
-each
-each_of_t
-each_t
-element_t
-elements_given
-elements_t
+argument_function
+between_t
+call_host
+context_t
+enter
 enter_batch
-given
-given_t
-held_by
-is_anothers
-is_given_anothers
-is_reached
-of_each
-own_each_t
-owned
-requires
+entered_t
+entry_callee_t
+entry_line_t
+entry_t
+find_entry
+find_given
+function_t
+function_type_t
+given_callee
+host_call_t
+host_callee_t
+parameter_row_t
 result
-run_batch
-run_counted
-string_held
-unwritten_t
+rule_t
+shared_form_t
+shared_t
+signature
+taken_t
+text_kind_t

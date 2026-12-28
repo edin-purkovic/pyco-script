@@ -365,6 +365,7 @@ namespace pyco_script
         map,         // from `element` to `value`, and the same
         span,        // of `element`: a parameter's alone, by `&` or `&mutable`
         result,      // `element or value`, what a success gives and what a failure does: a function's one result alone
+        function,    // a function's type, whose parts `identity` names, a `function_type_t`: a parameter's alone, by value
     };
 
     struct shared_type_t
@@ -469,6 +470,16 @@ namespace pyco_script
         shared_type_t type;
         parameter_mode_t mode;
         bool in_place; // the function writes what it is lent where it stands, so none that holds a string, an array or a map
+    };
+
+    // A function's type by its parts, a `shared_type_t`'s of the form `function`: its parameters, whose names say
+    // nothing, and its results.
+    struct function_type_t
+    {
+        const parameter_row_t *parameters;
+        uint32_t parameter_count;
+        const shared_type_t *results;
+        uint32_t result_count;
     };
 
     // A function of the host's. Its signature is a text, a function's type as a script writes it with its parameters
@@ -1075,12 +1086,14 @@ namespace pyco_script
 
     // ---- calling ------------------------------------------------------------------------------------------------
 
-    // A function of a program, found once by name and called as often as a host likes: its program and its index.
-    // A zero handle is none.
+    // A function of a program, found once by name and called as often as a host likes while the program lives; or one
+    // that a script gave a function of the host's (`argument_function`), good until that has returned, on its context
+    // alone. A zero handle is none.
     struct function_t
     {
-        const program_t *_program;
-        uint32_t _index;
+        const void *_of; // the program it was found in, or the context whose call gave it
+        uint32_t _index; // among those a host can call; or the parameter that it is, and the call's number past 32 bits
+        uint32_t _call;  // 0 for one that was found; else the call's number
     };
 
     // Why a function wasn't found, or a value not made, in its caller's memory: one sentence, cut at a whole character
@@ -1415,6 +1428,12 @@ namespace pyco_script
     // A number, a `bool`, an enum's value or a handle: an argument, of `type`, 0 where it is of another; and a result.
     scalar_t argument(host_call_t *call, uint32_t index, value_type_t type);
     void give(host_call_t *call, uint32_t index, const value_t &result);
+    // A function of the script's own: an inline one with what it captured, a named one, a built-in, or another of the
+    // host's. It is called by `call` and `run_batch` on `context_of(call)`, an entry inside the one that gave it, by
+    // the values its type takes; a function that takes one is `may_call_script`. **Good until this function returns,**
+    // and a call by it after that is `mismatched`. A handle isn't kept past its context, as one that was found isn't
+    // past its program.
+    function_t argument_function(host_call_t *call, uint32_t index);
     // Any other value by its bytes, `size` of them, as its type lies in memory: a `vec3`, a `test.particle`, a
     // `string_t`, an `optional_t`; for a span, its `span_t`. Null where it takes another size, or is a scalar's. Good
     // until the function returns. **A span whose elements hold a string, an array or a map is read there, and written
@@ -1501,6 +1520,8 @@ namespace pyco_script
     //   - `text_t` is a `string`, its text to read until the function returns.
     //   - `span_t<const T>` is a `span[T]` by `&` and `span_t<T>` by `&mutable`, its elements where they stand, so what
     //     is written to one is written. One whose `T` holds a string, an array or a map is written by `write_element`.
+    //   - `entry_t<int32_t(int32_t)>` is a `function(int) int`, a function of the script's, to `call` on
+    //     `context_of(call)` until this one returns: it takes the `host_call_t *`, and is `may_call_script`.
     //   - `host_call_t *`, the first, is no parameter of the script's: it is the call, for the functions above.
     //
     // The result is one value; a `text_t`, of which a `string` is made; a `result_t`, a script's `T or E`; or several,
@@ -1511,8 +1532,12 @@ namespace pyco_script
         span_t<const host_trap_t> traps; // those it may raise, and no other
     };
 
+    template <typename signature> struct entry_t; // a script's function by a C++ function's type, below
+
     namespace typed
     {
+        template <typename signature> struct entry_line_t;
+
         // Numbers from 0 that count a function's parameters.
         template <uint32_t... at> struct counted_t
         {
@@ -1686,6 +1711,36 @@ namespace pyco_script
         {
             using taken_t<span_t<element>>::taken_t;
         };
+        // A function of the script's, good until the host's has returned.
+        template <typename signature> struct shared_t<entry_t<signature>>
+        {
+            static_assert(NEVER<signature>, "a script's function is a parameter by itself, an `entry_t<...>` by value: none is written, given back, kept in another value or taken by a function that is itself given");
+        };
+        template <typename type> inline constexpr bool IS_GIVEN = false;
+        template <typename signature> inline constexpr bool IS_GIVEN<entry_t<signature>> = true;
+        template <typename signature> inline constexpr bool IS_GIVEN<const entry_t<signature> &> = true;
+        template <typename signature> struct taken_t<entry_t<signature>>
+        {
+            static constexpr function_type_t TYPE = {.parameters = entry_line_t<signature>::PARAMETERS, .parameter_count = entry_line_t<signature>::PARAMETER_COUNT, .results = entry_line_t<signature>::RESULTS, .result_count = entry_line_t<signature>::RESULT_COUNT};
+            static constexpr shared_type_t FUNCTION = {.text = nullptr, .form = shared_form_t::function, .length = 0, .identity = &TYPE, .element = nullptr, .value = nullptr};
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = FUNCTION, .mode = parameter_mode_t::value, .in_place = false};
+            entry_t<signature> entry;
+
+            taken_t(host_call_t *call, uint32_t index) : entry{.function = argument_function(call, index)}
+            {
+            }
+            entry_t<signature> &value()
+            {
+                return entry;
+            }
+            void written(host_call_t *, uint32_t)
+            {
+            }
+        };
+        template <typename signature> struct taken_t<const entry_t<signature> &> : taken_t<entry_t<signature>>
+        {
+            using taken_t<entry_t<signature>>::taken_t;
+        };
         template <typename type> struct taken_t<type *>
         {
             static_assert(NEVER<type>, "a script has no pointers: take a `const T &`, a `T &` or a `span_t<T>`, and a text as a `text_t`; a `host_call_t *` comes first");
@@ -1772,6 +1827,7 @@ namespace pyco_script
         template <bool takes_call, typename function, typename result, typename... taken> struct between_t
         {
             using gives = given_t<result>;
+            static_assert(takes_call || !(IS_GIVEN<taken> || ...), "a function that is given one of the script's takes the `host_call_t *` first, to call it on `context_of(call)`");
             static constexpr uint32_t PARAMETER_COUNT = sizeof...(taken);
             static constexpr parameter_row_t PARAMETERS[PARAMETER_COUNT + 1] = {taken_t<taken>::ROW..., {}};
 
@@ -1912,7 +1968,7 @@ namespace pyco_script
 
         explicit operator bool() const // whether it was found
         {
-            return function._program != nullptr;
+            return function._of != nullptr;
         }
     };
 
@@ -2147,6 +2203,8 @@ namespace pyco_script
         {
             static constexpr uint32_t PARAMETER_COUNT = sizeof...(taken);
             static constexpr parameter_row_t PARAMETERS[PARAMETER_COUNT + 1] = {passed_t<taken>::ROW..., {}};
+            static constexpr uint32_t RESULT_COUNT = received_t<result>::COUNT;
+            static constexpr const shared_type_t *RESULTS = received_t<result>::ROWS;
 
             static entry_row_t row(const char *name, bool required)
             {
@@ -2180,7 +2238,7 @@ namespace pyco_script
         const function_t found = find(program, &row, why);
         typed::asked_t asked = {};
         const layout_check_t check = {.program = program, .why = why, ._type = nullptr, ._outer = nullptr, ._asked = &asked};
-        return {.function = found._program != nullptr && line::held(check) ? found : function_t{}};
+        return {.function = found._of != nullptr && line::held(check) ? found : function_t{}};
     }
 
     template <typename result, typename... taken, typename... given>

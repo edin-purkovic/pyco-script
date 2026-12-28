@@ -659,6 +659,7 @@ namespace pyco_script
                 case ir::text_kind_t::span:
                 case ir::text_kind_t::vector:
                 case ir::text_kind_t::interface:
+                case ir::text_kind_t::function: // the function value's, whose length names its signature
                     if (!_record_of(state, row.type, &operand))
                     {
                         return false;

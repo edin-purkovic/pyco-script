@@ -157,7 +157,7 @@ static program_t *_drawn_program(test::context_t *context, test::random_t *rando
         core::clear(&text);
         const char *signature = _signature(&text, functions[which]) ? core::c_string(&text) : nullptr;
         functions[which].found = find(program, name, signature);
-        PYCO_SCRIPT_CHECK(context, functions[which].found._program == program);
+        PYCO_SCRIPT_CHECK(context, functions[which].found._of == program);
     }
     core::destroy(&text);
     return program;

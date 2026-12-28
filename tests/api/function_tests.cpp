@@ -207,6 +207,33 @@ void a_host_refuses_what_no_function_is(test::context_t *context)
     REFUSES(_function(scene, "one", "function(values span[int])"), "scene.one: the parameter `values`: a span is passed by `&` or by `&mutable`");
     REFUSES(_function(scene, "one", "function(called function(int) int)"), "scene.one: the parameter `called`: a host's function given a script's may call it: declare it `may_call_script`");
     REFUSES(_function(scene, "one", "function(&called function())", effect_t::may_call_script), "scene.one: the parameter `called`: a function is passed by value");
+    REFUSES(_function(scene, "one", "function(called function(function(int)))", effect_t::may_call_script), "scene.one: a function that a host is given takes none itself, which no host gives");
+    REFUSES(_function(scene, "one", "function(called function(span[int]))", effect_t::may_call_script), "scene.one: a span is passed by `&` or by `&mutable`");
+    // What a signature's text can't say, by a function's parts.
+    const shared_type_t whole_number = _written("int");
+    const shared_type_t one_or_other = {.text = nullptr, .form = shared_form_t::result, .length = 0, .identity = nullptr, .element = &whole_number, .value = &whole_number};
+    const shared_type_t view = {.text = nullptr, .form = shared_form_t::span, .length = 0, .identity = nullptr, .element = &whole_number, .value = nullptr};
+    const shared_type_t two_of_them[] = {one_or_other, one_or_other};
+    const parameter_row_t failing = {.name = nullptr, .type = one_or_other, .mode = parameter_mode_t::value};
+    const parameter_row_t astray = {.name = nullptr, .type = whole_number, .mode = static_cast<parameter_mode_t>(3)};
+    struct parted_t
+    {
+        function_type_t type;
+        const char *said;
+    };
+    const parted_t PARTED[] = {{{.parameters = nullptr, .parameter_count = 0, .results = &view, .result_count = 1}, "scene.one: the parameter `called`: a function gives back no span and no function, which outlive no call"},
+                               {{.parameters = nullptr, .parameter_count = 0, .results = two_of_them, .result_count = 2}, "scene.one: the parameter `called`: a function that may fail gives one value, `T or E`"},
+                               {{.parameters = &failing, .parameter_count = 1, .results = nullptr, .result_count = 0}, "scene.one: the parameter `called`: `T or E` is what a function gives back, and nothing it takes"},
+                               {{.parameters = &astray, .parameter_count = 1, .results = nullptr, .result_count = 0}, "scene.one: the parameter `called`: a parameter of its type is passed in no way a parameter is"},
+                               {{.parameters = nullptr, .parameter_count = 1, .results = nullptr, .result_count = 0}, "scene.one: the parameter `called`: a part of its type is null"}};
+    for (const parted_t &parted : PARTED)
+    {
+        const parameter_row_t takes = {.name = "called", .type = {.text = nullptr, .form = shared_form_t::function, .length = 0, .identity = &parted.type, .element = nullptr, .value = nullptr}, .mode = parameter_mode_t::value};
+        function_row_t row = _row("one", nullptr, effect_t::may_call_script);
+        row.parameters = &takes;
+        row.parameter_count = 1;
+        REFUSES(add_function(scene, &row), parted.said);
+    }
     REFUSES(_function(scene, "one", "function(&mutable count int) int", effect_t::pure), "scene.one: the parameter `count`: the function writes it, and one declared `pure` or `reads` writes nothing");
     REFUSES(_function(scene, "one", "function(&mutable values span[int])", effect_t::reads), "scene.one: the parameter `values`: the function writes it, and one declared `pure` or `reads` writes nothing");
 
@@ -863,6 +890,7 @@ static host_t *_varied(test::context_t *context, const variant_t &variant)
         {"parsed", "function(text string) int or scene.level", effect_t::pure, 0, nullptr},
         {"child", "function(of scene.thing, name string) ?scene.thing", effect_t::reads, 0, nullptr},
         {"value", "int", effect_t::reads, 0, nullptr},
+        {"each", "function(called function(int, &string) (int, bool), count int) int", effect_t::may_call_script, 0, nullptr},
     };
     for (const variant_t &base : BASE)
     {
@@ -894,7 +922,7 @@ void a_program_is_held_to_its_hosts_functions(test::context_t *context)
     // What a program calls of its host is there in the host it is given to, of the same signature, effect and traps,
     // or the first difference is said in one sentence; and what it never calls is no difference.
     static const char TEXT[] = "import scene\n\nexport main :: function(which int) int {\n    thing := scene.thing{}\n    found := [0, 0]\n    count, more := scene.near(thing, &mutable found, which)\n    thing.value = count\n"
-                               "    child := thing.child(\"a\")\n    return count + thing.value + (if more then 1 else 0) + (if child == none then 1 else 0) + (scene.parsed(\"1\") ?? 0)\n}\n";
+                               "    child := thing.child(\"a\")\n    return count + thing.value + (if more then 1 else 0) + (if child == none then 1 else 0) + (scene.parsed(\"1\") ?? 0) +\n           scene.each(function(n int, &word string) (int, bool) { return n + word.length(), true }, 3)\n}\n";
     static const char *const NEAR = "function(of scene.thing, &mutable found span[int], count int) (int, bool)";
     const variant_t VARIANTS[] = {
         {"", nullptr, effect_t::writes, 0, ""},
@@ -915,6 +943,16 @@ void a_program_is_held_to_its_hosts_functions(test::context_t *context)
         {"value", nullptr, effect_t::writes, 0, "scene.thing.value: this host declares no such function"},
         {"value", "float", effect_t::reads, 0, "scene.thing.value: it is `function(scene.thing) int`, and `function(of scene.thing) float` in this host"},
         {"value=", nullptr, effect_t::writes, 0, "scene.thing.value's `set`: this host declares no such function"},
+        // A function's own type: how it is passed each value, each value's type, its results and how many it has.
+        {"each", "function(called function(int, string) (int, bool), count int) int", effect_t::may_call_script, 0,
+         "scene.each: it is `function(function(int, &string) (int, bool), int) int`, and `function(called function(int, string) (int, bool), count int) int` in this host"},
+        {"each", "function(called function(int, &[]int) (int, bool), count int) int", effect_t::may_call_script, 0,
+         "scene.each: it is `function(function(int, &string) (int, bool), int) int`, and `function(called function(int, &[]int) (int, bool), count int) int` in this host"},
+        {"each", "function(called function(int, &string) (int, int), count int) int", effect_t::may_call_script, 0,
+         "scene.each: it is `function(function(int, &string) (int, bool), int) int`, and `function(called function(int, &string) (int, int), count int) int` in this host"},
+        {"each", "function(called function(int, &string, int) bool, count int) int", effect_t::may_call_script, 0,
+         "scene.each: it is `function(function(int, &string) (int, bool), int) int`, and `function(called function(int, &string, int) bool, count int) int` in this host"},
+        {"each", "function(called int, count int) int", effect_t::may_call_script, 0, "scene.each: it is `function(function(int, &string) (int, bool), int) int`, and `function(called int, count int) int` in this host"},
     };
     host_t *host = _varied(context, VARIANTS[0]);
     compiler_t *compiler = create_compiler();

@@ -245,6 +245,7 @@ namespace pyco_script
                     case text_kind_t::interface:
                         right = _holds_table(program, shown.operand, at);
                         break;
+                    case text_kind_t::function: // no value a host lends or gives
                     case text_kind_t::string:
                     case text_kind_t::vector:
                     case text_kind_t::handle:

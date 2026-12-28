@@ -216,6 +216,7 @@ namespace pyco_script
         case bytecode::text_kind_t::span:
         case bytecode::text_kind_t::vector:
         case bytecode::text_kind_t::handle:
+        case bytecode::text_kind_t::function:
             return bytecode::NO_TYPE_FORM;
         }
         return bytecode::NO_TYPE_FORM;
@@ -263,6 +264,7 @@ namespace pyco_script
         case bytecode::text_kind_t::payload:
         case bytecode::text_kind_t::span:
         case bytecode::text_kind_t::interface:
+        case bytecode::text_kind_t::function:
             return; // no field's default is one (type_default)
         }
     }
@@ -358,6 +360,7 @@ namespace pyco_script
         case bytecode::text_kind_t::span:
         case bytecode::text_kind_t::handle:
         case bytecode::text_kind_t::interface:
+        case bytecode::text_kind_t::function: // no host keeps one
             return;
         }
     }

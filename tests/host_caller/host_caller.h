@@ -13,7 +13,8 @@ namespace pyco_script
     {
         // A value: its scalars in field order, as an outcome's struct results are given (interpreter.h, evaluator.h): a
         // string's its bytes' first offset in `text` above their length, an array's or a map's its elements' leaves'
-        // first in `elements` above their count, a span's the same of what it views. A scalar is its bits alone.
+        // first in `elements` above their count, a span's the same of what it views. A scalar is its bits alone. A
+        // function's is its function's index, and then what it captured, as the struct of those is given.
         struct value_t
         {
             core::array_t<uint64_t> leaves;

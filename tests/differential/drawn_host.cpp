@@ -157,6 +157,7 @@ namespace pyco_script
             }
             case bytecode::text_kind_t::span:
             case bytecode::text_kind_t::interface: // no host's function takes one
+            case bytecode::text_kind_t::function:  // nor gives one
                 return;
             }
         }

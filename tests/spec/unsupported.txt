@@ -42,7 +42,6 @@
 20-the-host.md#events-and-emit 4a425f17d083c9b2 events
 20-the-host.md#entry-points cf3c0607433d2dae annotations
 20-the-host.md#entry-points 806eccb6eeb46c17 annotations
-20-the-host.md#batches 4a37fd620129453c host_functions
 23-coroutines.md#async-functions 7d928d71eb00d6ed coroutines
 23-coroutines.md#async-functions e5719ed5dc62ddff coroutines
 23-coroutines.md#async-functions 1ed0226e0332ff07 coroutines

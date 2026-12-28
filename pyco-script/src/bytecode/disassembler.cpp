@@ -1332,7 +1332,8 @@ namespace pyco_script
             }
             // The text forms and the formats (plans/005-data 05 R25, R27): `text form 2: struct point, record 1: x form
             // 0, name form 1`, an enumeration's cases by their values, `level, int32: low 0, high 5`, a distinct type's
-            // base `form 3`, and `format 3: form 0 :05x`.
+            // base `form 3`, a function's parameters as they are passed and then what it gives, `form 0, &mutable form
+            // 2, gives form 0`, and `format 3: form 0 :05x`.
             const program_t *program = disassembly->program;
             for (uint32_t index = 0; index < text_form_count(program); index++)
             {
@@ -1386,6 +1387,14 @@ namespace pyco_script
                         uint64_t bits = uint64_t{row.value_high} << 32 | row.value_low;
                         _value(disassembly, form.operand < TYPE_COUNT ? static_cast<type_t>(form.operand) : type_t::uint64, bits);
                         continue;
+                    }
+                    if (form.kind == text_kind_t::function)
+                    {
+                        _text(disassembly, core::text(row.value_low == static_cast<uint32_t>(parameter_mode_t::reference)           ? "&"
+                                                      : row.value_low == static_cast<uint32_t>(parameter_mode_t::mutable_reference) ? "&mutable "
+                                                      : row.value_low == FUNCTION_RESULT                                            ? "gives "
+                                                      : row.value_low != static_cast<uint32_t>(parameter_mode_t::value)             ? "in no way "
+                                                                                                                                    : ""));
                     }
                     _text(disassembly, core::text("form "));
                     _unsigned(disassembly, row.form);

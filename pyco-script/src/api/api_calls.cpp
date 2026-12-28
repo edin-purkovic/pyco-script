@@ -147,17 +147,35 @@ namespace pyco_script
         vm::breach(call->context, vm::breach_t::argument, index);
     }
 
+    // Whether the parameter at `index` is a function of the script's, which is read by `argument_function` alone.
+    static bool _is_given(const host_call_t *call, uint32_t index)
+    {
+        const bytecode::host_callee_t &callee = *call->callee;
+        return callee.takes_function && index < callee.parameter_count && bytecode::text_form(bytecode::program(call->context->program), callee.places[index].form).kind == bytecode::text_kind_t::function;
+    }
+
     // A record's address where it takes `size` bytes; null and the breach where it does not.
     static uint8_t *_argument_at(host_call_t *call, uint32_t index, uint32_t size, bool writes)
     {
         const bytecode::host_place_t *place = _argument_place(call, index, true);
-        bool same = place != nullptr && (place->writes || !writes) && bytecode::record_layout(call->context->program, place->record).size == size;
+        bool same = place != nullptr && !_is_given(call, index) && (place->writes || !writes) && bytecode::record_layout(call->context->program, place->record).size == size;
         if (!same)
         {
             _wrong_argument(call, index);
             return nullptr;
         }
         return reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(vm::arguments_of(call)[place->at]));
+    }
+
+    function_t argument_function(host_call_t *call, uint32_t index)
+    {
+        if (!_is_given(call, index))
+        {
+            _wrong_argument(call, index);
+            return {};
+        }
+        static_assert(bytecode::PARAMETERS_MAXIMUM <= 256, "a parameter's index in 8 bits, beside 24 of the number's");
+        return {._of = context_of(call), ._index = static_cast<uint32_t>(call->number >> 32) << 8 | index, ._call = static_cast<uint32_t>(call->number)};
     }
 
     scalar_t argument(host_call_t *call, uint32_t index, value_type_t type)
@@ -747,7 +765,7 @@ namespace pyco_script
     void api::say_breach(context_t *context)
     {
         vm::context_t &machine = context->machine;
-        const bytecode::program_t *block = bytecode::program(&context->program->verified);
+        const bytecode::program_t *block = bytecode::program(context->program);
         const bytecode::host_function_t called = bytecode::host_function(block, machine.breach_function);
         core::string_builder_t said = {.bytes = {.allocator = machine.allocator}};
         const bytecode::text_form_t *type = called.type_form == bytecode::NO_TYPE_FORM ? nullptr : &bytecode::text_form(block, called.type_form);
@@ -820,14 +838,14 @@ namespace pyco_script
         }
         if (typed != nullptr)
         {
-            core::string_view_t name = bytecode::asked_type_name(&context->program->verified, machine.breach_value);
+            core::string_view_t name = bytecode::asked_type_name(context->program, machine.breach_value);
             bool after_name = name.length > 0;
             bool alike = machine.breach == vm::breach_t::two_types;
             kept = kept && core::append(&said, core::text(" made a value of ")) && (!after_name || (core::append_byte(&said, '`') && core::append(&said, name) && core::append_byte(&said, '`'))) &&
-                   (!alike || (core::append(&said, core::text(" or `")) && core::append(&said, bytecode::asked_type_name(&context->program->verified, machine.breach_value + 1)) && core::append_byte(&said, '`'))) &&
+                   (!alike || (core::append(&said, core::text(" or `")) && core::append(&said, bytecode::asked_type_name(context->program, machine.breach_value + 1)) && core::append_byte(&said, '`'))) &&
                    core::append(&said, core::text(after_name && machine.breach != vm::breach_t::wrong_parts ? "," : "")) && core::append(&said, core::text(after_name ? typed : typed + 1));
         }
-        kept = kept && core::append(&said, core::text(before)) && (after == nullptr || (core::append_unsigned(&said, machine.breach_value) && _say_named(&said, &context->program->verified, machine, after) && core::append(&said, core::text(after))));
+        kept = kept && core::append(&said, core::text(before)) && (after == nullptr || (core::append_unsigned(&said, machine.breach_value) && _say_named(&said, context->program, machine, after) && core::append(&said, core::text(after))));
         if (kept)
         {
             kept = vm::set_message(&machine, core::view(&said));
@@ -862,16 +880,16 @@ namespace pyco_script
     static trap_t _frame_of(const context_t *context, uint32_t frame)
     {
         const vm::context_t &machine = context->machine;
-        const bytecode::program_t *block = bytecode::program(&context->program->verified);
+        const bytecode::program_t *block = bytecode::program(context->program);
         bool innermost = frame + 1 == machine.trap_first + machine.trap_frames;
         uint32_t function = innermost ? machine.trap_function : machine.frames[frame].function; // one that didn't begin has no frame
-        uint32_t offset = innermost ? machine.trap_offset : vm::call_offset(&machine, &context->program->verified, frame + 1);
+        uint32_t offset = innermost ? machine.trap_offset : vm::call_offset(&machine, context->program, frame + 1);
         bytecode::function_t shown = bytecode::function(block, function);
         bool entered = frame == machine.trap_first; // the entry's own, which a batch ran for an element (04 Q6)
         // A function with no source has no place (006/01 R24): named alone.
         if (shown.no_source)
         {
-            return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false, .has_element = false, .element = 0};
+            return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false, .has_element = entered && machine.trap_has_element, .element = entered && machine.trap_has_element ? machine.elements_done : 0};
         }
         bytecode::debug_position_t at = {};
         bool placed = innermost && machine.trap_at_entry ? bytecode::has_debug(block) : bytecode::debug_position(block, function, offset, &at);
@@ -885,7 +903,8 @@ namespace pyco_script
     }
 
     // The innermost frame with a source (006/01 R24), by the VM's own walk, the one every comparison of the engines
-    // reads (AQ394): a run's entry always has one, since no function with no source is a host's to call.
+    // reads (AQ394): the entry's own where none has one, a built-in's or a host's function's that a script gave its
+    // host.
     trap_t trap(const context_t *context)
     {
         return trap_frame_count(context) == 0 ? trap_t{} : _frame_of(context, vm::trap_place(&context->machine).frame);

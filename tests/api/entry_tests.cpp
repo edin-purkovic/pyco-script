@@ -268,7 +268,7 @@ void a_function_is_found_by_its_signature(test::context_t *context)
         {"nowhere", "function() int", "`nowhere` is no function of the program"},
         {"grow", "function() int", "`grow` is no function of the program"},
         {"largest", "function(a int, b int) int", "`largest` is generic, and a host calls no instance of one"},
-        {"twice_of", "function(n int) int", "`twice_of` takes a function value, which no host gives yet"},
+        {"twice_of", "function(n int) int", "`twice_of` takes a function value, which no host gives: call one that takes none and passes its own"},
     };
     host_t *host = _host(context);
     program_t *program = _compiled(context, host, false);
@@ -277,10 +277,10 @@ void a_function_is_found_by_its_signature(test::context_t *context)
     {
         reason_t why = {};
         function_t found = find(program, asked.name, asked.signature, &why);
-        bool right = (found._program == program) == (asked.why == nullptr) && same_text(_said(why), asked.why == nullptr ? "" : asked.why) && find(program, asked.name, asked.signature)._program == found._program;
+        bool right = (found._of == program) == (asked.why == nullptr) && same_text(_said(why), asked.why == nullptr ? "" : asked.why) && find(program, asked.name, asked.signature)._of == found._of;
         if (!right)
         {
-            printf("%s, %s: %s, `%.*s`\n", asked.name, asked.signature, found._program != nullptr ? "found" : "not found", static_cast<int>(why.length), why.text);
+            printf("%s, %s: %s, `%.*s`\n", asked.name, asked.signature, found._of != nullptr ? "found" : "not found", static_cast<int>(why.length), why.text);
         }
         PYCO_SCRIPT_CHECK(context, right);
     }
@@ -291,8 +291,8 @@ void a_function_is_found_by_its_signature(test::context_t *context)
         memcpy(wide + at, "\xC3\xA9", 2);
     }
     reason_t cut = {};
-    PYCO_SCRIPT_CHECK(context, find(program, "uses", wide, &cut)._program == nullptr && cut.length <= sizeof(cut.text) && cut.length > sizeof(cut.text) - 2 && core::valid_utf8_length(cut.text, cut.length) == cut.length && memcmp(cut.text + cut.length - 3, "...", 3) == 0);
-    PYCO_SCRIPT_CHECK(context, find(nullptr, "uses", "function() int", &cut)._program == nullptr && same_text(_said(cut), "there is no program: the compile gave none"));
+    PYCO_SCRIPT_CHECK(context, find(program, "uses", wide, &cut)._of == nullptr && cut.length <= sizeof(cut.text) && cut.length > sizeof(cut.text) - 2 && core::valid_utf8_length(cut.text, cut.length) == cut.length && memcmp(cut.text + cut.length - 3, "...", 3) == 0);
+    PYCO_SCRIPT_CHECK(context, find(nullptr, "uses", "function() int", &cut)._of == nullptr && same_text(_said(cut), "there is no program: the compile gave none"));
     destroy(program);
     destroy(host);
 }

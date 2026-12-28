@@ -6237,7 +6237,8 @@ namespace pyco_script
                     }
                     return written && _text_write(writer, core::text(")")) && _text_close(writer, closings);
                 }
-                case bytecode::text_kind_t::interface: // no format reaches one (03-2)
+                case bytecode::text_kind_t::function:  // no format reaches one (04-3)
+                case bytecode::text_kind_t::interface: // nor one (03-2)
                     writer->broken = writer->broken || !_assumed(machine, assumption_t::memory, false);
                     return false;
                 case bytecode::text_kind_t::string:
@@ -7311,6 +7312,19 @@ namespace pyco_script
                 if (!held)
                 {
                     continue; // broken, not refused
+                }
+                if (bytecode::record(program, record).kind == bytecode::record_kind_t::function)
+                {
+                    // Its function, of the signature its type names, and what that captured, a written slot of its own.
+                    uint32_t named = 0;
+                    uint64_t captures = 0;
+                    memcpy(&named, referred.bytes, sizeof(named));
+                    memcpy(&captures, referred.bytes + 8, sizeof(captures));
+                    _referred_t captured = {};
+                    held = captures == 0 || _assumed(machine, assumption_t::memory, _resolve(machine, captures, &captured) && *captured.written != 0);
+                    held = held && _assumed(machine, assumption_t::calls, _function_fits(machine, named, bytecode::record(program, record).length, captures == 0 ? UINT32_MAX : captured.record));
+                    kept = !held || (core::push(&passed[index].leaves, uint64_t{named}) && (captures == 0 || _leaves_of(machine, captured.record, captured.bytes, &passed[index].leaves, &passed[index].text, &passed[index].elements)));
+                    continue;
                 }
                 kept = core::push(&machine->taken, _taken_t{.bytes = referred.bytes, .size = _record_size(machine, record), .writes = writes}) &&
                        (result || _leaves_of(machine, record, referred.bytes, &passed[index].leaves, &passed[index].text, &passed[index].elements));

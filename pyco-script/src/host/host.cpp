@@ -274,7 +274,15 @@ namespace pyco_script
                     parts = 2;
                     break;
                 case type_kind_t::function:
-                    *same = false; // no program calls what takes one (03)
+                    // Each parameter passed as the host's is and each result, their types beside each other's (04).
+                    *same = own.kind == bytecode::text_kind_t::function && own.child_count == host.count + host.length;
+                    for (uint32_t at = 0; at < own.child_count && *same && kept; at++)
+                    {
+                        const bytecode::text_child_t &child = bytecode::text_child(held->program, own.first_child + at);
+                        const parameter_t given = at < host.count ? held->host->given_parameters.data[host.first + at] : parameter_t{};
+                        *same = child.value_low == (at < host.count ? static_cast<uint32_t>(given.mode) : bytecode::FUNCTION_RESULT);
+                        kept = !*same || (core::push(&pairs, child.form) && core::push(&pairs, at < host.count ? given.type : held->host->given_results.data[host.element + at - host.count]));
+                    }
                     break;
                 }
                 for (uint32_t part = 0; part < parts && *same && kept; part++)
@@ -703,10 +711,28 @@ namespace pyco_script
 
         // ---- a function ---------------------------------------------------------------------------------------------
 
-        // A type a signature has, as a script writes it: `int or test.level` among them, which has no name of its own.
+        // A type a signature has, as a script writes it: `int or test.level` and a function's among them, which have no
+        // name of their own.
         static void _say_signed(_held_t *held, uint32_t index)
         {
             const bytecode::text_form_t &form = bytecode::text_form(held->program, index);
+            if (form.kind == bytecode::text_kind_t::function)
+            {
+                uint32_t results = 0;
+                _say(held, "function(");
+                for (uint32_t at = 0; at < form.child_count; at++)
+                {
+                    const bytecode::text_child_t &child = bytecode::text_child(held->program, form.first_child + at);
+                    bool result = child.value_low == bytecode::FUNCTION_RESULT;
+                    bool several = result && results == 0 && at + 1 < form.child_count;
+                    _say(held, result && results == 0 ? several ? ") (" : ") " : at == 0 ? "" : ", ");
+                    _say(held, result ? "" : _passed(static_cast<bytecode::parameter_mode_t>(child.value_low)));
+                    _say_signed(held, child.form); // none of which is a function
+                    results += result ? 1 : 0;
+                }
+                _say(held, results == 1 ? "" : ")");
+                return;
+            }
             if (form.kind != bytecode::text_kind_t::result)
             {
                 _say_form(held, index);

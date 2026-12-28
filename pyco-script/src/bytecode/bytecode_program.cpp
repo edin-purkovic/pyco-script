@@ -1307,7 +1307,7 @@ namespace pyco_script
             for (uint32_t child = 0; child < children.count && kept; child++)
             {
                 const text_child_input_t &given = children.data[child];
-                PYCO_SCRIPT_ASSERT(kind == text_kind_t::enumeration ? given.form == 0 : given.value == 0, "a case's value or a child's form, as its kind has");
+                PYCO_SCRIPT_ASSERT(kind == text_kind_t::enumeration ? given.form == 0 : given.value == 0 || kind == text_kind_t::function, "a case's value, or a child's form and how a function is passed it");
                 text_child_t made = {.name_first = 0, .name_length = given.name.length, .form = given.form, .value_low = static_cast<uint32_t>(given.value), .value_high = static_cast<uint32_t>(given.value >> 32)};
                 kept = _push_name(builder, given.name, &made.name_first) && core::push(&builder->text_children, made);
             }

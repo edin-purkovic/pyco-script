@@ -244,7 +244,8 @@ namespace pyco_script
                     return _write_string(writer, word, direct) && _write_closings(writer, closings);
                 }
                 case text_kind_t::interface:
-                    PYCO_SCRIPT_ASSERT(false, "no format reaches an interface's form (03-2)");
+                case text_kind_t::function:
+                    PYCO_SCRIPT_ASSERT(false, "no format reaches an interface's form (03-2), or a function's (04-3)");
                     return false;
                 default:
                     break;

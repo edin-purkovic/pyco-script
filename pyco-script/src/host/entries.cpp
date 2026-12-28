@@ -113,6 +113,23 @@ namespace pyco_script
                 _say_form(why, program, parts[0], root);
                 core::append(why, "]");
                 break;
+            case bytecode::text_kind_t::function:
+            {
+                uint32_t results = 0;
+                core::append(why, "function(");
+                for (uint32_t at = 0; at < form.child_count; at++)
+                {
+                    const bytecode::text_child_t &child = bytecode::text_child(program, form.first_child + at);
+                    bool result = child.value_low == bytecode::FUNCTION_RESULT;
+                    bool several = result && results == 0 && at + 1 < form.child_count;
+                    core::append(why, result && results == 0 ? several ? ") (" : ") " : at == 0 ? "" : ", ");
+                    core::append(why, child.value_low == static_cast<uint32_t>(bytecode::parameter_mode_t::reference) ? "&" : child.value_low == static_cast<uint32_t>(bytecode::parameter_mode_t::mutable_reference) ? "&mutable " : "");
+                    _say_form(why, program, child.form, root);
+                    results += result ? 1 : 0;
+                }
+                core::append(why, results == 1 ? "" : ")");
+                break;
+            }
             }
         }
 
@@ -558,7 +575,7 @@ namespace pyco_script
                         const bytecode::slot_t &held = function.slots.data[slot];
                         takes = takes || (held.kind == bytecode::slot_kind_t::parameter && bytecode::record(program, held.record).kind == bytecode::record_kind_t::function);
                     }
-                    core::append(why, takes ? "` takes a function value, which no host gives yet" : "` is not a function of the root module, whose own alone a host calls");
+                    core::append(why, takes ? "` takes a function value, which no host gives: call one that takes none and passes its own" : "` is not a function of the root module, whose own alone a host calls");
                     return;
                 }
                 if (function.name.length > name.length && core::equal(core::slice(function.name, 0, name.length), name) && function.name.data[name.length] == '[')
@@ -696,9 +713,10 @@ namespace pyco_script
         // A type spelled whole from a host's row; false, and why, for a part of it known by no name.
         static bool _spell(core::clipped_t *out, const declared_types_t &declared, const shared_type_t &type, uint32_t level, bool operand, core::clipped_t *said)
         {
-            bool parted = type.form != shared_form_t::written && type.form != shared_form_t::declared;
+            bool whole = type.form == shared_form_t::written || type.form == shared_form_t::declared;
+            bool parted = !whole && type.form != shared_form_t::function;
             bool pair = type.form == shared_form_t::map || type.form == shared_form_t::result;
-            if (level > bytecode::RECORD_DEPTH_MAXIMUM || (parted ? type.element == nullptr || (pair && type.value == nullptr) : type.text == nullptr))
+            if (level > bytecode::RECORD_DEPTH_MAXIMUM || (parted && (type.element == nullptr || (pair && type.value == nullptr))) || (whole && type.text == nullptr))
             {
                 core::append(said, "the type given is none");
                 return false;
@@ -738,6 +756,9 @@ namespace pyco_script
                 core::append(out, map ? "]" : operand ? ")" : "");
                 return spelled;
             }
+            case shared_form_t::function:
+                core::append(said, "the type given is a function's, and a host gives a script's function none");
+                return false;
             }
             core::append(said, "the type given is none"); // a form that is none of them
             return false;

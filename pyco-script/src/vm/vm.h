@@ -265,6 +265,7 @@ namespace pyco_script
             entry_t *outer; // the one it stands in, whose host function started it; null for the outermost
             // What its host lent it, for the entries that come to stand inside it (03 T6); null for one by `run`.
             const bytecode::entry_callee_t *callee;
+            uint32_t function; // the one that runs
             const argument_t *values;
             uint32_t made; // how many stood on the context's list before it
             uint32_t kept; // how many after those it leaves its host: its results' counts, and what it wrote's
@@ -355,6 +356,7 @@ namespace pyco_script
             const bytecode::verified_program_t *reported; // the same, held for as long as the report stands; or null
             uint32_t trap_first;
             ran_t batch_ended;       // how the running batch did, set as its last element returned
+            uint64_t given_calls; // of the host's functions that take one of the script's, so far: the last one's number
             uint32_t elements_done;  // of the last entry, a batch; 0 of any other
             bool trap_has_element;   // the report is a batch's, and `elements_done` the element it ended at
             uint32_t trap_frames;
@@ -392,6 +394,18 @@ namespace pyco_script
         core::view_t<const uint64_t> parse_counts();
 #endif
 
+        // What an entry runs: a function a host found, or one a script gave it (04-3), whose places are its type's and
+        // whose captures stand in the frame that gave it, null for one that has none.
+        struct entered_t
+        {
+            const bytecode::entry_callee_t *callee;
+            uint32_t function;
+            const uint8_t *captures;
+        };
+        // The function that parameter `index` of the call numbered `number` is, and its program; false where no call
+        // that stands has the number.
+        [[nodiscard]] bool find_given(const context_t *context, uint64_t number, uint32_t index, entered_t *entered, const bytecode::verified_program_t **program);
+
 #if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, each canonical for
         // its parameter's type, and writes its results' bits to `results`, which holds as many as the function's
@@ -409,11 +423,11 @@ namespace pyco_script
         // is read and written where it stands, and a result that holds a count is copied there, its counts the
         // context's (`made_kind_t::record`). What is given by value, and a text's string, is the entry's own copy with
         // counts of its own, whatever becomes of the host's while it runs (AQ727).
-        [[nodiscard]] ran_t enter(context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget);
+        [[nodiscard]] ran_t enter(context_t *context, const bytecode::verified_program_t *program, const entered_t &entered, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget);
         // The same for each of `count` elements, 1 at least, in one entry: `values` are the first one's, and `spans`
         // say how far each stands from the next (04). `refused` where an element holds a wrong byte, its value in
         // `*wrong`.
-        [[nodiscard]] ran_t enter_batch(context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong);
+        [[nodiscard]] ran_t enter_batch(context_t *context, const bytecode::verified_program_t *program, const entered_t &entered, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong);
         // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
         // in progress, `program`'s: a variable of the script's, which holds its counts.
         bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);
@@ -544,6 +558,9 @@ namespace pyco_script
     {
         vm::context_t *context;
         const bytecode::host_callee_t *callee;
+        const bytecode::verified_program_t *program; // that makes it
+        host_call_t *outer;      // the one it stands in, or null
+        uint64_t number;         // among its context's that were given a function, or 0 for one that takes none (04-3)
         uint32_t window;         // its first register's place in the context's registers
         uint32_t function;       // among the program's
         uint32_t made;           // where its own part of what the context's calls made begins

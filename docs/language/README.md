@@ -275,7 +275,7 @@ example starts with no objects, an empty log and no events.
 | `test.square(value int) int` | `pure`: `value * value`, its low 32 bits |
 | `test.log(text string)` | Writes `text` as one line of the example's log, which `# expect log:` tags check |
 | `test.refuse()` | Traps with the host trap `test.refused` |
-| `test.run_batch(kernel function(&mutable int, int), &mutable values span[int], step int)` | `may_call_script`: runs `kernel` over `values` as a batch ([20](20-the-host.md#batches)), with `step` as the second argument for every element |
+| `test.run_batch(kernel function(&mutable int, int), &mutable values span[int], step int)` | `may_call_script`: runs `kernel` over `values` as a batch ([20](20-the-host.md#batches)), with `step` as the second argument for every element. A trap in it comes back as `test.refused`, the elements before it done |
 | `test.happened(value int)` | An event, which `# expect emitted:` tags check |
 | `test.turns(count int) async[]` | `awaitable` ([23](23-coroutines.md#host-awaitables)): finishes `count` turns after the turn it is called in, or one turn after when `count` is below 1 |
 | `test.never() async[]` | `awaitable`: never finishes, so a task that awaits it waits until it is cancelled |

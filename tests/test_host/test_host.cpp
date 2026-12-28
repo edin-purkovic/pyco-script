@@ -20,8 +20,7 @@ namespace pyco_script
         };
 
         static constexpr _later_t _LATER[] = {
-            {nullptr, "run_batch", host::later_kind_t::function}, {nullptr, "happened", host::later_kind_t::event}, {nullptr, "turns", host::later_kind_t::coroutine}, {nullptr, "never", host::later_kind_t::coroutine},
-            {nullptr, "keep", host::later_kind_t::coroutine},     {nullptr, "kept", host::later_kind_t::coroutine},
+            {nullptr, "happened", host::later_kind_t::event}, {nullptr, "turns", host::later_kind_t::coroutine}, {nullptr, "never", host::later_kind_t::coroutine}, {nullptr, "keep", host::later_kind_t::coroutine}, {nullptr, "kept", host::later_kind_t::coroutine},
         };
 
         // ---- a run's objects and its log ----------------------------------------------------------------------------
@@ -133,6 +132,18 @@ namespace pyco_script
             raise(call, *static_cast<const host_trap_t *>(trap));
         }
 
+        // By a row too, for its trap: what the script's function comes to when it traps.
+        static void _run_batch(host_call_t *call, void *trap)
+        {
+            const span_t<int32_t> all = *static_cast<const span_t<int32_t> *>(argument_bytes(call, 1, sizeof(span_t<int32_t>)));
+            const int32_t step = argument(call, 2, value_type_t::int32).int32;
+            const batch_value_t values[] = {{.value = {.address = all.first, .size = sizeof(int32_t), .kind = argument_kind_t::value}, .stride = all.stride}, {.value = {.address = &step, .size = sizeof(step), .kind = argument_kind_t::value}, .stride = 0}};
+            if (run_batch(context_of(call), argument_function(call, 0), all.count, values, 2) != call_status_t::returned)
+            {
+                raise(call, *static_cast<const host_trap_t *>(trap));
+            }
+        }
+
         bool offer(host_t *host, host_trap_t *refused)
         {
             module_t test = add_module(host, "test");
@@ -147,6 +158,8 @@ namespace pyco_script
             add_function(test, "log", _log);
             const function_row_t refuse = {.name = "refuse", .signature = "function()", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _refuse, .function_data = refused, .effect = effect_t::writes, .traps = refused, .trap_count = 1};
             add_function(test, &refuse);
+            const function_row_t batch = {.name = "run_batch", .signature = "function(kernel function(&mutable int, int), &mutable values span[int], step int)", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _run_batch, .function_data = refused, .effect = effect_t::may_call_script, .traps = refused, .trap_count = 1};
+            add_function(test, &batch);
             add_method(test, "doubled", _doubled, {.effect = effect_t::reads, .traps = {}});
             add_property(test, "value", _value, _set_value);
             add_property(test, "serial", _serial);

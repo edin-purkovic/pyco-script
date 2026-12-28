@@ -58,7 +58,7 @@ namespace pyco_script
     {
         const allocator_t *allocator;
         vm::context_t machine;
-        const program_t *program;
+        const bytecode::verified_program_t *program; // the last entry's, one that a script gave its host among them
         core::string_builder_t rendered; // render_trap's
         void *user_data;                 // the host's own (context_options_t)
         char refusal[256];               // why the last call ran nothing, one sentence, for a `mismatched` one (007-boundary 03-2)

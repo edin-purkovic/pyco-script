@@ -28,6 +28,8 @@ namespace pyco_script
             core::array_t<function_t> functions;
             core::array_t<parameter_t> parameters;
             core::array_t<uint32_t> results;
+            core::array_t<parameter_t> given_parameters; // the function types', each a run (`type_t::first`)
+            core::array_t<uint32_t> given_results;
             core::array_t<uint32_t> raised;
             core::array_t<property_t> properties;
             core::array_t<later_t> later;
@@ -107,8 +109,9 @@ namespace pyco_script
         // type (20 "Host layouts").
         bool in_signatures_alone(type_kind_t kind);
 
-        // A function's type, known by its text alone (`type_kind_t::function`); UINT32_MAX when the allocator refuses.
-        uint32_t function_type(registry_t *registry, core::string_view_t text, bool *refused);
+        // The type of the functions that take and give these, once in the registry whatever its text was
+        // (`type_kind_t::function`); UINT32_MAX with the reason for one that can't be.
+        uint32_t function_type(registry_t *registry, core::view_t<const parameter_t> parameters, core::view_t<const uint32_t> results, core::string_builder_t *reason, bool *refused);
 
         // The type of these parts, once in the registry: an optional, a fixed array of `length`, an array, a map, a
         // span or a `T or E` of types it holds; UINT32_MAX with the reason for one that can't be. `value` is a map's

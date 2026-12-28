@@ -319,28 +319,88 @@ namespace pyco_script
             return kind == type_kind_t::span || kind == type_kind_t::result || kind == type_kind_t::function;
         }
 
-        uint32_t function_type(registry_t *registry, core::string_view_t text, bool *refused)
+        // `function(&mutable int, []string) (int, bool)`, a function's type as a script writes it, no parameter named.
+        static bool _append_function(core::string_builder_t *out, const registry_t *registry, core::view_t<const parameter_t> parameters, core::view_t<const uint32_t> results)
         {
-            const uint32_t *known = core::find(&registry->type_names, text);
-            core::string_view_t kept = {};
-            uint32_t made = known != nullptr ? *known : UINT32_MAX;
-            if (known == nullptr && _keep(registry, text, &kept))
+            static const char *const MODES[] = {"", "&", "&mutable "}; // by the bytecode's numbers
+            bool kept = core::append(out, core::text("function("));
+            for (uint32_t at = 0; at < parameters.count && kept; at++)
             {
-                made = _add_type(registry, {.kind = type_kind_t::function,
-                                            .name = kept,
-                                            .scalar = {},
-                                            .element = 0,
-                                            .value = 0,
-                                            .length = 0,
-                                            .first = 0,
-                                            .count = 0,
-                                            .size = 16,
-                                            .alignment = 8,
-                                            .module = NO_MODULE,
-                                            .depth = 1,
-                                            .hashable = false,
-                                            .of_handles = false});
+                kept = core::append(out, core::text(at == 0 ? "" : ", ")) && core::append(out, core::text(MODES[static_cast<uint32_t>(parameters.data[at].mode)])) && core::append(out, registry->types.data[parameters.data[at].type].name);
             }
+            kept = kept && core::append(out, core::text(results.count == 0 ? ")" : results.count == 1 ? ") " : ") ("));
+            for (uint32_t at = 0; at < results.count && kept; at++)
+            {
+                kept = core::append(out, core::text(at == 0 ? "" : ", ")) && core::append(out, registry->types.data[results.data[at]].name);
+            }
+            return kept && core::append(out, core::text(results.count > 1 ? ")" : ""));
+        }
+
+        uint32_t function_type(registry_t *registry, core::view_t<const parameter_t> parameters, core::view_t<const uint32_t> results, core::string_builder_t *reason, bool *refused)
+        {
+            // What no script can write is no type of a function's.
+            const char *why = nullptr;
+            for (uint32_t at = 0; at < parameters.count && why == nullptr; at++)
+            {
+                const type_kind_t kind = registry->types.data[parameters.data[at].type].kind;
+                why = kind == type_kind_t::function ? "a function that a host is given takes none itself, which no host gives"
+                      : kind == type_kind_t::result ? "`T or E` is what a function gives back, and nothing it takes"
+                      : kind == type_kind_t::span && parameters.data[at].mode == bytecode::parameter_mode_t::value ? "a span is passed by `&` or by `&mutable`"
+                                                                                                                   : nullptr;
+            }
+            for (uint32_t at = 0; at < results.count && why == nullptr; at++)
+            {
+                const type_kind_t kind = registry->types.data[results.data[at]].kind;
+                why = kind == type_kind_t::span || kind == type_kind_t::function ? "a function gives back no span and no function, which outlive no call"
+                      : kind == type_kind_t::result && results.count > 1 ? "a function that may fail gives one value, `T or E`"
+                                                                         : nullptr;
+            }
+            if (why != nullptr)
+            {
+                *refused = *refused || !core::append(reason, core::text(why));
+                return UINT32_MAX;
+            }
+            core::string_builder_t name = {.bytes = {.allocator = registry->allocator}};
+            core::string_view_t kept = {};
+            uint32_t made = UINT32_MAX;
+            bool named = _append_function(&name, registry, parameters, results);
+            const uint32_t *known = named ? core::find(&registry->type_names, core::view(&name)) : nullptr;
+            if (known != nullptr)
+            {
+                made = *known;
+            }
+            else if (named && _keep(registry, core::view(&name), &kept))
+            {
+                const uint32_t first = registry->given_parameters.count;
+                const uint32_t given = registry->given_results.count;
+                bool listed = true;
+                for (uint32_t at = 0; at < parameters.count && listed; at++)
+                {
+                    listed = core::push(&registry->given_parameters, {.name = {}, .type = parameters.data[at].type, .mode = parameters.data[at].mode});
+                }
+                for (uint32_t at = 0; at < results.count && listed; at++)
+                {
+                    listed = core::push(&registry->given_results, results.data[at]);
+                }
+                made = !listed ? UINT32_MAX
+                               : _add_type(registry, {.kind = type_kind_t::function,
+                                                      .name = kept,
+                                                      .scalar = {},
+                                                      .element = given,
+                                                      .value = 0,
+                                                      .length = results.count,
+                                                      .first = first,
+                                                      .count = parameters.count,
+                                                      .size = 16,
+                                                      .alignment = 8,
+                                                      .module = NO_MODULE,
+                                                      .depth = 1,
+                                                      .hashable = false,
+                                                      .of_handles = false});
+                registry->given_parameters.count = made == UINT32_MAX ? first : registry->given_parameters.count;
+                registry->given_results.count = made == UINT32_MAX ? given : registry->given_results.count;
+            }
+            core::destroy(&name);
             *refused = *refused || made == UINT32_MAX;
             return made;
         }
@@ -478,13 +538,45 @@ namespace pyco_script
             return kept ? type : UINT32_MAX;
         }
 
+        static uint32_t _given_type(registry_t *registry, const shared_type_t &given, uint32_t level, core::string_builder_t *reason, bool *refused);
+
+        // A function's type by its rows (function_type_t).
+        static uint32_t _given_function(registry_t *registry, const function_type_t *given, uint32_t level, core::string_builder_t *reason, bool *refused)
+        {
+            const char *why = given == nullptr || (given->parameters == nullptr && given->parameter_count > 0) || (given->results == nullptr && given->result_count > 0) ? "a part of its type is null"
+                              : level == _PARTS_DEPTH_MAXIMUM                                                                                                             ? "its type nests too deep"
+                                                                                                                                                                          : nullptr;
+            core::array_t<parameter_t> parameters = {.allocator = registry->allocator};
+            core::array_t<uint32_t> results = {.allocator = registry->allocator};
+            bool read = why == nullptr;
+            for (uint32_t at = 0; read && at < given->parameter_count; at++)
+            {
+                const parameter_row_t &row = given->parameters[at];
+                why = static_cast<uint32_t>(row.mode) < bytecode::PARAMETER_MODE_COUNT ? nullptr : "a parameter of its type is passed in no way a parameter is";
+                const uint32_t type = why == nullptr ? _given_type(registry, row.type, level + 1, reason, refused) : UINT32_MAX;
+                read = type != UINT32_MAX && core::push(&parameters, {.name = {}, .type = type, .mode = static_cast<bytecode::parameter_mode_t>(row.mode)});
+                *refused = *refused || (type != UINT32_MAX && !read);
+            }
+            for (uint32_t at = 0; read && at < given->result_count; at++)
+            {
+                const uint32_t type = _given_type(registry, given->results[at], level + 1, reason, refused);
+                read = type != UINT32_MAX && core::push(&results, type);
+                *refused = *refused || (type != UINT32_MAX && !read);
+            }
+            *refused = *refused || (why != nullptr && !core::append(reason, core::text(why)));
+            const uint32_t made = read ? function_type(registry, {.data = parameters.data, .count = parameters.count}, {.data = results.data, .count = results.count}, reason, refused) : UINT32_MAX;
+            core::destroy(&parameters);
+            core::destroy(&results);
+            return made;
+        }
+
         // The type a row gives (shared_type_t); UINT32_MAX with the reason.
         static uint32_t _given_type(registry_t *registry, const shared_type_t &given, uint32_t level, core::string_builder_t *reason, bool *refused)
         {
             uint32_t form = static_cast<uint32_t>(given.form);
-            if (form > static_cast<uint32_t>(shared_form_t::result))
+            if (form > static_cast<uint32_t>(shared_form_t::function))
             {
-                *refused = *refused || !(core::append(reason, core::text("its type's form is ")) && core::append_unsigned(reason, form) && core::append(reason, core::text(", past the last, ")) && core::append_unsigned(reason, static_cast<uint32_t>(shared_form_t::result)));
+                *refused = *refused || !(core::append(reason, core::text("its type's form is ")) && core::append_unsigned(reason, form) && core::append(reason, core::text(", past the last, ")) && core::append_unsigned(reason, static_cast<uint32_t>(shared_form_t::function)));
                 return UINT32_MAX;
             }
             if (given.form == shared_form_t::written)
@@ -519,6 +611,10 @@ namespace pyco_script
                 }
                 *refused = *refused || !kept;
                 return UINT32_MAX;
+            }
+            if (given.form == shared_form_t::function)
+            {
+                return _given_function(registry, static_cast<const function_type_t *>(given.identity), level, reason, refused);
             }
             bool pair = given.form == shared_form_t::map || given.form == shared_form_t::result;
             if (given.element == nullptr || (pair && given.value == nullptr))
@@ -1206,7 +1302,6 @@ namespace pyco_script
                      .effect = static_cast<bytecode::host_effect_t>(effect), // the header's are the bytecode's by their numbers
                      .first_trap = registry->raised.count,
                      .trap_count = 0,
-                     .takes_function = false,
                      .of_property = false,
                      .called = row.called,
                      .function_data = row.function_data};
@@ -1276,7 +1371,6 @@ namespace pyco_script
                                     : in_place && type.counted                                                                         ? "it holds a string, an array or a map, which no function writes where it stands: offer the function by a row that takes the call, and write what it is lent by `write_element` or `write_bytes`"
                                     : writes && quiet                                                                                  ? "the function writes it, and one declared `pure` or `reads` writes nothing"
                                                                                                                                        : nullptr;
-                made->takes_function = made->takes_function || type.kind == type_kind_t::function;
                 values += writes && (type.kind == type_kind_t::scalar || type.kind == type_kind_t::enumeration || type.kind == type_kind_t::handle) ? 1 : 0;
                 if (wrong != nullptr)
                 {
@@ -1670,6 +1764,8 @@ namespace pyco_script
                          .functions = {.allocator = allocator},
                          .parameters = {.allocator = allocator},
                          .results = {.allocator = allocator},
+                         .given_parameters = {.allocator = allocator},
+                         .given_results = {.allocator = allocator},
                          .raised = {.allocator = allocator},
                          .properties = {.allocator = allocator},
                          .later = {.allocator = allocator},
@@ -1768,6 +1864,8 @@ namespace pyco_script
             core::destroy(&registry->functions);
             core::destroy(&registry->parameters);
             core::destroy(&registry->results);
+            core::destroy(&registry->given_parameters);
+            core::destroy(&registry->given_results);
             core::destroy(&registry->raised);
             core::destroy(&registry->properties);
             core::destroy(&registry->later);
@@ -1819,6 +1917,8 @@ namespace pyco_script
                     .functions = {.data = registry->functions.data, .count = registry->functions.count},
                     .parameters = {.data = registry->parameters.data, .count = registry->parameters.count},
                     .results = {.data = registry->results.data, .count = registry->results.count},
+                    .given_parameters = {.data = registry->given_parameters.data, .count = registry->given_parameters.count},
+                    .given_results = {.data = registry->given_results.data, .count = registry->given_results.count},
                     .raised = {.data = registry->raised.data, .count = registry->raised.count},
                     .properties = {.data = registry->properties.data, .count = registry->properties.count},
                     .later = {.data = registry->later.data, .count = registry->later.count},

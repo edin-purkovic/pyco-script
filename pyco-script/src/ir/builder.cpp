@@ -5249,6 +5249,11 @@ namespace pyco_script
                 return semantic::symbol(model, {semantic::structure_symbol(types, type)}).field_count;
             case semantic::type_kind_t::enumeration:
                 return semantic::has_payloads(types, type) ? semantic::symbol(model, {semantic::enumeration_symbol(types, type)}).field_count : 0;
+            case semantic::type_kind_t::signature: // its parameters, then its results (007/04)
+            {
+                const semantic::type_t result = semantic::result_type(types, type);
+                return semantic::parameter_count(types, type) + (semantic::kind_of(types, result) == semantic::type_kind_t::results ? semantic::result_count(types, result) : semantic::same(result, semantic::TYPE_NONE) ? 0 : 1);
+            }
             case semantic::type_kind_t::boolean:
             case semantic::type_kind_t::int8:
             case semantic::type_kind_t::int16:
@@ -5271,7 +5276,6 @@ namespace pyco_script
             case semantic::type_kind_t::untyped_float:
             case semantic::type_kind_t::parameter:
             case semantic::type_kind_t::results:
-            case semantic::type_kind_t::signature:
                 return 0;
             }
             return 0;
@@ -5321,6 +5325,13 @@ namespace pyco_script
                 return {.kind = at == 0 ? _text_item_kind_t::ok_payload : _text_item_kind_t::failed_payload, .of = type._value, .expanded = false};
             case semantic::type_kind_t::structure:
                 return {.kind = _text_item_kind_t::type, .of = semantic::symbol(model, {semantic::structure_symbol(types, type) + 1 + at}).type._value, .expanded = false};
+            case semantic::type_kind_t::signature:
+            {
+                const uint32_t parameters = semantic::parameter_count(types, type);
+                const semantic::type_t result = semantic::result_type(types, type);
+                const semantic::type_t given = at >= parameters && semantic::kind_of(types, result) == semantic::type_kind_t::results ? semantic::result_at(types, result, at - parameters) : result;
+                return {.kind = _text_item_kind_t::type, .of = (at < parameters ? semantic::parameter_type(types, type, at) : given)._value, .expanded = false};
+            }
             default:
                 // An enum with payloads' case.
                 return {.kind = _text_item_kind_t::case_payload, .of = semantic::enumeration_symbol(types, type) + 1 + at, .expanded = false};
@@ -5492,6 +5503,9 @@ namespace pyco_script
                     made.kind = text_kind_t::handle;
                     named = {semantic::handle_symbol(types, type)};
                     break;
+                case semantic::type_kind_t::signature: // a host's function's parameter alone, no text (10)
+                    made.kind = text_kind_t::function;
+                    break;
                 case semantic::type_kind_t::interface: // for an entry's values alone: 10 writes none as text
                     made.kind = text_kind_t::interface;
                     named = {semantic::interface_symbol(types, type)};
@@ -5516,7 +5530,6 @@ namespace pyco_script
                 case semantic::type_kind_t::untyped_float:
                 case semantic::type_kind_t::parameter:
                 case semantic::type_kind_t::results:
-                case semantic::type_kind_t::signature:
                     PYCO_SCRIPT_ASSERT(false, "a text type of a type with a text form");
                     break;
                 }
@@ -5558,6 +5571,11 @@ namespace pyco_script
                     }
                     PYCO_SCRIPT_ASSERT(built != UINT32_MAX, "a text type's children built before it");
                     child.text_type = built;
+                    if (made.kind == text_kind_t::function) // how it is passed, or that it is a result
+                    {
+                        static_assert(static_cast<uint32_t>(semantic::parameter_mode_t::mutable_reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::mutable_reference), "the modes by one numbering");
+                        child.value = at < semantic::parameter_count(types, {item.of}) ? static_cast<uint64_t>(semantic::parameter_mode(types, {item.of}, at)) : bytecode::FUNCTION_RESULT;
+                    }
                 }
                 if (made.kind == text_kind_t::distinct)
                 {

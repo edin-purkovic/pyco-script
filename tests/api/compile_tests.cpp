@@ -224,13 +224,13 @@ void a_function_with_a_struct_is_found_by_no_host(test::context_t *context)
     const value_type_t NONE[] = {value_type_t::none};
     const parameter_t TAKES_INT32[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
     const parameter_t TAKES_NONE[] = {{.type = value_type_t::none, .mode = parameter_mode_t::value}};
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1})._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = nullptr, .parameter_count = 0, .results = NONE, .result_count = 1})._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = TAKES_NONE, .parameter_count = 1, .results = nullptr, .result_count = 0})._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("read"), {.parameters = TAKES_INT32, .parameter_count = 1, .results = INT32, .result_count = 1})._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("read"), {.parameters = TAKES_NONE, .parameter_count = 1, .results = INT32, .result_count = 1})._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1})._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = nullptr, .parameter_count = 0, .results = NONE, .result_count = 1})._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = TAKES_NONE, .parameter_count = 1, .results = nullptr, .result_count = 0})._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("read"), {.parameters = TAKES_INT32, .parameter_count = 1, .results = INT32, .result_count = 1})._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("read"), {.parameters = TAKES_NONE, .parameter_count = 1, .results = INT32, .result_count = 1})._of == nullptr);
     function_t main = find(program, text_of("main"), {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1});
-    PYCO_SCRIPT_CHECK(context, main._program == program);
+    PYCO_SCRIPT_CHECK(context, main._of == program);
     context_t *machine = create_context({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
     value_t result = {};
@@ -336,9 +336,9 @@ void a_method_is_found_by_no_host(test::context_t *context)
     program_t *program = compile_printed(compiler, text, {}, &compiled);
     PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
     const signature_t RETURNS_INT32 = {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1};
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("get"), RETURNS_INT32)._program == nullptr && find(program, text_of("point.get"), RETURNS_INT32)._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("get"), RETURNS_INT32)._of == nullptr && find(program, text_of("point.get"), RETURNS_INT32)._of == nullptr);
     function_t main = find(program, text_of("main"), RETURNS_INT32);
-    PYCO_SCRIPT_CHECK(context, main._program == program);
+    PYCO_SCRIPT_CHECK(context, main._of == program);
     context_t *machine = create_context({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
     value_t result = {};
@@ -357,9 +357,9 @@ void a_method_is_found_by_no_host(test::context_t *context)
     const parameter_t WRITTEN[] = {{.type = value_type_t::float32, .mode = parameter_mode_t::mutable_reference}, {.type = value_type_t::float32, .mode = parameter_mode_t::value}};
     const signature_t TWICE = {.parameters = READ, .parameter_count = 1, .results = FLOAT, .result_count = 1};
     const signature_t ADD = {.parameters = WRITTEN, .parameter_count = 2, .results = nullptr, .result_count = 0};
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("seconds.twice"), TWICE)._program == nullptr && find(program, text_of("twice"), TWICE)._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("seconds.add"), ADD)._program == nullptr && find(program, text_of("add"), ADD)._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("main"), {.parameters = nullptr, .parameter_count = 0, .results = FLOAT, .result_count = 1})._program == program);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("seconds.twice"), TWICE)._of == nullptr && find(program, text_of("twice"), TWICE)._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("seconds.add"), ADD)._of == nullptr && find(program, text_of("add"), ADD)._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("main"), {.parameters = nullptr, .parameter_count = 0, .results = FLOAT, .result_count = 1})._of == program);
     destroy(program);
     destroy(compiler);
 }
@@ -376,7 +376,7 @@ void a_distinct_scalar_is_called_as_its_base(test::context_t *context)
     program_t *program = compile_printed(compiler, text, {}, &compiled);
     PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
     function_t scaled = find(program, "scaled", "function(d meters, by_much float) main.meters");
-    PYCO_SCRIPT_CHECK(context, scaled._program == program && find(program, "scaled", "function(d float, by_much float) meters")._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, scaled._of == program && find(program, "scaled", "function(d float, by_much float) meters")._of == nullptr);
     context_t *machine = create_context({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
     const value_t arguments[] = {{.type = value_type_t::float32, .as = {.float32 = 1.5f}}, {.type = value_type_t::float32, .as = {.float32 = 2.0f}}};
@@ -385,7 +385,7 @@ void a_distinct_scalar_is_called_as_its_base(test::context_t *context)
     const int32_t point = 41;
     int32_t x = 0;
     const argument_t values[] = {{.address = &point, .size = sizeof(point), .kind = argument_kind_t::value}, {.address = &x, .size = sizeof(x), .kind = argument_kind_t::value}};
-    PYCO_SCRIPT_CHECK(context, find(program, "first", "function(p point) int")._program == nullptr && call(machine, find(program, "first", "function(p pose) int"), values, 2) == call_status_t::returned && x == 41);
+    PYCO_SCRIPT_CHECK(context, find(program, "first", "function(p point) int")._of == nullptr && call(machine, find(program, "first", "function(p pose) int"), values, 2) == call_status_t::returned && x == 41);
     destroy(machine);
     destroy(program);
     destroy(compiler);
@@ -408,11 +408,11 @@ void a_function_with_an_enum_is_found_by_no_host(test::context_t *context)
     const signature_t integer = {.parameters = TAKES, .parameter_count = 1, .results = GIVES, .result_count = 1};
     // Each by its own types alone, an enum being no integer to a host; the reason has both signatures.
     reason_t why = {};
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("level"), integer)._program == nullptr && find(program, "level", "function(n int) priority", &why)._program == program && why.length == 0);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("weight"), integer)._program == nullptr && find(program, "weight", "function(p main.priority) int")._program == program);
-    PYCO_SCRIPT_CHECK(context, find(program, "ranked", "function(r priority) int", &why)._program == nullptr && find(program, "ranked", "function(r rank) int")._program == program);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("level"), integer)._of == nullptr && find(program, "level", "function(n int) priority", &why)._of == program && why.length == 0);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("weight"), integer)._of == nullptr && find(program, "weight", "function(p main.priority) int")._of == program);
+    PYCO_SCRIPT_CHECK(context, find(program, "ranked", "function(r priority) int", &why)._of == nullptr && find(program, "ranked", "function(r rank) int")._of == program);
     PYCO_SCRIPT_CHECK(context, same_text({.data = why.text, .length = why.length}, "`ranked` is `function(rank) int`, and was asked for as `function(r priority) int`"));
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), integer)._program == program);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), integer)._of == program);
     destroy(program);
     destroy(compiler);
 }
@@ -437,10 +437,10 @@ void a_function_with_an_interface_is_a_hosts_to_call(test::context_t *context)
     for (const char *const *one : EXPECTED)
     {
         reason_t why = {};
-        PYCO_SCRIPT_CHECK(context, find(program, one[0], one[1], &why)._program == program && why.length == 0);
+        PYCO_SCRIPT_CHECK(context, find(program, one[0], one[1], &why)._of == program && why.length == 0);
     }
     const parameter_t TAKES[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), {.parameters = TAKES, .parameter_count = 1, .results = INT32, .result_count = 1})._program == program);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), {.parameters = TAKES, .parameter_count = 1, .results = INT32, .result_count = 1})._of == program);
     destroy(program);
     destroy(compiler);
 }

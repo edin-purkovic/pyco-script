@@ -36,7 +36,7 @@ namespace pyco_script
         // calls and their traps, `host_call`, last on the primary page, and the three ends it has (007-boundary 02); 21
         // from 007/03-2: the forms of each function a host can call, and an interface's; 22 from 007/03-3: the defaults
         // of the types they name.
-        constexpr uint32_t _VERSION = 22;
+        constexpr uint32_t _VERSION = 23;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
@@ -320,7 +320,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0x5e119a48bdb60998ull; // 007/03-3, version 22
+        constexpr uint64_t _FINGERPRINT = 0xb4663defd08b615full; // 007/04-3, version 23
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

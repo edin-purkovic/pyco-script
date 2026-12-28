@@ -36,6 +36,7 @@ inline_function = "function" parameters [ results ] block .
   type is expected, a built-in is a value nowhere (E1103). A trap inside one is reported at the call through the value.
   A type's name is a conversion and no function, and a method is no value (E1202).
 - **Built-in methods take them too:** an array's `sort_by(key)` ([09](09-arrays-and-maps.md#operations)).
+- **A host function takes them too,** and calls what it is given ([20](20-the-host.md#host-functions)).
 - **Calling** a function parameter is calling a function: `transform(value)`, checked like any call.
 - **A function parameter is passed by value.** A function value is read-only and never outlives its call, so `&` or
   `&mutable` on a parameter of a function type would only spell the same parameter a second way, and is an error

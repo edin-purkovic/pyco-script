@@ -1955,7 +1955,9 @@ namespace pyco_script
             case text_kind_t::optional:
                 return _record_of_kind(verifier, form.operand, record_kind_t::optional);
             case text_kind_t::distinct:
-                return form.operand < index && verifier->text_forms[form.operand].kind != text_kind_t::payload;
+                return form.operand < index && verifier->text_forms[form.operand].kind != text_kind_t::payload && verifier->text_forms[form.operand].kind != text_kind_t::function;
+            case text_kind_t::function:
+                return _record_of_kind(verifier, form.operand, record_kind_t::function);
             case text_kind_t::array:
                 return _record_of_kind(verifier, form.operand, record_kind_t::array);
             case text_kind_t::fixed:
@@ -1999,6 +2001,8 @@ namespace pyco_script
             case text_kind_t::result:
             case text_kind_t::map: // its key's form, then its value's
                 return form.child_count == 2;
+            case text_kind_t::function: // its signature's, held once that is (`_function_form_holds`)
+                return form.child_count <= PARAMETERS_MAXIMUM + RESULTS_MAXIMUM;
             }
             return false;
         }
@@ -2013,13 +2017,19 @@ namespace pyco_script
                 uint64_t bits = uint64_t{child.value_high} << 32 | child.value_low;
                 return child.form == 0 && is_canonical(static_cast<type_t>(form.operand), bits);
             }
+            if (form.kind == text_kind_t::function)
+            {
+                // Its type is held to its place in the signature once that is known; a function has none that is one.
+                bool named = child.form < index && verifier->text_forms[child.form].kind != text_kind_t::payload && verifier->text_forms[child.form].kind != text_kind_t::function;
+                return named && child.value_low <= FUNCTION_RESULT && child.value_high == 0;
+            }
             if (child.value_low != 0 || child.value_high != 0)
             {
                 return false;
             }
             if (form.kind == text_kind_t::array || (form.kind == text_kind_t::map && field == 1))
             {
-                return child.form < verifier->text_form_count && verifier->text_forms[child.form].kind != text_kind_t::payload;
+                return child.form < verifier->text_form_count && verifier->text_forms[child.form].kind != text_kind_t::payload; // and of the record's element, below
             }
             if (child.form >= index)
             {
@@ -2055,9 +2065,9 @@ namespace pyco_script
                 return false;
             }
             const text_form_t &form = verifier->text_forms[format.form];
-            if (form.kind == text_kind_t::payload)
+            if (form.kind == text_kind_t::payload || form.kind == text_kind_t::function)
             {
-                return false; // a case's alone, never a value's
+                return false; // a case's alone, never a value's; and a function is no text (10)
             }
             bool scalar = form.kind == text_kind_t::scalar;
             bool integer = scalar && is_integer(static_cast<type_t>(form.operand));
@@ -2106,7 +2116,7 @@ namespace pyco_script
             bool any = false;
             for (uint32_t form = 0; form < verifier->text_form_count && !any; form++)
             {
-                any = verifier->text_forms[form].kind == text_kind_t::interface;
+                any = verifier->text_forms[form].kind == text_kind_t::interface || verifier->text_forms[form].kind == text_kind_t::function;
             }
             if (!any)
             {
@@ -2125,7 +2135,7 @@ namespace pyco_script
             while (waiting > 0)
             {
                 const text_form_t &form = verifier->text_forms[verifier->host_walk.data[--waiting]];
-                if (form.kind == text_kind_t::interface)
+                if (form.kind == text_kind_t::interface || form.kind == text_kind_t::function)
                 {
                     return _rejected(verifier, rule_t::text_format, NO_FUNCTION, NO_OFFSET);
                 }
@@ -2342,6 +2352,7 @@ namespace pyco_script
                 case text_kind_t::span:
                 case text_kind_t::result: // `T or E`, a host's function's (02 N6), its payloads each a value's or none's
                 case text_kind_t::payload:
+                case text_kind_t::function: // what a function that is given takes and gives (04-3)
                     for (uint32_t child = 0; child < form.child_count; child++)
                     {
                         _reach_form(verifier, verifier->text_children[form.first_child + child].form, &waiting);
@@ -2379,6 +2390,7 @@ namespace pyco_script
             case text_kind_t::distinct:
             case text_kind_t::span:
             case text_kind_t::interface:
+            case text_kind_t::function:
                 return false;
             }
             return false;
@@ -2901,6 +2913,20 @@ namespace pyco_script
             uint32_t slot_count;
         };
 
+        static bool _values_hold(const _verifier_t *verifier, const _signature_view_t &taken, const uint32_t *given_forms, uint32_t stride);
+
+        // A signature of the signatures' section, as `_forms_hold` reads one.
+        static _signature_view_t _signature_view(const _verifier_t *verifier, uint32_t signature)
+        {
+            const uint32_t *taken = verifier->signatures + _SIGNATURE_WORDS * signature;
+            uint32_t addresses = 0;
+            for (uint32_t parameter = 0; parameter < taken[1]; parameter++)
+            {
+                addresses += verifier->types[taken[0] + parameter] == static_cast<uint8_t>(type_t::address) ? 1 : 0;
+            }
+            return {.types = verifier->types + taken[0], .parameters = taken[1], .scalars = taken[2] - taken[3], .slots = verifier->signature_slots + taken[5], .slot_count = addresses};
+        }
+
         // The forms of a signature's values, `forms` from `*next`, where `first` says they are: one for each parameter
         // but its struct results' addresses, which are its last, then one for each declared result, a scalar's of the
         // next type it gives back and a record's of the next result's slot; `*next` past them.
@@ -2912,10 +2938,16 @@ namespace pyco_script
             {
                 return false;
             }
-            const uint32_t *given_forms = forms.data + from;
+            return _values_hold(verifier, taken, forms.data + from, 1);
+        }
+
+        // The same of forms that stand `stride` words from one another.
+        static bool _values_hold(const _verifier_t *verifier, const _signature_view_t &taken, const uint32_t *given_forms, uint32_t stride)
+        {
+            const uint32_t parameters = taken.parameters;
             for (uint32_t at = 0; at < parameters + taken.scalars; at++)
             {
-                if (given_forms[at] >= verifier->text_form_count)
+                if (given_forms[at * stride] >= verifier->text_form_count)
                 {
                     return false;
                 }
@@ -2929,7 +2961,7 @@ namespace pyco_script
                 {
                     break;
                 }
-                if (verifier->text_types.data[given_forms[given]] != (address ? RECORD_BASE + taken.slots[slot].record : uint32_t{taken.types[given]}))
+                if (verifier->text_types.data[given_forms[given * stride]] != (address ? RECORD_BASE + taken.slots[slot].record : uint32_t{taken.types[given]}))
                 {
                     return false;
                 }
@@ -2951,7 +2983,7 @@ namespace pyco_script
             uint32_t record = 0;
             for (uint32_t at = given; at < parameters + taken.scalars; at++)
             {
-                uint32_t type = verifier->text_types.data[given_forms[at]];
+                uint32_t type = verifier->text_types.data[given_forms[at * stride]];
                 bool held = type < TYPE_COUNT ? scalar < taken.scalars && taken.types[parameters + scalar] == type : record < records && RECORD_BASE + taken.slots[slot + record].record == type;
                 if (!held)
                 {
@@ -2984,11 +3016,64 @@ namespace pyco_script
             return true;
         }
 
+        // Whether a function form's children are the values of its record's signature: each parameter's of its type and
+        // passed as it is, then each declared result's (04-3).
+        static bool _function_form_holds(const _verifier_t *verifier, const text_form_t &form)
+        {
+            const uint32_t signature = _signature_of(verifier, form.operand);
+            if (signature >= verifier->signature_count)
+            {
+                return false;
+            }
+            const _signature_view_t taken = _signature_view(verifier, signature);
+            const text_child_t *children = verifier->text_children + form.first_child;
+            static_assert(sizeof(text_child_t) % sizeof(uint32_t) == 0 && alignof(text_child_t) == alignof(uint32_t), "a child's form is a word among words");
+            if (form.child_count != taken.parameters + taken.scalars || (form.child_count > 0 && !_values_hold(verifier, taken, &children->form, sizeof(text_child_t) / sizeof(uint32_t))))
+            {
+                return false;
+            }
+            const uint8_t *modes = verifier->modes + verifier->signatures[_SIGNATURE_WORDS * signature + 4];
+            uint32_t results = 0; // the struct results' addresses, the last parameters
+            for (uint32_t slot = 0; slot < taken.slot_count; slot++)
+            {
+                results += taken.slots[slot].kind == slot_kind_t::result ? 1 : 0;
+            }
+            bool held = true;
+            for (uint32_t at = 0; at < form.child_count && held; at++)
+            {
+                held = children[at].value_low == (at < taken.parameters - results ? uint32_t{modes[at]} : FUNCTION_RESULT);
+            }
+            return held;
+        }
+
+        // Whether each function form among a host's function's, `first` to `last`, is a parameter's by value, and its
+        // function is one that may call script; none other takes one (20).
+        static bool _functions_given(const _verifier_t *verifier, const uint32_t *entry, uint64_t first, uint64_t last)
+        {
+            const uint8_t *modes = verifier->modes + verifier->signatures[_SIGNATURE_WORDS * entry[4] + 4];
+            const uint32_t parameters = verifier->signatures[_SIGNATURE_WORDS * entry[4] + 1];
+            bool held = true;
+            for (uint64_t at = first; at < last && held; at++)
+            {
+                const uint32_t parameter = static_cast<uint32_t>(at - first);
+                bool function = verifier->text_forms[verifier->host_function_forms[at]].kind == text_kind_t::function;
+                held = !function || (parameter < parameters && modes[parameter] == static_cast<uint8_t>(parameter_mode_t::value) && entry[5] == static_cast<uint32_t>(host_effect_t::may_call_script));
+            }
+            return held;
+        }
+
         // The functions of its host's the program calls, by their modules, their types and their names, rising, and
         // then their traps, by their modules and names: each name where the one before's ended, and nothing past the
         // last. A compile-time program's grow with it, so they stand in any order and their names among each other.
         static bool _check_host_functions(_verifier_t *verifier)
         {
+            for (uint32_t index = verifier->from.text_forms; index < verifier->text_form_count; index++)
+            {
+                if (verifier->text_forms[index].kind == text_kind_t::function && !_function_form_holds(verifier, verifier->text_forms[index]))
+                {
+                    return _rejected(verifier, rule_t::function_form, NO_FUNCTION, NO_OFFSET);
+                }
+            }
             uint64_t end = verifier->room ? 0 : verifier->host_constant_names;
             uint64_t forms = 0;
             uint64_t traps = 0;
@@ -3014,14 +3099,7 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::host_function, NO_FUNCTION, NO_OFFSET);
                 }
                 uint64_t first = forms;
-                const uint32_t *taken = verifier->signatures + _SIGNATURE_WORDS * entry[4];
-                uint32_t addresses = 0;
-                for (uint32_t parameter = 0; parameter < taken[1]; parameter++)
-                {
-                    addresses += verifier->types[taken[0] + parameter] == static_cast<uint8_t>(type_t::address) ? 1 : 0;
-                }
-                const _signature_view_t view = {.types = verifier->types + taken[0], .parameters = taken[1], .scalars = taken[2] - taken[3], .slots = verifier->signature_slots + taken[5], .slot_count = addresses};
-                if (!_forms_hold(verifier, view, {.data = verifier->host_function_forms, .count = verifier->host_function_form_count}, entry[6], &forms))
+                if (!_forms_hold(verifier, _signature_view(verifier, entry[4]), {.data = verifier->host_function_forms, .count = verifier->host_function_form_count}, entry[6], &forms) || !_functions_given(verifier, entry, first, forms))
                 {
                     return _rejected(verifier, rule_t::host_function_form, NO_FUNCTION, NO_OFFSET);
                 }
@@ -3117,7 +3195,13 @@ namespace pyco_script
                     memory++;
                 }
                 const _signature_view_t taken = {.types = verifier->types + record.types_first, .parameters = record.parameter_count, .scalars = record.result_count - record.write_back_count, .slots = slots + memory, .slot_count = record.slots_count - memory};
-                if (!_forms_hold(verifier, taken, {.data = verifier->entry_forms, .count = verifier->entry_form_count}, entry[1], &forms))
+                const uint64_t first = forms;
+                bool held = _forms_hold(verifier, taken, {.data = verifier->entry_forms, .count = verifier->entry_form_count}, entry[1], &forms);
+                for (uint64_t at = first; at < forms && held; at++)
+                {
+                    held = verifier->text_forms[verifier->entry_forms[at]].kind != text_kind_t::function; // which no host gives (04 Q5)
+                }
+                if (!held)
                 {
                     return _rejected(verifier, rule_t::entry_form, function, NO_OFFSET);
                 }
@@ -9423,6 +9507,7 @@ namespace pyco_script
                 case text_kind_t::handle:
                 case text_kind_t::array:
                 case text_kind_t::map:
+                case text_kind_t::function: // no value a host lends
                     break;
                 case text_kind_t::distinct:
                     held = checked[form.operand];
@@ -9540,12 +9625,38 @@ namespace pyco_script
             }
         }
 
-        // The functions a host can call, each with its values' places (03-2).
-        static void _place_entries(verified_program_t *verified)
+        // One function a host may enter, or every function of a type: its values' places at `next`, and what a call
+        // reads of them all.
+        static entry_callee_t _placed(const verified_program_t *verified, const _taken_t &taken, uint32_t function, uint32_t form, host_place_t *next)
         {
             const program_t *program = &verified->_program;
+            const uint32_t parameters = _declared_parameters(taken);
+            _place_values(verified, taken, next);
+            entry_callee_t made = {.function = function, .parameter_count = parameters, .declared_count = taken.forms.count - parameters, .places = next, .written_count = 0, .form = form, .captures = taken.parameters.count, .plain = true, .writes = false, .counted = false, .own_size = 0};
+            for (uint32_t at = 0; at < taken.forms.count; at++)
+            {
+                host_place_t &place = next[at];
+                bool record = place.record != NO_RECORD;
+                record_kind_t kind = record ? bytecode::record(program, place.record).kind : record_kind_t::structure;
+                bool text = kind == record_kind_t::string && !place.writes; // which may be given as one, by `&` too
+                place.own = record && !place.result && (place.mode == parameter_mode_t::value || kind == record_kind_t::span || text);
+                made.own_size += place.own ? place_aligned(record_layout(verified, place.record).size) : 0;
+                made.plain = made.plain && (place.result || !place.checked);
+                made.written_count += place.writes ? 1 : 0;
+                made.writes = made.writes || (record && place.writes);
+                made.counted = made.counted || (place.counted && place.writes);
+            }
+            return made;
+        }
+
+        // The functions a host can call, each with its values' places (03-2), and then the types of those it is given
+        // (04-3), whose signatures are their records'. `forms` has room for one type's values.
+        static void _place_entries(verified_program_t *verified, core::array_t<uint32_t> *forms)
+        {
+            const program_t *program = &verified->_program;
+            const uint32_t callables = callable_count(program);
             host_place_t *next = verified->_entry_places;
-            for (uint32_t index = 0; index < verified->_entry_callee_count; index++)
+            for (uint32_t index = 0; index < callables; index++)
             {
                 const callable_t entry = callable(program, index);
                 const function_t function = bytecode::function(program, entry.function);
@@ -9555,23 +9666,25 @@ namespace pyco_script
                     memory++;
                 }
                 const _taken_t taken = {.parameters = function.parameters, .modes = function.modes, .slots = function.slots.data + memory, .slot_count = function.slots.count - memory, .scalars = function.results.count - function.write_back_count, .forms = entry.forms};
-                _place_values(verified, taken, next);
-                entry_callee_t made = {.function = entry.function, .parameter_count = _declared_parameters(taken), .declared_count = entry.forms.count - _declared_parameters(taken), .places = next, .written_count = 0, .plain = true, .writes = false, .counted = false, .own_size = 0};
-                for (uint32_t at = 0; at < entry.forms.count; at++)
-                {
-                    host_place_t &place = next[at];
-                    bool record = place.record != NO_RECORD;
-                    record_kind_t kind = record ? bytecode::record(program, place.record).kind : record_kind_t::structure;
-                    bool text = kind == record_kind_t::string && !place.writes; // which may be given as one, by `&` too
-                    place.own = record && !place.result && (place.mode == parameter_mode_t::value || kind == record_kind_t::span || text);
-                    made.own_size += place.own ? place_aligned(record_layout(verified, place.record).size) : 0;
-                    made.plain = made.plain && (place.result || !place.checked);
-                    made.written_count += place.writes ? 1 : 0;
-                    made.writes = made.writes || (record && place.writes);
-                    made.counted = made.counted || (place.counted && place.writes);
-                }
-                verified->_entry_callees[index] = made;
+                verified->_entry_callees[index] = _placed(verified, taken, entry.function, NO_TYPE_FORM, next);
                 next += entry.forms.count;
+            }
+            uint32_t given = callables;
+            for (uint32_t index = 0; index < text_form_count(program); index++)
+            {
+                const text_form_t &form = text_form(program, index);
+                if (form.kind != text_kind_t::function)
+                {
+                    continue;
+                }
+                for (uint32_t child = 0; child < form.child_count; child++)
+                {
+                    forms->data[child] = text_child(program, form.first_child + child).form;
+                }
+                const signature_t signed_as = signature(program, record(program, form.operand).length);
+                const _taken_t taken = {.parameters = signed_as.parameters, .modes = signed_as.modes, .slots = signed_as.slots.data, .slot_count = signed_as.slots.count, .scalars = signed_as.results.count - signed_as.write_back_count, .forms = {.data = forms->data, .count = form.child_count}};
+                verified->_entry_callees[given++] = _placed(verified, taken, UINT32_MAX, index, next);
+                next += form.child_count;
             }
         }
 
@@ -9591,6 +9704,16 @@ namespace pyco_script
             const program_t *program = &verified->_program;
             uint32_t count = host_function_count(program);
             uint32_t entries = callable_count(program);
+            uint32_t given_places = 0;
+            uint32_t most = 0;
+            for (uint32_t index = 0; index < text_form_count(program); index++)
+            {
+                const text_form_t &form = text_form(program, index);
+                bool function = form.kind == text_kind_t::function;
+                entries += function ? 1 : 0;
+                given_places += function ? form.child_count : 0;
+                most = function && form.child_count > most ? form.child_count : most;
+            }
             if (count == verified->_host_callee_count && entries == verified->_entry_callee_count)
             {
                 return true;
@@ -9601,8 +9724,8 @@ namespace pyco_script
             {
                 places += host_function(program, index).forms.count;
             }
-            uint32_t entry_places = 0;
-            for (uint32_t index = 0; index < entries; index++)
+            uint32_t entry_places = given_places;
+            for (uint32_t index = 0; index < callable_count(program); index++)
             {
                 entry_places += callable(program, index).forms.count;
             }
@@ -9620,7 +9743,17 @@ namespace pyco_script
                 verified->_given_traps[trap] = name_hash(host_trap(program, trap).whole);
             }
             _mark_checked(program, verified->_checked_forms);
-            _place_entries(verified);
+            core::array_t<uint32_t> forms = {.allocator = allocator};
+            kept = core::resize(&forms, most);
+            if (kept)
+            {
+                _place_entries(verified, &forms);
+            }
+            core::destroy(&forms);
+            if (!kept)
+            {
+                return false;
+            }
             host_place_t *next = verified->_host_places;
             for (uint32_t index = 0; index < count; index++)
             {
@@ -9631,14 +9764,26 @@ namespace pyco_script
                 _place_values(verified, taken, next);
                 host_callee_t &made = verified->_host_callees[index];
                 made = {.called = nullptr, .function_data = nullptr, .results = signed_as.results.data, .places = next, .parameter_count = parameters, .declared_count = called.forms.count - parameters,
-                        .argument_count = signed_as.parameters.count, .result_count = signed_as.results.count, .scalar_count = taken.scalars, .walked = false, .nests = called.effect == host_effect_t::may_call_script, .traps = called.traps};
+                        .argument_count = signed_as.parameters.count, .result_count = signed_as.results.count, .scalar_count = taken.scalars, .walked = false, .nests = called.effect == host_effect_t::may_call_script, .takes_function = false, .traps = called.traps};
                 for (uint32_t at = 0; at < parameters; at++)
                 {
                     made.walked = made.walked || (next[at].writes && next[at].record != NO_RECORD && next[at].checked);
+                    made.takes_function = made.takes_function || text_form(program, next[at].form).kind == text_kind_t::function;
                 }
                 next += called.forms.count;
             }
             return true;
+        }
+
+        const entry_callee_t &given_callee(const verified_program_t *verified, uint32_t form)
+        {
+            uint32_t index = callable_count(&verified->_program);
+            while (index + 1 < verified->_entry_callee_count && verified->_entry_callees[index].form != form)
+            {
+                index++;
+            }
+            PYCO_SCRIPT_ASSERT(index < verified->_entry_callee_count && verified->_entry_callees[index].form == form, "a function's type that a host's function takes");
+            return verified->_entry_callees[index];
         }
 
         void set_host_function(verified_program_t *verified, uint32_t index, void (*called)(host_call_t *call, void *function_data), void *function_data)

@@ -218,7 +218,7 @@ namespace
         reason_t why = {};
         compiled->entry = find(compiled->program, entry, signature, &why);
         compiled->machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
-        if (!compiled->entry._program || !compiled->machine)
+        if (!compiled->entry._of || !compiled->machine)
         {
             printf("pyco-script-benchmark-tests: %s: %.*s, or no context\n", path, static_cast<int>(why.length), why.text);
             return false;
@@ -635,12 +635,12 @@ void the_boundary_is_timed(test::context_t *context)
         return;
     }
     _boundary_t boundary = {.compiled = &compiled, .nothing = compiled.entry, .four = find(compiled.program, "four", "function(a int, b int, c int, d int) (int, int)"), .sum = 0, .returned = true};
-    PYCO_SCRIPT_CHECK(context, boundary.four._program != nullptr);
+    PYCO_SCRIPT_CHECK(context, boundary.four._of != nullptr);
     const int32_t arguments[4] = {5, 6, 7, 8};
     int32_t results[2] = {};
     const argument_t values[] = {_given(&arguments[0]), _given(&arguments[1]), _given(&arguments[2]), _given(&arguments[3]), _given(&results[0]), _given(&results[1])};
-    PYCO_SCRIPT_CHECK(context, boundary.four._program && call(compiled.machine, boundary.four, values, 6) == call_status_t::returned && results[0] == 11 && results[1] == 15);
-    if (_benchmarking && boundary.four._program)
+    PYCO_SCRIPT_CHECK(context, boundary.four._of && call(compiled.machine, boundary.four, values, 6) == call_status_t::returned && results[0] == 11 && results[1] == 15);
+    if (_benchmarking && boundary.four._of)
     {
         _times_t nothing = _time(_call_nothing, &boundary);
         _times_t four = _time(_call_four, &boundary);

@@ -3389,7 +3389,8 @@ namespace pyco_script
                 case ir::text_kind_t::string:
                     return _text_string(writer, leaves[at], direct) && _text_close(writer, closings);
                 case ir::text_kind_t::interface:
-                    PYCO_SCRIPT_ASSERT(false, "no value of an interface is written as text (10)");
+                case ir::text_kind_t::function:
+                    PYCO_SCRIPT_ASSERT(false, "no value of an interface or of a function is written as text (10)");
                     return false;
                 case ir::text_kind_t::vector:
                 {
@@ -4224,6 +4225,13 @@ namespace pyco_script
                         kept = core::push(&passed[index].elements, gathered.data[leaf]);
                     }
                     core::destroy(&gathered);
+                }
+                else if (ir::is_function_value(program, types[index]))
+                {
+                    const ir::function_t &named = program->functions.data[leaves[0]];
+                    const uint32_t captures = leaves[1] == _NO_CAPTURES ? 0 : ir::captures_slot(&named);
+                    PYCO_SCRIPT_ASSERT((leaves[1] == _NO_CAPTURES) == (ir::captures_slot(&named) == 0), "a function's captures are given with it, when it takes some");
+                    kept = core::push(&passed[index].leaves, leaves[0]) && (captures == 0 || _export(machine, named.slots.data[captures].type, _place_of(machine, leaves[1]), 1, &passed[index].leaves, &passed[index]));
                 }
                 else if (!result)
                 {

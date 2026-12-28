@@ -1565,7 +1565,8 @@ namespace pyco_script
             uint32_t name_first;
             uint32_t name_length;
             uint32_t form;        // a field's or a payload's; zero for a payload-less enum's case
-            uint32_t value_low;   // a payload-less enum's case: its value's bits, canonical for the tag's type
+            uint32_t value_low;   // a payload-less enum's case: its value's bits, canonical for the tag's type; a
+                                  // function's parameter: how it is passed, and a result: FUNCTION_RESULT
             uint32_t value_high;
         };
 
@@ -2092,6 +2093,10 @@ namespace pyco_script
         [[nodiscard]] bool add_map(builder_t *builder, uint32_t record, uint32_t length, core::view_t<const uint8_t> bytes, uint32_t *index);
         // A text form's child, as add_text_form takes it: a field's or a case's name, its form, and a payload-less
         // enum's case's value bits.
+        // What a function form's child is, in its value's place: how a parameter is passed, by `parameter_mode_t`'s
+        // numbers, or a result.
+        constexpr uint32_t FUNCTION_RESULT = 3;
+
         struct text_child_input_t
         {
             core::string_view_t name;
@@ -2339,6 +2344,7 @@ namespace pyco_script
             uint32_t scalar_count;   // of those, its declared results', before its write-backs
             bool walked;             // whether what it is lent for writing holds a byte T6's walk tests
             bool nests;              // `may_call_script`: it may start an entry before it returns (03)
+            bool takes_function; // a parameter is a script's function, so a call of it is numbered (04-3)
             core::view_t<const uint32_t> traps; // those it may raise, rising
         };
 
@@ -2350,6 +2356,8 @@ namespace pyco_script
             uint32_t declared_count;
             const host_place_t *places;
             uint32_t written_count; // what the entry writes: its results, and its `&mutable` parameters
+            uint32_t form;     // of a function that is given, `function` then UINT32_MAX; else NO_TYPE_FORM
+            uint32_t captures; // the register past its values', where the address of what a given function captured goes
             bool plain;   // each parameter holds nothing T4's walk tests
             bool writes;  // a record is written, in place or as a result
             bool counted; // something written is `counted`, so what the entry makes may outlive it (T1)
@@ -2449,7 +2457,9 @@ namespace pyco_script
             // where it calls none.
             host_callee_t *_host_callees;
             host_place_t *_host_places;
-            entry_callee_t *_entry_callees; // the callable functions', in the name index's order
+            // The callable functions', in the name index's order, and then one for each function form: how any function
+            // of that type is entered, whichever a script gives its host (04-3).
+            entry_callee_t *_entry_callees;
             host_place_t *_entry_places;
             bool *_checked_forms;
             uint64_t *_case_values;
@@ -2521,6 +2531,8 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < verified->_entry_callee_count, "a function a host can call");
             return verified->_entry_callees[index];
         }
+        // The same of any function whose type has the form `form`, a host's function's parameter's.
+        const entry_callee_t &given_callee(const verified_program_t *verified, uint32_t form);
         // Gives the program the host's function at `index`: its address and what each call of it is given. Before the
         // program is run, and once; `host_functions_given` is whether each has its own, without which no entry runs.
         void set_host_function(verified_program_t *verified, uint32_t index, void (*called)(host_call_t *call, void *function_data), void *function_data);

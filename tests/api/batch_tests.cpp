@@ -237,7 +237,7 @@ static function_t _found(const program_t *program, const drawn_t &drawn, uint32_
     snprintf(signature + length, sizeof(signature) - static_cast<size_t>(length), drawn.results > 1 ? ")" : "");
     reason_t why = {};
     function_t found = find(program, name, signature, &why);
-    if (found._program == nullptr)
+    if (found._of == nullptr)
     {
         printf("%.*s\n", static_cast<int>(why.length), why.text);
     }
@@ -558,7 +558,7 @@ static program_t *_laid_program(test::context_t *context, test::random_t *random
         core::clear(&text);
         const char *signature = _laid_signature(&text, functions[which]) ? core::c_string(&text) : nullptr;
         functions[which].found = find(program, name, signature);
-        PYCO_SCRIPT_CHECK(context, functions[which].found._program == program);
+        PYCO_SCRIPT_CHECK(context, functions[which].found._of == program);
     }
     core::destroy(&text);
     return program;

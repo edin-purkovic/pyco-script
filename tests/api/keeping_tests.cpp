@@ -736,7 +736,7 @@ void a_function_is_found_by_each_parameters_mode(test::context_t *context)
         {
             char signature[96];
             snprintf(signature, sizeof(signature), "function(%sm mover, %sn int) float", MODES[which / 3], MODES[which % 3]);
-            const bool found = find(program, NAMES[name], signature)._program != nullptr;
+            const bool found = find(program, NAMES[name], signature)._of != nullptr;
             PYCO_SCRIPT_CHECK(context, found == (which / 3 == name && which % 3 == name));
         }
     }

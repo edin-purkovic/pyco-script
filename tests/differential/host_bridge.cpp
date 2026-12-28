@@ -4,6 +4,7 @@
 
 #include "differential.h"
 
+#include <stdio.h>
 #include <string.h>
 
 namespace pyco_script
@@ -127,6 +128,71 @@ namespace pyco_script
             }
             case bytecode::text_kind_t::span:      // an argument's alone, below
             case bytecode::text_kind_t::interface: // no host's function's
+            case bytecode::text_kind_t::function:  // an argument's alone, below
+                break;
+            }
+            return false;
+        }
+
+        // The same by a type word, for what a function captured, whose struct has no form. An array and a map are read
+        // by the form of their type, which a program has when it shows such a value as text or passes one to its host.
+        static bool _raw_of(host_bridge_t *bridge, uint32_t type, uint8_t *to, host_caller::reading_t *from)
+        {
+            const bytecode::verified_program_t *verified = bridge->program;
+            const bytecode::program_t *program = bytecode::program(verified);
+            if (type < bytecode::TYPE_COUNT)
+            {
+                const uint64_t bits = host_caller::next(from);
+                memcpy(to, &bits, bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size);
+                return true;
+            }
+            const uint32_t record = type - bytecode::RECORD_BASE;
+            const bytecode::record_t row = bytecode::record(program, record);
+            bool kept = true;
+            switch (row.kind)
+            {
+            case bytecode::record_kind_t::structure:
+            case bytecode::record_kind_t::vector:
+            case bytecode::record_kind_t::quaternion:
+            case bytecode::record_kind_t::matrix:
+                for (uint32_t field = 0; field < row.fields.count && kept; field++)
+                {
+                    kept = _raw_of(bridge, row.fields.data[field], to + bytecode::field_offset(verified, record, field), from);
+                }
+                return kept;
+            case bytecode::record_kind_t::fixed:
+            {
+                const bytecode::fixed_shape_t shape = bytecode::fixed_shape(verified, record);
+                for (uint32_t index = 0; index < shape.length && kept; index++)
+                {
+                    kept = _raw_of(bridge, row.fields.data[0], to + uint64_t{index} * shape.stride, from);
+                }
+                return kept;
+            }
+            case bytecode::record_kind_t::string:
+            {
+                const core::string_view_t text = host_caller::text_at(*from, host_caller::next(from));
+                uint64_t word = 0;
+                kept = vm::make_string(&bridge->context.machine, text.data, text.length, &word);
+                memcpy(to, &word, sizeof(word));
+                return kept;
+            }
+            case bytecode::record_kind_t::optional:
+            case bytecode::record_kind_t::enumeration:
+            case bytecode::record_kind_t::array:
+            case bytecode::record_kind_t::map:
+                for (uint32_t form = 0; form < bytecode::text_form_count(program); form++)
+                {
+                    if (bytecode::text_form(program, form).kind != bytecode::text_kind_t::distinct && bytecode::form_type(program, form) == type)
+                    {
+                        return _raw(bridge, form, to, from);
+                    }
+                }
+                printf("a function's capture has a type that the program shows no value of as text, so the bridge can't make it\n");
+                return false;
+            case bytecode::record_kind_t::span:
+            case bytecode::record_kind_t::function:
+            case bytecode::record_kind_t::interface: // a generated program captures none
                 break;
             }
             return false;
@@ -191,6 +257,51 @@ namespace pyco_script
             };
         } // namespace
 
+        // A function's slot as the VM has one, from its function's index and its captures' leaves, those in `area`,
+        // with a count of its own for all they hold.
+        static bool _given(host_bridge_t *bridge, const host_caller::value_t &value, area_t *area, bytecode::function_slot_t *slot)
+        {
+            const bytecode::verified_program_t *verified = bridge->program;
+            host_caller::reading_t from = host_caller::reading(&value);
+            const uint32_t named = static_cast<uint32_t>(host_caller::next(&from));
+            const bytecode::function_t function = bytecode::function(bytecode::program(verified), named);
+            uint32_t captures = bytecode::NO_RECORD;
+            for (uint32_t at = 0; at < function.slots.count; at++)
+            {
+                captures = function.slots.data[at].kind == bytecode::slot_kind_t::captures ? function.slots.data[at].record : captures;
+            }
+            *slot = {.function = named, .captures = nullptr};
+            if (captures == bytecode::NO_RECORD)
+            {
+                return true;
+            }
+            area->type = bytecode::RECORD_BASE + captures;
+            area->stride = bytecode::record_layout(verified, captures).size;
+            area->count = 1;
+            area->size = static_cast<size_t>(area->stride);
+            area->bytes = static_cast<uint8_t *>(core::allocate(bridge->allocator, area->size + 1, bytecode::PLACE_ALIGNMENT));
+            if (area->bytes == nullptr)
+            {
+                return false;
+            }
+            memset(area->bytes, 0, area->size + 1);
+            core::array_t<uint8_t> raw = {.allocator = bridge->allocator};
+            bool kept = core::resize(&raw, static_cast<uint32_t>(area->size));
+            if (kept)
+            {
+                memset(raw.data, 0, raw.count);
+                kept = _raw_of(bridge, area->type, raw.data, &from);
+            }
+            if (kept)
+            {
+                memcpy(area->bytes, raw.data, area->size);
+                vm::retain_value(verified, captures, area->bytes);
+            }
+            core::destroy(&raw);
+            slot->captures = area->bytes;
+            return kept;
+        }
+
         static bool _call(void *state, uint32_t function, source::range_t range, uint32_t index, host_caller::value_t *values, host_caller::standing_t *standing, bytecode::trap_t *trap)
         {
             host_bridge_t *bridge = static_cast<host_bridge_t *>(state);
@@ -204,6 +315,7 @@ namespace pyco_script
             uint32_t window = row[0] >> 8 & 0xFF;
             uint32_t made = machine->made_count;
             area_t areas[host_caller::VALUES_MAXIMUM] = {};
+            bytecode::function_slot_t functions[host_caller::VALUES_MAXIMUM] = {};
             bool kept = true;
             machine->program = &bridge->caseless;
             for (uint32_t at = 0; at < count && kept; at++)
@@ -216,6 +328,12 @@ namespace pyco_script
                     {
                         machine->registers[window + place.at] = values[at].leaves.data[0];
                     }
+                    continue;
+                }
+                if (bytecode::text_form(program, place.form).kind == bytecode::text_kind_t::function)
+                {
+                    kept = _given(bridge, values[at], &area, &functions[at]);
+                    machine->registers[window + place.at] = reinterpret_cast<uintptr_t>(&functions[at]);
                     continue;
                 }
                 bool span = bytecode::record(program, place.record).kind == bytecode::record_kind_t::span;
@@ -313,16 +431,20 @@ namespace pyco_script
             *bridge = {.context = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = user_data}, .caller = {.state = bridge, .call = _call}, .allocator = allocator, .program = program, .caseless = *program, .calls = 0, .host_trap = 0, .breach = vm::breach_t::none, .breach_value = 0};
             bytecode::program_t *copied = &bridge->caseless._program;
             copied->block = static_cast<uint8_t *>(core::allocate(allocator, copied->size, bytecode::PLACE_ALIGNMENT));
-            if (copied->block == nullptr ||
+            bridge->caseless._checked_forms = static_cast<bool *>(core::allocate(allocator, size_t{program->_checked_form_count} + 1, alignof(bool)));
+            if (copied->block == nullptr || bridge->caseless._checked_forms == nullptr ||
                 !vm::create({.allocator = allocator, .recursion_limit = 1, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = 0, .first_chunk = false}, &bridge->context.machine))
             {
                 core::free(allocator, copied->block, copied->size, bytecode::PLACE_ALIGNMENT);
+                core::free(allocator, bridge->caseless._checked_forms, size_t{program->_checked_form_count} + 1, alignof(bool));
                 return false;
             }
             memcpy(copied->block, bytecode::program(program)->block, copied->size);
+            memcpy(bridge->caseless._checked_forms, program->_checked_forms, program->_checked_form_count);
             for (uint32_t index = 0; index < bytecode::text_form_count(copied); index++)
             {
                 bytecode::text_form_t *row = const_cast<bytecode::text_form_t *>(&bytecode::text_form(copied, index));
+                bridge->caseless._checked_forms[index] = bridge->caseless._checked_forms[index] && row->kind != bytecode::text_kind_t::enumeration;
                 row->kind = row->kind == bytecode::text_kind_t::enumeration ? bytecode::text_kind_t::scalar : row->kind;
             }
             bridge->context.machine.program = program;
@@ -334,6 +456,7 @@ namespace pyco_script
         {
             vm::destroy(&bridge->context.machine);
             core::free(bridge->allocator, bridge->caseless._program.block, bridge->caseless._program.size, bytecode::PLACE_ALIGNMENT);
+            core::free(bridge->allocator, bridge->caseless._checked_forms, size_t{bridge->caseless._checked_form_count} + 1, alignof(bool));
         }
 
         hosted_end_t end_of(const host_bridge_t *bridge)

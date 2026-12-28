@@ -55,6 +55,8 @@ namespace pyco_script
             return named ? symbol : symbol_t{0};
         }
 
+        static type_t _signed_type(_checker_t *checker, _host_build_t *build, core::view_t<const host::parameter_t> parameters, core::view_t<const uint32_t> results);
+
         // One of the host's types as the checker has it, a type made of others from those, which stand before it; the
         // host's own were made with their symbols. TYPE_NONE when the allocator refuses.
         static type_t _shared_type(_checker_t *checker, _host_build_t *build, uint32_t index)
@@ -104,7 +106,10 @@ namespace pyco_script
             case host::type_kind_t::result:
                 kept = kept && intern_result(types, element, value, &made);
                 break;
-            case host::type_kind_t::function:
+            case host::type_kind_t::function: // the type a script's function of its parameters and results has (12)
+                made = _signed_type(checker, build, {.data = build->host->given_parameters.data + row.first, .count = row.count}, {.data = build->host->given_results.data + row.element, .count = row.length});
+                kept = !same(made, TYPE_NONE);
+                break;
             case host::type_kind_t::enumeration:
             case host::type_kind_t::handle:
             case host::type_kind_t::structure:
@@ -289,9 +294,10 @@ namespace pyco_script
             return value._value != 0 && _made_symbol(checker, module, name, {.kind = symbol_kind_t::constant, .type = type, .value = value, .flags = SYMBOL_EXPORTED}, {0})._value != 0;
         }
 
-        // A function's signature as a script's own has one (12): its parameters in their order, a method's receiver the
-        // first of them, and its result, none or several. TYPE_NONE when the allocator refuses.
-        static type_t _host_signature(_checker_t *checker, _host_build_t *build, const host::function_t &function)
+        // The type of a function of the host's, or of those it is given, as a script's own has one (12): its parameters
+        // in their order, a method's receiver the first of them, and its result, none or several. TYPE_NONE when the
+        // allocator refuses.
+        static type_t _signed_type(_checker_t *checker, _host_build_t *build, core::view_t<const host::parameter_t> taken, core::view_t<const uint32_t> given)
         {
             static_assert(static_cast<uint32_t>(parameter_mode_t::mutable_reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::mutable_reference) &&
                               static_cast<uint32_t>(parameter_mode_t::reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::reference),
@@ -300,15 +306,15 @@ namespace pyco_script
             core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
             core::array_t<type_t> results = {.allocator = checker->allocator};
             bool kept = true;
-            for (uint32_t at = 0; at < function.parameter_count && kept; at++)
+            for (uint32_t at = 0; at < taken.count && kept; at++)
             {
-                const host::parameter_t &parameter = build->host->parameters.data[function.first_parameter + at];
+                const host::parameter_t &parameter = taken.data[at];
                 type_t type = _shared_type(checker, build, parameter.type);
                 kept = !same(type, TYPE_NONE) && core::push(&parameters, type) && core::push(&modes, static_cast<parameter_mode_t>(parameter.mode));
             }
-            for (uint32_t at = 0; at < function.result_count && kept; at++)
+            for (uint32_t at = 0; at < given.count && kept; at++)
             {
-                type_t type = _shared_type(checker, build, build->host->results.data[function.first_result + at]);
+                type_t type = _shared_type(checker, build, given.data[at]);
                 kept = !same(type, TYPE_NONE) && core::push(&results, type);
             }
             type_t result = kept && results.count == 1 ? results.data[0] : TYPE_NONE;
@@ -330,18 +336,13 @@ namespace pyco_script
         }
 
         // A function or a method, of the kind a script's is: what calls it, passes it or names it meets it as it meets
-        // a script's, and only what reads a body or a place asks whose it is. One that takes a function value of the
-        // script's waits for the batches (04).
+        // a script's, and only what reads a body or a place asks whose it is.
         static bool _made_function(_checker_t *checker, _host_build_t *build, uint32_t index, uint32_t module)
         {
             const host::function_t &function = build->host->functions.data[index];
             bool method = function.type != host::NO_TYPE;
             symbol_t owner = method ? _type_symbol(checker, build, function.type) : symbol_t{0};
-            if (function.takes_function)
-            {
-                return _made_symbol(checker, module, function.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature_t::function_arguments, .flags = method ? 0u : SYMBOL_EXPORTED}, owner)._value != 0;
-            }
-            type_t signature = _host_signature(checker, build, function);
+            type_t signature = _signed_type(checker, build, {.data = build->host->parameters.data + function.first_parameter, .count = function.parameter_count}, {.data = build->host->results.data + function.first_result, .count = function.result_count});
             bool writes = method && build->host->parameters.data[function.first_parameter].mode == bytecode::parameter_mode_t::mutable_reference;
             symbol_t made = same(signature, TYPE_NONE) ? symbol_t{0}
                                                        : _made_symbol(checker, module, function.of_property ? core::string_view_t{} : function.name,
@@ -373,7 +374,7 @@ namespace pyco_script
             const type_table_t *types = &checker->model->types;
             type_t owner = later.type == UINT32_MAX ? TYPE_NONE : core::at(&build->types, later.type);
             symbol_t member_of = same(owner, TYPE_NONE) ? symbol_t{0} : is_handle(types, owner) ? symbol_t{handle_symbol(types, owner)} : symbol_t{structure_symbol(types, owner)};
-            feature_t feature = later.kind == host::later_kind_t::function ? feature_t::host_functions : later.kind == host::later_kind_t::event ? feature_t::events : feature_t::coroutines;
+            feature_t feature = later.kind == host::later_kind_t::event ? feature_t::events : feature_t::coroutines;
             return _made_symbol(checker, module, later.name, {.kind = symbol_kind_t::unsupported_definition, .type = TYPE_ERROR, .feature = feature, .flags = member_of._value == 0 ? SYMBOL_EXPORTED : 0u}, member_of)._value != 0;
         }
 
@@ -575,6 +576,19 @@ namespace pyco_script
                 else if (is_result(types, next))
                 {
                     kept = core::push(pending, result_success(types, next)) && core::push(pending, result_error(types, next));
+                }
+                else if (kind_of(types, next) == type_kind_t::signature) // of the functions that one of the host's takes
+                {
+                    const type_t result = result_type(types, next);
+                    const bool several = kind_of(types, result) == type_kind_t::results;
+                    for (uint32_t at = 0; at < parameter_count(types, next) && kept; at++)
+                    {
+                        kept = core::push(pending, parameter_type(types, next, at));
+                    }
+                    for (uint32_t at = 0; at < (several ? result_count(types, result) : same(result, TYPE_NONE) ? 0 : 1) && kept; at++)
+                    {
+                        kept = core::push(pending, several ? result_at(types, result, at) : result);
+                    }
                 }
             }
             return kept;

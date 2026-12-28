@@ -297,7 +297,7 @@ static function_t _find(crossing_t *crossing, const char *name, const char *sign
     const char *written = _written(&crossing->signature, signature, *crossing->crossed) ? core::c_string(&crossing->signature) : nullptr;
     reason_t why = {};
     function_t found = find(crossing->program, name, written, &why);
-    if (found._program == nullptr)
+    if (found._of == nullptr)
     {
         printf("%s: %.*s\n", name, static_cast<int>(why.length), why.text);
     }
@@ -381,7 +381,7 @@ static bool _is_named_once(const crossing_t *crossing)
         snprintf(name, sizeof(name), "%.*s", static_cast<int>(function.length), function.data);
         reason_t why = {};
         function_t none = find(crossing->program, name, "function(", &why);
-        const char *from = none._program == nullptr ? strstr(why.text, "` is `function(") : nullptr;
+        const char *from = none._of == nullptr ? strstr(why.text, "` is `function(") : nullptr;
         const char *until = from == nullptr ? nullptr : strstr(from, "`, and what");
         if (until == nullptr)
         {
@@ -409,7 +409,7 @@ static bool _is_named_once(const crossing_t *crossing)
             parameters = parameters && open > 0 ? true : length < 9; // `function` stands before the first
         }
         text[length] = 0;
-        right = find(crossing->program, name, text, &why)._program != nullptr;
+        right = find(crossing->program, name, text, &why)._of != nullptr;
         if (!right)
         {
             printf("`%s` isn't found by `%s`: %.*s\n", name, text, static_cast<int>(why.length), why.text);

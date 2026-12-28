@@ -415,8 +415,8 @@ void a_handle_is_copied_compared_and_kept(test::context_t *context)
     const parameter_t parameter = {.type = value_type_t::uint64, .mode = parameter_mode_t::value};
     const value_type_t whole = value_type_t::int32;
     const value_type_t bits = value_type_t::uint64;
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("take"), {.parameters = &parameter, .parameter_count = 1, .results = &whole, .result_count = 1})._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("give"), {.parameters = nullptr, .parameter_count = 0, .results = &bits, .result_count = 1})._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("take"), {.parameters = &parameter, .parameter_count = 1, .results = &whole, .result_count = 1})._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("give"), {.parameters = nullptr, .parameter_count = 0, .results = &bits, .result_count = 1})._of == nullptr);
     destroy(program);
     destroy(compiler);
     destroy(host);
@@ -710,10 +710,13 @@ void a_host_refuses_what_the_specification_does(test::context_t *context)
     const shared_type_t whole = _written("int");
     const shared_type_t no_element = {.text = nullptr, .form = shared_form_t::optional, .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
     const shared_type_t no_value = {.text = nullptr, .form = shared_form_t::map, .length = 0, .identity = nullptr, .element = &whole, .value = nullptr};
-    const shared_type_t no_form = {.text = nullptr, .form = static_cast<shared_form_t>(8), .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
+    const shared_type_t no_form = {.text = nullptr, .form = static_cast<shared_form_t>(9), .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
     REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_element, .offset = 0, .size = 0}), "scene.one: the field `at`: a part of its type is null");
     REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_value, .offset = 0, .size = 0}), "scene.one: the field `at`: a part of its type is null");
-    REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_form, .offset = 0, .size = 0}), "scene.one: the field `at`: its type's form is 8, past the last, 7");
+    REFUSES(_add_one(scene, "one", 8, 8, {.name = "at", .type = no_form, .offset = 0, .size = 0}), "scene.one: the field `at`: its type's form is 9, past the last, 8");
+    const shared_type_t no_function = {.text = nullptr, .form = shared_form_t::function, .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
+    REFUSES(_add_one(scene, "one", 16, 8, {.name = "at", .type = no_function, .offset = 0, .size = 0}), "scene.one: the field `at`: a part of its type is null");
+    REFUSES(_add_one(scene, "one", 16, 8, {.name = "at", .type = _written("function(int) int"), .offset = 0, .size = 0}), "scene.one: the field `at`: `function(int) int` is no type a host shares: those are numbers, `bool`, `string`, vectors, the host's own types, and `?T`, `[N]T`, `[]T` and `[K: V]` of them");
     shared_type_t nested[66];
     nested[0] = whole;
     for (uint32_t level = 1; level < 66; level++)

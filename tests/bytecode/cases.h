@@ -257,6 +257,7 @@ void a_refused_build_leaks_nothing(pyco_script::test::context_t *context);
 void the_block_is_bounded(pyco_script::test::context_t *context);
 void a_compile_time_program_lists_nothing_of_a_host(pyco_script::test::context_t *context);
 void a_block_holds_what_it_calls_of_its_host(pyco_script::test::context_t *context);
+void a_functions_form_says_what_it_takes_and_how(pyco_script::test::context_t *context);
 void the_block_with_room_is_the_compile_time_programs_alone(pyco_script::test::context_t *context);
 
 // disassembler_tests.cpp: goldens of hand-built programs.

@@ -139,6 +139,7 @@ void a_hosts_calls_lower_from_the_ir_as_they_run_there(pyco_script::test::contex
 void entries_inside_a_hosts_calls_run_there_alike(pyco_script::test::context_t *context);
 void a_hosts_functions_stand_where_a_scripts_do(pyco_script::test::context_t *context);
 void a_hosts_typed_functions_stand_where_a_scripts_do(pyco_script::test::context_t *context);
+void a_function_given_to_the_host_does_what_one_given_to_a_script_does(pyco_script::test::context_t *context);
 void a_hosts_result_stands_apart_from_its_arguments(pyco_script::test::context_t *context);
 void a_property_is_written_as_a_field_is(pyco_script::test::context_t *context);
 void a_hosts_methods_stand_behind_an_interface(pyco_script::test::context_t *context);

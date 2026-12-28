@@ -7711,6 +7711,15 @@ namespace pyco_script
             host_call_t call; // its results are left as they lie, each written before it is read
             call.context = context;
             call.callee = &callee;
+            call.program = context->program;
+            call.outer = context->host_call;
+            call.number = 0;
+            if (callee.takes_function) [[unlikely]]
+            {
+                // Never one whose low half is 0, which a handle has for a function that was found.
+                context->given_calls += static_cast<uint32_t>(context->given_calls + 1) == 0 ? 2u : 1u;
+                call.number = context->given_calls;
+            }
             call.window = base;
             call.function = pc[1];
             call.made = context->made_count;
@@ -8744,8 +8753,13 @@ namespace pyco_script
         // struct result that holds a count, and what the entry writes and its host doesn't own, stand in memory the
         // context keeps, on its list first, so what the entry alone needs, taken last, is given back before them.
         // False when an allocator refuses.
-        static bool _take_values(context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t base, uint8_t *own)
+        static bool _take_values(context_t *context, const entered_t &entered, const argument_t *values, uint32_t base, uint8_t *own)
         {
+            const bytecode::entry_callee_t &callee = *entered.callee;
+            if (entered.captures != nullptr) // its last parameter, past its values (04-3)
+            {
+                context->registers[base + callee.captures] = reinterpret_cast<uintptr_t>(entered.captures);
+            }
             const bytecode::verified_program_t *verified = context->program;
             for (uint32_t at = callee.parameter_count; at < callee.parameter_count + callee.declared_count; at++)
             {
@@ -8931,6 +8945,26 @@ namespace pyco_script
             return context->entry == nullptr || (context->host_call != nullptr && context->host_call->callee->nests);
         }
 
+#if !PYCO_SCRIPT_VM_COMPILE_TIME
+        bool find_given(const context_t *context, uint64_t number, uint32_t index, entered_t *entered, const bytecode::verified_program_t **program)
+        {
+            const host_call_t *call = context->host_call;
+            while (call != nullptr && call->number != number)
+            {
+                call = call->outer;
+            }
+            if (call == nullptr)
+            {
+                return false;
+            }
+            const bytecode::host_place_t &place = call->callee->places[index];
+            const bytecode::function_slot_t *slot = reinterpret_cast<const bytecode::function_slot_t *>(static_cast<uintptr_t>(arguments_of(call)[place.at]));
+            *entered = {.callee = &bytecode::given_callee(call->program, place.form), .function = slot->function, .captures = slot->captures};
+            *program = call->program;
+            return true;
+        }
+#endif
+
         // Whether an entry may start, and then its record set and standing, the context's innermost; else the breach.
         static bool _begin_entry(context_t *context, entry_t *entry, const bytecode::entry_callee_t *callee, const argument_t *values, uint64_t step_budget)
         {
@@ -8945,6 +8979,7 @@ namespace pyco_script
             // that is given none counts on in the other's and is held to what that one has left (03 T8).
             *entry = {.outer = outer,
                       .callee = callee,
+                      .function = callee != nullptr ? callee->function : UINT32_MAX,
                       .values = values,
                       .made = context->made_count,
                       .kept = 0,
@@ -9040,19 +9075,21 @@ namespace pyco_script
         }
 
 #if !PYCO_SCRIPT_VM_COMPILE_TIME
-        ran_t enter(context_t *context, const bytecode::verified_program_t *verified, const bytecode::entry_callee_t &callee, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget)
+        ran_t enter(context_t *context, const bytecode::verified_program_t *verified, const entered_t &entered, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget)
         {
+            const bytecode::entry_callee_t &callee = *entered.callee;
             entry_t entry;
             if (!_begin_entry(context, &entry, &callee, values, step_budget))
             {
                 return ran_t::busy;
             }
+            entry.function = entered.function;
             uint32_t base = 0;
             uint8_t *own = nullptr;
-            ran_t ran = _open_entry(context, verified, callee.function, run_allocator, callee.own_size, &own, &base);
-            if (ran == ran_t::returned && !_take_values(context, callee, values, base, own))
+            ran_t ran = _open_entry(context, verified, entered.function, run_allocator, callee.own_size, &own, &base);
+            if (ran == ran_t::returned && !_take_values(context, entered, values, base, own))
             {
-                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), callee.function), bytecode::trap_t::out_of_memory);
+                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), entered.function), bytecode::trap_t::out_of_memory);
             }
             ran = ran == ran_t::returned ? _run_open(context, base, nullptr) : ran;
             if (ran == ran_t::returned)
@@ -9278,8 +9315,9 @@ namespace pyco_script
 
         // What each turn of a batch does, from its first element's registers as `_take_values` left them: `rows` has
         // room for a row a value and one more for each that is written.
-        static void _make_rows(const context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t base, batch_row_t *rows, batch_t *batch)
+        static void _make_rows(const context_t *context, const entered_t &entered, const argument_t *values, uint32_t base, batch_row_t *rows, batch_t *batch)
         {
+            const bytecode::entry_callee_t &callee = *entered.callee;
             batch_row_t *given = rows;
             batch->given = given;
             batch_row_t *bound = rows + callee.written_count;
@@ -9329,33 +9367,39 @@ namespace pyco_script
                 plain = plain && row.kind != batch_kind_t::copied; // by a call, for as many bytes as it has
                 bound[batch->bound_count++] = row;
             }
-            batch->callee = &bytecode::callee(context->program, callee.function);
+            if (entered.captures != nullptr) // the same for each, in a register the function may have used for more
+            {
+                bound[batch->bound_count++] = {.from = nullptr, .bits = reinterpret_cast<uintptr_t>(entered.captures), .stride = 0, .size = 0, .value = UINT32_MAX, .form = bytecode::NO_TYPE_FORM, .record = bytecode::NO_RECORD, .line = 0, .kept = nullptr, .type = bytecode::type_t::address, .kind = batch_kind_t::same, .at = static_cast<uint8_t>(callee.captures), .sign = 0};
+            }
+            batch->callee = &bytecode::callee(context->program, entered.function);
             batch->memory = bytecode::place_aligned(batch->callee->memory_size);
             batch->budget = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
             batch->next = plain && !batch->looks && !batch->takes ? _next_plainly : _next_element;
         }
 
-        ran_t enter_batch(context_t *context, const bytecode::verified_program_t *verified, const bytecode::entry_callee_t &callee, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong)
+        ran_t enter_batch(context_t *context, const bytecode::verified_program_t *verified, const entered_t &entered, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong)
         {
+            const bytecode::entry_callee_t &callee = *entered.callee;
             PYCO_SCRIPT_ASSERT(count > 0, "a batch of none runs nothing (the API answers it)");
             entry_t entry;
             if (!_begin_entry(context, &entry, &callee, values, step_budget))
             {
                 return ran_t::busy;
             }
+            entry.function = entered.function;
             batch_t batch = {.next = _next_element, .spans = spans, .count = count, .element = 0, .given = nullptr, .given_count = 0, .bound = nullptr, .bound_count = 0, .looks = false, .takes = false, .callee = nullptr, .memory = 0, .budget = 0, .wrong = 0};
             entry.batch = &batch;
             uint32_t base = 0;
             uint8_t *own = nullptr;
-            const uint64_t rows = bytecode::place_aligned(sizeof(batch_row_t) * (uint64_t{callee.parameter_count} + callee.declared_count + callee.written_count));
-            ran_t ran = _open_entry(context, verified, callee.function, run_allocator, callee.own_size + rows, &own, &base);
-            if (ran == ran_t::returned && !_take_values(context, callee, values, base, own))
+            const uint64_t rows = bytecode::place_aligned(sizeof(batch_row_t) * (uint64_t{callee.parameter_count} + callee.declared_count + callee.written_count + 1));
+            ran_t ran = _open_entry(context, verified, entered.function, run_allocator, callee.own_size + rows, &own, &base);
+            if (ran == ran_t::returned && !_take_values(context, entered, values, base, own))
             {
-                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), callee.function), bytecode::trap_t::out_of_memory);
+                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), entered.function), bytecode::trap_t::out_of_memory);
             }
             if (ran == ran_t::returned)
             {
-                _make_rows(context, callee, values, base, reinterpret_cast<batch_row_t *>(own + callee.own_size), &batch);
+                _make_rows(context, entered, values, base, reinterpret_cast<batch_row_t *>(own + callee.own_size), &batch);
                 ran = _run_open(context, base, nullptr);
             }
             *wrong = batch.wrong; // what holds a count its host has already, each element's as it ended
@@ -10027,9 +10071,9 @@ namespace pyco_script
         // `place`, of the innermost frame, or that of the innermost call out of a function that has a source.
         static trap_place_t _sourced(const context_t *context, const bytecode::verified_program_t *verified, trap_place_t place)
         {
-            // A trap's walk alone reads it, so no handler's code holds it (plans/006-abstraction 01 R24). A function
-            // with no source is never a host's to call, so the entry's frame always has one; each frame without one
-            // gives way to its caller's call, at its offset and its range.
+            // A trap's walk alone reads it, so no handler's code holds it (plans/006-abstraction 01 R24). Each frame
+            // without a source gives way to its caller's call, at its offset and its range, but an entry's own, which a
+            // built-in's or a host's function's is where a script gave its host one (007-boundary 04-3).
             const bytecode::program_t *program = bytecode::program(verified);
             for (uint32_t frame = place.frame + 1; context->frames[frame - 1].call != nullptr && bytecode::function(program, context->frames[frame - 1].function).no_source; frame--)
             {

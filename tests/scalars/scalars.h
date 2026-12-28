@@ -76,7 +76,7 @@ namespace pyco_script
 
     [[nodiscard]] inline call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const call_options_t &options = {})
     {
-        const program_t *program = function._program;
+        const program_t *program = static_cast<const program_t *>(function._of); // one that was found
         if (program == nullptr || function._index >= bytecode::callable_count(bytecode::program(&program->verified)))
         {
             return call(context, function, nullptr, 0, options);

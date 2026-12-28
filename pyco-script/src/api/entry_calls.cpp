@@ -20,7 +20,7 @@ namespace pyco_script
         {
             why->length = length;
         }
-        return found ? function_t{._program = program, ._index = index} : function_t{};
+        return found ? function_t{._of = program, ._index = index, ._call = 0} : function_t{};
     }
 
     function_t find(const program_t *program, const char *name, const char *signature, reason_t *why)
@@ -56,6 +56,7 @@ namespace pyco_script
         {
             const context_t *context;
             const bytecode::verified_program_t *program;
+            vm::entered_t entered; // what the handle names: its function, by the callee below, and what it captured
             const bytecode::entry_callee_t *callee;
             const argument_t *values; // of a batch's first element
             const batch_value_t *spans; // how far each stands from the next, or null for a call
@@ -69,7 +70,7 @@ namespace pyco_script
     {
         const bytecode::program_t *program = bytecode::program(asked->program);
         core::append(&asked->why, "`");
-        core::append(&asked->why, bytecode::function(program, asked->callee->function).name);
+        core::append(&asked->why, bytecode::function(program, asked->entered.function).name);
         core::append(&asked->why, "`: ");
         if (value != UINT32_MAX)
         {
@@ -460,31 +461,49 @@ namespace pyco_script
         return call_status_t::mismatched;
     }
 
+    // The function a handle names: one of a program that a host found, or one that a call which stands gave it (04-3).
+    static bool _find_named(const context_t *context, function_t function, vm::entered_t *entered, const bytecode::verified_program_t **program)
+    {
+        if (function._call != 0)
+        {
+            return function._of == context && vm::find_given(&context->machine, uint64_t{function._index >> 8} << 32 | function._call, function._index & 0xFF, entered, program);
+        }
+        const program_t *found = static_cast<const program_t *>(function._of);
+        if (found == nullptr || function._index >= bytecode::callable_count(bytecode::program(&found->verified)))
+        {
+            return false;
+        }
+        const bytecode::entry_callee_t &callee = bytecode::entry_callee(&found->verified, function._index);
+        *program = &found->verified;
+        *entered = {.callee = &callee, .function = callee.function, .captures = nullptr};
+        return true;
+    }
+
     // The boundary (V8): the handle of a function a host can call, and a value of its type for each parameter and each
     // result. Anything else is the host's error, said in words, and nothing runs. Such a call is the last call, so the
     // last trap is cleared, and the context holds no program a host may since have destroyed. `spans` are a batch's.
     static call_status_t _entered(context_t *context, function_t function, const argument_t *values, const batch_value_t *spans, uint32_t elements, uint32_t count, const call_options_t &options)
     {
-        const program_t *program = function._program;
         context->refusal_length = 0;
-        _asked_t asked = {.context = context, .program = nullptr, .callee = nullptr, .values = values, .spans = spans, .count = elements, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
-        bool held = program != nullptr && function._index < bytecode::callable_count(bytecode::program(&program->verified));
-        if (!held)
+        _asked_t asked = {.context = context, .program = nullptr, .entered = {}, .callee = nullptr, .values = values, .spans = spans, .count = elements, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
+        bool held = _find_named(context, function, &asked.entered, &asked.program);
+        if (held)
         {
-            core::append(&asked.why, "the handle names no function: `find` gave none");
+            asked.callee = asked.entered.callee;
+            held = _is_held(&asked, count, options);
         }
         else
         {
-            asked.program = &program->verified;
-            asked.callee = &bytecode::entry_callee(&program->verified, function._index);
-            held = _is_held(&asked, count, options);
+            core::append(&asked.why, function._call == 0           ? "the handle names no function: `find` gave none"
+                                     : function._of == context ? "the handle is of a function that a script gave a call which has returned: it is good inside that call alone"
+                                                                   : "the handle is of a function that a script gave another context's call");
         }
         context->machine.elements_done = 0;
         if (!held)
         {
             return _mismatched(context, &asked);
         }
-        context->program = program;
+        context->program = asked.program;
         if (elements == 0)
         {
             vm::forget_report(&context->machine); // a batch of none: no step, and no trap left to read
@@ -493,9 +512,9 @@ namespace pyco_script
         // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
         // (R7).
         uint32_t wrong = 0;
-        vm::ran_t ran = spans == nullptr ? vm::enter(&context->machine, &program->verified, *asked.callee, values, options.run_allocator, options.step_budget)
-                                         : vm::enter_batch(&context->machine, &program->verified, *asked.callee, values, spans, elements, options.run_allocator, options.step_budget, &wrong);
-        context->program = program; // the last entry's to have ended, whatever others it had inside it
+        vm::ran_t ran = spans == nullptr ? vm::enter(&context->machine, asked.program, asked.entered, values, options.run_allocator, options.step_budget)
+                                         : vm::enter_batch(&context->machine, asked.program, asked.entered, values, spans, elements, options.run_allocator, options.step_budget, &wrong);
+        context->program = asked.program; // the last entry's to have ended, whatever others it had inside it
         context->refusal_length = 0;
         if (ran == vm::ran_t::refused)
         {
@@ -526,19 +545,19 @@ namespace pyco_script
     }
 
     // One value of a batch as the signature counts it: "argument 1", "result 0".
-    static void _append_place(core::clipped_t *why, function_t function, uint32_t index)
+    static void _append_place(core::clipped_t *why, const context_t *context, function_t function, uint32_t index)
     {
-        const bytecode::program_t *program = function._program != nullptr ? bytecode::program(&function._program->verified) : nullptr;
-        bool found = program != nullptr && function._index < bytecode::callable_count(program);
-        const uint32_t parameters = found ? bytecode::entry_callee(&function._program->verified, function._index).parameter_count : UINT32_MAX;
+        vm::entered_t entered = {};
+        const bytecode::verified_program_t *program = nullptr;
+        const uint32_t parameters = _find_named(context, function, &entered, &program) ? entered.callee->parameter_count : UINT32_MAX;
         core::append(why, index < parameters ? "argument " : "result ");
         core::append_unsigned(why, index < parameters ? index : index - parameters);
     }
 
     // Why an `each` is of no batch with the first: another count, or elements that stand on one another.
-    static void _say_uncounted(core::clipped_t *why, function_t function, const counted_value_t *values, uint32_t index, uint32_t first)
+    static void _say_uncounted(core::clipped_t *why, const context_t *context, function_t function, const counted_value_t *values, uint32_t index, uint32_t first)
     {
-        _append_place(why, function, index);
+        _append_place(why, context, function, index);
         if (values[index].value.stride == 0)
         {
             core::append(why, " is an `each` whose elements stand 0 bytes apart: give the value itself where it is the same for every element");
@@ -547,7 +566,7 @@ namespace pyco_script
         core::append(why, " has ");
         core::append_unsigned(why, values[index].count);
         core::append(why, values[index].count == 1 ? " element, and " : " elements, and ");
-        _append_place(why, function, first);
+        _append_place(why, context, function, first);
         core::append(why, " has ");
         core::append_unsigned(why, values[first].count);
     }
@@ -564,7 +583,7 @@ namespace pyco_script
         argument_t *first = many ? static_cast<argument_t *>(core::allocate(context->allocator, sizeof(argument_t) * size_t{value_count}, alignof(argument_t))) : few;
         if (first == nullptr || count > INT32_MAX)
         {
-            _asked_t asked = {.context = context, .program = nullptr, .callee = nullptr, .values = nullptr, .spans = values, .count = count, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
+            _asked_t asked = {.context = context, .program = nullptr, .entered = {}, .callee = nullptr, .values = nullptr, .spans = values, .count = count, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
             core::append(&asked.why, first == nullptr ? api::NO_MEMORY : "a batch has at most 2,147,483,647 elements");
             context->machine.elements_done = 0;
             if (many)
@@ -611,7 +630,7 @@ namespace pyco_script
             held = !each || (values[index].count == values[first].count && values[index].value.stride != 0);
             if (!held)
             {
-                _say_uncounted(&why, function, values, index, first);
+                _say_uncounted(&why, context, function, values, index, first);
             }
         }
         call_status_t status = held ? run_batch(context, function, values[first].count, plain, count, options) : call_status_t::mismatched;

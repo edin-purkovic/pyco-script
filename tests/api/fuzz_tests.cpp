@@ -187,7 +187,7 @@ namespace
                                       .step_budget = machine.step_budget != 0 ? machine.step_budget : _ORACLE_STEPS,
                                       .unpaid = &unpaid_bytes,
                                       .unpaid_limit = _UNPAID_BYTES_MOST};
-        bool unpaid = evaluator::run(bytecode::program(&handle._program->verified), handle._index, {bits, argument_count}, limits, &outcome, evaluator::mode_t::checking) == evaluator::ran_t::unpaid;
+        bool unpaid = evaluator::run(bytecode::program(&static_cast<const program_t *>(handle._of)->verified), handle._index, {bits, argument_count}, limits, &outcome, evaluator::mode_t::checking) == evaluator::ran_t::unpaid;
         evaluator::destroy(&outcome);
         core::destroy(&tracked);
         return unpaid;
@@ -418,19 +418,19 @@ void api_operations_fuzzed(test::context_t *context)
             const _known_function_t &function = _FUNCTIONS[kind];
             const _known_function_t &other = _FUNCTIONS[(kind + 1) % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)];
             function_t found = find(shown->program, text_of(wrong == 2 ? "absent" : function.name), wrong == 1 ? other.signature : function.signature);
-            if (wrong == 0 && found._program != nullptr)
+            if (wrong == 0 && found._of != nullptr)
             {
                 shown->found[kind] = found;
             }
             // In the known program a right lookup finds its function and a wrong one none; in a mutant either may.
-            bool expected = !shown->known || (found._program != nullptr) == (wrong == 0);
+            bool expected = !shown->known || (found._of != nullptr) == (wrong == 0);
             if (!expected)
             {
                 printf("the API fuzz, seed %llu, iteration %u: find %s, wrong %u\n", static_cast<unsigned long long>(seed), iteration, function.name, wrong);
                 sound = false;
             }
-            census.found += found._program != nullptr ? 1 : 0;
-            census.not_found += found._program == nullptr ? 1 : 0;
+            census.found += found._of != nullptr ? 1 : 0;
+            census.not_found += found._of == nullptr ? 1 : 0;
             break;
         }
         case 4: // a context made, with its interrupting thread, or destroyed after the thread is joined
@@ -481,11 +481,11 @@ void api_operations_fuzzed(test::context_t *context)
             uint32_t program_slot = test::below(&random, _POOL);
             uint32_t kind = test::below(&random, PYCO_SCRIPT_COUNT_OF(_FUNCTIONS));
             function_t handle = {};
-            for (uint32_t step = 0; step < _POOL * PYCO_SCRIPT_COUNT_OF(_FUNCTIONS) && handle._program == nullptr; step++)
+            for (uint32_t step = 0; step < _POOL * PYCO_SCRIPT_COUNT_OF(_FUNCTIONS) && handle._of == nullptr; step++)
             {
                 uint32_t at = (program_slot * PYCO_SCRIPT_COUNT_OF(_FUNCTIONS) + kind + step) % (_POOL * PYCO_SCRIPT_COUNT_OF(_FUNCTIONS));
                 _program_slot_t *shown = &programs[at / PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)];
-                if (shown->program && shown->known && shown->found[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)]._program == nullptr)
+                if (shown->program && shown->known && shown->found[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)]._of == nullptr)
                 {
                     shown->found[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)] = find(shown->program, text_of(_FUNCTIONS[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)].name), _FUNCTIONS[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)].signature);
                 }
@@ -493,7 +493,7 @@ void api_operations_fuzzed(test::context_t *context)
                 program_slot = at / PYCO_SCRIPT_COUNT_OF(_FUNCTIONS);
                 kind = at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS);
             }
-            if (!machine || handle._program == nullptr)
+            if (!machine || handle._of == nullptr)
             {
                 break;
             }
@@ -606,8 +606,8 @@ void a_call_into_a_mutant_is_judged_as_it_runs(test::context_t *context)
     program_t *program = compile_printed(compiler, mutant);
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     function_t add = program ? find(program, text_of("add"), _FUNCTIONS[static_cast<uint32_t>(_function_kind_t::add)].signature) : function_t{};
-    PYCO_SCRIPT_CHECK(context, machine != nullptr && add._program == program && program != nullptr);
-    if (machine && add._program)
+    PYCO_SCRIPT_CHECK(context, machine != nullptr && add._of == program && program != nullptr);
+    if (machine && add._of)
     {
         value_t arguments[2] = {{.type = value_type_t::int32, .as = {.int32 = 2147483625}}, {.type = value_type_t::int32, .as = {.int32 = 2147483637}}};
         value_t results[1] = {};
@@ -636,7 +636,7 @@ void the_oracle_ends_unpaid_work_before_the_vm(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     const _known_function_t &spin = _FUNCTIONS[static_cast<uint32_t>(_function_kind_t::spin)];
     function_t handle = find(program, text_of(spin.name), spin.signature);
-    PYCO_SCRIPT_REQUIRE(context, handle._program == program);
+    PYCO_SCRIPT_REQUIRE(context, handle._of == program);
     _context_slot_t machine = {.context = nullptr, .thread = {}, .stop = 0, .random = 0, .last_program = -1, .recursion_limit = 0, .step_budget = 0};
     value_t many = _value_of(value_type_t::int32, 5000);
     value_t two = _value_of(value_type_t::int32, 2);

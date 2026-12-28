@@ -369,6 +369,16 @@ main :: function() int {
   be one, several, optionals or enums. A result must be used, with no exemption
   ([04](04-statements.md#expression-statements)), and there are no variadic host functions.
 - **A function value parameter needs `may_call_script`** (below): only such a host function can call back into a script.
+- *Pending user review (plans/007-boundary 04):* **the function it is given is the host's to call until its own call
+  returns:** as often as it likes, once or as a batch ([below](#batches)), each call with what the function captured
+  ([12](12-functions-as-parameters.md#captures)). It may be any function value a script can write: a function's name, an
+  inline function, an instance, a built-in, another host function. Then:
+  - **once the call has returned, a call of it is refused,** and so is one on another execution context, as a call with
+    the wrong types is;
+  - **its own parameters are of no function type,** since a host has no function value to give, and no host function
+    gives one back;
+  - **a trap in it comes back to the host function,** as one in any nested entry does ([below](#nested-entries)). One in
+    a function that has no source, a built-in or another host function, is reported with no place in the source.
 - A host function's name is a value of its function type ([12](12-functions-as-parameters.md)), like a script
   function's.
 
@@ -764,7 +774,7 @@ A type is **shareable** when it is made only of the kinds below other than spans
 | An interface value | Two opaque words the size of a pointer, through the API |
 | A handle | 64 bits |
 | A task handle | Two 64-bit words, the root's identity and the task's serial; all zero bits are the zero handle ([23](23-coroutines.md#what-a-task-handle-is)) |
-| A span, a reference, a function value | Never in memory: at a call they are arguments, a span as a pointer and a length |
+| A span, a reference, a function value | Never in memory: at a call they are arguments, a span as a pointer and a length, a function as a handle that is good until the call returns |
 
 - **Copying and destroying.** A value of a type that holds a string, an array, a map or an interface value is copied and
   destroyed only with its type's own functions, since a byte copy would break their counts. Every other shareable type

@@ -134,7 +134,7 @@ void what_a_host_expects_is_what_it_finds(test::context_t *context)
         for (const char *signature : SIGNATURES)
         {
             reason_t why = {};
-            bool found = find(program, name, signature, &why)._program != nullptr;
+            bool found = find(program, name, signature, &why)._of != nullptr;
             met += found ? 1 : 0;
             const entry_row_t entry = {.name = name, .signature = signature, .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .any_results = false, .optional = false};
             host_t *host = _host(context, &entry);

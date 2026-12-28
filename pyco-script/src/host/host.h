@@ -28,7 +28,8 @@ namespace pyco_script
             structure,   // fields, a run of `count` from `first`, `size` bytes at `alignment`
             span,        // of `element`: a parameter's alone, as the two below are a function's (02)
             result,      // `element or value`
-            function,    // a function's type, by its text: what takes one may call script, which waits for 03
+            function,    // a function's type, a parameter's alone, whose function may call script (04): `count` parameters
+                         // from `first` among the given ones, and `length` results from `element`
         };
 
         // No module, for a type that is no declaration of the host's: `int`, `?test.level`.
@@ -112,7 +113,6 @@ namespace pyco_script
             bytecode::host_effect_t effect;
             uint32_t first_trap; // in `raised`, indexes of `traps`, rising
             uint32_t trap_count;
-            bool takes_function; // a parameter is a function's type
             bool of_property;    // a property's getter or setter, which a script names by the property alone
             void (*called)(host_call_t *call, void *function_data);
             void *function_data;
@@ -129,12 +129,11 @@ namespace pyco_script
         };
 
         // A name the host declares and this version can't yet use, each found as any other is, whose use ends the
-        // compile `unsupported`: a function or a handle's member until stage 02 builds them, an event until 05, and
-        // what coroutines wait for until M7. Only the tests' host has any, and no public call makes one.
+        // compile `unsupported`: an event until stage 05, and what coroutines wait for until M7. Only the tests' host
+        // has any, and no public call makes one.
         enum class later_kind_t : uint32_t
         {
-            function = 0,
-            event,
+            event = 0,
             coroutine,
         };
 
@@ -196,6 +195,8 @@ namespace pyco_script
             core::view_t<const function_t> functions;
             core::view_t<const parameter_t> parameters;
             core::view_t<const uint32_t> results;
+            core::view_t<const parameter_t> given_parameters; // the function types' (`type_kind_t::function`)
+            core::view_t<const uint32_t> given_results;
             core::view_t<const uint32_t> raised;
             core::view_t<const property_t> properties;
             core::view_t<const later_t> later;

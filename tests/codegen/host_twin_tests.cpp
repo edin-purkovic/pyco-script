@@ -221,39 +221,94 @@ template <typename type> static void _add_typed(module_t probe, const char *id)
                        add_function(probe, names[3], _typed_two<type>)); // `is_valid` tells
 }
 
-static void _add_every_typed(module_t probe)
+// And what calls a function that its script gives it: once, by reference, writing, and again and again.
+template <typename type> static type _typed_apply(host_call_t *call, entry_t<type(type)> called, type value)
 {
-    _add_typed<bool>(probe, "bool");
-    _add_typed<int8_t>(probe, "int8");
-    _add_typed<int16_t>(probe, "int16");
-    _add_typed<int32_t>(probe, "int");
-    _add_typed<int64_t>(probe, "int64");
-    _add_typed<uint8_t>(probe, "uint8");
-    _add_typed<uint16_t>(probe, "uint16");
-    _add_typed<uint32_t>(probe, "uint32");
-    _add_typed<uint64_t>(probe, "uint64");
-    _add_typed<float32_t>(probe, "float");
-    _add_typed<float64_t>(probe, "float64");
-    _add_typed<level_t>(probe, "level");
-    _add_typed<thing_t>(probe, "thing");
-    _add_typed<string_t>(probe, "string");
-    _add_typed<vector2_t>(probe, "vec2");
-    _add_typed<vector3_t>(probe, "vec3");
-    _add_typed<vector4_t>(probe, "vec4");
-    _add_typed<matrix3_t>(probe, "mat3");
-    _add_typed<spot_t>(probe, "spot");
-    _add_typed<bag_t>(probe, "bag");
-    _add_typed<optional_t<int32_t>>(probe, "maybe_int");
-    _add_typed<optional_t<string_t>>(probe, "maybe_text");
-    _add_typed<optional_t<spot_t>>(probe, "maybe_spot");
-    _add_typed<three_t>(probe, "three");
-    _add_typed<array_t<int32_t>>(probe, "ints");
-    _add_typed<array_t<string_t>>(probe, "texts");
-    _add_typed<array_t<spot_t>>(probe, "spots");
-    _add_typed<map_t<string_t, int32_t>>(probe, "ages");
+    type given = {};
+    PYCO_SCRIPT_UNUSED(pyco_script::call(context_of(call), called, &given, value)); // what it gave is told
+    return given;
 }
 
-static host_t *_probe(bool typed)
+template <typename type> static type _typed_see(host_call_t *call, entry_t<type(const type &)> called, const type &value)
+{
+    type given = {};
+    PYCO_SCRIPT_UNUSED(pyco_script::call(context_of(call), called, &given, value));
+    return given;
+}
+
+template <typename type> static type _typed_change(host_call_t *call, entry_t<type(type &, type)> called, type &at, type value)
+{
+    type given = {};
+    PYCO_SCRIPT_UNUSED(pyco_script::call(context_of(call), called, &given, at, value));
+    return given;
+}
+
+template <typename type> static values_t<type, int32_t> _typed_repeat(host_call_t *call, entry_t<values_t<type, int32_t>(type, int32_t)> called, type value, int32_t times)
+{
+    values_t<type, int32_t> held = {.first = value, .second = 0};
+    for (int32_t index = 0; index < times; index++)
+    {
+        values_t<type, int32_t> given = {};
+        PYCO_SCRIPT_UNUSED(pyco_script::call(context_of(call), called, &given, held.first, held.second + index));
+        held = given;
+    }
+    return held;
+}
+
+template <typename type> static void _add_given(module_t probe, const char *id)
+{
+    const function_options_t enters = {.effect = effect_t::may_call_script, .traps = {}};
+    char names[4][48];
+    snprintf(names[0], sizeof(names[0]), "apply_%s", id);
+    snprintf(names[1], sizeof(names[1]), "see_%s", id);
+    snprintf(names[2], sizeof(names[2]), "change_%s", id);
+    snprintf(names[3], sizeof(names[3]), "repeat_%s", id);
+    PYCO_SCRIPT_UNUSED(add_function(probe, names[0], _typed_apply<type>, enters) && add_function(probe, names[1], _typed_see<type>, enters) && add_function(probe, names[2], _typed_change<type>, enters) &&
+                       add_function(probe, names[3], _typed_repeat<type>, enters)); // `is_valid` tells
+}
+
+template <typename type> static void _add_of(module_t probe, const char *id, bool given)
+{
+    _add_typed<type>(probe, id);
+    if (given)
+    {
+        _add_given<type>(probe, id);
+    }
+}
+
+static void _add_every_typed(module_t probe, bool given)
+{
+    _add_of<bool>(probe, "bool", given);
+    _add_of<int8_t>(probe, "int8", given);
+    _add_of<int16_t>(probe, "int16", given);
+    _add_of<int32_t>(probe, "int", given);
+    _add_of<int64_t>(probe, "int64", given);
+    _add_of<uint8_t>(probe, "uint8", given);
+    _add_of<uint16_t>(probe, "uint16", given);
+    _add_of<uint32_t>(probe, "uint32", given);
+    _add_of<uint64_t>(probe, "uint64", given);
+    _add_of<float32_t>(probe, "float", given);
+    _add_of<float64_t>(probe, "float64", given);
+    _add_of<level_t>(probe, "level", given);
+    _add_of<thing_t>(probe, "thing", given);
+    _add_of<string_t>(probe, "string", given);
+    _add_of<vector2_t>(probe, "vec2", given);
+    _add_of<vector3_t>(probe, "vec3", given);
+    _add_of<vector4_t>(probe, "vec4", given);
+    _add_of<matrix3_t>(probe, "mat3", given);
+    _add_of<spot_t>(probe, "spot", given);
+    _add_of<bag_t>(probe, "bag", given);
+    _add_of<optional_t<int32_t>>(probe, "maybe_int", given);
+    _add_of<optional_t<string_t>>(probe, "maybe_text", given);
+    _add_of<optional_t<spot_t>>(probe, "maybe_spot", given);
+    _add_of<three_t>(probe, "three", given);
+    _add_of<array_t<int32_t>>(probe, "ints", given);
+    _add_of<array_t<string_t>>(probe, "texts", given);
+    _add_of<array_t<spot_t>>(probe, "spots", given);
+    _add_of<map_t<string_t, int32_t>>(probe, "ages", given);
+}
+
+static host_t *_probe(bool typed, bool given)
 {
     host_t *host = create_host();
     module_t probe = add_module(host, "probe");
@@ -263,7 +318,7 @@ static host_t *_probe(bool typed)
     add_type(probe, "bag", {field("name", &bag_t::name), field("items", &bag_t::items), field("level", &bag_t::level)});
     if (typed)
     {
-        _add_every_typed(probe);
+        _add_every_typed(probe, given);
         return host;
     }
     for (const crossing_t &type : TYPES)
@@ -339,6 +394,117 @@ uses :: function(parameter $T, n int) string {
 main :: function() string {
     return uses(make_$i(3), 5) + uses(make_$i(2), 1)
 }
+)";
+
+// The same of what a host is given: `$Hx(f, ...)` is the host's call of a script's function, and `own_x` a script's
+// that calls the same function the same way, in both programs, so every engine runs each function given itself too.
+static const char *const GIVEN_TEXT = R"(import probe
+
+box_$i :: struct { value $T, tag int }
+
+make_$i :: function(n int) $T { return $L }
+kept_$i :: function(value $T) $T { return value }
+seen_by_$i :: function(&value $T) $T { return value }
+left_$i :: function(&mutable at $T, value $T) $T {
+    old := at
+    at = value
+    return old
+}
+counted_$i :: function(value $T, count int) ($T, int) { return value, count + 1 }
+any_kept :: function[E](value E) E { return value }
+
+own_apply_$i :: function(called function($T) $T, value $T) $T { return called(value) }
+own_see_$i :: function(called function(&$T) $T, &value $T) $T { return called(value) }
+own_change_$i :: function(called function(&mutable $T, $T) $T, &mutable at $T, value $T) $T { return called(&mutable at, value) }
+own_repeat_$i :: function(called function($T, int) ($T, int), value $T, times int) ($T, int) {
+    held := value
+    count := 0
+    for index in 0 ..< times {
+        next, more := called(held, count + index)
+        held = next
+        count = more
+    }
+    return held, count
+}
+
+both_$i :: function(called function($T) $T, value $T) string {
+    theirs := $Happly_$i(called, value)
+    mine := own_apply_$i(called, value)
+    return "{theirs};{mine};"
+}
+both_seen_$i :: function(called function(&$T) $T, &value $T) string {
+    theirs := $Hsee_$i(called, value)
+    mine := own_see_$i(called, value)
+    return "{theirs};{mine};"
+}
+both_changed_$i :: function(called function(&mutable $T, $T) $T, at $T, value $T) string {
+    first := at
+    second := at
+    theirs := $Hchange_$i(called, &mutable first, value)
+    mine := own_change_$i(called, &mutable second, value)
+    return "{theirs};{first};{mine};{second};"
+}
+both_repeated_$i :: function(called function($T, int) ($T, int), value $T, times int) string {
+    theirs, count := $Hrepeat_$i(called, value, times)
+    mine, other := own_repeat_$i(called, value, times)
+    return "{theirs};{count};{mine};{other};"
+}
+
+uses :: function(parameter $T, n int) string {
+    out := ""
+    local := make_$i(n + 1)
+    held := box_$i { .value = make_$i(n + 2), .tag = 1 }
+    many := [make_$i(n), make_$i(n + 3)]
+    boxes := [box_$i { .value = make_$i(1), .tag = n }, box_$i { .value = make_$i(n + 4), .tag = 2 }]
+    fixed := [2]$T{}
+    fixed[1] = $X
+    named := ["one": make_$i(n), "two": kept_$i($X)]
+    kept := kept_$i($X)
+    plain := $Happly_$i(kept_$i, $X)
+    theirs := $Happly_$i($Hsame_$i, $X)
+    generic := $Happly_$i(any_kept[$T], $X)
+    out += "{plain};{theirs};{generic};"
+    captured := $Happly_$i(function(value $T) $T { return if n > 2 then kept else value }, $X)
+    again := $Happly_$i(function(value $T) $T { return if n > 2 then value else kept }, make_$i(n + 6))
+    out += "{captured};{again};{kept};"
+    out += both_$i(function(value $T) $T { return if held.tag > 5 then value else held.value }, $X)
+    out += both_$i(function(value $T) $T { return if many.length() > n then value else many[1] }, $X)
+    out += both_$i(function(value $T) $T { return boxes[n % 2].value }, $X)
+    out += both_$i(function(value $T) $T { return fixed[1] }, $X)
+    out += both_$i(function(value $T) $T { return named["two"] ?? value }, $X)
+    out += both_$i(function(value $T) $T { return $Happly_$i(function(inner $T) $T { return if n > 1 then kept else inner }, value) }, make_$i(n))
+    out += both_$i(kept_$i, $X)
+    out += both_seen_$i(seen_by_$i, $X)
+    out += both_seen_$i(function(&value $T) $T { return if n > 1 then kept else value }, local)
+    out += both_changed_$i(left_$i, make_$i(n + 7), $X)
+    out += both_changed_$i(function(&mutable at $T, value $T) $T {
+        old := at
+        at = if n > 1 then kept else value
+        return old
+    }, make_$i(n + 7), $X)
+    out += both_repeated_$i(counted_$i, $X, 3)
+    out += both_repeated_$i(function(value $T, count int) ($T, int) { return if count % 2 == 0 then kept else value, count + held.tag + n }, make_$i(n), 3)
+    spare := $Hchange_$i(left_$i, &mutable held.value, $X)
+    out += "{spare};{held};"
+    spare = $Hchange_$i(left_$i, &mutable many[0], $X)
+    out += "{spare};{many};"
+    for round in 0 ..< 3 {
+        spare = $Happly_$i(function(value $T) $T { return if round > 1 then kept else value }, make_$i(round))
+        out += "{spare};"
+    }
+    return "{out}{local}{boxes}{fixed}{named}"
+}
+
+main :: function() string {
+    return uses(make_$i(3), 5) + uses(make_$i(2), 1)
+}
+)";
+static const char *const GIVEN_TWIN_TEXT = R"(
+same_$i :: function(value $T) $T { return value }
+apply_$i :: function(called function($T) $T, value $T) $T { return called(value) }
+see_$i :: function(called function(&$T) $T, &value $T) $T { return called(value) }
+change_$i :: function(called function(&mutable $T, $T) $T, &mutable at $T, value $T) $T { return called(&mutable at, value) }
+repeat_$i :: function(called function($T, int) ($T, int), value $T, times int) ($T, int) { return own_repeat_$i(called, value, times) }
 )";
 
 static const char *const CONSTANT_TEXT = "CONSTANT :: $C\n";
@@ -423,9 +589,9 @@ static bool _runs(test::context_t *context, const char *text, const host::declar
     return _runs_with(context, text, host, level, &hosted, out);
 }
 
-static void _stand_where_a_scripts_do(test::context_t *context, bool typed)
+static void _stand_where_a_scripts_do(test::context_t *context, bool typed, bool functions)
 {
-    host_t *host = _probe(typed);
+    host_t *host = _probe(typed, functions);
     text_t errors = host_errors(host);
     if (errors.length > 0)
     {
@@ -449,7 +615,7 @@ static void _stand_where_a_scripts_do(test::context_t *context, bool typed)
             bool held = true;
             for (uint32_t twin = 0; twin < 2 && held; twin++)
             {
-                held = _written(&texts[twin], TEXT, type, source, twin == 0) && (!type.typed || _written(&texts[twin], CONSTANT_TEXT, type, source, twin == 0)) && (twin == 0 || _written(&texts[twin], TWIN_TEXT, type, source, false)) && core::append_byte(&texts[twin], '\0');
+                held = _written(&texts[twin], functions ? GIVEN_TEXT : TEXT, type, source, twin == 0) && (!type.typed || _written(&texts[twin], CONSTANT_TEXT, type, source, twin == 0)) && (twin == 0 || _written(&texts[twin], functions ? GIVEN_TWIN_TEXT : TWIN_TEXT, type, source, false)) && core::append_byte(&texts[twin], '\0');
                 for (uint32_t level = 0; level < 2 && held; level++)
                 {
                     held = _runs(context, texts[twin].bytes.data, &declared, level, &gives[2 * twin + level]);
@@ -480,19 +646,24 @@ static void _stand_where_a_scripts_do(test::context_t *context, bool typed)
             }
         }
     }
-    printf("pyco-script-codegen-tests: a host's functions%s and their twins: %u programs, %u apart\n", typed ? ", offered by a line each," : "", programs, apart);
+    printf("pyco-script-codegen-tests: a host's functions%s and their twins: %u programs, %u apart\n", functions ? " that take a script's" : typed ? ", offered by a line each," : "", programs, apart);
     PYCO_SCRIPT_CHECK(context, programs > 200 && apart == 0);
     destroy(host);
 }
 
 void a_hosts_functions_stand_where_a_scripts_do(test::context_t *context)
 {
-    _stand_where_a_scripts_do(context, false);
+    _stand_where_a_scripts_do(context, false, false);
 }
 
 void a_hosts_typed_functions_stand_where_a_scripts_do(test::context_t *context)
 {
-    _stand_where_a_scripts_do(context, true);
+    _stand_where_a_scripts_do(context, true, false);
+}
+
+void a_function_given_to_the_host_does_what_one_given_to_a_script_does(test::context_t *context)
+{
+    _stand_where_a_scripts_do(context, true, true);
 }
 
 // ---- N3 ------------------------------------------------------------------------------------------------------------

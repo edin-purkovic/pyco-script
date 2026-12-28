@@ -996,3 +996,95 @@ void a_block_holds_what_it_calls_of_its_host(test::context_t *context)
         }
     }
 }
+
+// ---- a function that a script gives its host (plans/007-boundary 04-3) ----------------------------------------------
+
+namespace
+{
+    // `test.apply(change function(int32, &mutable string) (int32, string), int32) int32`. Records: 0 the string, 1 the
+    // function's, of signature 0. Forms: 0 int32, 1 uint32, 2 the string, 3 the function's, and 4 a second of its kind.
+    constexpr uint32_t VALUE = static_cast<uint32_t>(bytecode::parameter_mode_t::value);
+    constexpr uint32_t REFERENCE = static_cast<uint32_t>(bytecode::parameter_mode_t::reference);
+    constexpr uint32_t WRITES = static_cast<uint32_t>(bytecode::parameter_mode_t::mutable_reference);
+    constexpr uint32_t RESULT = bytecode::FUNCTION_RESULT;
+
+    struct formed_t
+    {
+        const char *name;
+        uint32_t children[5][2]; // each a form and how it is passed
+        uint32_t count;
+        uint32_t record;
+        bytecode::parameter_mode_t passed;
+        bytecode::host_effect_t effect;
+        bool shown; // as text, by a format
+        bytecode::rule_t rule; // `block_size` for one that is accepted
+    };
+    constexpr bytecode::host_effect_t ENTERS = bytecode::host_effect_t::may_call_script;
+    const formed_t FORMED[] = {
+        {"as it is", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::block_size},
+        {"a result too few", {{0, VALUE}, {2, WRITES}, {0, RESULT}}, 3, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a result too many", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}, {0, RESULT}}, 5, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"no child", {}, 0, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a parameter of another scalar", {{1, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a string for a scalar", {{2, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a result of another scalar", {{0, VALUE}, {2, WRITES}, {1, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a written parameter said to be read", {{0, VALUE}, {2, REFERENCE}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a written parameter said to be a copy", {{0, VALUE}, {2, VALUE}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a copy said to be written", {{0, WRITES}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a parameter said to be a result", {{0, RESULT}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a result said to be a parameter", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, VALUE}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
+        {"a child passed in no way there is", {{0, RESULT + 1}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_child},
+        {"a child past the forms", {{9, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_child},
+        {"a function among its parameters", {{3, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_child},
+        {"a record of no function", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 0, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_operand},
+        {"a host's function that runs no script", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, bytecode::host_effect_t::writes, false, bytecode::rule_t::host_function_form},
+        {"a function by `&`", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_REFERENCE, ENTERS, false, bytecode::rule_t::host_function_form},
+        {"a function shown as text", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, true, bytecode::rule_t::text_format},
+    };
+} // namespace
+
+void a_functions_form_says_what_it_takes_and_how(test::context_t *context)
+{
+    const hand_record_t records[] = {{{}, bytecode::record_kind_t::string}, {{}, bytecode::record_kind_t::function, 0}};
+    const bytecode::text_child_input_t right[] = {{{}, 0, VALUE}, {{}, 2, WRITES}, {{}, 0, RESULT}, {{}, 2, RESULT}};
+    const type_t types[] = {type_t::int32, type_t::address, type_t::address};
+    const type_t host_types[] = {type_t::address, type_t::int32};
+    const type_t results[] = {type_t::int32};
+    const bytecode::parameter_mode_t modes[] = {BY_VALUE, TO_WRITE, BY_VALUE};
+    const bytecode::slot_t slots[] = {{bytecode::slot_kind_t::parameter, 0, 0}, {bytecode::slot_kind_t::result, 0, 0}};
+    const bytecode::slot_t host_slots[] = {{bytecode::slot_kind_t::parameter, 1, 0}};
+    for (const formed_t &formed : FORMED)
+    {
+        bytecode::text_child_input_t children[5] = {};
+        for (uint32_t at = 0; at < formed.count; at++)
+        {
+            children[at] = {{}, formed.children[at][0], formed.children[at][1]};
+        }
+        // The one a case spoils stands last, after a right one where it names that.
+        const hand_text_form_t forms[] = {{text_kind_t::scalar, {}, INT32, {}}, {text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::uint32), {}}, {text_kind_t::string, {}, 0, {}}, {text_kind_t::function, {}, 1, {right, 4}}, {text_kind_t::function, {}, formed.record, {children, formed.count}}};
+        const hand_text_format_t shown[] = {{4, {}}};
+        const bytecode::parameter_mode_t host_modes[] = {formed.passed, BY_VALUE};
+        const bytecode::signature_t signatures[] = {{.parameters = {types, 3}, .modes = {modes, 3}, .results = {results, 1}, .write_back_count = 0, .slots = {slots, 2}}, {.parameters = {host_types, 2}, .modes = {host_modes, 2}, .results = {results, 1}, .write_back_count = 0, .slots = {host_slots, 1}}};
+        const uint32_t host_forms[] = {4, 0, 0};
+        const bytecode::host_function_t functions[] = {{.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("apply"), .signature = 1, .effect = formed.effect, .forms = {host_forms, 3}, .traps = {}}};
+        const hand_memory_t memory = {.records = {records, 2}, .constants = {}, .strings = {}, .text_forms = {forms, 5}, .text_formats = {shown, formed.shown ? 1u : 0u}, .arrays = {}, .maps = {}, .signatures = {signatures, 2}, .host_functions = {functions, 1}};
+        PYCO_SCRIPT_CHECK(context, _verdict_is(context, &memory, formed.name, formed.rule == bytecode::rule_t::block_size, formed.rule));
+        if (formed.rule != bytecode::rule_t::block_size)
+        {
+            continue;
+        }
+        // And read back in a listing.
+        static const char LINE[] = "text form 4: function, record 1: form 0, &mutable form 2, gives form 0, gives form 2\n";
+        bytecode::program_t program = {};
+        core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
+        bool listed = false;
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, LONE, 1, false, &program, &memory) && bytecode::disassemble(&program, nullptr, &listing));
+        for (uint32_t at = 0; at + sizeof(LINE) - 1 <= listing.bytes.count && !listed; at++)
+        {
+            listed = memcmp(listing.bytes.data + at, LINE, sizeof(LINE) - 1) == 0;
+        }
+        PYCO_SCRIPT_CHECK(context, listed);
+        core::destroy(&listing.bytes);
+        bytecode::destroy(&program);
+    }
+}

@@ -123,8 +123,8 @@ void a_program_of_no_function_is_made(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, program != nullptr);
     if (program)
     {
-        PYCO_SCRIPT_CHECK(context, find(program, text_of("LIMIT"), _signature(nullptr, 0, INT32))._program == nullptr);
-        PYCO_SCRIPT_CHECK(context, find(program, text_of("main"), _signature(nullptr, 0, INT32))._program == nullptr);
+        PYCO_SCRIPT_CHECK(context, find(program, text_of("LIMIT"), _signature(nullptr, 0, INT32))._of == nullptr);
+        PYCO_SCRIPT_CHECK(context, find(program, text_of("main"), _signature(nullptr, 0, INT32))._of == nullptr);
     }
     destroy(program);
     destroy(compiler);
@@ -137,22 +137,22 @@ void a_lookup_checks_the_signature(test::context_t *context)
     _calls_t calls = {};
     PYCO_SCRIPT_REQUIRE(context, _open(context, true, &calls));
     const program_t *program = calls.program;
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(TWO_INT32, 2, INT32))._program == program);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(INT32_AND_INT64, 2, INT32))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(ONE_INT32, 1, INT32))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(TWO_INT32, 2, INT64))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(TWO_INT32, 2, nullptr))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("bump"), _signature(MUTABLE_INT32, 1, INT32))._program == program);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("bump"), _signature(ONE_INT32, 1, INT32))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("bump"), _signature(REFERENCE_INT32, 1, INT32))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("peek"), _signature(REFERENCE_INT32, 1, INT32))._program == program);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("peek"), _signature(ONE_INT32, 1, INT32))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("absent"), _signature(nullptr, 0, INT32))._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(TWO_INT32, 2, INT32))._of == program);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(INT32_AND_INT64, 2, INT32))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(ONE_INT32, 1, INT32))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(TWO_INT32, 2, INT64))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("add"), _signature(TWO_INT32, 2, nullptr))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("bump"), _signature(MUTABLE_INT32, 1, INT32))._of == program);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("bump"), _signature(ONE_INT32, 1, INT32))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("bump"), _signature(REFERENCE_INT32, 1, INT32))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("peek"), _signature(REFERENCE_INT32, 1, INT32))._of == program);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("peek"), _signature(ONE_INT32, 1, INT32))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("absent"), _signature(nullptr, 0, INT32))._of == nullptr);
     // A function taking a span is no host's until M5 (005/07 R28): its parameter an address, which no signature
     // names, so no lookup finds it, and no call reaches it.
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(REFERENCE_INT32, 1, INT32))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(ONE_INT32, 1, INT32))._program == nullptr);
-    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(nullptr, 0, INT32))._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(REFERENCE_INT32, 1, INT32))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(ONE_INT32, 1, INT32))._of == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(nullptr, 0, INT32))._of == nullptr);
     _close(&calls);
 }
 
@@ -195,7 +195,7 @@ void a_call_checks_its_arguments(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, call(calls.machine, add, two, 2, results, 2) == call_status_t::mismatched);
     PYCO_SCRIPT_CHECK(context, call(calls.machine, add, wrong, 2, results, 1) == call_status_t::mismatched);
     PYCO_SCRIPT_CHECK(context, call(calls.machine, function_t{}, two, 2, results, 1) == call_status_t::mismatched);
-    PYCO_SCRIPT_CHECK(context, call(calls.machine, function_t{._program = calls.program, ._index = 1000}, two, 2, results, 1) == call_status_t::mismatched);
+    PYCO_SCRIPT_CHECK(context, call(calls.machine, function_t{._of = calls.program, ._index = 1000}, two, 2, results, 1) == call_status_t::mismatched);
     value_t two_bool = {.type = value_type_t::boolean, .as = {}};
     memset(&two_bool.as, 2, 1);
     PYCO_SCRIPT_CHECK(context, call(calls.machine, find(calls.program, text_of("flip"), _signature(ONE_BOOLEAN, 1, BOOLEAN)), &two_bool, 1, results, 1) == call_status_t::mismatched);
@@ -574,7 +574,7 @@ void one_program_runs_on_two_threads_at_once(test::context_t *context)
     program_t *program = compile_printed(compiler, SHARED);
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     function_t work = find(program, text_of("work"), _signature(ONE_INT32, 1, INT32));
-    PYCO_SCRIPT_REQUIRE(context, work._program != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, work._of != nullptr);
     constexpr uint32_t SEEDS = 16;
     int32_t expected[SEEDS] = {};
     context_t *alone = create_context({.allocator = heap_allocator(), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
@@ -728,7 +728,7 @@ void a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden(test::contex
     }
     PYCO_SCRIPT_REQUIRE(context, hidden != UINT32_MAX && bytecode::function(block, hidden).parameters.count == 1);
     uint64_t steps = machine->machine.steps;
-    PYCO_SCRIPT_CHECK(context, call(machine, function_t{._program = program, ._index = hidden}, zero, 1, &result, 1) == call_status_t::mismatched);
+    PYCO_SCRIPT_CHECK(context, call(machine, function_t{._of = program, ._index = hidden}, zero, 1, &result, 1) == call_status_t::mismatched);
     PYCO_SCRIPT_CHECK_EQUAL(context, machine->machine.steps, steps);
     destroy(machine);
     destroy(program);

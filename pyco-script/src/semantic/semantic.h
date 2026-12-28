@@ -503,7 +503,7 @@ namespace pyco_script
         constexpr uint32_t SYMBOL_HOST_USED = 1u << 13;
         // An entry point the host expects: used, whoever else uses it (20 "Entry points", W0203).
         constexpr uint32_t SYMBOL_ENTRY = 1u << 14;
-        // A field whose declaration gives its default, which its type's need not be (06): what a host's own value
+        // A field whose declaration gives its default, and not its type's written out (06): what a host's own value
         // begins with (20, plans/007-boundary 03-3).
         constexpr uint32_t SYMBOL_OWN_DEFAULT = 1u << 15;
         // A function of the host's that is an event (20, "Events and emit"): called after `emit`, and no value.
@@ -1116,6 +1116,8 @@ namespace pyco_script
             // A constant's run (plans/006-abstraction 04 R18): every driver of `check` passes one.
             runner_t runner;
             layout_giver_t layouts; // a test's; null `give`: every struct by its fields' types
+            // The program leaves out what it declares, its annotations with it, which are checked all the same (05-3).
+            bool unlisted;
         };
 
         // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. It reads
@@ -1170,6 +1172,13 @@ namespace pyco_script
         // Whether a type is a struct's, and a symbol's field index in its struct.
         bool is_structure(const type_table_t *table, type_t type);
         uint32_t field_index(const model_t *model, symbol_t field);
+
+        // ---- what a program declares (listing.cpp) ------------------------------------------------------------------
+
+        // Every declaration of a compiled program's own modules, for its host to read (20 "Reflection", 19): a type is
+        // the checker's by its handle's number, a function's `held` its symbol, an annotated constant's its value's,
+        // and an annotation the host's by its place, its element its value's. False when the allocator refuses.
+        [[nodiscard]] bool list_declarations(const model_t *model, const program_t *program, const source::registry_t *registry, const allocator_t *allocator, bytecode::listing_t *listing);
 
         // ---- the text form (text_forms.cpp) -------------------------------------------------------------------------
 

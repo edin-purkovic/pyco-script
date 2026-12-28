@@ -422,6 +422,7 @@ static const test::case_t CASES[] = {
     {"json_is_the_readmes_example", json_is_the_readmes_example},
     {"parser_survives_mutated_examples", parser_survives_mutated_examples},
     {"checker_survives_mutated_examples", checker_survives_mutated_examples},
+    {"a_listing_moves_nothing_of_the_code", a_listing_moves_nothing_of_the_code},
     {"a_closed_list_is_the_whole_ones_start", a_closed_list_is_the_whole_ones_start},
     {"a_calls_diagnostic_ends_refused_at_any_allocation", a_calls_diagnostic_ends_refused_at_any_allocation},
     {"structs_end_refused_at_any_allocation", structs_end_refused_at_any_allocation},

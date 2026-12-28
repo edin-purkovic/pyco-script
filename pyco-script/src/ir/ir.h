@@ -774,13 +774,14 @@ namespace pyco_script
         };
 
         // The default that a struct a host may keep a value of gives one of its fields itself (plans/007-boundary
-        // 03-3): the struct by its text type, the field's place in it, and the value, as a host constant's is. None
-        // where that is zero and so is its type's.
+        // 03-3): the struct by its text type, the field's place in it, and the value, as a host constant's is, or that
+        // no program holds it whole. None where that is zero and so is its type's.
         struct type_default_t
         {
             uint32_t text_type;
             uint32_t field;
             uint64_t value;
+            bool past;
         };
 
         // A function of its host's the program calls (plans/007-boundary 02 B1, N1, N9): its module's path, or for a
@@ -876,6 +877,9 @@ namespace pyco_script
             core::array_t<char> root_path;       // the root module's dotted path, `main`
             core::array_t<uint32_t> entry_texts; // of the functions a host can call, each one's a run (03-2)
             core::array_t<type_default_t> type_defaults;
+            // What it declares, for a host to read (05-3): a type a text type, a function its index, an annotated
+            // constant's value and each annotation's an array of `arrays`.
+            bytecode::listing_t listing;
             core::array_t<char> host_names; // `test.LIMIT`, each constant's, and the functions' and the traps'
             // The distinct formats the built functions' text writes give, a text type's and a specifier each, as the
             // builder meets them (005/05 R27): a count no pass changes, which codegen holds E9913 to, so an
@@ -921,6 +925,7 @@ namespace pyco_script
         {
             uint64_t map_seed;
             whole_limits_t whole_limits; // the tests' to lower
+            bool unlisted;               // the tests' and the size's measure: what the program declares is left out
         };
 
         // Lists every function of a compiled model, with its signature, and builds none. False when the allocator

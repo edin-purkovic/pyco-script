@@ -262,4 +262,5 @@ For each annotated declaration, the host reads ([20](20-the-host.md#reflection))
   was given;
 - the declaration it stands on, and its source range.
 
-Two compilations of the same source give the same reflected values, in the same order.
+Two compilations of the same source give the same reflected values, in the same order. An instance of a generic
+([14](14-generics.md)) carries what its generic does.

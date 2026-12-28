@@ -144,6 +144,7 @@ pyco_script_add_module(bytecode
     pyco-script/src/bytecode/disassembler.cpp
     pyco-script/src/bytecode/text_writer.cpp
     pyco-script/src/bytecode/host_values.cpp
+    pyco-script/src/bytecode/declared.cpp
     pyco-script/src/bytecode/bytecode_verifier.cpp)
 pyco_script_add_module(host
     pyco-script/src/host/host.cpp
@@ -210,6 +211,7 @@ pyco_script_add_module(semantic
     pyco-script/src/semantic/universe.cpp
     pyco-script/src/semantic/host_modules.cpp
     pyco-script/src/semantic/annotations.cpp
+    pyco-script/src/semantic/listing.cpp
     pyco-script/src/semantic/declarations.cpp
     pyco-script/src/semantic/bodies.cpp
     pyco-script/src/semantic/uses.cpp
@@ -246,7 +248,8 @@ pyco_script_add_module(api
     pyco-script/src/api/api_calls.cpp
     pyco-script/src/api/entry_calls.cpp
     pyco-script/src/api/lent.cpp
-    pyco-script/src/api/own_values.cpp)
+    pyco-script/src/api/own_values.cpp
+    pyco-script/src/api/reflection.cpp)
 
 set(PYCO_SCRIPT_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_SCRIPT_MODULES)

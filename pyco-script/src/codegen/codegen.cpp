@@ -547,6 +547,10 @@ namespace pyco_script
             bytes += sizeof(uint32_t) * (uint64_t{ir->layout_words.count} + ir->host_types.count + 5 * uint64_t{ir->host_constants.count}) + ir->host_names.count;
             // The defaults its structs give their fields (03-3), four words each.
             bytes += 4 * sizeof(uint32_t) * uint64_t{ir->type_defaults.count};
+            // What it declares (05-3): its rows, a place a declaration with debug information, and its texts, each with
+            // where it ends.
+            const bytecode::listing_t &listing = ir->listing;
+            bytes += sizeof(uint32_t) * (1 + 3 * uint64_t{listing.modules.count} + 17 * uint64_t{listing.declarations.count} + 14 * uint64_t{listing.members.count} + 4 * uint64_t{listing.annotations.count}) + listing.text.count;
             // Its functions and their traps (02 B1): a row each, their forms and traps, a dot in each name, and their
             // signatures, six words, a type and a mode a value and a slot of three words.
             bytes += sizeof(uint32_t) * (15 * uint64_t{ir->host_functions.count} + uint64_t{ir->host_function_texts.count} + ir->host_function_traps.count + 3 * uint64_t{ir->host_traps.count}) + ir->host_functions.count + ir->host_traps.count;
@@ -697,7 +701,7 @@ namespace pyco_script
                     return result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted);
                 }
             }
-            if (!_add_host_uses(&plain->state))
+            if (!_add_host_uses(&plain->state) || !_add_listing(&plain->state))
             {
                 return _state_ended(&plain->state);
             }
@@ -832,7 +836,7 @@ namespace pyco_script
                 }
                 plain_whole = true;
             }
-            if (generated == generated_t::generated && !_add_host_uses(&real.state))
+            if (generated == generated_t::generated && (!_add_host_uses(&real.state) || !_add_listing(&real.state)))
             {
                 generated = _state_ended(&real.state);
                 if (generated == generated_t::limited)

@@ -97,6 +97,11 @@ namespace pyco_script
 
         // Why a type given by its name is none of the program's, or two of them (api_calls.cpp).
         void say_no_type(core::clipped_t *said, const bytecode::verified_program_t *program, host_type_t type);
+        // Whether a type, a form of the program's, has a default, and whether that is all zero bytes (own_values.cpp).
+        bool has_default(const bytecode::program_t *block, uint32_t form);
+        bool is_zero_default(const bytecode::program_t *block, uint32_t form);
+        // A place of the program's debug info as the header gives it, all zero for none.
+        position_t shown_position(const bytecode::program_t *block, const bytecode::debug_position_t &at);
         // Whether a string can be made of the text, or why not.
         bool is_string(text_t text, core::clipped_t *said);
 

@@ -330,6 +330,12 @@ namespace pyco_script
                     stands = false;
                 }
                 const value_t value = _arguments_value(checker, context, declaration, node, annotation);
+                if (stands && value._value != 0 && registered.parameter_count > 0 && !checker->options->unlisted)
+                {
+                    // Its values are the program's, which is then held to their struct as to any type of its host's
+                    // that it uses.
+                    _row(checker, {structure_symbol(&checker->model->types, core::at(&checker->model->annotation_types, annotation))}).flags |= SYMBOL_HOST_USED;
+                }
                 if (stands && value._value != 0 && !core::push(&checker->model->annotations, annotation_use_t{.annotation = annotation, .file = context.file, .node = node, .declaration = declaration.node, .value = value}))
                 {
                     _refused(checker);

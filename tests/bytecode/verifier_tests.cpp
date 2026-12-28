@@ -2635,7 +2635,9 @@ static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record
                                                         bytecode::rule_t::span_unmade, bytecode::rule_t::span_unconsumed, bytecode::rule_t::span_remade, bytecode::rule_t::span_touched,
                                                         bytecode::rule_t::span_writable, // spans_live_from_their_make_to_their_call (005/07 R27)
                                                         bytecode::rule_t::type_default, // a_fields_default_is_a_value_of_its_type (007/03-3)
-                                                        bytecode::rule_t::function_form}; // a_functions_form_says_what_it_takes_and_how (007/04-3)
+                                                        bytecode::rule_t::function_form, // a_functions_form_says_what_it_takes_and_how (007/04-3)
+                                                        bytecode::rule_t::module_row, bytecode::rule_t::declaration_row, bytecode::rule_t::member_row, bytecode::rule_t::documentation_row, bytecode::rule_t::annotation_row, bytecode::rule_t::declared_text,
+                                                        bytecode::rule_t::declaration_place}; // the API suite's a_listing_broken_is_refused (007/05-3)
 
 
 // ---- the function value base's patches (plans/006-abstraction 01 R1, R3, R5, R17) -----------------------------------

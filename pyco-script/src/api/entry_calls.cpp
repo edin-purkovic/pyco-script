@@ -28,13 +28,13 @@ namespace pyco_script
         return _find(program, core::text(name), core::text(signature), core::text(signature), false, why);
     }
 
-    function_t find(const program_t *program, const entry_row_t *entry, reason_t *why)
+    // The entry of a name by a row, whose own name it doesn't read.
+    static function_t _find_row(const program_t *program, core::string_view_t name, const entry_row_t *entry, reason_t *why)
     {
-        const char *name = entry != nullptr && entry->name != nullptr ? entry->name : "";
         if (program == nullptr || (entry != nullptr && entry->signature != nullptr))
         {
             const core::string_view_t signature = core::text(entry != nullptr && entry->signature != nullptr ? entry->signature : "");
-            return _find(program, core::text(name), signature, signature, entry != nullptr && entry->any_results, why);
+            return _find(program, name, signature, signature, entry != nullptr && entry->any_results, why);
         }
         char written[host::SIGNATURE_MOST];
         char unnamed[host::SIGNATURE_MOST];
@@ -46,7 +46,48 @@ namespace pyco_script
         bool right = rows && host::write_signature(&out, host::kept_types(&program->verified), *entry, false, &said) && !out.cut && host::write_signature(&shown, host::kept_types(&program->verified), *entry, true, &said);
         core::append(&said, out.cut ? "its signature is longer than 4,096 bytes" : "");
         api::end_reason(why, &said);
-        return right ? _find(program, core::text(name), {.data = out.bytes, .length = out.length}, {.data = shown.bytes, .length = shown.length}, entry->any_results, why) : function_t{};
+        return right ? _find(program, name, {.data = out.bytes, .length = out.length}, {.data = shown.bytes, .length = shown.length}, entry->any_results, why) : function_t{};
+    }
+
+    function_t find(const program_t *program, const entry_row_t *entry, reason_t *why)
+    {
+        return _find_row(program, core::text(entry != nullptr && entry->name != nullptr ? entry->name : ""), entry, why);
+    }
+
+    // The name a declaration is called by, or why it isn't: another module's may have the name of one of the root's.
+    static bool _called_name(const program_t *program, const declaration_t &declaration, core::string_view_t *name, reason_t *why)
+    {
+        const bytecode::program_t *block = program == nullptr ? nullptr : bytecode::program(&program->verified);
+        const bool declared = block != nullptr && declaration._index != 0 && declaration._index <= bytecode::declaration_count(block);
+        const bytecode::declaration_t row = declared ? bytecode::declaration(block, declaration._index - 1) : bytecode::declaration_t{};
+        const bool entry = declared && (row.kind == bytecode::declared_kind_t::function || row.kind == bytecode::declared_kind_t::method) && row.held != bytecode::NOT_LISTED;
+        core::clipped_t said = api::room_for(why);
+        if (declared)
+        {
+            *name = bytecode::declared_text(block, row.name);
+            core::append(&said, entry ? "" : "`");
+            core::append(&said, entry ? core::string_view_t{} : *name);
+            core::append(&said, entry ? "" : "` is no entry point: a host calls the root module's own functions and methods, and no generic");
+        }
+        else
+        {
+            core::append(&said, block == nullptr ? "there is no program: the compile gave none" : "the declaration given is none of the program's");
+        }
+        api::end_reason(why, &said);
+        return entry;
+    }
+
+    function_t find(const program_t *program, const declaration_t &declaration, const char *signature, reason_t *why)
+    {
+        core::string_view_t name = {};
+        const core::string_view_t given = core::text(signature == nullptr ? "" : signature);
+        return _called_name(program, declaration, &name, why) ? _find(program, name, given, given, false, why) : function_t{};
+    }
+
+    function_t find(const program_t *program, const declaration_t &declaration, const entry_row_t *entry, reason_t *why)
+    {
+        core::string_view_t name = {};
+        return _called_name(program, declaration, &name, why) ? _find_row(program, name, entry, why) : function_t{};
     }
 
     namespace

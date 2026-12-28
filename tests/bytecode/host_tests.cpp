@@ -141,7 +141,7 @@ namespace
 {
     // The host HOST_MEMORY's program was compiled against (programs.cpp), its rows in an array a case may change.
     constexpr uint32_t TYPE_ROWS = 18;
-    struct declared_t
+    struct described_t
     {
         host::type_t types[TYPE_ROWS];
         host::field_t fields[13];
@@ -184,7 +184,7 @@ static host::type_t _row(host::type_kind_t kind, const char *name, uint32_t elem
     return {.kind = kind, .name = core::text(name), .scalar = type_t::int32, .element = element, .value = 0, .length = length, .first = 0, .count = 0, .size = 0, .alignment = 0, .module = host::NO_MODULE};
 }
 
-static void _declare(declared_t *host)
+static void _declare(described_t *host)
 {
     *host = {};
     host->types[ROW_INT] = _row(host::type_kind_t::scalar, "int");
@@ -256,7 +256,7 @@ static bool _named(const allocator_t *allocator, core::view_t<const host::type_t
     return kept;
 }
 
-static bool _view(const allocator_t *allocator, declared_t *host, host::declarations_t *declarations)
+static bool _view(const allocator_t *allocator, described_t *host, host::declarations_t *declarations)
 {
     *declarations = {.types = {host->types, TYPE_ROWS}, .fields = {host->fields, 13}, .cases = {host->cases, 4}, .constants = {host->constants, host->constant_count}, .type_names = &host->type_names, .constant_names = &host->constant_names};
     return _named(allocator, declarations->types, declarations->constants, &host->type_names, &host->constant_names);
@@ -264,215 +264,215 @@ static bool _view(const allocator_t *allocator, declared_t *host, host::declarat
 
 // ---- what a host declares otherwise ----
 
-static void _alike(declared_t *)
+static void _alike(described_t *)
 {
 }
 
-static void _more(declared_t *host) // what the program never used
+static void _more(described_t *host) // what the program never used
 {
     host->types[ROW_TOP].module = 0;
     host->constants[6] = {.name = core::text("test.ZERO"), .type = ROW_INT, .bits = 0, .text = {}, .bytes = {}};
     host->constant_count = 7;
 }
 
-static void _no_limit(declared_t *host)
+static void _no_limit(described_t *host)
 {
     host->constants[0].name = core::text("test.LIMITS");
 }
 
-static void _limit_higher(declared_t *host)
+static void _limit_higher(described_t *host)
 {
     host->constants[0].bits = 200;
 }
 
-static void _limit_below_zero(declared_t *host)
+static void _limit_below_zero(described_t *host)
 {
     host->constants[0].bits = static_cast<uint64_t>(int64_t{-5});
 }
 
-static void _limit_a_float(declared_t *host)
+static void _limit_a_float(described_t *host)
 {
     host->constants[0].type = ROW_FLOAT;
 }
 
-static void _limit_a_map(declared_t *host)
+static void _limit_a_map(described_t *host)
 {
     host->constants[0].type = ROW_MAP;
 }
 
-static void _name_another(declared_t *host)
+static void _name_another(described_t *host)
 {
     host->constants[1].text = core::text("a\"b\n");
 }
 
-static void _name_long(declared_t *host) // 63 letters, a letter of two bytes over the most shown, then one more
+static void _name_long(described_t *host) // 63 letters, a letter of two bytes over the most shown, then one more
 {
     memset(host->name, 'a', 63);
     memcpy(host->name + 63, "\xC3\xA9z", 3);
     host->constants[1].text = {.data = host->name, .length = 66};
 }
 
-static void _name_at_the_most(declared_t *host)
+static void _name_at_the_most(described_t *host)
 {
     memset(host->name, 'b', 64);
     host->constants[1].text = {.data = host->name, .length = 64};
 }
 
-static void _origin_elsewhere(declared_t *host)
+static void _origin_elsewhere(described_t *host)
 {
     host->origin[12] = 6;
 }
 
-static void _origin_a_particle(declared_t *host)
+static void _origin_a_particle(described_t *host)
 {
     host->constants[2].type = ROW_PARTICLE;
 }
 
-static void _start_faster(declared_t *host)
+static void _start_faster(described_t *host)
 {
     host->start[26] = 0xC0; // 0.5 to 1.5
 }
 
-static void _start_of_another_rank(declared_t *host)
+static void _start_of_another_rank(described_t *host)
 {
     host->start[32] = 30;
 }
 
-static void _start_of_no_rank(declared_t *host)
+static void _start_of_no_rank(described_t *host)
 {
     host->start[32] = 31;
 }
 
-static void _start_marked(declared_t *host)
+static void _start_marked(described_t *host)
 {
     host->start[52] = 9;
 }
 
-static void _start_unnamed(declared_t *host)
+static void _start_unnamed(described_t *host)
 {
     host->start[40] = 0;
 }
 
-static void _start_idle(declared_t *host)
+static void _start_idle(described_t *host)
 {
     host->start[80] = 0;
 }
 
-static void _start_at_home(declared_t *host)
+static void _start_at_home(described_t *host)
 {
     memset(host->start + 76, 0xFF, 4); // home.y -1
 }
 
-static void _up_is_down(declared_t *host)
+static void _up_is_down(described_t *host)
 {
     host->up[7] = 0xBF;
 }
 
-static void _warning_higher(declared_t *host)
+static void _warning_higher(described_t *host)
 {
     host->constants[5].bits = 30;
 }
 
-static void _no_level(declared_t *host)
+static void _no_level(described_t *host)
 {
     host->types[ROW_LEVEL].module = host::NO_MODULE;
 }
 
-static void _object_an_enum(declared_t *host)
+static void _object_an_enum(described_t *host)
 {
     host->types[ROW_OBJECT].kind = host::type_kind_t::enumeration;
 }
 
-static void _level_a_struct(declared_t *host)
+static void _level_a_struct(described_t *host)
 {
     host->types[ROW_LEVEL].kind = host::type_kind_t::structure;
 }
 
-static void _level_of_bytes(declared_t *host)
+static void _level_of_bytes(described_t *host)
 {
     host->types[ROW_LEVEL].scalar = type_t::uint8;
 }
 
-static void _medium_higher(declared_t *host)
+static void _medium_higher(described_t *host)
 {
     host->cases[1].value = 25;
 }
 
-static void _no_medium(declared_t *host)
+static void _no_medium(described_t *host)
 {
     host->cases[1].name = core::text("middle");
 }
 
-static void _no_high(declared_t *host)
+static void _no_high(described_t *host)
 {
     host->types[ROW_LEVEL].count = 2;
 }
 
-static void _a_top_level(declared_t *host)
+static void _a_top_level(described_t *host)
 {
     host->types[ROW_LEVEL].count = 4;
 }
 
-static void _a_level_before_low(declared_t *host)
+static void _a_level_before_low(described_t *host)
 {
     memmove(host->cases + 1, host->cases, 3 * sizeof(host::case_t));
     host->cases[0] = {core::text("none"), 0};
     host->types[ROW_LEVEL].count = 4;
 }
 
-static void _high_before_medium(declared_t *host)
+static void _high_before_medium(described_t *host)
 {
     host::case_t medium = host->cases[1];
     host->cases[1] = host->cases[2];
     host->cases[2] = medium;
 }
 
-static void _no_self(declared_t *host)
+static void _no_self(described_t *host)
 {
     host->fields[12].name = core::text("own");
 }
 
-static void _spot_of_floats(declared_t *host)
+static void _spot_of_floats(described_t *host)
 {
     host->fields[0].type = ROW_FLOAT;
 }
 
-static void _velocity_closer(declared_t *host)
+static void _velocity_closer(described_t *host)
 {
     host->fields[3].offset = 12;
 }
 
-static void _velocity_farther(declared_t *host)
+static void _velocity_farther(described_t *host)
 {
     host->fields[3].offset = 20;
 }
 
-static void _velocity_of_four(declared_t *host)
+static void _velocity_of_four(described_t *host)
 {
     host->fields[3].type = ROW_VEC4;
 }
 
-static void _three_marks(declared_t *host)
+static void _three_marks(described_t *host)
 {
     host->fields[7].type = ROW_THREE;
 }
 
-static void _spots_ints(declared_t *host)
+static void _spots_ints(described_t *host)
 {
     host->fields[8].type = ROW_INTS;
 }
 
-static void _owner_always(declared_t *host)
+static void _owner_always(described_t *host)
 {
     host->fields[11].type = ROW_OBJECT;
 }
 
-static void _spot_longer(declared_t *host)
+static void _spot_longer(described_t *host)
 {
     host->types[ROW_SPOT].size = 20;
 }
 
-static void _spot_aligned(declared_t *host)
+static void _spot_aligned(described_t *host)
 {
     host->types[ROW_SPOT].alignment = 8;
 }
@@ -481,7 +481,7 @@ namespace
 {
     struct difference_t
     {
-        void (*change)(declared_t *host);
+        void (*change)(described_t *host);
         const char *said; // empty where the two are alike
     };
     const difference_t DIFFERENCES[] = {
@@ -553,7 +553,7 @@ void a_program_is_held_against_a_host(test::context_t *context)
 {
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, _verify_hand(context, HOST_FUNCTIONS, &HOST_MEMORY, &program));
-    static declared_t host;
+    static described_t host;
     for (const difference_t &difference : DIFFERENCES)
     {
         _declare(&host);
@@ -1075,7 +1075,7 @@ namespace
         {"a result said to be a parameter", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, VALUE}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
         {"a child passed in no way there is", {{0, RESULT + 1}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_child},
         {"a child past the forms", {{9, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_child},
-        {"a function among its parameters", {{3, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_child},
+        {"a function for a scalar", {{3, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, ENTERS, false, bytecode::rule_t::function_form},
         {"a record of no function", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 0, BY_VALUE, ENTERS, false, bytecode::rule_t::text_form_operand},
         {"a host's function that runs no script", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_VALUE, bytecode::host_effect_t::writes, false, bytecode::rule_t::host_function_form},
         {"a function by `&`", {{0, VALUE}, {2, WRITES}, {0, RESULT}, {2, RESULT}}, 4, 1, BY_REFERENCE, ENTERS, false, bytecode::rule_t::host_function_form},
@@ -1126,5 +1126,22 @@ void a_functions_form_says_what_it_takes_and_how(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, listed);
         core::destroy(&listing.bytes);
         bytecode::destroy(&program);
+    }
+    // A function that takes the first, record 2 of signature 1: a form of the program's, and no host's function takes
+    // it.
+    const hand_record_t deeper_records[] = {records[0], records[1], {{}, bytecode::record_kind_t::function, 1}};
+    const bytecode::text_child_input_t takes[] = {{{}, 3, VALUE}};
+    const hand_text_form_t forms[] = {{text_kind_t::scalar, {}, INT32, {}}, {text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::uint32), {}}, {text_kind_t::string, {}, 0, {}}, {text_kind_t::function, {}, 1, {right, 4}}, {text_kind_t::function, {}, 2, {takes, 1}}};
+    const bytecode::parameter_mode_t by_value[] = {BY_VALUE, BY_VALUE};
+    for (uint32_t given = 1; given <= 2; given++)
+    {
+        const bytecode::slot_t given_slots[] = {{bytecode::slot_kind_t::parameter, given, 0}};
+        const bytecode::signature_t signatures[] = {{.parameters = {types, 3}, .modes = {modes, 3}, .results = {results, 1}, .write_back_count = 0, .slots = {slots, 2}},
+                                                    {.parameters = {host_types, 1}, .modes = {by_value, 1}, .results = {}, .write_back_count = 0, .slots = {host_slots, 1}},
+                                                    {.parameters = {host_types, 2}, .modes = {by_value, 2}, .results = {results, 1}, .write_back_count = 0, .slots = {given_slots, 1}}};
+        const uint32_t host_forms[] = {2 + given, 0, 0};
+        const bytecode::host_function_t functions[] = {{.module = core::text("test"), .type_form = bytecode::NO_TYPE_FORM, .name = core::text("apply"), .signature = 2, .effect = ENTERS, .forms = {host_forms, 3}, .traps = {}}};
+        const hand_memory_t memory = {.records = {deeper_records, 3}, .constants = {}, .strings = {}, .text_forms = {forms, 5}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {signatures, 3}, .host_functions = {functions, 1}};
+        PYCO_SCRIPT_CHECK(context, _verdict_is(context, &memory, "a function that takes a function", given == 1, given == 1 ? bytecode::rule_t::block_size : bytecode::rule_t::host_function_form));
     }
 }

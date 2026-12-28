@@ -417,7 +417,7 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(index < type_default_count(program), "a field's default of the program");
             const uint32_t *row = _section<uint32_t>(program, _section_t::type_defaults) + _TYPE_DEFAULT_WORDS * index;
-            return {.form = row[0], .field = row[1], .value = uint64_t{row[3]} << 32 | row[2]};
+            return {.form = row[0], .field = row[1] & ~_DEFAULT_PAST, .value = uint64_t{row[3]} << 32 | row[2], .past = (row[1] & _DEFAULT_PAST) != 0};
         }
 
         uint32_t first_type_default(const program_t *program, uint32_t form)
@@ -513,7 +513,7 @@ namespace pyco_script
 
         // A range's position in the builder's sources (R15), which a program with debug info keeps for it; zero
         // without.
-        static debug_position_t _position_of(const builder_t *builder, source::range_t range)
+        debug_position_t position_of(const builder_t *builder, source::range_t range)
         {
             if (!builder->debug || range.start._value == 0)
             {
@@ -568,7 +568,7 @@ namespace pyco_script
                 .debug_count = 0,
                 .name_start = builder->debug ? name_range.start._value : 0,
                 .name_end = builder->debug ? name_range.end._value : 0,
-                .name_position = _position_of(builder, name_range),
+                .name_position = position_of(builder, name_range),
                 .slots_first = builder->slots.count,
                 .slots_count = 0,
                 .memory_size = 0,
@@ -649,7 +649,7 @@ namespace pyco_script
                 bool unplaced = range.start._value == 0 && range.end._value == 0;
                 range = builder->every_row && unplaced && info.traps == 0 ? source::range_t{.start = {record->name_start}, .end = {record->name_end}} : range;
                 range = (record->flags & FUNCTION_NO_SOURCE) != 0 ? source::range_t{} : range;
-                debug_position_t position = (record->flags & FUNCTION_NO_SOURCE) != 0 ? debug_position_t{} : _position_of(builder, range);
+                debug_position_t position = (record->flags & FUNCTION_NO_SOURCE) != 0 ? debug_position_t{} : position_of(builder, range);
                 const uint32_t entry[8] = {record->code_count, range.start._value, range.end._value, position.file, position.line, position.column, position.end_line, position.end_column};
                 for (uint32_t word = 0; word < 8 && kept; word++)
                 {
@@ -1107,6 +1107,13 @@ namespace pyco_script
                     .entry_forms = {.allocator = allocator},
                     .root_path = {.allocator = allocator},
                     .type_defaults = {.allocator = allocator},
+                    .modules = {.allocator = allocator},
+                    .declarations = {.allocator = allocator},
+                    .members = {.allocator = allocator},
+                    .documentation = {.allocator = allocator},
+                    .annotations = {.allocator = allocator},
+                    .declaration_places = {.allocator = allocator},
+                    .declared_text = {.allocator = allocator},
                     .records = {.allocator = allocator},
                     .record_fields = {.allocator = allocator},
                     .record_alignments = {.allocator = allocator},
@@ -1458,8 +1465,8 @@ namespace pyco_script
         {
             uint32_t words = builder->type_defaults.count;
             const uint32_t *last = words == 0 ? nullptr : &builder->type_defaults.data[words - _TYPE_DEFAULT_WORDS];
-            PYCO_SCRIPT_ASSERT(row.form < builder->text_forms.count && (last == nullptr || last[0] < row.form || (last[0] == row.form && last[1] < row.field)), "a form of the program and its field, after the one before");
-            const uint32_t entry[_TYPE_DEFAULT_WORDS] = {row.form, row.field, static_cast<uint32_t>(row.value), static_cast<uint32_t>(row.value >> 32)};
+            PYCO_SCRIPT_ASSERT(row.form < builder->text_forms.count && (last == nullptr || last[0] < row.form || (last[0] == row.form && (last[1] & ~_DEFAULT_PAST) < row.field)), "a form of the program and its field, after the one before");
+            const uint32_t entry[_TYPE_DEFAULT_WORDS] = {row.form, row.field | (row.past ? _DEFAULT_PAST : 0u), static_cast<uint32_t>(row.value), static_cast<uint32_t>(row.value >> 32)};
             bool kept = true;
             for (uint32_t word = 0; word < _TYPE_DEFAULT_WORDS && kept; word++)
             {
@@ -1723,6 +1730,13 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->entry_forms.count) * sizeof(uint32_t),
                 builder->root_path.count,
                 static_cast<uint64_t>(builder->type_defaults.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->modules.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->declarations.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->members.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->documentation.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->annotations.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->declaration_places.count) * sizeof(uint32_t),
+                builder->declared_text.count,
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size + builder->counted_bytes > program_bytes_maximum(builder))
@@ -1817,6 +1831,13 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::entry_forms)], entry_forms.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::root_path)], builder->root_path.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::type_defaults)], builder->type_defaults.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::modules)], builder->modules.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::declarations)], builder->declarations.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::members)], builder->members.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::documentation)], builder->documentation.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::annotations)], builder->annotations.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::declaration_places)], builder->declaration_places.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::declared_text)], builder->declared_text.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1913,6 +1934,20 @@ namespace pyco_script
                 return _bytes_of(builder->root_path);
             case _section_t::type_defaults:
                 return _bytes_of(builder->type_defaults);
+            case _section_t::modules:
+                return _bytes_of(builder->modules);
+            case _section_t::declarations:
+                return _bytes_of(builder->declarations);
+            case _section_t::members:
+                return _bytes_of(builder->members);
+            case _section_t::documentation:
+                return _bytes_of(builder->documentation);
+            case _section_t::annotations:
+                return _bytes_of(builder->annotations);
+            case _section_t::declaration_places:
+                return _bytes_of(builder->declaration_places);
+            case _section_t::declared_text:
+                return _bytes_of(builder->declared_text);
             case _section_t::types:
             case _section_t::modes:
             case _section_t::name_index:
@@ -2128,6 +2163,13 @@ namespace pyco_script
             core::destroy(&builder->entry_forms);
             core::destroy(&builder->root_path);
             core::destroy(&builder->type_defaults);
+            core::destroy(&builder->modules);
+            core::destroy(&builder->declarations);
+            core::destroy(&builder->members);
+            core::destroy(&builder->documentation);
+            core::destroy(&builder->annotations);
+            core::destroy(&builder->declaration_places);
+            core::destroy(&builder->declared_text);
             core::destroy(&builder->records);
             core::destroy(&builder->record_fields);
             core::destroy(&builder->record_alignments);

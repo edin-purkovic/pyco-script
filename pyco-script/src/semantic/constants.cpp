@@ -2187,6 +2187,15 @@ namespace pyco_script
             declared.run_range = inner.range;
         }
 
+        // A default that only writes out what its type begins as, `[4]unit{}`, says nothing of its own: it is the
+        // type's one value, kept (`_default_value`), and no other default is told by that (AQ756).
+        static void _settle_own_default(_checker_t *checker, symbol_t field)
+        {
+            symbol_row_t &row = _row(checker, field);
+            const uint32_t *begins = core::find(&checker->default_values, representation(&checker->model->types, row.type)._value);
+            row.flags &= begins != nullptr && *begins == row.value._value ? ~SYMBOL_OWN_DEFAULT : UINT32_MAX;
+        }
+
         // A field's default (06): a constant expression of the field's type (E0316 for another type, E0209 for one that
         // is not constant), or its type's default without one. Checked where the struct is, as its use.
         static void _check_default(_checker_t *checker, symbol_t field)
@@ -2206,6 +2215,7 @@ namespace pyco_script
             if (node != 0 && own._value != 0 && own._value != field._value)
             {
                 _copied_value(checker, own, field);
+                _settle_own_default(checker, field);
                 return;
             }
             value_t value = {0};
@@ -2272,6 +2282,7 @@ namespace pyco_script
             }
             symbol_row_t &resolved = _row(checker, field);
             resolved.value = value;
+            _settle_own_default(checker, field);
             // A field whose type has no default (R10, AQ428) has none and is no error: a literal gives it, and `T{}`
             // and a literal leaving it out are E0615. Nor has one whose type mentions a type parameter, in its
             // generic's own code: its default is its instance's type's, if any (plans/006-abstraction 03 R3, R7).

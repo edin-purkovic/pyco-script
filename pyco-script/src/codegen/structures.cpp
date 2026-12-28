@@ -488,7 +488,8 @@ namespace pyco_script
                 const ir::type_default_t &row = ir->type_defaults.data[index];
                 bytecode::type_default_t made = {.form = 0, .field = row.field, .value = 0};
                 uint32_t type = ir->text_children.data[ir->text_types.data[row.text_type].first_child + row.field].text_type;
-                kept = _text_form_of(state, row.text_type, &made.form) && _host_value_of(state, type, row.value, &made.value) && core::push(&rows, made);
+                made.past = row.past;
+                kept = _text_form_of(state, row.text_type, &made.form) && (row.past || _host_value_of(state, type, row.value, &made.value)) && core::push(&rows, made);
             }
             kept = kept && core::stable_sort<bytecode::type_default_t>({.data = rows.data, .count = rows.count}, _default_before, nullptr, state->allocator);
             for (uint32_t index = 0; index < rows.count && kept; index++)
@@ -528,6 +529,38 @@ namespace pyco_script
                 const char *names = ir->host_names.data + trap.names_first;
                 kept = bytecode::add_host_trap(state->builder, {.module = {.data = names, .length = trap.module_length}, .name = {.data = names + trap.module_length, .length = trap.name_length}, .whole = {}});
             }
+            return kept;
+        }
+
+        static bool _array_of(_function_state_t *state, uint32_t array, uint32_t *index);
+
+        bool _add_listing(_function_state_t *state)
+        {
+            const bytecode::listing_t &given = state->ir->listing;
+            // The IR's own but for what names a type or an array, which the block has its own numbers for.
+            bytecode::listing_t made = bytecode::listing(state->allocator);
+            bool kept = true;
+            for (uint32_t index = 0; index < given.declarations.count && kept; index++)
+            {
+                bytecode::declaration_t row = given.declarations.data[index];
+                const bool valued = row.kind == bytecode::declared_kind_t::constant && row.held != bytecode::NOT_LISTED;
+                kept = (row.form == bytecode::NOT_LISTED || _text_form_of(state, row.form, &row.form)) && (!valued || _array_of(state, row.held, &row.held)) && core::push(&made.declarations, row);
+            }
+            for (uint32_t index = 0; index < given.members.count && kept; index++)
+            {
+                bytecode::member_t row = given.members.data[index];
+                kept = (row.form == bytecode::NOT_LISTED || _text_form_of(state, row.form, &row.form)) && core::push(&made.members, row);
+            }
+            for (uint32_t index = 0; index < given.annotations.count && kept; index++)
+            {
+                bytecode::annotation_t row = given.annotations.data[index];
+                kept = (row.array == bytecode::NOT_LISTED || _array_of(state, row.array, &row.array)) && core::push(&made.annotations, row);
+            }
+            bytecode::listing_t whole = made;
+            whole.modules = given.modules;
+            whole.text = given.text;
+            kept = kept && bytecode::set_listing(state->builder, whole);
+            bytecode::destroy(&made);
             return kept;
         }
 

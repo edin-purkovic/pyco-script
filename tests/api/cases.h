@@ -158,6 +158,16 @@ void an_event_starts_nothing_and_raises_nothing(pyco_script::test::context_t *co
 void a_program_is_held_to_its_hosts_events(pyco_script::test::context_t *context);
 void a_host_registers_its_annotations(pyco_script::test::context_t *context);
 void an_annotation_marks_the_entry_points(pyco_script::test::context_t *context);
+void a_host_reads_what_a_program_declares(pyco_script::test::context_t *context);
+void drawn_declarations_are_told_as_written(pyco_script::test::context_t *context);
+void a_type_named_once_is_told(pyco_script::test::context_t *context);
+void a_default_no_program_holds_is_said(pyco_script::test::context_t *context);
+void what_no_program_holds_whole_is_listed_small(pyco_script::test::context_t *context);
+void a_large_constant_of_a_hosts_is_read_by_its_parts(pyco_script::test::context_t *context);
+void a_program_may_leave_its_declarations_out(pyco_script::test::context_t *context);
+void questions_about_nothing_have_no_answer(pyco_script::test::context_t *context);
+void a_listing_broken_is_refused(pyco_script::test::context_t *context);
+void a_listing_grows_with_what_it_lists(pyco_script::test::context_t *context);
 void a_script_gives_its_host_every_function(pyco_script::test::context_t *context);
 void a_batch_of_a_function_with_no_source_tells_its_element(pyco_script::test::context_t *context);
 void a_batch_holds_what_a_call_does(pyco_script::test::context_t *context);

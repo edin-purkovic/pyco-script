@@ -745,7 +745,9 @@ Here `main` does what a host does:
   registered, or by name;
 - it reflects its size, alignment, fields and annotations ([below](#reflection));
 - it allocates as many values as it has objects, initializes each with the type's default value, a constant computed
-  when the program was compiled;
+  when the program was compiled. A default past what a program holds whole, a list of large structs that comes to
+  more than 4 MiB, is made by a script's own code alone, and its host is told that the type has none for it
+  (*pending user review, plans/007-boundary 05*);
 - it calls entry methods with `this` bound to one of them.
 
 What the script may rely on:
@@ -867,15 +869,27 @@ between entries ([23](23-coroutines.md#host-awaitables)).
 
 What a host can see of a compiled program, read-only and the same for every value and every run:
 
-- every module, with its exported and private definitions;
+- every module, with its exported and private definitions, in the order they are written, the root module's first;
 - each type's size, alignment and fields (name, type and offset), its default value and whether that is all zero bytes,
-  and its copy and destroy functions;
-- each function's signature, with whether it is async;
+  and its copy and destroy functions; an enum's cases with their values and payloads, and an interface's members;
+- each generic as it is written, with its type parameters and their constraints, and with no size; and each of its
+  instances that another declaration holds, `box[int]`, as the type it is
+  (*pending user review, plans/007-boundary 05*);
+- each function's signature, parameter names and all, with whether it is async; a method's first parameter is its
+  receiver, `this`, by reference, or by mutable reference where the method is `mutable`;
+- the value of a constant that carries an annotation (*pending user review, plans/007-boundary 05*);
 - each async entry's state size and alignment, and the fingerprint of each suspension point
   ([23](23-coroutines.md#saving-a-suspended-state));
 - every annotation, with its resolved arguments ([19](19-annotations.md#reflection));
-- documentation comments ([01](01-lexical.md#comments));
-- the entry points it registered and where they are.
+- documentation comments ([01](01-lexical.md#comments)): of each line what follows its `#` and one space after it;
+- the entry points it registered and where they are: any function or method that a host can call is found by its
+  declaration, as by its name.
+
+An untyped constant ([03](03-scalars-and-operators.md#untyped-constants)) is seen with the type it takes where nothing
+asks for another: `int` or `float`, or `int64` or `uint64` for an integer that `int` can't hold.
+
+A host may compile a program without all of this, for a game that ships its scripts compiled and has nothing to read
+them with (*pending user review, plans/007-boundary 05*). Its code, its entry points and its constants are the same.
 
 Calling a script interface on another program's value is a host's business built on these facts; it is not in the
 language.

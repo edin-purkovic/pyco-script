@@ -1141,6 +1141,100 @@ namespace pyco_script
             }
         }
 
+        // A text of the listing's after a word, in backticks; nothing for none.
+        static void _listed_text(_disassembly_t *disassembly, const char *word, text_place_t place)
+        {
+            if (place.length == 0)
+            {
+                return;
+            }
+            _text(disassembly, core::text(word));
+            _text(disassembly, core::text(" `"));
+            _text(disassembly, declared_text(disassembly->program, place));
+            _text(disassembly, core::text("`"));
+        }
+
+        static void _listed_number(_disassembly_t *disassembly, const char *word, uint32_t number)
+        {
+            if (number == NOT_LISTED)
+            {
+                return;
+            }
+            _text(disassembly, core::text(word));
+            _unsigned(disassembly, number);
+        }
+
+        // The annotations from `first`, `@range of array 2 element 0`.
+        static void _listed_annotations(_disassembly_t *disassembly, uint32_t first, uint32_t count)
+        {
+            for (uint32_t at = first; at < first + count; at++)
+            {
+                const annotation_t row = annotation(disassembly->program, at);
+                _text(disassembly, core::text(" @"));
+                _text(disassembly, declared_text(disassembly->program, row.name));
+                _listed_number(disassembly, " of array ", row.array);
+                _listed_number(disassembly, " element ", row.element);
+            }
+        }
+
+        // The members from `first`, a line each, a member's own members under it.
+        static void _listed_members(_disassembly_t *disassembly, uint32_t first, uint32_t count, const char *indent)
+        {
+            for (uint32_t at = first; at < first + count; at++)
+            {
+                const member_t row = member(disassembly->program, at);
+                _text(disassembly, core::text(indent));
+                _text(disassembly, member_kind_name(row.kind));
+                _listed_text(disassembly, "", row.name);
+                if (row.mode != parameter_mode_t::value)
+                {
+                    _text(disassembly, core::text(row.mode == parameter_mode_t::reference ? " by reference" : " by mutable reference"));
+                }
+                _listed_text(disassembly, " written", row.written);
+                _listed_number(disassembly, " of form ", row.form);
+                if (row.kind == member_kind_t::enum_case)
+                {
+                    _text(disassembly, core::text(" = "));
+                    _unsigned(disassembly, row.value);
+                }
+                _listed_text(disassembly, " documented", row.documentation);
+                _listed_annotations(disassembly, row.first_annotation, row.annotation_count);
+                _text(disassembly, core::text("\n"));
+                if (row.member_count > 0)
+                {
+                    _listed_members(disassembly, row.first_member, row.member_count, "    ");
+                }
+            }
+        }
+
+        // What the program declares (05-3): `declares in `main`:`, a line a declaration and one a member.
+        static void _listing(_disassembly_t *disassembly)
+        {
+            const program_t *program = disassembly->program;
+            for (uint32_t module = 0; module < declared_module_count(program); module++)
+            {
+                const declared_module_t row = declared_module(program, module);
+                const uint32_t end = module + 1 < declared_module_count(program) ? declared_module(program, module + 1).first : declaration_count(program);
+                _listed_text(disassembly, "declares in", row.path);
+                _text(disassembly, core::text(":\n"));
+                for (uint32_t index = row.first; index < end; index++)
+                {
+                    const declaration_t declared = declaration(program, index);
+                    _text(disassembly, declared_kind_name(declared.kind));
+                    _listed_text(disassembly, "", declared.name);
+                    _text(disassembly, core::text((declared.flags & DECLARED_EXPORTED) != 0 ? " exported" : ""));
+                    _text(disassembly, core::text((declared.flags & DECLARED_GENERIC) != 0 ? " generic" : ""));
+                    _listed_number(disassembly, " instance of ", declared.origin);
+                    _listed_number(disassembly, " of form ", declared.form);
+                    _listed_number(disassembly, declared.kind == declared_kind_t::constant ? " in array " : " called at ", declared.held);
+                    _listed_text(disassembly, " documented", declared.documentation);
+                    _listed_annotations(disassembly, declared.first_annotation, declared.annotation_count);
+                    _text(disassembly, core::text("\n"));
+                    _listed_members(disassembly, declared.first_member, declared.member_count, "  ");
+                }
+            }
+        }
+
         // The records and the struct constants (plans/005-data 01 R17): `record 1: record 0, float64, bool`, an enum's
         // `record 3: enum of record 0, record 1` (03 R9), and `struct constant 0: record 0, 01 00 00 00 02 00 00 00`.
         static void _records(_disassembly_t *disassembly)
@@ -1493,10 +1587,14 @@ namespace pyco_script
                 _unsigned(disassembly, row.form);
                 _text(disassembly, core::text(" field "));
                 _unsigned(disassembly, row.field);
-                _text(disassembly, core::text(": "));
-                _unsigned(disassembly, row.value);
+                _text(disassembly, core::text(row.past ? ": past what a program holds" : ": "));
+                if (!row.past)
+                {
+                    _unsigned(disassembly, row.value);
+                }
                 _text(disassembly, core::text("\n"));
             }
+            _listing(disassembly);
         }
 
         bool disassemble(const program_t *program, const source::registry_t *registry, core::string_builder_t *out)

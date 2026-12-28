@@ -56,6 +56,7 @@ void codes_match_the_catalogue(pyco_script::test::context_t *context);
 void json_is_the_readmes_example(pyco_script::test::context_t *context);
 void parser_survives_mutated_examples(pyco_script::test::context_t *context);
 void checker_survives_mutated_examples(pyco_script::test::context_t *context);
+void a_listing_moves_nothing_of_the_code(pyco_script::test::context_t *context);
 void a_closed_list_is_the_whole_ones_start(pyco_script::test::context_t *context);
 // AQ361: a call's diagnostic ends `refused` at any allocation of its compile refused.
 void a_calls_diagnostic_ends_refused_at_any_allocation(pyco_script::test::context_t *context);

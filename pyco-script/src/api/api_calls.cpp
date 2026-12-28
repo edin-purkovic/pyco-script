@@ -727,6 +727,11 @@ namespace pyco_script
         return context_of(call)->user_data;
     }
 
+    position_t api::shown_position(const bytecode::program_t *block, const bytecode::debug_position_t &at)
+    {
+        return at.line == 0 ? position_t{} : position_t{.file = api::text(bytecode::debug_path(block, at.file)), .line = at.line, .column = at.column, .end_line = at.end_line, .end_column = at.end_column};
+    }
+
     position_t called_from(host_call_t *call)
     {
         const bytecode::program_t *block = bytecode::program(call->context->program);

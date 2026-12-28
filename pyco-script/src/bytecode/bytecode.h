@@ -1608,7 +1608,7 @@ namespace pyco_script
         // (plans/006-abstraction 01 R3), the method tables and their functions (plans/006-abstraction 02 R3), and the
         // layouts of a host's structs (plans/007-boundary 01 H5), what the program uses of its host (01, 02), and the
         // forms of the functions a host can call and the root module's path (03-2).
-        constexpr uint32_t SECTION_COUNT = 42;
+        constexpr uint32_t SECTION_COUNT = 49;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1775,12 +1775,14 @@ namespace pyco_script
         uint32_t host_type_count(const program_t *program);
         uint32_t host_type(const program_t *program, uint32_t index);
         // The default a struct gives one of its own fields (007-boundary 03-3): the struct's text form, the field's
-        // place in it, and the value, as a host constant's is held.
+        // place in it, and the value, as a host constant's is held; or none, `past`, for one that no program holds
+        // whole, which a script's code makes and no host has (AQ749).
         struct type_default_t
         {
             uint32_t form;
             uint32_t field;
             uint64_t value;
+            bool past;
         };
         // A constant by its name, `test.LIMIT`, its type's text form, and its value: a scalar's bits, an enum's case's
         // index in its form, a string's index among the program's, or, of any type with a record else, the index of the
@@ -1872,6 +1874,127 @@ namespace pyco_script
         uint32_t type_default_count(const program_t *program);
         type_default_t type_default(const program_t *program, uint32_t index);
         uint32_t first_type_default(const program_t *program, uint32_t form);
+        // ---- what a program declares, for a host to read (20 "Reflection", plans/007-boundary 05-3; declared.cpp)
+        // ----
+
+        enum class declared_kind_t : uint32_t
+        {
+            function = 0,
+            method,
+            constant,
+            structure,
+            enumeration,
+            interface,
+            type, // another name of a type, or a distinct one
+        };
+        constexpr uint32_t DECLARED_KIND_COUNT = static_cast<uint32_t>(declared_kind_t::type) + 1;
+
+        // What has a name inside a declaration, and a function's results, which have none.
+        enum class member_kind_t : uint32_t
+        {
+            field = 0,
+            enum_case,
+            payload_field, // a case's
+            parameter,     // a function's, a method's receiver the first, or an interface's member's
+            result,
+            member,         // an interface's
+            type_parameter, // a generic's, its constraints its type's text
+        };
+        constexpr uint32_t MEMBER_KIND_COUNT = static_cast<uint32_t>(member_kind_t::type_parameter) + 1;
+
+        constexpr uint32_t DECLARED_EXPORTED = 1u << 0;
+        constexpr uint32_t DECLARED_GENERIC = 1u << 1;  // its types name its parameters, so it has no form of its own
+        constexpr uint32_t DECLARED_INSTANCE = 1u << 2; // `box[int]`, a generic's with its types filled in, which `origin` gives
+        constexpr uint32_t DECLARED_FLAGS = DECLARED_EXPORTED | DECLARED_GENERIC | DECLARED_INSTANCE;
+
+        constexpr uint32_t NOT_LISTED = UINT32_MAX; // no form, no function, no array, no declaration
+
+        // A name's, a type's or a comment's bytes in a listing's text: none for a length of 0.
+        struct text_place_t
+        {
+            uint32_t first;
+            uint32_t length;
+        };
+
+        // A module: its path, and its first declaration, whose run ends where the next module's begins.
+        struct declared_module_t
+        {
+            text_place_t path;
+            uint32_t first;
+        };
+
+        // A declaration of a module's, as they are written, a module's instances after its last. Its members and its
+        // annotations are runs, each where the one before it ended, those of members' own members and of members after
+        // every declaration's.
+        struct declaration_t
+        {
+            text_place_t name; // a method's its type's and its own, `mover.update`, as `find` takes it
+            declared_kind_t kind;
+            uint32_t flags;             // DECLARED_*
+            uint32_t form;              // its type's, or what a constant's type is; NOT_LISTED for a function and a generic
+            text_place_t documentation; // its comment lines, each without its `#` and one blank after it (01)
+            uint32_t first_member;
+            uint32_t member_count;
+            uint32_t first_annotation;
+            uint32_t annotation_count;
+            uint32_t origin;       // an instance's generic's declaration, or NOT_LISTED
+            uint32_t held;         // a function's index where a host can call it; an annotated constant's array, its one element
+            source::range_t range; // its name's, whose place a program with debug information keeps (`declared_place`)
+        };
+
+        struct member_t
+        {
+            text_place_t name;
+            member_kind_t kind;
+            parameter_mode_t mode; // a parameter's
+            uint32_t form;         // its type's, or NOT_LISTED in a generic's and for a case and an interface's member
+            text_place_t written;  // its type as its author wrote it; an instance's its type's whole name
+            text_place_t documentation;
+            uint64_t value; // a case's, its enum's integer type's bits
+            uint32_t first_member;
+            uint32_t member_count;
+            uint32_t first_annotation;
+            uint32_t annotation_count;
+        };
+
+        // An annotation: its name, and its values, an element of the one constant array that holds its every use's in
+        // the order they stand here; NOT_LISTED twice for one with no parameters.
+        struct annotation_t
+        {
+            text_place_t name;
+            uint32_t array;
+            uint32_t element;
+        };
+
+        // What the checker lists of a program (semantic::list_declarations), which the IR's builder and codegen hand
+        // on: a type is the checker's, then the IR's text type, then the block's form, and what is held a symbol, then
+        // a function or an array, each layer putting its own in its place. A text may stand in `text` more than once.
+        struct listing_t
+        {
+            core::array_t<declared_module_t> modules;
+            core::array_t<declaration_t> declarations;
+            core::array_t<member_t> members;
+            core::array_t<annotation_t> annotations;
+            core::array_t<char> text;
+        };
+        listing_t listing(const allocator_t *allocator); // an empty one
+        void destroy(listing_t *listing);
+
+        // What a program lists, read in place; its texts are places in its own text, each text once.
+        uint32_t declared_module_count(const program_t *program);
+        declared_module_t declared_module(const program_t *program, uint32_t index);
+        uint32_t declaration_count(const program_t *program);
+        declaration_t declaration(const program_t *program, uint32_t index);
+        uint32_t member_count(const program_t *program);
+        member_t member(const program_t *program, uint32_t index);
+        uint32_t annotation_count(const program_t *program);
+        annotation_t annotation(const program_t *program, uint32_t index);
+        core::string_view_t declared_text(const program_t *program, text_place_t place);
+        // Where a declaration's name stands, its file by its place among the debug info's; all zero without that.
+        debug_position_t declared_place(const program_t *program, uint32_t index);
+        core::string_view_t declared_kind_name(declared_kind_t kind);
+        core::string_view_t member_kind_name(member_kind_t kind);
+
         bool has_debug(const program_t *program);
         // The range of the instruction at `offset` of the function at `function`: false without debug info, or when it
         // has no entry, which an instruction that can't trap never has.
@@ -1964,6 +2087,13 @@ namespace pyco_script
             core::array_t<uint32_t> entry_forms;        // each one's forms, a run
             core::array_t<char> root_path;              // the root module's
             core::array_t<uint32_t> type_defaults;      // four words a field with a default of its struct's own
+            core::array_t<uint32_t> modules;            // what the program declares, as block.h has each section (05-3)
+            core::array_t<uint32_t> declarations;
+            core::array_t<uint32_t> members;
+            core::array_t<uint32_t> documentation;
+            core::array_t<uint32_t> annotations;
+            core::array_t<uint32_t> declaration_places;
+            core::array_t<uint8_t> declared_text;
             core::array_t<uint32_t> records;            // each record's first field and field count
             core::array_t<uint32_t> record_fields;
             core::array_t<uint32_t> record_alignments; // each record's, 8 at least, which a constant of it starts at
@@ -2133,6 +2263,9 @@ namespace pyco_script
         // A struct's default that isn't all zero, by its form, after the one before it. False when an allocator
         // refuses.
         [[nodiscard]] bool add_type_default(builder_t *builder, const type_default_t &row);
+        // What the program declares, given once, whole, its forms, functions and arrays the block's: each text kept
+        // once, in the order the rows name them. False when an allocator refuses.
+        [[nodiscard]] bool set_listing(builder_t *builder, const listing_t &listing);
         // The format of `form` and `specifier` (R27), interned by both, and its index. Limited past TEXT_FORMS_MAXIMUM.
         [[nodiscard]] built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index);
         // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a
@@ -2396,6 +2529,16 @@ namespace pyco_script
             void (*let_go)(holds_t *holds); // the last time: the program's own, given back by who made it
         };
 
+        // A text form as a type its host reads: its name's hash and its name, `mover` or `[]gfx.point`, and the
+        // declaration that made it, or NOT_LISTED; a hash of 0 for one that no declaration, entry or call names.
+        struct form_type_t
+        {
+            uint64_t type;
+            uint32_t name_first;
+            uint32_t name_length;
+            uint32_t declaration;
+        };
+
         struct verified_program_t
         {
             program_t _program;
@@ -2497,6 +2640,9 @@ namespace pyco_script
             core::array_t<char> _given_names;
             core::array_t<uint32_t> _given_name_ends;
             core::array_t<uint64_t> _asked_types;
+            // Each text form's as its host asks for it (05-3), by the form: `host::keep_types` keeps them.
+            core::array_t<form_type_t> _form_types;
+            core::array_t<char> _form_names;
         };
 
         inline void hold(const verified_program_t *verified)
@@ -2553,6 +2699,13 @@ namespace pyco_script
         void forget_host(verified_program_t *verified);
         [[nodiscard]] bool set_host_type_form(verified_program_t *verified, uint64_t type, uint32_t form);
         uint32_t host_type_form(const verified_program_t *verified, uint64_t type);
+        // A form's name, its hash and its declaration, kept once and read in place (form_type_t).
+        [[nodiscard]] bool keep_form_type(verified_program_t *verified, uint32_t form, uint64_t type, core::string_view_t name);
+        void set_form_declaration(verified_program_t *verified, uint32_t form, uint32_t declaration);
+        form_type_t form_type_kept(const verified_program_t *verified, uint32_t form);
+        core::string_view_t form_type_name(const verified_program_t *verified, uint32_t form);
+        // An array constant's elements as the program holds them, null for an empty one.
+        const uint8_t *array_elements(const verified_program_t *verified, uint32_t index);
         // The name of each value of each of the host's functions in turn, an empty one for a result, and then that of
         // value `at` of function `index`; empty until they are kept. False when the allocator refuses.
         [[nodiscard]] bool keep_host_name(verified_program_t *verified, core::string_view_t name);

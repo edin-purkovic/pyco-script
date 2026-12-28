@@ -225,9 +225,11 @@ namespace pyco_script
         }
 
         // Whether each of a checker's signature types is a function value's: a parameter's type of another signature
-        // (006/01 R19), the one place a function type is written. A function's own signature is no value's.
-        static bool _function_value_types(const semantic::type_table_t *types, core::array_t<bool> *values)
+        // (006/01 R19), or what a definition of a type names (05-3), the two places a function type is written. A
+        // function's own signature is no value's.
+        static bool _function_value_types(const semantic::model_t *model, core::array_t<bool> *values)
         {
+            const semantic::type_table_t *types = &model->types;
             if (!core::resize(values, types->rows.count))
             {
                 return false;
@@ -249,6 +251,14 @@ namespace pyco_script
                     {
                         values->data[parameter._value] = true;
                     }
+                }
+            }
+            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
+            {
+                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                if (row.kind == semantic::symbol_kind_t::alias && semantic::kind_of(types, row.type) == semantic::type_kind_t::signature)
+                {
+                    values->data[row.type._value] = true;
                 }
             }
             return true;
@@ -775,7 +785,7 @@ namespace pyco_script
             }
             const semantic::type_table_t *types = &model->types;
             core::array_t<bool> function_values = {.allocator = ir->allocator};
-            kept = kept && _function_value_types(types, &function_values);
+            kept = kept && _function_value_types(model, &function_values);
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
             {
                 // A literal's while it waited is no value's (AQ691).
@@ -896,6 +906,7 @@ namespace pyco_script
             ir->host_names.allocator = ir->allocator;
             ir->entry_texts.allocator = ir->allocator;
             ir->type_defaults.allocator = ir->allocator;
+            ir->listing = bytecode::listing(ir->allocator);
             ir->root_path.allocator = ir->allocator;
             ir->method_tables.allocator = ir->allocator;
             ir->method_table_functions.allocator = ir->allocator;
@@ -5766,11 +5777,12 @@ namespace pyco_script
                 return semantic::constant(model, value).bits;
             }
             // Whole in the block whatever `whole_limits_t` says: a host's bytes stand there once, as many as it gave,
-            // however the source names them.
+            // however the source names them, and whatever a read of one by its parts was judged before (AQ756).
             uint32_t node = _structure_constant(builder, value);
             if (!_stopped(builder) && !node_is_whole(ir, core::at(&ir->constants, node)))
             {
-                core::at(&ir->constants, node).marks |= CONSTANT_WHOLE;
+                uint32_t *marks = &core::at(&ir->constants, node).marks;
+                *marks = (*marks & ~CONSTANT_PAST) | CONSTANT_WHOLE;
             }
             return node;
         }
@@ -6064,14 +6076,139 @@ namespace pyco_script
                 bool zero = type->kind == text_kind_t::scalar || type->kind == text_kind_t::string || type->kind == text_kind_t::optional || type->kind == text_kind_t::array || type->kind == text_kind_t::map || type->kind == text_kind_t::handle;
                 if (!zero || !_is_all_zero(builder, held.value))
                 {
-                    kept = core::push(&ir->type_defaults, type_default_t{.text_type = text, .field = field, .value = _host_value(builder, held.type, held.value)});
+                    // One more than the program may hold whole is said to be, its value built by code alone (AQ749).
+                    const bool past = _record_value(builder->model, held.value) && _read_made(builder, _lowered(builder->model, ir, semantic::constant(builder->model, held.value).type), held.value);
+                    kept = core::push(&ir->type_defaults, type_default_t{.text_type = text, .field = field, .value = past ? 0 : _host_value(builder, held.type, held.value), .past = past});
                 }
             }
             return kept;
         }
 
+        // Values of one type as one of the program's arrays (05-3): an annotation's, or an annotated constant's. Its
+        // index, or NOT_LISTED for one the program may not hold whole (`whole_limits_t`), which nothing else makes.
+        static uint32_t _listed_array(_builder_t *builder, semantic::type_t type, core::view_t<const semantic::value_t> values)
+        {
+            program_t *ir = builder->ir;
+            const semantic::model_t *model = builder->model;
+            const type_t element = _lowered(model, ir, type);
+            core::array_t<uint64_t> leaves = {.allocator = builder->allocator};
+            bool whole = true;
+            for (uint32_t index = 0; index < values.count && whole && !_stopped(builder); index++)
+            {
+                const semantic::constant_t &value = semantic::constant(model, values.data[index]);
+                if (semantic::is_untyped(&model->types, value.type))
+                {
+                    const bool integer = semantic::same(value.type, semantic::TYPE_UNTYPED_INTEGER);
+                    _push(builder, &leaves, integer ? core::low_bits(value.integer) : uint64_t{core::bits_of(value.as_float32)});
+                    continue;
+                }
+                whole = !_record_value(model, values.data[index]) || !_past_table(builder, values.data[index]);
+                if (whole)
+                {
+                    _table_leaf(builder, values.data[index], element, &leaves);
+                }
+            }
+            if (whole && held_apart(ir, element) && !_stopped(builder))
+            {
+                whole = _held_whole(builder, uint64_t{values.count} * structure(ir, element).bytes, {.data = leaves.data, .count = leaves.count});
+            }
+            const uint32_t made = ir->arrays.count;
+            if (whole)
+            {
+                _push(builder, &ir->arrays, array_constant_t{.element = element, .length = values.count, .first_leaf = ir->leaves.count});
+                _append_leaves(builder, leaves);
+            }
+            core::destroy(&leaves);
+            return whole ? made : bytecode::NOT_LISTED;
+        }
+
+        static uint32_t _listed_form(_builder_t *builder, uint32_t type)
+        {
+            return type == bytecode::NOT_LISTED ? bytecode::NOT_LISTED : _text_type(builder, semantic::type_t{type});
+        }
+
+        // The annotations' values: each registered annotation's in one array, its uses in the listing's order. One with
+        // no parameters has none.
+        static void _list_annotations(_builder_t *builder)
+        {
+            core::array_t<bytecode::annotation_t> *rows = &builder->ir->listing.annotations;
+            const uint32_t registered = rows->count == 0 ? 0 : builder->program->source.host->annotations.count;
+            // Each annotation's values side by side, by the host's places, as they are counted first.
+            core::array_t<semantic::value_t> values = {.allocator = builder->allocator};
+            core::array_t<uint32_t> first = {.allocator = builder->allocator};
+            core::array_t<uint32_t> used = {.allocator = builder->allocator};
+            if (!core::resize(&values, rows->count) || !core::resize(&first, registered + 1) || !core::resize(&used, registered))
+            {
+                _refused(builder);
+            }
+            for (uint32_t index = 0; index < rows->count && !_stopped(builder); index++)
+            {
+                first.data[rows->data[index].array + 1]++;
+            }
+            for (uint32_t annotation = 0; annotation < registered && !_stopped(builder); annotation++)
+            {
+                first.data[annotation + 1] += first.data[annotation];
+            }
+            for (uint32_t index = 0; index < rows->count && !_stopped(builder); index++)
+            {
+                bytecode::annotation_t *row = &rows->data[index];
+                const bool parameters = builder->program->source.host->annotations.data[row->array].parameter_count > 0;
+                values.data[first.data[row->array] + used.data[row->array]] = {row->element};
+                row->element = parameters ? used.data[row->array] : bytecode::NOT_LISTED;
+                used.data[row->array]++;
+            }
+            for (uint32_t annotation = 0; annotation < registered && !_stopped(builder); annotation++)
+            {
+                const bool parameters = builder->program->source.host->annotations.data[annotation].parameter_count > 0;
+                const core::view_t<const semantic::value_t> held = {.data = values.data + first.data[annotation], .count = used.data[annotation]};
+                used.data[annotation] = held.count > 0 && parameters ? _listed_array(builder, core::at(&builder->model->annotation_types, annotation), held) : bytecode::NOT_LISTED; // its array from here on
+            }
+            for (uint32_t index = 0; index < rows->count && !_stopped(builder); index++)
+            {
+                rows->data[index].array = used.data[rows->data[index].array];
+            }
+            core::destroy(&used);
+            core::destroy(&values);
+            core::destroy(&first);
+        }
+
+        // What the program declares (05-3), from the checker's list: each type a text type of the program's, a function
+        // its index where a host can call it, and an annotated constant's value and the annotations' in arrays.
+        static bool _list_program(_builder_t *builder)
+        {
+            program_t *ir = builder->ir;
+            bytecode::listing_t *listing = &ir->listing;
+            if (!semantic::list_declarations(builder->model, builder->program, builder->registry, ir->allocator, listing))
+            {
+                _refused(builder);
+                return false;
+            }
+            for (uint32_t index = 0; index < listing->declarations.count && !_stopped(builder); index++)
+            {
+                bytecode::declaration_t row = listing->declarations.data[index];
+                if (row.kind == bytecode::declared_kind_t::function || row.kind == bytecode::declared_kind_t::method)
+                {
+                    const uint32_t *found = core::find(&ir->_by_symbol, row.held);
+                    row.held = found != nullptr && ir->functions.data[*found].callable ? *found : bytecode::NOT_LISTED;
+                }
+                else if (row.held != bytecode::NOT_LISTED)
+                {
+                    const semantic::value_t value = {row.held};
+                    row.held = _listed_array(builder, semantic::type_t{row.form}, {.data = &value, .count = 1});
+                }
+                row.form = _listed_form(builder, row.form);
+                listing->declarations.data[index] = row;
+            }
+            for (uint32_t index = 0; index < listing->members.count && !_stopped(builder); index++)
+            {
+                listing->members.data[index].form = _listed_form(builder, listing->members.data[index].form);
+            }
+            _list_annotations(builder);
+            return !_stopped(builder);
+        }
+
         // The defaults of each struct that the functions a host can call, and those of its host's it calls, take, give
-        // or hold (03-3).
+        // or hold (03-3), and of each a declaration is or holds (05-3).
         static bool _declare_type_defaults(_builder_t *builder)
         {
             program_t *ir = builder->ir;
@@ -6085,6 +6222,11 @@ namespace pyco_script
                 {
                     kept = core::push(&waiting, texts->data[at]);
                 }
+            }
+            for (uint32_t at = 0; at < ir->listing.declarations.count + ir->listing.members.count && kept; at++)
+            {
+                const uint32_t form = at < ir->listing.declarations.count ? ir->listing.declarations.data[at].form : ir->listing.members.data[at - ir->listing.declarations.count].form;
+                kept = form == bytecode::NOT_LISTED || core::push(&waiting, form);
             }
             while (kept && waiting.count > 0 && !_stopped(builder))
             {
@@ -6126,7 +6268,20 @@ namespace pyco_script
             builder.registry = registry;
             builder.ir = ir;
             builder.allocator = ir->allocator;
-            return _declare_host_types(&builder) && _declare_host_constants(&builder) && _declare_host_functions(&builder) && _declare_entry_texts(&builder) && _declare_type_defaults(&builder);
+            return _declare_host_types(&builder) && _declare_host_constants(&builder) && _declare_host_functions(&builder) && _declare_entry_texts(&builder);
+        }
+
+        // What a host reads of the program and its functions don't: what it declares, and its types' defaults. Made
+        // once every function is, so a type, a constant or a record of theirs stands where it would without.
+        static bool _describe(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
+        {
+            _builder_t builder = {};
+            builder.model = model;
+            builder.program = program;
+            builder.registry = registry;
+            builder.ir = ir;
+            builder.allocator = ir->allocator;
+            return (options.unlisted || _list_program(&builder)) && _declare_type_defaults(&builder);
         }
 
         // An interpolation's specifier, read again from its token's text (R7), the checker having held it.
@@ -14212,7 +14367,7 @@ namespace pyco_script
                     return built;
                 }
             }
-            return built_t::built;
+            return _describe(model, program, registry, ir, options) ? built_t::built : built_t::refused;
         }
     } // namespace ir
 } // namespace pyco_script

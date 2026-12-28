@@ -50,13 +50,15 @@ namespace pyco_script
         // maps' a directory's five words and a byte (07 R15, R22); the signatures' six words and their slots' three
         // (plans/006-abstraction 01 R3); the method tables' three words and their functions' one (02 R3); a declared
         // layout's one, a host's type's one and a host's constant's five (plans/007-boundary 01); a callable function's
-        // two (03-2). Listed in full, so a section added without its element fails the build, not a block.
+        // two (03-2); what a program declares by its rows (05-3). Listed in full, so a section added without its
+        // element fails the build, not a block.
         static const uint32_t _ELEMENT_SIZES[] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), _CALLABLE_WORDS * sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
                                                   _RECORD_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
                                                   sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t),
                                                   5 * sizeof(uint32_t), sizeof(uint8_t), _SIGNATURE_WORDS * sizeof(uint32_t), sizeof(slot_t),
                                                   _METHOD_TABLE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_CONSTANT_WORDS * sizeof(uint32_t),
-                                                  _HOST_FUNCTION_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_TRAP_WORDS * sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(char), _TYPE_DEFAULT_WORDS * sizeof(uint32_t)};
+                                                  _HOST_FUNCTION_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_TRAP_WORDS * sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(char), _TYPE_DEFAULT_WORDS * sizeof(uint32_t), _MODULE_WORDS * sizeof(uint32_t), _DECLARATION_WORDS * sizeof(uint32_t), _MEMBER_WORDS * sizeof(uint32_t), _DOCUMENTATION_WORDS * sizeof(uint32_t), _ANNOTATION_WORDS * sizeof(uint32_t),
+                                                  sizeof(debug_position_t), sizeof(uint8_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -2019,8 +2021,8 @@ namespace pyco_script
             }
             if (form.kind == text_kind_t::function)
             {
-                // Its type is held to its place in the signature once that is known; a function has none that is one.
-                bool named = child.form < index && verifier->text_forms[child.form].kind != text_kind_t::payload && verifier->text_forms[child.form].kind != text_kind_t::function;
+                // Its type is held to its place in the signature once that is known.
+                bool named = child.form < index && verifier->text_forms[child.form].kind != text_kind_t::payload;
                 return named && child.value_low <= FUNCTION_RESULT && child.value_high == 0;
             }
             if (child.value_low != 0 || child.value_high != 0)
@@ -2394,6 +2396,19 @@ namespace pyco_script
                 return false;
             }
             return false;
+        }
+
+        // Whether a field's default may be more than a program holds: one with a list, a map or a struct's memory in
+        // it.
+        static bool _may_be_past(const _verifier_t *verifier, uint32_t form)
+        {
+            const text_form_t *held = &verifier->text_forms[form];
+            while (held->kind == text_kind_t::distinct)
+            {
+                held = &verifier->text_forms[held->operand];
+            }
+            return held->kind == text_kind_t::structure || held->kind == text_kind_t::optional || held->kind == text_kind_t::array || held->kind == text_kind_t::fixed || held->kind == text_kind_t::map || held->kind == text_kind_t::cases ||
+                   held->kind == text_kind_t::result;
         }
 
         // The same of a field's default (03-3), which a script gives: of its distinct type's own type, one of a case's
@@ -3064,8 +3079,19 @@ namespace pyco_script
             return held;
         }
 
-        // Whether each function form among a host's function's, `first` to `last`, is a parameter's by value, and its
-        // function is one that may call script; none other takes one (20).
+        // Whether a function's form takes a function, which a script's may and no function a host is given does (20).
+        static bool _takes_function(const _verifier_t *verifier, const text_form_t &form)
+        {
+            bool takes = false;
+            for (uint32_t child = 0; child < form.child_count && !takes; child++)
+            {
+                takes = verifier->text_forms[verifier->text_children[form.first_child + child].form].kind == text_kind_t::function;
+            }
+            return takes;
+        }
+
+        // Whether each function form among a host's function's, `first` to `last`, is a parameter's by value and takes
+        // no function, and its function is one that may call script; none other takes one (20).
         static bool _functions_given(const _verifier_t *verifier, const uint32_t *entry, uint64_t first, uint64_t last)
         {
             const uint8_t *modes = verifier->modes + verifier->signatures[_SIGNATURE_WORDS * entry[4] + 4];
@@ -3074,8 +3100,9 @@ namespace pyco_script
             for (uint64_t at = first; at < last && held; at++)
             {
                 const uint32_t parameter = static_cast<uint32_t>(at - first);
-                bool function = verifier->text_forms[verifier->host_function_forms[at]].kind == text_kind_t::function;
-                held = !function || (parameter < parameters && modes[parameter] == static_cast<uint8_t>(parameter_mode_t::value) && entry[5] == static_cast<uint32_t>(host_effect_t::may_call_script));
+                const text_form_t &form = verifier->text_forms[verifier->host_function_forms[at]];
+                const bool function = form.kind == text_kind_t::function;
+                held = !function || (!_takes_function(verifier, form) && parameter < parameters && modes[parameter] == static_cast<uint8_t>(parameter_mode_t::value) && entry[5] == static_cast<uint32_t>(host_effect_t::may_call_script));
             }
             return held;
         }
@@ -3233,9 +3260,12 @@ namespace pyco_script
             {
                 const uint32_t *row = defaults + _TYPE_DEFAULT_WORDS * index;
                 const uint32_t *last = index == 0 ? nullptr : row - _TYPE_DEFAULT_WORDS;
-                bool rising = last == nullptr || last[0] < row[0] || (last[0] == row[0] && last[1] < row[1]);
-                bool field = rising && row[0] < verifier->text_form_count && verifier->text_forms[row[0]].kind == text_kind_t::structure && row[1] < verifier->text_forms[row[0]].child_count;
-                if (!field || !_default_holds(verifier, verifier->text_children[verifier->text_forms[row[0]].first_child + row[1]].form, uint64_t{row[3]} << 32 | row[2]))
+                const uint32_t place = row[1] & ~_DEFAULT_PAST;
+                bool rising = last == nullptr || last[0] < row[0] || (last[0] == row[0] && (last[1] & ~_DEFAULT_PAST) < place);
+                bool field = rising && row[0] < verifier->text_form_count && verifier->text_forms[row[0]].kind == text_kind_t::structure && place < verifier->text_forms[row[0]].child_count;
+                const uint32_t type = !field ? 0 : verifier->text_children[verifier->text_forms[row[0]].first_child + place].form;
+                const uint64_t value = uint64_t{row[3]} << 32 | row[2];
+                if (!field || !((row[1] & _DEFAULT_PAST) != 0 ? value == 0 && _may_be_past(verifier, type) : _default_holds(verifier, type, value)))
                 {
                     return _rejected(verifier, rule_t::type_default, NO_FUNCTION, NO_OFFSET);
                 }
@@ -3296,6 +3326,438 @@ namespace pyco_script
             bool ordered = position.line < position.end_line || (position.line == position.end_line && position.column <= position.end_column);
             *broken = position.file >= verifier->path_count ? rule_t::debug_file : rule_t::debug_position;
             return position.file < verifier->path_count && counted && ordered;
+        }
+
+        // ---- what the program declares (007-boundary 05-3) ----------------------------------------------------------
+
+        // The walk over the listing: its texts, how many the rows so far have named, and how many members are the
+        // declarations' own, before the first of a member's.
+        struct _listed_walk_t
+        {
+            const uint32_t *text; // the texts' count, then their ends
+            const char *bytes;
+            uint32_t text_count;
+            uint32_t named;
+            const uint32_t *declarations;
+            const uint32_t *members;
+            const uint32_t *annotations;
+            const uint32_t *documentation;
+            uint32_t declaration_count;
+            uint32_t member_count;
+            uint32_t outer_count;
+            uint32_t annotation_count;
+            uint32_t documentation_count;
+        };
+
+        // Where a declaration's members begin, and a member's own: a run ends where the next one's begins.
+        static uint32_t _members_of(const _listed_walk_t &walk, uint32_t declaration)
+        {
+            return declaration < walk.declaration_count ? walk.declarations[_DECLARATION_WORDS * declaration + 3] : walk.outer_count;
+        }
+
+        static uint32_t _inner_of(const _listed_walk_t &walk, uint32_t member)
+        {
+            return member < walk.member_count ? walk.members[_MEMBER_WORDS * member + 4] : walk.member_count;
+        }
+
+        static bool _is_case(const uint32_t *row)
+        {
+            return (row[1] & 0xFF) == static_cast<uint32_t>(member_kind_t::enum_case);
+        }
+
+        // A member's form; a case has none, its value standing there.
+        static uint32_t _member_form(const uint32_t *row)
+        {
+            return _is_case(row) ? NOT_LISTED : row[2];
+        }
+
+        static core::string_view_t _listed_text(const _listed_walk_t &walk, uint32_t number)
+        {
+            const uint32_t from = number == 0 ? 0 : walk.text[number];
+            return {.data = walk.bytes + from, .length = walk.text[1 + number] - from};
+        }
+
+        // Whether a row's text is one of the listing's, the next one when no row before names it, so each has one
+        // place.
+        static bool _text_listed(_listed_walk_t *walk, uint32_t number, bool needed)
+        {
+            if (number == NOT_LISTED)
+            {
+                return !needed;
+            }
+            const bool next = number == walk->named && number < walk->text_count;
+            walk->named += next ? 1 : 0;
+            return next || number < walk->named;
+        }
+
+        // The texts: a count, where each ends, rising and none empty, then their bytes, each valid UTF-8 and no two
+        // one.
+        static bool _check_listed_texts(_verifier_t *verifier, _listed_walk_t *walk)
+        {
+            uint32_t size = 0;
+            walk->text = reinterpret_cast<const uint32_t *>(_view<uint8_t>(verifier, _section_t::declared_text, &size));
+            if (size == 0)
+            {
+                return true;
+            }
+            const uint64_t count = size < sizeof(uint32_t) ? 0 : walk->text[0];
+            const uint64_t words = (1 + count) * sizeof(uint32_t);
+            if (count == 0 || words > size)
+            {
+                return false;
+            }
+            walk->text_count = static_cast<uint32_t>(count);
+            walk->bytes = reinterpret_cast<const char *>(walk->text + 1 + count);
+            core::hash_map_t<core::string_view_t, uint32_t> met = {.allocator = verifier->hashable.allocator};
+            bool held = walk->text[count] == size - words;
+            for (uint32_t index = 0; index < count && held; index++)
+            {
+                held = walk->text[1 + index] > (index == 0 ? 0 : walk->text[index]) && walk->text[1 + index] <= size - words;
+                if (held)
+                {
+                    const core::string_view_t text = _listed_text(*walk, index);
+                    held = core::valid_utf8_length(text.data, text.length) == text.length && core::find(&met, text) == nullptr;
+                    if (held && !core::insert(&met, text, index))
+                    {
+                        verifier->refused = true;
+                        held = false;
+                    }
+                }
+            }
+            core::destroy(&met);
+            return held;
+        }
+
+        // What a run of members holds, by the kind of what they are in: a generic's type parameters, then its fields or
+        // cases; a function's, then its parameters and its results; an interface's member's the last two.
+        static bool _member_stands(declared_kind_t in, member_kind_t kind, member_kind_t before)
+        {
+            const bool first = static_cast<uint32_t>(before) == MEMBER_KIND_COUNT || before == member_kind_t::type_parameter; // nothing before it, or a type parameter alone
+            switch (in)
+            {
+            case declared_kind_t::function:
+            case declared_kind_t::method:
+                return (kind == member_kind_t::type_parameter && first && in == declared_kind_t::function) || (kind == member_kind_t::parameter && (first || before == kind)) || kind == member_kind_t::result;
+            case declared_kind_t::structure:
+                return (kind == member_kind_t::type_parameter && first) || kind == member_kind_t::field;
+            case declared_kind_t::enumeration:
+                return (kind == member_kind_t::type_parameter && first) || kind == member_kind_t::enum_case;
+            case declared_kind_t::interface:
+                return kind == member_kind_t::member;
+            case declared_kind_t::constant:
+            case declared_kind_t::type:
+                return false;
+            }
+            return false;
+        }
+
+        // A name of a text form's or one of its children, against a row's text.
+        static bool _same_text(const _verifier_t *verifier, const _listed_walk_t &walk, uint32_t number, uint32_t first, uint32_t length)
+        {
+            return core::equal(_listed_text(walk, number), {.data = verifier->text_names + first, .length = length});
+        }
+
+        // One row of the members in `in`, `before` the one before it there. Its own members are held where their run
+        // is.
+        static bool _member_row_holds(const _verifier_t *verifier, _listed_walk_t *walk, uint32_t index, declared_kind_t in, member_kind_t before)
+        {
+            const uint32_t *row = walk->members + _MEMBER_WORDS * index;
+            const uint32_t kind = row[1] & 0xFF;
+            const uint32_t mode = row[1] >> 8;
+            if (kind >= MEMBER_KIND_COUNT || mode >= PARAMETER_MODE_COUNT || (mode != 0 && static_cast<member_kind_t>(kind) != member_kind_t::parameter))
+            {
+                return false;
+            }
+            const member_kind_t made = static_cast<member_kind_t>(kind);
+            const bool typeless = made == member_kind_t::member || made == member_kind_t::type_parameter;
+            const bool stands = made == member_kind_t::payload_field ? before == made || static_cast<uint32_t>(before) == MEMBER_KIND_COUNT : _member_stands(in, made, before);
+            const bool named = _text_listed(walk, row[0], made != member_kind_t::result) && (made != member_kind_t::result || row[0] == NOT_LISTED);
+            const bool holds = made == member_kind_t::enum_case || made == member_kind_t::member || _inner_of(*walk, index + 1) == row[4];
+            // A case's value may be any here: its enum's form says which are its own (_members_match).
+            const bool typed = made == member_kind_t::enum_case || (_text_listed(walk, row[3], false) && (typeless ? row[2] == NOT_LISTED : row[2] == NOT_LISTED || row[2] < verifier->text_form_count));
+            return stands && named && holds && typed;
+        }
+
+        // A declaration's members against its type's form: a struct's fields and an enum's cases by number, name, type
+        // and value; and an interface's members' receivers, which are of it.
+        static bool _members_match(const _verifier_t *verifier, const _listed_walk_t &walk, uint32_t declaration)
+        {
+            const uint32_t own_form = walk.declarations[_DECLARATION_WORDS * declaration + 2];
+            const text_form_t &form = verifier->text_forms[own_form];
+            const uint32_t first = _members_of(walk, declaration);
+            const uint32_t count = _members_of(walk, declaration + 1) - first;
+            bool held = form.kind == text_kind_t::interface || form.child_count == count;
+            for (uint32_t index = 0; index < count && held; index++)
+            {
+                const uint32_t *row = walk.members + _MEMBER_WORDS * (first + index);
+                const uint32_t *own = walk.members + _MEMBER_WORDS * row[4];
+                const uint32_t own_count = _inner_of(walk, first + index + 1) - row[4];
+                if (form.kind == text_kind_t::interface)
+                {
+                    held = own_count > 0 && own[2] == own_form && (own[1] & 0xFF) == static_cast<uint32_t>(member_kind_t::parameter);
+                    continue;
+                }
+                const text_child_t &child = verifier->text_children[form.first_child + index];
+                held = _same_text(verifier, walk, row[0], child.name_first, child.name_length);
+                if (form.kind == text_kind_t::structure)
+                {
+                    held = held && row[2] == child.form;
+                    continue;
+                }
+                if (form.kind == text_kind_t::enumeration)
+                {
+                    held = held && row[2] == child.value_low && row[3] == child.value_high && own_count == 0;
+                    continue;
+                }
+                const text_form_t &payload = verifier->text_forms[child.form];
+                held = held && row[2] == index && row[3] == 0 && own_count == payload.child_count;
+                for (uint32_t field = 0; field < own_count && held; field++)
+                {
+                    held = own[_MEMBER_WORDS * field + 2] == verifier->text_children[payload.first_child + field].form;
+                }
+            }
+            return held;
+        }
+
+        // A function a host can call, by the name it is found by, its values' forms the ones it is called with.
+        static bool _callable_matches(const _verifier_t *verifier, const _listed_walk_t &walk, uint32_t index_of)
+        {
+            const uint32_t *declaration = walk.declarations + _DECLARATION_WORDS * index_of;
+            const uint32_t first = _members_of(walk, index_of);
+            const uint32_t count = _members_of(walk, index_of + 1) - first;
+            uint32_t place = 0;
+            if (!find_callable(verifier->program, _listed_text(walk, declaration[0]), &place))
+            {
+                return false;
+            }
+            const callable_t called = callable(verifier->program, place);
+            bool held = called.function == declaration[4] && called.forms.count == count;
+            for (uint32_t index = 0; index < count && held; index++)
+            {
+                held = _member_form(walk.members + _MEMBER_WORDS * (first + index)) == called.forms.data[index];
+            }
+            return held;
+        }
+
+        // One row of the declarations, its members' rows held: its kind, its flags, its type and what it holds, in the
+        // module whose declarations are `first` to `end`.
+        static bool _declaration_row_holds(const _verifier_t *verifier, _listed_walk_t *walk, uint32_t index, uint32_t first)
+        {
+            const uint32_t *row = walk->declarations + _DECLARATION_WORDS * index;
+            const declared_kind_t kind = static_cast<declared_kind_t>(row[1] & 0xFF);
+            const uint32_t flags = row[1] >> 8;
+            const bool generic = (flags & DECLARED_GENERIC) != 0;
+            const bool instance = (flags & DECLARED_INSTANCE) != 0;
+            const bool called = kind == declared_kind_t::function || kind == declared_kind_t::method;
+            const bool typed = kind == declared_kind_t::structure || kind == declared_kind_t::enumeration;
+            if ((flags & ~DECLARED_FLAGS) != 0 || (generic && instance) || (instance && !typed) || (generic && !typed && !called) || (row[2] == NOT_LISTED ? !called && !generic && kind != declared_kind_t::constant : called || generic) ||
+                (row[2] != NOT_LISTED && row[2] >= verifier->text_form_count))
+            {
+                return false;
+            }
+            for (uint32_t member = _members_of(*walk, index); member < _members_of(*walk, index + 1) && generic; member++)
+            {
+                const uint32_t *held = walk->members + _MEMBER_WORDS * member;
+                bool told = _is_case(held) ? held[2] != 0 || held[3] != 0 : held[2] != NOT_LISTED; // its instances tell theirs
+                for (uint32_t own = _inner_of(*walk, member); own < _inner_of(*walk, member + 1) && !told; own++)
+                {
+                    told = walk->members[_MEMBER_WORDS * own + 2] != NOT_LISTED;
+                }
+                if (told)
+                {
+                    return false;
+                }
+            }
+            if (called)
+            {
+                return row[4] == NOT_LISTED || (!generic && _callable_matches(verifier, *walk, index));
+            }
+            if (kind == declared_kind_t::constant)
+            {
+                const uint32_t *array = row[4] < verifier->array_count ? verifier->array_directory + 4 * row[4] : nullptr;
+                return row[4] == NOT_LISTED || (array != nullptr && row[2] != NOT_LISTED && array[2] == 1 && array[0] == verifier->text_types.data[row[2]]);
+            }
+            // An instance's generic, before it in its module; nothing else of a type's is there.
+            const uint32_t *origin = instance && row[4] >= first && row[4] < index ? walk->declarations + _DECLARATION_WORDS * row[4] : nullptr;
+            if (instance ? origin == nullptr || (origin[1] & 0xFF) != (row[1] & 0xFF) || (origin[1] >> 8 & DECLARED_GENERIC) == 0 : row[4] != NOT_LISTED)
+            {
+                return false;
+            }
+            if (generic || kind == declared_kind_t::type)
+            {
+                return true;
+            }
+            const text_kind_t form = verifier->text_forms[row[2]].kind;
+            const bool right = kind == declared_kind_t::structure ? form == text_kind_t::structure : kind == declared_kind_t::interface ? form == text_kind_t::interface : form == text_kind_t::enumeration || form == text_kind_t::cases;
+            return right && _members_match(verifier, *walk, index);
+        }
+
+        // The rows that name their holder, a declaration or, past the last, a member: none before the one before it,
+        // and where a holder has one row alone, each after it.
+        static bool _holders_rise(const _listed_walk_t &walk, const uint32_t *rows, uint32_t count, uint32_t words, bool once)
+        {
+            bool held = true;
+            for (uint32_t index = 0; index < count && held; index++)
+            {
+                const uint32_t holder = rows[words * index];
+                const uint32_t before = index == 0 ? 0 : rows[words * (index - 1)];
+                held = holder < uint64_t{walk.declaration_count} + walk.member_count && (index == 0 || (once ? holder > before : holder >= before));
+            }
+            return held;
+        }
+
+        // Every annotation, of one name an element each, in their order, of the one array that holds them all.
+        static bool _check_annotation_rows(_verifier_t *verifier, _listed_walk_t *walk)
+        {
+            core::array_t<uint32_t> uses = {.allocator = verifier->hashable.allocator};   // by its name's text
+            core::array_t<uint32_t> arrays = {.allocator = verifier->hashable.allocator}; // the same
+            bool held = _holders_rise(*walk, walk->annotations, walk->annotation_count, _ANNOTATION_WORDS, false);
+            for (uint32_t index = 0; index < walk->annotation_count && held; index++)
+            {
+                held = _text_listed(walk, walk->annotations[_ANNOTATION_WORDS * index + 1], true);
+            }
+            if (held && (!core::resize(&uses, walk->text_count) || !core::resize(&arrays, walk->text_count)))
+            {
+                verifier->refused = true;
+                held = false;
+            }
+            for (uint32_t index = 0; index < walk->annotation_count && held; index++)
+            {
+                const uint32_t *row = walk->annotations + _ANNOTATION_WORDS * index + 1;
+                uint32_t *used = &uses.data[row[0]];
+                held = *used == 0 || arrays.data[row[0]] == row[1];
+                arrays.data[row[0]] = row[1];
+                if (row[1] == NOT_LISTED)
+                {
+                    held = held && row[2] == NOT_LISTED;
+                }
+                else
+                {
+                    const uint32_t *array = row[1] < verifier->array_count ? verifier->array_directory + 4 * row[1] : nullptr;
+                    const uint32_t record = array == nullptr || array[0] < RECORD_BASE ? UINT32_MAX : array[0] - RECORD_BASE;
+                    held = held && record < verifier->record_count && _is_structure(verifier, record) && row[2] == *used && row[2] < array[2];
+                }
+                (*used)++;
+            }
+            for (uint32_t name = 0; name < uses.count && held; name++)
+            {
+                held = uses.data[name] == 0 || arrays.data[name] == NOT_LISTED || verifier->array_directory[4 * arrays.data[name] + 2] == uses.data[name];
+            }
+            core::destroy(&uses);
+            core::destroy(&arrays);
+            return held;
+        }
+
+        // What the program declares: the modules' runs, each declaration's row and its members', each member's own
+        // members, the documentation and the annotations of them all, and the texts they name, every run where the one
+        // before it ended.
+        static bool _check_listing(_verifier_t *verifier)
+        {
+            _listed_walk_t walk = {};
+            uint32_t words = 0;
+            const uint32_t *modules = _view<uint32_t>(verifier, _section_t::modules, &words);
+            const uint32_t module_count = words / _MODULE_WORDS;
+            walk.declarations = _view<uint32_t>(verifier, _section_t::declarations, &words);
+            walk.declaration_count = words / _DECLARATION_WORDS;
+            walk.members = _view<uint32_t>(verifier, _section_t::members, &words);
+            walk.member_count = words / _MEMBER_WORDS;
+            walk.outer_count = walk.member_count == 0 ? 0 : walk.members[4]; // its own begin where the declarations' end
+            walk.annotations = _view<uint32_t>(verifier, _section_t::annotations, &words);
+            walk.annotation_count = words / _ANNOTATION_WORDS;
+            walk.documentation = _view<uint32_t>(verifier, _section_t::documentation, &words);
+            walk.documentation_count = words / _DOCUMENTATION_WORDS;
+            if (!_check_listed_texts(verifier, &walk))
+            {
+                return !verifier->refused && _rejected(verifier, rule_t::declared_text, NO_FUNCTION, NO_OFFSET);
+            }
+            for (uint32_t index = 0; index < module_count; index++)
+            {
+                const uint32_t *row = modules + _MODULE_WORDS * index;
+                if (!_text_listed(&walk, row[0], true) || row[1] < (index == 0 ? 0 : row[1 - static_cast<int32_t>(_MODULE_WORDS)]) || (index == 0 && row[1] != 0) || row[1] > walk.declaration_count)
+                {
+                    return _rejected(verifier, rule_t::module_row, NO_FUNCTION, NO_OFFSET);
+                }
+            }
+            if (module_count == 0 && walk.declaration_count > 0)
+            {
+                return _rejected(verifier, rule_t::module_row, NO_FUNCTION, NO_OFFSET);
+            }
+            // The declarations' runs and texts first, since the members' rows are read through them.
+            for (uint32_t index = 0; index < walk.declaration_count; index++)
+            {
+                const uint32_t *row = walk.declarations + _DECLARATION_WORDS * index;
+                if ((row[1] & 0xFF) >= DECLARED_KIND_COUNT || !_text_listed(&walk, row[0], true) || (index == 0 && row[3] != 0) || row[3] > _members_of(walk, index + 1))
+                {
+                    return _rejected(verifier, rule_t::declaration_row, NO_FUNCTION, NO_OFFSET);
+                }
+            }
+            bool runs = walk.outer_count <= walk.member_count && (walk.declaration_count > 0 || walk.member_count == 0);
+            for (uint32_t index = 0; index < walk.member_count && runs; index++)
+            {
+                runs = _inner_of(walk, index) <= _inner_of(walk, index + 1) && (index < walk.outer_count || _inner_of(walk, index) == walk.member_count);
+            }
+            // Each member's row in its declaration, then the members of members in theirs, which hold none.
+            for (uint32_t index = 0; index < walk.declaration_count && runs; index++)
+            {
+                member_kind_t before = static_cast<member_kind_t>(MEMBER_KIND_COUNT);
+                for (uint32_t at = _members_of(walk, index); at < _members_of(walk, index + 1) && runs; at++)
+                {
+                    const member_kind_t kind = static_cast<member_kind_t>(walk.members[_MEMBER_WORDS * at + 1] & 0xFF);
+                    runs = kind != member_kind_t::payload_field && _member_row_holds(verifier, &walk, at, static_cast<declared_kind_t>(walk.declarations[_DECLARATION_WORDS * index + 1] & 0xFF), before);
+                    before = kind;
+                }
+            }
+            for (uint32_t holder = 0; holder < walk.outer_count && runs; holder++)
+            {
+                const bool payload = _is_case(walk.members + _MEMBER_WORDS * holder);
+                member_kind_t before = static_cast<member_kind_t>(MEMBER_KIND_COUNT);
+                for (uint32_t at = _inner_of(walk, holder); at < _inner_of(walk, holder + 1) && runs; at++)
+                {
+                    const member_kind_t kind = static_cast<member_kind_t>(walk.members[_MEMBER_WORDS * at + 1] & 0xFF);
+                    runs = (kind == member_kind_t::payload_field) == payload && _member_row_holds(verifier, &walk, at, declared_kind_t::method, before);
+                    before = kind;
+                }
+            }
+            if (!runs)
+            {
+                return _rejected(verifier, rule_t::member_row, NO_FUNCTION, NO_OFFSET);
+            }
+            for (uint32_t index = 0, module = 0; index < walk.declaration_count; index++)
+            {
+                while (module + 1 < module_count && modules[_MODULE_WORDS * (module + 1) + 1] <= index)
+                {
+                    module++;
+                }
+                if (!_declaration_row_holds(verifier, &walk, index, modules[_MODULE_WORDS * module + 1]))
+                {
+                    return _rejected(verifier, rule_t::declaration_row, NO_FUNCTION, NO_OFFSET);
+                }
+            }
+            bool documented = _holders_rise(walk, walk.documentation, walk.documentation_count, _DOCUMENTATION_WORDS, true);
+            for (uint32_t index = 0; index < walk.documentation_count && documented; index++)
+            {
+                documented = _text_listed(&walk, walk.documentation[_DOCUMENTATION_WORDS * index + 1], true);
+            }
+            if (!documented)
+            {
+                return _rejected(verifier, rule_t::documentation_row, NO_FUNCTION, NO_OFFSET);
+            }
+            if (!_check_annotation_rows(verifier, &walk))
+            {
+                return !verifier->refused && _rejected(verifier, rule_t::annotation_row, NO_FUNCTION, NO_OFFSET);
+            }
+            if (walk.named != walk.text_count)
+            {
+                return _rejected(verifier, rule_t::declared_text, NO_FUNCTION, NO_OFFSET);
+            }
+            const debug_position_t *places = _view<debug_position_t>(verifier, _section_t::declaration_places, &words);
+            bool held = words == (verifier->debug ? walk.declaration_count : 0);
+            for (uint32_t index = 0; index < words && held; index++)
+            {
+                rule_t broken = rule_t::declaration_place;
+                held = _placed(verifier, places[index], &broken);
+            }
+            return held || _rejected(verifier, rule_t::declaration_place, NO_FUNCTION, NO_OFFSET);
         }
 
         // ---- a function's code --------------------------------------------------------------------------------------
@@ -8815,7 +9277,7 @@ namespace pyco_script
         static verified_t _verify_pass(_verifier_t *verifier)
         {
             bool held = _check_block(verifier) && _check_memory_records(verifier) && _check_text_forms(verifier) && _check_host(verifier) && _check_records(verifier) && _check_signatures(verifier) && _check_host_functions(verifier) && _check_method_tables(verifier) && _check_tables(verifier) &&
-                        _check_names(verifier) && (verifier->resuming || _check_paths(verifier));
+                        _check_names(verifier) && (verifier->resuming || _check_paths(verifier)) && _check_listing(verifier);
             for (uint32_t index = verifier->from.functions; held && index < verifier->header->function_count; index++)
             {
                 held = _check_code(verifier, index) && _check_counts(verifier, index) && _check_types(verifier, index) && _check_debug(verifier, index);
@@ -9488,6 +9950,8 @@ namespace pyco_script
             verified->_checked_forms = nullptr;
             verified->_case_values = nullptr;
             verified->_given_traps = nullptr;
+            core::destroy(&verified->_form_types);
+            core::destroy(&verified->_form_names);
             core::destroy(&verified->_given_types);
             core::destroy(&verified->_asked_types);
             core::destroy(&verified->_given_names);
@@ -9826,6 +10290,10 @@ namespace pyco_script
 
         void forget_host(verified_program_t *verified)
         {
+            core::destroy(&verified->_form_types);
+            core::destroy(&verified->_form_names);
+            verified->_form_types.allocator = verified->_allocator;
+            verified->_form_names.allocator = verified->_allocator;
             core::destroy(&verified->_given_types);
             core::destroy(&verified->_given_names);
             core::destroy(&verified->_given_name_ends);
@@ -9846,6 +10314,47 @@ namespace pyco_script
         {
             const uint32_t *form = core::find(&verified->_given_types, type);
             return form != nullptr ? *form : NO_TYPE_FORM;
+        }
+
+        bool keep_form_type(verified_program_t *verified, uint32_t form, uint64_t type, core::string_view_t name)
+        {
+            const uint32_t first = verified->_form_names.count;
+            bool kept = verified->_form_types.count == 0 ? core::resize(&verified->_form_types, text_form_count(&verified->_program)) : true;
+            kept = kept && core::reserve_grown(&verified->_form_names, uint64_t{first} + name.length);
+            for (uint32_t at = 0; at < name.length && kept; at++)
+            {
+                kept = core::push(&verified->_form_names, name.data[at]);
+            }
+            if (kept)
+            {
+                verified->_form_types.data[form] = {.type = type, .name_first = first, .name_length = name.length, .declaration = NOT_LISTED};
+            }
+            return kept;
+        }
+
+        void set_form_declaration(verified_program_t *verified, uint32_t form, uint32_t declaration)
+        {
+            PYCO_SCRIPT_ASSERT(form < verified->_form_types.count, "a form named before its declaration is kept");
+            form_type_t *kept = &verified->_form_types.data[form];
+            kept->declaration = kept->declaration == NOT_LISTED ? declaration : kept->declaration;
+        }
+
+        form_type_t form_type_kept(const verified_program_t *verified, uint32_t form)
+        {
+            return form < verified->_form_types.count ? verified->_form_types.data[form] : form_type_t{.type = 0, .name_first = 0, .name_length = 0, .declaration = NOT_LISTED};
+        }
+
+        core::string_view_t form_type_name(const verified_program_t *verified, uint32_t form)
+        {
+            const form_type_t kept = form_type_kept(verified, form);
+            return {.data = verified->_form_names.data + kept.name_first, .length = kept.name_length};
+        }
+
+        const uint8_t *array_elements(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_array_count, "an array of the program's");
+            const array_header_t *header = verified->_array_headers[index];
+            return header == nullptr ? nullptr : header->elements;
         }
 
         bool keep_host_name(verified_program_t *verified, core::string_view_t name)

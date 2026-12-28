@@ -24,6 +24,7 @@ struct built_program_t
     pyco_script::semantic::model_t model;
     pyco_script::ir::program_t ir;
     pyco_script::ir::whole_limits_t whole_limits;  // the IR's, none lowered unless a case does before `build_ir`
+    bool listed;                                   // whether the IR has what the program declares too (007/05-3)
     uint64_t constant_steps;                       // its constants' runs' steps, summed (compile_time::state_t)
     bool compiled;                                 // checked, with no error
     bool built;                                    // and built, every function verified

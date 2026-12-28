@@ -629,7 +629,7 @@ namespace pyco_script
 
         // The name of `form`, whole or as the root module writes it, its hash in `*hash`; false when `name`'s allocator
         // refuses.
-        static bool _hash_form(const bytecode::program_t *program, uint32_t form, core::string_view_t root, core::array_t<char> *name, uint64_t *hash)
+        static bool _hash_form(const bytecode::program_t *program, uint32_t form, core::string_view_t root, core::array_t<char> *name, uint32_t *length, uint64_t *hash)
         {
             core::clipped_t written = {};
             do
@@ -641,8 +641,22 @@ namespace pyco_script
                 written = {.bytes = name->data, .capacity = name->capacity, .length = 0, .cut = false};
                 _say_form(&written, program, form, root);
             } while (written.cut);
+            *length = written.length;
             *hash = bytecode::name_hash({.data = written.bytes, .length = written.length});
             return true;
+        }
+
+        // Whether a declaration of a type, a module's, is of the distinct one it names, and not another name of any:
+        // the root's go by their own names, and another module's after its path, `lib.meters`.
+        static bool _is_own_name(const bytecode::program_t *block, const bytecode::declaration_t &row, uint32_t module)
+        {
+            const bytecode::text_form_t &form = bytecode::text_form(block, row.form);
+            const core::string_view_t whole = bytecode::text_name(block, form.name_first, form.name_length);
+            const core::string_view_t own = bytecode::declared_text(block, row.name);
+            const core::string_view_t path = module == 0 ? core::string_view_t{} : bytecode::declared_text(block, bytecode::declared_module(block, module).path);
+            const uint32_t before = module == 0 ? 0 : path.length + 1;
+            const bool held = whole.length == before + own.length && core::equal(core::slice(whole, before, whole.length), own) && core::equal(core::slice(whole, 0, path.length), path);
+            return form.kind == bytecode::text_kind_t::distinct && held;
         }
 
         bool keep_types(bytecode::verified_program_t *program, const allocator_t *scratch)
@@ -654,9 +668,14 @@ namespace pyco_script
             core::array_t<char> name = {.allocator = scratch};
             bool kept = core::resize(&met, bytecode::text_form_count(block));
             uint32_t functions = bytecode::host_function_count(block);
-            for (uint32_t index = 0; index < functions + bytecode::callable_count(block) && kept; index++)
+            const uint32_t called = functions + bytecode::callable_count(block);
+            const uint32_t declared = called + bytecode::declaration_count(block); // whose types a host asks for too (05-3)
+            for (uint32_t index = 0; index < declared + bytecode::member_count(block) && kept; index++)
             {
-                const core::view_t<const uint32_t> forms = index < functions ? bytecode::host_function(block, index).forms : bytecode::callable(block, index - functions).forms;
+                const uint32_t listed = index < called ? 0 : index < declared ? bytecode::declaration(block, index - called).form : bytecode::member(block, index - declared).form;
+                const core::view_t<const uint32_t> forms = index < functions ? bytecode::host_function(block, index).forms
+                                                           : index < called  ? bytecode::callable(block, index - functions).forms
+                                                                             : core::view_t<const uint32_t>{.data = &listed, .count = listed == bytecode::NOT_LISTED ? 0u : 1u};
                 for (uint32_t at = 0; at < forms.count && kept; at++)
                 {
                     kept = core::push(&waiting, forms.data[at]);
@@ -675,7 +694,9 @@ namespace pyco_script
                     for (uint32_t which = 0; which < names && kept; which++)
                     {
                         uint64_t hash = 0;
-                        kept = _hash_form(block, form, which == 0 ? core::string_view_t{} : root, &name, &hash);
+                        uint32_t length = 0;
+                        kept = _hash_form(block, form, which == 0 ? core::string_view_t{} : root, &name, &length, &hash);
+                        kept = kept && (which > 0 || bytecode::keep_form_type(program, form, hash, {.data = name.data, .length = length}));
                         // Two of one hash are neither's, whichever a script made up (AQ714).
                         uint32_t known = kept ? bytecode::host_type_form(program, hash) : form;
                         kept = kept && (known == form || bytecode::set_host_type_form(program, hash, known == bytecode::NO_TYPE_FORM ? form : bytecode::TWO_TYPE_FORMS));
@@ -688,6 +709,21 @@ namespace pyco_script
                     {
                         kept = core::push(&waiting, own.operand);
                     }
+                }
+            }
+            // Each type's own declaration, an alias's no more than the type it names.
+            for (uint32_t index = 0, module = 0; index < bytecode::declaration_count(block) && kept; index++)
+            {
+                while (module + 1 < bytecode::declared_module_count(block) && bytecode::declared_module(block, module + 1).first <= index)
+                {
+                    module++;
+                }
+                const bytecode::declaration_t row = bytecode::declaration(block, index);
+                const bool made = row.kind == bytecode::declared_kind_t::structure || row.kind == bytecode::declared_kind_t::enumeration || row.kind == bytecode::declared_kind_t::interface ||
+                                  (row.kind == bytecode::declared_kind_t::type && _is_own_name(block, row, module));
+                if (made && row.form != bytecode::NOT_LISTED)
+                {
+                    bytecode::set_form_declaration(program, row.form, index);
                 }
             }
             core::destroy(&waiting);

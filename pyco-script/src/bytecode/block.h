@@ -36,10 +36,19 @@ namespace pyco_script
         // calls and their traps, `host_call`, last on the primary page, and the three ends it has (007-boundary 02); 21
         // from 007/03-2: the forms of each function a host can call, and an interface's; 22 from 007/03-3: the defaults
         // of the types they name; 23 from 007/04-3: a function's form; 24 from 007/05-1: a host's event among the
-        // functions a program calls.
-        constexpr uint32_t _VERSION = 24;
+        // functions a program calls; 25 from 007/05-3: what the program declares.
+        constexpr uint32_t _VERSION = 25;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
+        constexpr uint32_t _DEFAULT_PAST = 1u << 31; // in its field's word, of a default no program holds whole
+        // What a program declares, a row's words in each section (007-boundary 05-3): a module's, a declaration's, a
+        // member's, a comment's, an annotation's and a place's.
+        constexpr uint32_t _MODULE_WORDS = 2;
+        constexpr uint32_t _DECLARATION_WORDS = 5;
+        constexpr uint32_t _MEMBER_WORDS = 5;
+        constexpr uint32_t _DOCUMENTATION_WORDS = 2;
+        constexpr uint32_t _ANNOTATION_WORDS = 4;
+        constexpr uint32_t _DECLARATION_PLACE_WORDS = sizeof(debug_position_t) / sizeof(uint32_t);
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;
@@ -125,11 +134,31 @@ namespace pyco_script
             root_path,           // the root module's path, `main` (03 Q6)
             type_defaults,       // four words a field whose default its struct gives itself, in a struct a host may keep a
                                  // value of (03-3): the struct's text form and the field's place in it, rising, and
-                                 // the value, low word first, as a host constant's is held
+                                 // the value, low word first, as a host constant's is held; or 0,
+                                 // with _DEFAULT_PAST in the field's word (05-3)
+            modules,             // two words a module of the program's (05-3): its path's text and its first declaration
+            declarations,        // five words a declaration (declaration_t): its name's text; its kind, its flags from
+                                 // the ninth bit; its form; its first member, whose run ends where the next
+                                 // declaration's begins; and what it holds, an instance's its origin
+            members,             // five words a member (member_t), the declarations' own, then the members': its name's
+                                 // text; its kind, its mode from the ninth bit; its form and its written type's text,
+                                 // or a case's value, low word first; and its first member, whose run ends where the
+                                 // next member's begins
+            documentation,       // two words a comment: its holder, a declaration or, past the last one, a member, each
+                                 // past the one before it; and its text
+            annotations,         // four words an annotation: its holder, none before the one before it; its name's text;
+                                 // its array and its element there
+            declaration_places,  // a declaration's name's debug_position_t, five words, with debug information alone
+            declared_text,       // the texts the rows above name by their numbers, NOT_LISTED for none: a word holding
+                                 // their count, then where each ends among the bytes that follow, each text once, in
+                                 // the order the rows first name them
             count,               // not a section: how many there are, which a section added moves (AQ249)
         };
 
         static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::count), "a section for each of the block's parts");
+
+        // A range of the builder's sources as its debug info names it (bytecode_program.cpp).
+        debug_position_t position_of(const builder_t *builder, source::range_t range);
 
         // The `paths` section, with debug info (plans/003 09 R15): a word holding the files' count, then each file's
         // path as its first byte and its length, from the bytes' start, then the bytes, each path where the previous
@@ -223,7 +252,14 @@ namespace pyco_script
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, record_layouts), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_types), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_constants),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_functions), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_function_forms),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_function_traps), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_traps),
-                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_names), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, entry_forms), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, root_path), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, type_defaults)};
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, host_names), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, entry_forms), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, root_path), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, type_defaults),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, modules),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, declarations),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, members),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, documentation),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, annotations),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, declaration_places),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, declared_text)};
         static_assert(sizeof(_FINGERPRINT_SECTIONS) / sizeof(_FINGERPRINT_SECTIONS[0]) == SECTION_COUNT, "every section in the fingerprint (AQ380)");
         constexpr _fingerprint_member_t _FINGERPRINT_RECORD_KINDS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, structure), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, enumeration), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, optional), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, string), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, array), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, fixed),
                                                                PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, map), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, span), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, vector), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, quaternion), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, matrix), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, function),
@@ -325,7 +361,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xac864b022ddffa04ull; // 007/05-1, version 24
+        constexpr uint64_t _FINGERPRINT = 0x82e477b3eda942d9ull; // 007/05-1, version 25
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

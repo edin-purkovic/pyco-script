@@ -434,6 +434,8 @@ namespace pyco_script
         // The types and the constants of its host the program uses, recorded (plans/007-boundary 01 Y3), their forms
         // and values made first, and the functions a host can call (03-2); false as `_text_form_of` is.
         [[nodiscard]] bool _add_host_uses(_function_state_t *state);
+        // What the program declares (05-3), its forms and arrays made after every other of the program's.
+        [[nodiscard]] bool _add_listing(_function_state_t *state);
         // The functions of its host's from `first` on, in the IR's order, so a call names one by the same index, and
         // the traps not yet added (02 B1): `_add_host_uses` adds every one last, a growth of the compile-time program's
         // its own.

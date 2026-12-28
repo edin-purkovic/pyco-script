@@ -76,7 +76,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
 
 bool build_ir(built_program_t *built)
 {
-    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir, {.map_seed = 0, .whole_limits = built->whole_limits}) == ir::built_t::built;
+    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir, {.map_seed = 0, .whole_limits = built->whole_limits, .unlisted = !built->listed}) == ir::built_t::built;
     // E9908 is the builder's, reported before the list is finished.
     bool kept = diagnostics::finish(&built->diagnostics, &built->registry);
     return kept && !built->model.run_faulted && (!built->compiled || constructed);

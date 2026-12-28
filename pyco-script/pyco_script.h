@@ -1142,6 +1142,9 @@ namespace pyco_script
         source_files_t files;
         bool unoptimized;        // the passes left out: Pyco Script compiles to optimized bytecode unless a test asks
         bool without_debug_info; // no source positions, so a trap gives its function and offset alone
+        // Nothing of what the program declares ("what a program declares", below), which is a sixth to a third of a
+        // program: every count is 0, and a value can't be carried to it or from it (`copy_across`).
+        bool without_declarations;
         bool warnings_as_errors; // a warning keeps its code and becomes an error
         // A test mode, as `unoptimized` is: compile-time evaluation's step limit, 0 for the language's (18). A host
         // that sets it compiles outside the language; the tests lower it so a case that passes the limit stays quick.
@@ -2690,4 +2693,171 @@ namespace pyco_script
     // ("integer_overflow in abs"), the first line ending in ": " and its message when it carries one. The context's
     // until its next call; empty when it did not trap, or when the allocator refused.
     text_t render_trap(context_t *context);
+
+    // ---- what a program declares ------------------------------------------------------------------------------------
+    //
+    // Everything the modules of a compiled program declare, exported or not, for an editor, a loader or a tool to read
+    // ("Reflection" in docs/language/20-the-host.md): each module's in the order they are written, the root's first,
+    // and after a module's last the instances of its generics that another declaration holds, `box[int]`. It is the
+    // program's own memory, read by any number of threads and never written; a text or a value lives as long as the
+    // program. A question about nothing, an index past the last, a declaration of none, gives nothing: all zero.
+    //
+    //     for (uint32_t index = 0; index < declaration_count(program); index++)
+    //     {
+    //         const declaration_t declared = declaration_at(program, index);
+    //         if (has_annotation(program, declared, "on_hit"))
+    //         {
+    //             const entry_t<void(int32_t)> hit = find_entry<void(int32_t)>(program, declared);
+    //         }
+    //     }
+    //
+    // A program compiled `without_declarations` has none of this, and every count is 0: its code, its entries by their
+    // names, and `type_info` of what a host gives them and is given stay as they are.
+
+    enum class declared_t : uint32_t
+    {
+        none = 0,
+        function,
+        method,
+        constant,
+        structure,
+        enumeration,
+        interface,
+        type, // a distinct type, or another name of one
+    };
+
+    enum class member_kind_t : uint32_t
+    {
+        none = 0,
+        field,
+        enum_case,
+        payload_field, // a case's own
+        parameter,     // a function's, or an interface's member's; a method's first is its receiver, `this`
+        result,        // which has no name
+        member,        // an interface's
+        type_parameter,
+    };
+
+    enum class type_kind_t : uint32_t
+    {
+        none = 0,
+        scalar, // `scalar` says which
+        string,
+        structure,
+        enumeration, // `scalar` its integer; none where a case has a payload
+        array,       // of `parts[0]`
+        fixed_array, // `length` of `parts[0]`
+        map,         // from `parts[0]` to `parts[1]`
+        optional,    // of `parts[0]`
+        result,      // `parts[0]`, none for none or several, `or parts[1]`
+        vector,      // `length` of `scalar`; a matrix, `length` columns, each a `parts[0]`
+        handle,
+        interface,
+        function, // never in memory, so of no size
+        distinct, // over `parts[0]`
+        span,     // of `parts[0]`
+    };
+
+    // A declaration. A method's name is what `find` takes, `mover.update`. A generic has no type, and its members none:
+    // they say what their author wrote. An instance is a generic with its types filled in, and its documentation and
+    // its annotations are its generic's, its members' too.
+    struct declaration_t
+    {
+        text_t name;
+        text_t module;        // its module's path, `physics.queries`
+        text_t documentation; // the comment lines above it, without their `#`s, each ended by the next one's start
+        declared_t kind;
+        bool exported;
+        bool entry; // `find` finds it: a function or a method of the root module's, and no generic
+        bool generic;
+        bool instance;
+        host_type_t type; // a type's own, a constant's; none for a function's
+        uint32_t member_count;
+        uint32_t _index; // 1 plus its place
+    };
+
+    struct member_t
+    {
+        text_t name;
+        text_t written; // its type as its author wrote it; a type parameter's its constraints; an instance's its type's name
+        text_t documentation;
+        member_kind_t kind;
+        host_type_t type;      // none in a generic, and for a case, an interface's member and a type parameter
+        uint32_t offset;       // a field's from its struct's start, a payload's from its enum's value's
+        uint64_t value;        // a case's: its integer's bits, or its place, its tag, where a case has a payload; 0 in a generic
+        parameter_mode_t mode; // a parameter's
+        uint32_t member_count;
+        uint32_t _index; // 1 plus its place
+        uint32_t _noted; // the same of the one its documentation and annotations are of
+    };
+
+    struct type_info_t
+    {
+        text_t name; // as a signature has it, `[]int`; a type of another module's than the root with its module's path
+        type_kind_t kind;
+        value_type_t scalar;
+        uint32_t length;
+        host_type_t parts[2];
+        uint32_t size;
+        uint32_t alignment;
+        bool has_default; // false for an interface, a function and what holds one
+        bool zero_is_default; // the default is all zero bytes, so clearing memory makes it
+    };
+
+    // An annotation. Its values lie as the host's own struct does, and are read by it alone (`find_annotation`), null
+    // for one with no parameters.
+    struct annotation_t
+    {
+        text_t name; // `range`
+        const void *values;
+        uint32_t size;
+    };
+
+    uint32_t declaration_count(const program_t *program);
+    declaration_t declaration_at(const program_t *program, uint32_t index);
+    // What made a type: none for a number, an array or a type of the host's.
+    declaration_t declaration_of(const program_t *program, host_type_t type);
+    // Where its name stands, all zero in a program with no debug information.
+    position_t declared_at(const program_t *program, const declaration_t &declaration);
+    type_info_t type_info(const program_t *program, host_type_t type);
+    // The value of a constant that carries an annotation, as memory of its type; null for any other, and for one larger
+    // than a program holds whole.
+    const void *value_of(const program_t *program, const declaration_t &declaration);
+
+    // A field, a case, a parameter or a result; a case's payload and an interface's member's parameters and results.
+    member_t member_at(const program_t *program, const declaration_t &declaration, uint32_t index);
+    member_t member_at(const program_t *program, const member_t &member, uint32_t index);
+
+    // The annotations of a declaration or a member, in the order they are written; and the `which`-th of one name, from
+    // 0, or none.
+    uint32_t annotation_count(const program_t *program, const declaration_t &declaration);
+    uint32_t annotation_count(const program_t *program, const member_t &member);
+    annotation_t annotation_at(const program_t *program, const declaration_t &declaration, uint32_t index);
+    annotation_t annotation_at(const program_t *program, const member_t &member, uint32_t index);
+    annotation_t annotation_named(const program_t *program, const declaration_t &declaration, const char *name, uint32_t which = 0);
+    annotation_t annotation_named(const program_t *program, const member_t &member, const char *name, uint32_t which = 0);
+    // Whether one of that name stands there: the way to ask for one with no parameters.
+    template <typename declared> bool has_annotation(const program_t *program, const declared &on, const char *name)
+    {
+        return annotation_named(program, on, name).name.length > 0;
+    }
+    // Its values by the struct the host registered it with; null when there is none, or it is another's size.
+    template <typename annotation, typename declared> const annotation *find_annotation(const program_t *program, const declared &on, const char *name, uint32_t which = 0)
+    {
+        const annotation_t found = annotation_named(program, on, name, which);
+        return found.size == sizeof(annotation) ? static_cast<const annotation *>(found.values) : nullptr;
+    }
+
+    // An entry by its declaration, as `find` and `find_entry` give one by its name.
+    [[nodiscard]] function_t find(const program_t *program, const declaration_t &declaration, const char *signature, reason_t *why = nullptr);
+    [[nodiscard]] function_t find(const program_t *program, const declaration_t &declaration, const entry_row_t *entry, reason_t *why = nullptr); // whose name it doesn't read
+    template <typename signature> [[nodiscard]] entry_t<signature> find_entry(const program_t *program, const declaration_t &declaration, reason_t *why = nullptr)
+    {
+        using line = typed::entry_line_t<signature>;
+        const entry_row_t row = line::row(nullptr, true);
+        const function_t found = find(program, declaration, &row, why);
+        typed::asked_t asked = {};
+        const layout_check_t check = {.program = program, .why = why, ._type = nullptr, ._outer = nullptr, ._asked = &asked};
+        return {.function = found._of != nullptr && line::held(check) ? found : function_t{}};
+    }
 } // namespace pyco_script

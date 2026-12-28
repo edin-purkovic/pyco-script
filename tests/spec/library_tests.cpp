@@ -13,6 +13,7 @@
 #include "test_host/test_host.h"
 
 #include <pyco-script/pyco_script.h>
+#include <pyco-script/src/bytecode/block.h>
 #include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/core/atomic.h>
 
@@ -743,7 +744,7 @@ static bool _places_counted(const allocator_t *allocator, const ir::program_t *i
 // allocator refused, or when the verifier refused a function, its message printed, so codegen never reads a program
 // the API would not give it (AQ113). With `places`, its functions' places are held to the verifier's count; with
 // `layouts`, its structs are given theirs.
-static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out, _places_t *places, semantic::layout_giver_t layouts = {})
+static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out, _places_t *places, semantic::layout_giver_t layouts = {}, bool unlisted = false)
 {
     _mutated_example_t files = {.specification = specification, .example = example, .mutated_file = UINT32_MAX, .mutated_text = {}};
     semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .host = test_host::declarations()};
@@ -758,10 +759,10 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
     compile_time::state_t running = compile_time::state(allocator, &program, &registry, seed, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     bool kept = semantic::resolve(source, specification->files.data[example->first_file].path, &registry, &interner, &list, &program, {.map_seed = seed}) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.expected = {test_host::MAIN, 1}, .map_seed = seed, .runner = compile_time::runner(&running), .layouts = layouts});
+                semantic::check(&program, &registry, &interner, &list, &model, {.expected = {test_host::MAIN, 1}, .map_seed = seed, .runner = compile_time::runner(&running), .layouts = layouts, .unlisted = unlisted});
     compile_time::destroy(&running);
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
-    kept = kept && !model.run_faulted && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}) == ir::built_t::built);
+    kept = kept && !model.run_faulted && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed, .whole_limits = {}, .unlisted = unlisted}) == ir::built_t::built);
     bool generating = compiled && kept && !diagnostics::has_errors(&list);
     kept = kept && (!generating || ir::verify_program(&built, &message) == ir::verified_t::held);
     for (uint32_t function = 0; generating && kept && function < built.functions.count; function++)
@@ -1953,6 +1954,91 @@ static bool _closes_alike_anywhere(test::context_t *context, const _mutated_exam
     }
     _destroy_listed(&whole);
     return alike;
+}
+
+// Whether every section of a block without its listing is the beginning of the same one's with it, and those a run's
+// code stands in the same: what the listing asks for, its forms, records, constants and strings, stands after all that
+// the code names (plans/007-boundary 05 B3). The defaults are by their forms, more of them with the listing. Of a
+// program with annotations, what its code reads alone, since their structs' forms stand among its host's types'.
+static bool _begins_alike(const core::array_t<char> &unlisted, const core::array_t<char> &listed, const char **what)
+{
+    using section_t = bytecode::_section_t;
+    const bytecode::_header_t *without = reinterpret_cast<const bytecode::_header_t *>(unlisted.data);
+    const bytecode::_header_t *with = reinterpret_cast<const bytecode::_header_t *>(listed.data);
+    bool alike = unlisted.count >= sizeof(*without) && listed.count >= sizeof(*with) && without->function_count == with->function_count && without->flags == with->flags;
+    *what = "the header";
+    const bool noted = with->sections[static_cast<uint32_t>(section_t::annotations)].size > 0;
+    static const section_t SAME[] = {section_t::functions, section_t::constants, section_t::code, section_t::table_directory, section_t::tables, section_t::names, section_t::name_index, section_t::debug, section_t::paths, section_t::slots,
+                                     section_t::text_formats, section_t::host_types, section_t::host_constants, section_t::host_functions, section_t::host_names, section_t::entry_forms, section_t::root_path};
+    for (uint32_t section = 0; section < bytecode::SECTION_COUNT && alike; section++)
+    {
+        const bytecode::_extent_t &one = without->sections[section];
+        const bytecode::_extent_t &other = with->sections[section];
+        bool same = false;
+        for (const section_t &each : SAME)
+        {
+            same = same || section == static_cast<uint32_t>(each);
+        }
+        // An annotation's struct is a type of its host's that the list alone uses, among the others by its name.
+        const bool host = section == static_cast<uint32_t>(section_t::host_types) || section == static_cast<uint32_t>(section_t::host_functions) || section == static_cast<uint32_t>(section_t::host_constants);
+        if (section == static_cast<uint32_t>(section_t::type_defaults) || (noted && (host || !same)))
+        {
+            continue;
+        }
+        *what = "a section's beginning";
+        alike = one.size <= other.size && (!same || one.size == other.size) && memcmp(unlisted.data + one.offset, listed.data + other.offset, one.size) == 0;
+    }
+    return alike && with->sections[static_cast<uint32_t>(section_t::declarations)].size > 0 && without->sections[static_cast<uint32_t>(section_t::declarations)].size == 0;
+}
+
+void a_listing_moves_nothing_of_the_code(test::context_t *context)
+{
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    uint32_t held = 0;
+    uint64_t bytes[2] = {};
+    for (uint32_t index = 0; index < specification.examples.count; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        if (example.file_count == 0)
+        {
+            continue;
+        }
+        const allocator_t *allocator = context->allocator;
+        _seeded_t made[2] = {};
+        for (_seeded_t &one : made)
+        {
+            one = {.text = {.bytes = {.allocator = allocator}}, .json = {.bytes = {.allocator = allocator}}, .built = {.bytes = {.allocator = allocator}}, .optimized = {.bytes = {.allocator = allocator}}};
+        }
+        const bool kept = _compile_seeded(&specification, &example, allocator, 0, &made[0], nullptr, {}, true) && _compile_seeded(&specification, &example, allocator, 0, &made[1], nullptr);
+        PYCO_SCRIPT_CHECK(context, kept);
+        const char *what = "";
+        for (uint32_t level = 0; level < 2 && kept; level++)
+        {
+            const core::array_t<char> &without = level == 0 ? made[0].built.bytes : made[0].optimized.bytes;
+            const core::array_t<char> &with = level == 0 ? made[1].built.bytes : made[1].optimized.bytes;
+            if (without.count == 0 && with.count == 0)
+            {
+                continue; // no program's
+            }
+            const bool alike = _begins_alike(without, with, &what);
+            if (!alike)
+            {
+                printf("example #%.*s at level %u differs by its listing: %s\n", static_cast<int>(example.anchor.length), example.anchor.data, level, what);
+            }
+            PYCO_SCRIPT_CHECK(context, alike);
+            held++;
+            bytes[0] += without.count;
+            bytes[1] += with.count;
+        }
+        for (_seeded_t &one : made)
+        {
+            _destroy_seeded(&one);
+        }
+    }
+    printf("pyco-script-spec-tests: a listing moves nothing: %u programs, %llu bytes without one and %llu with\n", held, static_cast<unsigned long long>(bytes[0]), static_cast<unsigned long long>(bytes[1]));
+    PYCO_SCRIPT_CHECK(context, held > 400);
+    spec::destroy(&specification);
 }
 
 void a_closed_list_is_the_whole_ones_start(test::context_t *context)

@@ -184,8 +184,8 @@ namespace pyco_script
         return _is_together(context->machine, said) && _is_hosts(vm::held_by(&context->machine, own.program, callee, {.values = &value, .spans = nullptr, .count = 1}, &index, &kind), said);
     }
 
-    // The form of a type that has no default in what a value of `form` holds by value, an interface's (06, E0615), or
-    // NO_TYPE_FORM.
+    // The form of a type that has no default in what a value of `form` holds by value, an interface's (06, E0615), or a
+    // struct's that gives a field more than a program holds whole (AQ749); or NO_TYPE_FORM.
     static uint32_t _without_default(const bytecode::program_t *block, uint32_t form)
     {
         const bytecode::text_form_t &shown = bytecode::text_form(block, form);
@@ -197,6 +197,14 @@ namespace pyco_script
         case bytecode::text_kind_t::distinct:
             return _without_default(block, shown.operand);
         case bytecode::text_kind_t::structure:
+            for (uint32_t row = bytecode::first_type_default(block, form); row < bytecode::type_default_count(block) && bytecode::type_default(block, row).form == form; row++)
+            {
+                if (bytecode::type_default(block, row).past)
+                {
+                    return form;
+                }
+            }
+            [[fallthrough]];
         case bytecode::text_kind_t::payload:
             for (uint32_t child = 0; child < shown.child_count && found == bytecode::NO_TYPE_FORM; child++)
             {
@@ -220,6 +228,23 @@ namespace pyco_script
             return bytecode::NO_TYPE_FORM;
         }
         return bytecode::NO_TYPE_FORM;
+    }
+
+    // Whether a type has a default, or why it hasn't.
+    static bool _says_default(const bytecode::program_t *block, uint32_t form, core::clipped_t *said)
+    {
+        const uint32_t lacking = _without_default(block, form);
+        if (lacking == bytecode::NO_TYPE_FORM)
+        {
+            return true;
+        }
+        const bool past = bytecode::text_form(block, lacking).kind == bytecode::text_kind_t::structure;
+        core::append(said, "`");
+        host::append_type(said, block, form);
+        core::append(said, past ? "` has no default a host may have: one that `" : "` has no default: it holds a value of the interface `");
+        host::append_type(said, block, lacking);
+        core::append(said, past ? "` gives a field is more than a program holds whole" : "`");
+        return false;
     }
 
     // What a struct gives one of its fields, of `form`, as its row holds it (`bytecode::type_default_t`).
@@ -365,22 +390,129 @@ namespace pyco_script
         }
     }
 
+    bool api::has_default(const bytecode::program_t *block, uint32_t form)
+    {
+        return bytecode::text_form(block, form).kind != bytecode::text_kind_t::function && _without_default(block, form) == bytecode::NO_TYPE_FORM;
+    }
+
+    // Whether every byte of a struct constant is zero, of the nodes it names too.
+    static bool _is_zero_constant(const bytecode::program_t *block, uint32_t index)
+    {
+        const bytecode::memory_constant_t held = bytecode::memory_constant(block, index);
+        bool zero = true;
+        for (uint32_t at = 0; at < held.bytes.count && zero; at++)
+        {
+            zero = held.bytes.data[at] == 0;
+        }
+        for (uint32_t at = 0; at < held.references.count && zero; at += 3) // where, its node, its record
+        {
+            zero = held.references.data[at + 1] == bytecode::MEMORY_CONSTANT_ZERO || _is_zero_constant(block, held.references.data[at + 1]);
+        }
+        return zero;
+    }
+
+    // Whether what a struct gives a field of `form`, as `_write_given` writes it, is all zero bytes.
+    static bool _is_zero_given(const bytecode::program_t *block, uint32_t form, uint64_t value)
+    {
+        const bytecode::text_form_t *shown = &bytecode::text_form(block, form);
+        while (shown->kind == bytecode::text_kind_t::distinct)
+        {
+            shown = &bytecode::text_form(block, shown->operand);
+        }
+        switch (shown->kind)
+        {
+        case bytecode::text_kind_t::enumeration:
+        {
+            const bytecode::text_child_t &given = bytecode::text_child(block, shown->first_child + static_cast<uint32_t>(value));
+            return given.value_low == 0 && given.value_high == 0;
+        }
+        case bytecode::text_kind_t::scalar:
+        case bytecode::text_kind_t::handle:
+            return value == 0;
+        case bytecode::text_kind_t::structure:
+        case bytecode::text_kind_t::optional:
+        case bytecode::text_kind_t::array:
+        case bytecode::text_kind_t::fixed:
+        case bytecode::text_kind_t::map:
+        case bytecode::text_kind_t::vector:
+        case bytecode::text_kind_t::cases:
+        case bytecode::text_kind_t::result:
+            return _is_zero_constant(block, static_cast<uint32_t>(value));
+        case bytecode::text_kind_t::string: // its word is a string's of the program's, an empty one's too
+        case bytecode::text_kind_t::distinct:
+        case bytecode::text_kind_t::payload:
+        case bytecode::text_kind_t::span:
+        case bytecode::text_kind_t::interface:
+        case bytecode::text_kind_t::function:
+            return false;
+        }
+        return false;
+    }
+
+    bool api::is_zero_default(const bytecode::program_t *block, uint32_t form)
+    {
+        const bytecode::text_form_t &shown = bytecode::text_form(block, form);
+        switch (shown.kind)
+        {
+        case bytecode::text_kind_t::structure:
+        {
+            uint32_t next = bytecode::first_type_default(block, form);
+            bool zero = true;
+            for (uint32_t field = 0; field < shown.child_count && zero; field++)
+            {
+                const uint32_t type = bytecode::text_child(block, shown.first_child + field).form;
+                const bytecode::type_default_t given = next < bytecode::type_default_count(block) ? bytecode::type_default(block, next) : bytecode::type_default_t{};
+                const bool own = next < bytecode::type_default_count(block) && given.form == form && given.field == field;
+                zero = own ? !given.past && _is_zero_given(block, type, given.value) : api::is_zero_default(block, type);
+                next += own ? 1 : 0;
+            }
+            return zero;
+        }
+        case bytecode::text_kind_t::distinct:
+            return api::is_zero_default(block, shown.operand);
+        case bytecode::text_kind_t::enumeration:
+        {
+            const bytecode::text_child_t &first = bytecode::text_child(block, shown.first_child);
+            return first.value_low == 0 && first.value_high == 0;
+        }
+        case bytecode::text_kind_t::vector:
+        {
+            const bytecode::record_kind_t kind = bytecode::record(block, shown.operand).kind;
+            return kind != bytecode::record_kind_t::quaternion && kind != bytecode::record_kind_t::matrix;
+        }
+        case bytecode::text_kind_t::payload:
+        {
+            bool zero = true;
+            for (uint32_t child = 0; child < shown.child_count && zero; child++)
+            {
+                zero = api::is_zero_default(block, bytecode::text_child(block, shown.first_child + child).form);
+            }
+            return zero;
+        }
+        case bytecode::text_kind_t::cases: // the first case, or the success, whose tag is 0
+        case bytecode::text_kind_t::result:
+            return api::is_zero_default(block, bytecode::text_child(block, shown.first_child).form);
+        case bytecode::text_kind_t::fixed:
+            return bytecode::record(block, shown.operand).length == 0 || api::is_zero_default(block, bytecode::text_child(block, shown.first_child).form);
+        case bytecode::text_kind_t::scalar:
+        case bytecode::text_kind_t::string:
+        case bytecode::text_kind_t::optional:
+        case bytecode::text_kind_t::array:
+        case bytecode::text_kind_t::map:
+        case bytecode::text_kind_t::span:
+        case bytecode::text_kind_t::handle:
+        case bytecode::text_kind_t::interface:
+        case bytecode::text_kind_t::function:
+            return true;
+        }
+        return true;
+    }
+
     bool initialize(const program_t *program, host_type_t type, void *value, uint32_t size, reason_t *why)
     {
         core::clipped_t said = api::room_for(why);
         _own_t own = {};
-        bool made = _find_sized(program, type, size, &own, &said);
-        const bytecode::program_t *block = made ? bytecode::program(own.program) : nullptr;
-        uint32_t lacking = made ? _without_default(block, own.form) : bytecode::NO_TYPE_FORM;
-        if (lacking != bytecode::NO_TYPE_FORM)
-        {
-            core::append(&said, "`");
-            host::append_type(&said, block, own.form);
-            core::append(&said, "` has no default: it holds a value of the interface `");
-            host::append_type(&said, block, lacking);
-            core::append(&said, "`");
-            made = false;
-        }
+        const bool made = _find_sized(program, type, size, &own, &said) && _says_default(bytecode::program(own.program), own.form, &said);
         if (made)
         {
             memset(value, 0, size);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # tools/verification/run_tokens.py: the run's VM held token for token (plans/006-abstraction 04 R25, R28).
 #
-# vm.cpp is built twice (R25): the run's object, with PYCO_SCRIPT_VM_COMPILE_TIME off, and the compile-time object.
+# vm.cpp is built twice (R25): the run's object, with PYCO_SCRIPT_VM_CHARGING off, and the charging object.
 # Every charge is a form that is empty in the run's object, so the run's vm.cpp, preprocessed, is the base's token for
 # token. Release's object is held byte for byte by compare_code.py; the other presets' objects carry the asserts'
 # __LINE__, which a line the forms add moves, so they are held here instead: vm.cpp preprocessed with the macro off in

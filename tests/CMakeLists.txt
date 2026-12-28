@@ -223,27 +223,30 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
         COMMENT "Stamping the VM's object for the dispatch check"
         VERBATIM)
     # The VM that charges is held alike (plans/007-boundary 06), its count apart, which its charges keep in the frame.
-    set(PYCO_SCRIPT_CHARGING_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_script_vm_compile_time_object.stamp")
+    set(PYCO_SCRIPT_CHARGING_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_script_vm_charging_object.stamp")
     add_custom_command(
         OUTPUT "${PYCO_SCRIPT_CHARGING_STAMP}"
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py" --write-stamp
-            "$<TARGET_OBJECTS:pyco-script-vm-compile-time>" "${PYCO_SCRIPT_CHARGING_STAMP}"
-        DEPENDS pyco-script-vm-compile-time "$<TARGET_OBJECTS:pyco-script-vm-compile-time>" "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
-        COMMENT "Stamping the compile-time VM's object for the dispatch check"
+            "$<TARGET_OBJECTS:pyco-script-vm-charging>" "${PYCO_SCRIPT_CHARGING_STAMP}"
+        DEPENDS pyco-script-vm-charging "$<TARGET_OBJECTS:pyco-script-vm-charging>" "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
+        COMMENT "Stamping the charging VM's object for the dispatch check"
         VERBATIM)
     add_custom_target(pyco-script-vm-stamp ALL DEPENDS "${PYCO_SCRIPT_VM_STAMP}" "${PYCO_SCRIPT_CHARGING_STAMP}")
     # On release the dispatches through a copy of pc are bounded (08 R20, AQ272): 9 at dd85112 and at 08-1, 245 when a
     # handler's edge moved the register allocator; 24 holds the first and refuses the second by a wide margin.
+    # The charging VM's have a bound on each, ten past what 007-06-1's cut had.
     set(PYCO_SCRIPT_COPIED_MOST "")
+    set(PYCO_SCRIPT_CHARGING_COPIED_MOST "--copied-most=22")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         set(PYCO_SCRIPT_COPIED_MOST "--copied-most=24")
+        set(PYCO_SCRIPT_CHARGING_COPIED_MOST "--copied-most=12")
     endif()
     add_test(NAME pyco-script-dispatch-check
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
             "--stamp=${PYCO_SCRIPT_VM_STAMP}" ${PYCO_SCRIPT_COPIED_MOST} "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
     add_test(NAME pyco-script-charging-dispatch-check
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
-            "--stamp=${PYCO_SCRIPT_CHARGING_STAMP}" ${PYCO_SCRIPT_CHARGING_COPIED_MOST} "$<TARGET_OBJECTS:pyco-script-vm-compile-time>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
+            "--stamp=${PYCO_SCRIPT_CHARGING_STAMP}" ${PYCO_SCRIPT_CHARGING_COPIED_MOST} "$<TARGET_OBJECTS:pyco-script-vm-charging>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
     # The hot handlers' calls, stack accesses and adrps held to dd85112's figures (AQ301,
     # tools/verification/handler_check.py, its table handler_table.txt). Release alone: dev's handlers hold its asserts'
     # code, whose figures move with any assert added.
@@ -281,12 +284,12 @@ if(Python3_FOUND)
     # its driver on written output and a planted machine, and its trace's edits and its recorder on the tree's own
     # files, so a change to the VM's charges that the tool can't follow fails here, not when they are next recorded.
     add_test(NAME pyco-script-charge-measure-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/charge_measure.py" self-test "${PROJECT_SOURCE_DIR}")
-    # The compile-time VM's second list (plans/006-abstraction 04 R25, R26, R28): every line the two objects of vm.cpp
+    # The charging VM's second list (plans/006-abstraction 04 R25, R26, R28): every line the two objects of vm.cpp
     # differ by is a form where it may stand, a helper that only reads, or a block R25 names; and the tool's self-test,
     # a misuse of each form and each rule planted and refused.
-    add_test(NAME pyco-script-compile-time-lines COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/compile_time_lines.py"
+    add_test(NAME pyco-script-charging-lines COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/charging_lines.py"
              "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm.cpp" "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm.h")
-    add_test(NAME pyco-script-compile-time-lines-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/compile_time_lines.py" --self-test)
+    add_test(NAME pyco-script-charging-lines-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/charging_lines.py" --self-test)
     # The cut tool's run-token comparison (R25, R28): its plants held or refused, in copies of the tree's vm.cpp.
     add_test(NAME pyco-script-run-tokens-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/run_tokens.py" --self-test
              "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/run_tokens_self_test")
@@ -775,14 +778,14 @@ pyco_script_configure_target(pyco-script-vm-override)
 # Built as the library's VM is, its dispatch and its own options the VM target's.
 target_compile_definitions(pyco-script-vm-override PRIVATE $<TARGET_PROPERTY:pyco-script-vm,COMPILE_DEFINITIONS>)
 target_compile_options(pyco-script-vm-override PRIVATE $<TARGET_PROPERTY:pyco-script-vm,COMPILE_OPTIONS>)
-# And its compile-time twin (R25), from the wrapper with the same configuration, as the library's is built: a
-# constant's run is the compile-time VM's, so the edge it holds is that one's.
-add_library(pyco-script-vm-override-compile-time OBJECT "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm_compile_time.cpp")
-target_include_directories(pyco-script-vm-override-compile-time PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/config/override")
-pyco_script_configure_target(pyco-script-vm-override-compile-time)
-target_compile_definitions(pyco-script-vm-override-compile-time PRIVATE $<TARGET_PROPERTY:pyco-script-vm-compile-time,COMPILE_DEFINITIONS>)
-target_compile_options(pyco-script-vm-override-compile-time PRIVATE $<TARGET_PROPERTY:pyco-script-vm-compile-time,COMPILE_OPTIONS>)
-set(PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-vm-override>" "$<TARGET_OBJECTS:pyco-script-vm-override-compile-time>")
+# And its charging twin (R25), from the wrapper with the same configuration, as the library's is built: a
+# constant's run is the charging VM's, so the edge it holds is that one's.
+add_library(pyco-script-vm-override-charging OBJECT "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm_charging.cpp")
+target_include_directories(pyco-script-vm-override-charging PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/config/override")
+pyco_script_configure_target(pyco-script-vm-override-charging)
+target_compile_definitions(pyco-script-vm-override-charging PRIVATE $<TARGET_PROPERTY:pyco-script-vm-charging,COMPILE_DEFINITIONS>)
+target_compile_options(pyco-script-vm-override-charging PRIVATE $<TARGET_PROPERTY:pyco-script-vm-charging,COMPILE_OPTIONS>)
+set(PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-vm-override>" "$<TARGET_OBJECTS:pyco-script-vm-override-charging>")
 foreach(module IN LISTS PYCO_SCRIPT_MODULES)
     if(NOT module STREQUAL "vm")
         list(APPEND PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-${module}>")
@@ -823,7 +826,7 @@ if(PYCO_SCRIPT_COVERAGE)
         endif()
     endforeach()
     find_program(PYCO_SCRIPT_LLDB lldb)
-    # The charge sites' coverage is compile_time_lines.py's (006/05 R2).
+    # The charge sites' coverage is charging_lines.py's (006/05 R2).
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME pyco-script-coverage
         COMMAND "${CMAKE_COMMAND}"

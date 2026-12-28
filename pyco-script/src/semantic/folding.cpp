@@ -6,7 +6,7 @@
 
 #include "checker.h"
 
-#include <pyco-script/src/vm/vm_compile_time.h>
+#include <pyco-script/src/vm/vm_charging.h>
 
 namespace pyco_script
 {
@@ -42,7 +42,7 @@ namespace pyco_script
             }
             bool memory = limit == _fold_limit_t::memory;
             uint64_t *spent = memory ? &checker->folded_bytes : &checker->folded_pairs;
-            uint64_t most = memory ? vm::compile_time::MEMORY : FOLD_STEPS_MOST;
+            uint64_t most = memory ? vm::charging::MEMORY : FOLD_STEPS_MOST;
             if (count <= most - *spent)
             {
                 *spent += count;
@@ -58,18 +58,18 @@ namespace pyco_script
 
         bool _fold_text_within(_checker_t *checker, uint64_t length, source::range_t range)
         {
-            return _fold_within(checker, _fold_limit_t::memory, vm::compile_time::kept_text(length), range);
+            return _fold_within(checker, _fold_limit_t::memory, vm::charging::kept_text(length), range);
         }
 
         bool _fold_values_within(_checker_t *checker, uint64_t count, source::range_t range)
         {
-            return _fold_within(checker, _fold_limit_t::memory, count * vm::compile_time::KEPT_VALUE, range);
+            return _fold_within(checker, _fold_limit_t::memory, count * vm::charging::KEPT_VALUE, range);
         }
 
         uint64_t _fold_text_room(const _checker_t *checker)
         {
-            uint64_t left = vm::compile_time::MEMORY - checker->folded_bytes;
-            uint64_t least = vm::compile_time::kept_text(0);
+            uint64_t left = vm::charging::MEMORY - checker->folded_bytes;
+            uint64_t least = vm::charging::kept_text(0);
             return left > least ? (left - least) / 2 : 0; // the longest text whose `kept_text` fits
         }
 

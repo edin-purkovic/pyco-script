@@ -23,7 +23,7 @@
 #include <pyco-script/src/api/api.h>
 #include <pyco-script/src/bytecode/bytecode.h>
 #include <pyco-script/src/compile_time/compile_time.h>
-#include <pyco-script/src/vm/vm_compile_time.h>
+#include <pyco-script/src/vm/vm_charging.h>
 
 #include <stdio.h>
 #include <string.h>

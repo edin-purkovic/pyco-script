@@ -24,12 +24,12 @@
 #error "PYCO_SCRIPT_VM_SWITCH_DISPATCH must be defined to 0 or 1 by the build (CMakeLists.txt)"
 #endif
 
-// The file is built twice (plans/006-abstraction 04 R25): as the run's VM, with PYCO_SCRIPT_VM_COMPILE_TIME 0, and as
-// the compile-time VM, by vm_compile_time.cpp, with it 1. Every line that differs between the two is one of the
+// The file is built twice (plans/006-abstraction 04 R25): as the run's VM, with PYCO_SCRIPT_VM_CHARGING 0, and as
+// the charging VM, by vm_charging.cpp, with it 1. Every line that differs between the two is one of the
 // second list's forms (below, "the second list"), and none has an `#else`, so the run's object is this file with every
-// form empty. tools/verification/compile_time_lines.py prints the list and refuses any other use of the macro.
-#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
-#define PYCO_SCRIPT_VM_COMPILE_TIME 0
+// form empty. tools/verification/charging_lines.py prints the list and refuses any other use of the macro.
+#if !defined(PYCO_SCRIPT_VM_CHARGING)
+#define PYCO_SCRIPT_VM_CHARGING 0
 #endif
 
 // The second list's forms (R24, R25), each charge made before its work, against the live count, its units evaluated
@@ -68,7 +68,7 @@
 //   return, of the entry's frame alone, so a run returns exactly where its whole count is within its budget: what data
 //   owes is taken up (`_charge_owed`) and the count is held to the budget.
 // - PYCO_SCRIPT_VM_STEP_GIVEN_BACK before a `step` row's or a call's own `++steps`: that step is in its stretch's sum,
-//   counted already, so the compile-time VM gives it back first and the row's test reads the count as it stands. The
+//   counted already, so the charging VM gives it back first and the row's test reads the count as it stands. The
 //   stretch counted at least one, so the count does not wrap.
 // - PYCO_SCRIPT_VM_OWED_UNITS(name) and PYCO_SCRIPT_VM_OWE(name, per_1024) in a routine that has no steps to charge and
 //   that any row may reach (`_walk_counts`, a record's counts retained or released): its units, added by UNITS_ADD, are
@@ -84,7 +84,7 @@
 #if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)
 #define PYCO_SCRIPT_VM_ARRIVAL_COUNT(steps)
 #endif
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
 #define PYCO_SCRIPT_VM_CHARGE(units)                       \
     {                                                      \
         uint64_t pyco_script_charged_steps = (units);                                  \
@@ -162,7 +162,7 @@
 // The allocator a counted block comes from, the context's own when `kept`: here one that counts nothing more.
 #define PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept) ((kept) ? context->allocator : &context->counter->storing)
 #endif
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
 #define PYCO_SCRIPT_VM_CHARGE(units)
 #define PYCO_SCRIPT_VM_STEPS_PARAMETERS
 #define PYCO_SCRIPT_VM_STEPS_ARGUMENTS
@@ -216,9 +216,9 @@ namespace pyco_script
         using bytecode::type_class_t;
         namespace _evaluations = bytecode::_evaluations;
         namespace _kinds = bytecode::_kinds;
-#if PYCO_SCRIPT_VM_COMPILE_TIME
-        // The compile-time VM's every definition (vm_compile_time.h), vm.h's types taken from the namespace around it.
-        namespace compile_time
+#if PYCO_SCRIPT_VM_CHARGING
+        // The charging VM's every definition (vm_charging.h), vm.h's types taken from the namespace around it.
+        namespace charging
         {
 #endif
 
@@ -1150,7 +1150,7 @@ namespace pyco_script
             charged -= units;
         }
 
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
         // What the run owes since it was last settled (AQ517), in 1024ths of a step: `units` at `per_1024` more. Its
         // one writer but `run`, which sets it to none, `_charge_owed`, which settles it, and `_owed_charged`.
         static void _owe(vm::counter_t *counter, uint64_t units, uint64_t per_1024)
@@ -1626,7 +1626,7 @@ namespace pyco_script
         // without reading its entry, one that agrees read for its stored hash, which a dead entry's 0 never equals,
         // then its key. An empty slot ends the probe, and the index is at least half empty.
         //
-        // The compile-time VM counts its work into the operation's counts as it goes (kind C, R28): each slot passed
+        // The charging VM counts its work into the operation's counts as it goes (kind C, R28): each slot passed
         // past the home a probe, and each key compared twice the sought key's bytes, the most an order reads of the
         // two (`map_keys_order`: a string's length first, then its bytes).
         static uint32_t _map_find(const context_t *context, bytecode::map_header_t *header, const uint8_t *key, uint64_t hash PYCO_SCRIPT_VM_UNITS_PARAMETER(probes) PYCO_SCRIPT_VM_UNITS_PARAMETER(bytes) PYCO_SCRIPT_VM_UNITS_PARAMETER(visits))
@@ -1729,7 +1729,7 @@ namespace pyco_script
             return used - length > length && used >= 8;
         }
 
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
         // A compaction's bytes (_compact_map): its used entries moved down and its index cleared. Its placements are
         // counted as it makes them.
         static uint64_t _charge_compaction(const bytecode::map_header_t *header)
@@ -1857,7 +1857,7 @@ namespace pyco_script
         // slots (R14), reading no entry and hashing no key; else a copy of its live entries in order, compacted as it
         // copies under the run's seed, its keys hashed again when the old block's seed differs (AQ248), its counted
         // keys and values retained, the old released. Null past R1's limits or when the allocator refused, each
-        // `out_of_memory`, the map then as it was. The compile-time VM's caller charges its bytes, entries and counts
+        // `out_of_memory`, the map then as it was. The charging VM's caller charges its bytes, entries and counts
         // before it (`_charge_own_map_*`), and settles the probes its placements count (R28).
         static bytecode::map_header_t *_own_map(const context_t *context, uint8_t *slot, uint32_t key, uint32_t value, bool growing PYCO_SCRIPT_VM_UNITS_PARAMETER(probes))
         {
@@ -1990,7 +1990,7 @@ namespace pyco_script
         // one record's nesting, a dynamic array a leaf word, and a tree of any depth is released flat, in time its
         // storages bound.
         //
-        // The compile-time VM owes each turn at a record that is not one counted word itself (AQ517): an optional's, an
+        // The charging VM owes each turn at a record that is not one counted word itself (AQ517): an optional's, an
         // enum's, and each field's of a struct or a fixed array, the uncounted ones passed too, and the turn that ends
         // them. A counted word's own turn is its element's or its field's, charged there.
         static void _walk_counts(const context_t *context, _count_entry_t first, _counting_t counting)
@@ -2218,7 +2218,7 @@ namespace pyco_script
             }
         }
 
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
         // The one count `_count_record` makes of a record where it stands, an empty value's too, since the call is its
         // cost and not the increment (AQ660); none of a walked record, whose walk owes its own.
         static uint64_t _charge_standing(const context_t *context, uint32_t record)
@@ -2471,7 +2471,7 @@ namespace pyco_script
             return made;
         }
 
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
         // The second list's helpers for `_unique` (R24, R26), each deciding as it does, a read alone: the bytes it
         // moves, its storage's elements when it grows its own array or copies a shared one, none when the array is its
         // own with room enough or the room is refused; and the elements holding a count it retains, a copy's alone.
@@ -3094,7 +3094,7 @@ namespace pyco_script
                 uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
                 core::string_builder_t written = {.bytes = {.allocator = context->run_allocator}};
                 uint64_t room = bytecode::STRING_BYTES_MAXIMUM - _text_length(_word_at(to));
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
                 // The text form's room (R24, kind A): the least of the string's and the bytes the steps left buy, the
                 // most whose charge, floor(bytes x rate / 1024), is within them. The writer holds its text to it after
                 // each piece, so it passes it by one piece at most (text_writer.cpp), and a form past the steps' room
@@ -3105,7 +3105,7 @@ namespace pyco_script
                 room = bounded ? bought : room;
 #endif
                 bytecode::text_written_t made = bytecode::append_text(&written, context->program, second >> 8, registers[b], room);
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
                 if (made == bytecode::text_written_t::too_long && bounded)
                 {
                     core::destroy(&written);
@@ -3790,7 +3790,7 @@ namespace pyco_script
         // an interrupt however long its arrays. Arrays of two lengths count nothing, and two arrays sharing one storage
         // are walked as any two are (11: each pair a step, whatever the storage, so no count depends on what shares).
         //
-        // The compile-time VM charges besides (R24, AQ499 to AQ501, AQ517), each a running count of the walk's whole:
+        // The charging VM charges besides (R24, AQ499 to AQ501, AQ517), each a running count of the walk's whole:
         // each turn of the walk a visit, whatever it stands at, a field, an element or a key's pair, so a record's
         // shape and a fixed array's length, which the run counts nothing, are paid; the bytes two strings' order and
         // two plain records' `memcmp` read, both operands' together; and the removed entries a map pair's walk passes.
@@ -4074,7 +4074,7 @@ namespace pyco_script
             return {.at = header->elements, .element = header->element, .length = header->length, .stride = _stride(context->program, header->element), .counted = true};
         }
 
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
         // The second list's helpers for a whole array's elements (R24, R26): their bytes, and those holding a count.
         static uint64_t _charge_elements_bytes(const context_t *context, uint64_t word)
         {
@@ -4154,7 +4154,7 @@ namespace pyco_script
         // The first element equal to the value, `*found` its index or the length: a record's value the slot at `slot`,
         // a scalar's the register bits `bits`. Each pair of a dynamic array's own spends one step, and a record's walk
         // what it counts (R33), the budget and the interrupt read at each, as the `step` row reads them. The
-        // compile-time VM charges besides (R24, AQ501, AQ517): a fixed array's pairs, which the run counts nothing, an
+        // charging VM charges besides (R24, AQ501, AQ517): a fixed array's pairs, which the run counts nothing, an
         // element each; a dynamic one's scalar pairs the pair's rate, past the step each spends; and each record pair
         // what `equal_records` pays before its walk, whose visits and bytes the walk charges.
         static _equality_t _search(const context_t *context, const _elements_t &elements, const uint8_t *slot, uint64_t bits, uint64_t *steps, uint64_t budget, uint32_t *found)
@@ -4276,7 +4276,7 @@ namespace pyco_script
         }
 
         // `sort`'s and `sort_by`'s order (09, 11; 006/01 R13): the keys' place, stride and element for `sort_by`, the
-        // element alone for `sort`. The compile-time VM's sort counts the bytes each comparison reads as it goes, in
+        // element alone for `sort`. The charging VM's sort counts the bytes each comparison reads as it goes, in
         // `bytes`, and adds the steps they make whole to its count, `steps` (R28): stable_sort is core's and cannot
         // stop, so the charge follows the comparisons, and the row's out-of-line entry holds the budget after it.
         struct _sort_order_t
@@ -4297,7 +4297,7 @@ namespace pyco_script
 
         // `sort`'s charge (R33): length x ceil(log2(length)) steps, none under two elements, a fixed array's as a
         // dynamic one's, since a sort's work passes its data's size; added, then held to the budget, the interrupt
-        // read with it. False when it passes them, before anything is made or moved. The compile-time VM charges each
+        // read with it. False when it passes them, before anything is made or moved. The charging VM charges each
         // of those pairs the pair's rate past its step (AQ517).
         static bool _sort_charged(const context_t *context, const _elements_t &elements, uint64_t *steps, uint64_t budget)
         {
@@ -4743,7 +4743,7 @@ namespace pyco_script
             _release_map(context, reinterpret_cast<uint8_t *>(&word));
         }
 
-        // The entry of `key` in the map of `word`, or UINT32_MAX: none in the empty map. The compile-time VM counts
+        // The entry of `key` in the map of `word`, or UINT32_MAX: none in the empty map. The charging VM counts
         // the key's bytes hashed and the lookup's work into the operation's counts (R28).
         static uint32_t _map_entry_of(const context_t *context, uint64_t word, uint32_t key_type, const uint8_t *key PYCO_SCRIPT_VM_UNITS_PARAMETER(probes) PYCO_SCRIPT_VM_UNITS_PARAMETER(bytes) PYCO_SCRIPT_VM_UNITS_PARAMETER(visits))
         {
@@ -4800,7 +4800,7 @@ namespace pyco_script
 
         // `map_insert` (R4, R8): the value at key b of a's map = c, a present key's value replaced in its place, a new
         // key appended; the map made its own first, grown for a new key, `out_of_memory` past R1's limits or when the
-        // allocator refused, the map as it was. The compile-time VM charges the lookups' work after each, and the map
+        // allocator refused, the map as it was. The charging VM charges the lookups' work after each, and the map
         // made its own, the key hashed and the parts written before them (R24, R28).
         static bytecode::trap_t _map_insert(const context_t *context, uint8_t *slot, uint64_t key_operand, uint64_t value_operand, uint32_t record PYCO_SCRIPT_VM_STEPS_PARAMETERS)
         {
@@ -4855,7 +4855,7 @@ namespace pyco_script
 
         // `map_remove` (R2, R8): a's `?V` = the value at key c of b's map, moved out and the entry marked dead, or none
         // with the map unchanged; a map not its own copied first, `out_of_memory` when that is refused, nothing then
-        // written. A map of its own past R2's bound compacts in place, allocating nothing. The compile-time VM charges
+        // written. A map of its own past R2's bound compacts in place, allocating nothing. The charging VM charges
         // as `_map_insert` does, the value moved out and a compaction before them (R24, R28).
         static bytecode::trap_t _map_remove(const context_t *context, uint8_t *to, uint8_t *slot, uint64_t key_operand, uint32_t record PYCO_SCRIPT_VM_STEPS_PARAMETERS)
         {
@@ -5088,7 +5088,7 @@ namespace pyco_script
             return opcode_t::map_value_at_record;
         }
 
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
         // A clear's bytes (_map_clear): a map of its own's used entries and its index zeroed; none for a shared map or
         // the program's, let go. Its live entries released were charged when made or copied (the reading's rule).
         static uint64_t _charge_map_clear_bytes(const uint8_t *slot)
@@ -5134,7 +5134,7 @@ namespace pyco_script
 #endif
 
         // A map row (opcodes.inc): its registers by the row, the map's record above the second word's low byte; called
-        // by its out-of-line entry alone (`_map_row_counted`). The compile-time VM charges each row's work (R24): what
+        // by its out-of-line entry alone (`_map_row_counted`). The charging VM charges each row's work (R24): what
         // its operands decide before it, and its lookups' and its walk's counts after them (R28).
         static bytecode::trap_t _map_row(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record PYCO_SCRIPT_VM_STEPS_PARAMETERS)
         {
@@ -5958,7 +5958,7 @@ namespace pyco_script
             context->interrupt_met = context->interrupt_met || _interrupted(context);
         }
 
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
         // The run's VM's alone: no host reaches a constant's run.
         void interrupt(context_t *context)
         {
@@ -5966,10 +5966,10 @@ namespace pyco_script
         }
 #endif
 
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
         // ---- the second list's helpers (R24, R26) -------------------------------------------------------------------
         // Each gives an operation's units from its operands, before its work, as the language sees them: a read alone,
-        // named only inside a charge or another helper (tools/verification/compile_time_lines.py holds it). An
+        // named only inside a charge or another helper (tools/verification/charging_lines.py holds it). An
         // operation that traps by its own rule before its work (a range, a bound) is given no units, so its own trap
         // stands.
 
@@ -7179,8 +7179,8 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static _counted_trap_t _map_row_counted(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, bool extended, uint64_t steps)
         {
             uint8_t c = extended ? static_cast<uint8_t>(second) : static_cast<uint8_t>(word >> 24);
-#if PYCO_SCRIPT_VM_COMPILE_TIME
-            // The budget, as `_execute` reads it, for the row's charges (R24, R25): the compile-time VM's map rows
+#if PYCO_SCRIPT_VM_CHARGING
+            // The budget, as `_execute` reads it, for the row's charges (R24, R25): the charging VM's map rows
             // spend steps, so the count threaded through comes back changed.
             uint64_t budget = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
 #endif
@@ -7556,7 +7556,7 @@ namespace pyco_script
             const allocator_t *run_allocator;
         };
 
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
         // Room on the context's list for one more; false when its allocator refuses.
         static bool _room_for_made(context_t *context)
         {
@@ -8454,7 +8454,7 @@ namespace pyco_script
             bool found;
         };
 
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
         // Bytes of the context's for a value of `record`, zero, on its list and with their program held, since they
         // stand past the entry; null when its allocator refuses.
         static uint8_t *_kept_bytes(context_t *context, uint32_t record)
@@ -8863,7 +8863,7 @@ namespace pyco_script
             context->program = verified;
             // An entry inside another given none has the other's, so what the two hand each other is one allocator's.
             context->run_allocator = run_allocator != nullptr ? run_allocator : own->outer != nullptr ? own->run_allocator : context->allocator;
-#if PYCO_SCRIPT_VM_COMPILE_TIME
+#if PYCO_SCRIPT_VM_CHARGING
             // R30's block made: the run allocates through the counter's counting allocator, and owes nothing yet.
             PYCO_SCRIPT_ASSERT(context->counter != nullptr, "a constant's run has its count (R6, R30)");
             context->counter->owed = 0;
@@ -8941,7 +8941,7 @@ namespace pyco_script
             return context->entry == nullptr || (context->host_call != nullptr && context->host_call->callee->nests);
         }
 
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
         bool find_given(const context_t *context, uint64_t number, uint32_t index, entered_t *entered, const bytecode::verified_program_t **program)
         {
             const host_call_t *call = context->host_call;
@@ -9070,7 +9070,7 @@ namespace pyco_script
             return ran;
         }
 
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
         ran_t enter(context_t *context, const bytecode::verified_program_t *verified, const entered_t &entered, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget)
         {
             const bytecode::entry_callee_t &callee = *entered.callee;
@@ -10091,7 +10091,7 @@ namespace pyco_script
             return context->trap_at_entry ? place : _sourced(context, context->trap_program, place); // an entry's function has a source
         }
 
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
         trap_place_t host_call_place(const context_t *context)
         {
             PYCO_SCRIPT_ASSERT(context->host_call != nullptr, "a call of the host's in progress");
@@ -10334,14 +10334,14 @@ namespace pyco_script
         }
 #endif
 
-#if !PYCO_SCRIPT_VM_COMPILE_TIME
+#if !PYCO_SCRIPT_VM_CHARGING
         core::string_view_t dispatch_name()
         {
             return core::text(PYCO_SCRIPT_VM_SWITCH_DISPATCH ? "switch" : "computed goto");
         }
 #endif
-#if PYCO_SCRIPT_VM_COMPILE_TIME
-        } // namespace compile_time
+#if PYCO_SCRIPT_VM_CHARGING
+        } // namespace charging
 #endif
     } // namespace vm
 } // namespace pyco_script

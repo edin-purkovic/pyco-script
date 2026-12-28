@@ -1,5 +1,5 @@
 #pragma once
-// differential/each_row.h - the VM that charges (vm/vm_compile_time.h) built once more for the suites, with two counts
+// differential/each_row.h - the VM that charges (vm/vm_charging.h) built once more for the suites, with two counts
 // of its own beside its steps (plans/007-boundary 06 G5): what it adds where a run arrives, a stretch's sum, and what
 // each row it executes costs alone. A run that returns has counted both alike, and one that a row ends counted the rest
 // of that row's stretch besides, so a stretch summed wrongly, or an arrival that adds none, is a difference in any

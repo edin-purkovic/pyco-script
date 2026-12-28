@@ -1,4 +1,4 @@
-// tools/charge_trace.inc - what the compile-time VM charges, counted: the definitions behind the calls that
+// tools/charge_trace.inc - what the charging VM charges, counted: the definitions behind the calls that
 // tools/verification/charge_measure.py's `trace` puts into a copy of vm.cpp and bytecode/charges.h, included there by
 // the copy of constant_measure.cpp. For each kind, at 2 iterations and at 3, it prints:
 // - every row its constant's run executes, with the operand that selects its fixed charge

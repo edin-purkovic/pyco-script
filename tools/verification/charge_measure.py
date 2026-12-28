@@ -829,7 +829,7 @@ def traced(tree):
     paid = "::pyco_script_trace_fixed(static_cast<uint32_t>(opcode_t::%s)) + CHARGES.rows[static_cast<uint32_t>(opcode_t::%s)], "
     vm = edited(VM, text_of(tree, VM), [
         ("#if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)\n",
-         "#if PYCO_SCRIPT_VM_COMPILE_TIME\n#define PYCO_SCRIPT_VM_COUNT(name) ::pyco_script_trace_row(static_cast<uint32_t>(opcode_t::name), bytecode::fixed_charge(opcode_t::name, pc));\n#endif\n#if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)\n"),
+         "#if PYCO_SCRIPT_VM_CHARGING\n#define PYCO_SCRIPT_VM_COUNT(name) ::pyco_script_trace_row(static_cast<uint32_t>(opcode_t::name), bytecode::fixed_charge(opcode_t::name, pc));\n#endif\n#if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)\n"),
         ("    uint64_t name = 0;                       \\\n    uint64_t pyco_script_settled_##name = 0;\n",
          "    uint64_t name = 0;                       \\\n    uint32_t pyco_script_group_##name = ::pyco_script_trace_group(); \\\n    uint64_t pyco_script_settled_##name = 0;\n"),
         ("    PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(name, (per_1024)) - steps_of(pyco_script_settled_##name, (per_1024)), trap) \\\n",

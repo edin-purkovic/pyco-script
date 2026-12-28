@@ -52,7 +52,7 @@ set(runs
     # parser by each type of its kind (R10), so a row undispatched fails the run instead of moving with the draws.
     "pyco-script-vm-tests|every_row_runs_as_the_evaluator_runs_it|"
     "pyco-script-codegen-tests|the_rows_the_fuzzes_miss_are_dispatched parsed_numbers_round_trip_on_every_engine|"
-    # The same for the compile-time VM (plans/006-abstraction 04 R25): the constants of every kind of work the measure
+    # The same for the charging VM (plans/006-abstraction 04 R25): the constants of every kind of work the measure
     # has, which name the rows no drawn constant is sure to run, a constant that traps by its message, and the constants
     # read back by each type.
     "pyco-script-semantic-tests|each_kind_of_work_reaches_the_step_limit module_constants_run_their_calls a_trap_labels_its_stack|")
@@ -192,7 +192,7 @@ string(APPEND report "pyco_script coverage: the verifier's rejections by rule: $
 string(APPEND report "pyco_script coverage: the verifier's rules no mutant broke: ${unbroken}\n")
 
 # R4 (005/11): the generator's own reach, each name it dispatched in fewer than 5 of its programs listed with its
-# reason in tests/coverage/generator_unreached.txt, or the tool fails. R1 (006/05): the compile-time VM's over the same
+# reason in tests/coverage/generator_unreached.txt, or the tool fails. R1 (006/05): the charging VM's over the same
 # programs, by the same floor, its list tests/coverage/compile_time_unreached.txt.
 pyco_script_lldb_run(run TIMEOUT 600 STDOUT "${WORK}/codes-report.txt" ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/codes.profraw"
                      COMMAND "${CODES}" "--programs=${generator_programs}" "--unreached=${ROOT}/tests/coverage/generator_unreached.txt"
@@ -208,7 +208,7 @@ if(NOT run_RESULT STREQUAL "0")
 endif()
 string(APPEND report "${codes}")
 
-# R2 (006/05): the compile-time VM's charge sites over the generator's programs, each run by none named with its reason
+# R2 (006/05): the charging VM's charge sites over the generator's programs, each run by none named with its reason
 # in tests/coverage/charge_sites_unreached.txt, or the tool fails. The suites' cases reach more, so their profiles are
 # never merged in. The export goes to a file: its records hold every region of every function.
 execute_process(
@@ -227,13 +227,13 @@ if(NOT result EQUAL 0)
     message(FATAL_ERROR "pyco_script coverage: llvm-cov export of the generator's profile failed: ${errors}")
 endif()
 execute_process(
-    COMMAND "${PYTHON}" -I "${ROOT}/tools/verification/compile_time_lines.py" --coverage "${WORK}/generator-export.json"
+    COMMAND "${PYTHON}" -I "${ROOT}/tools/verification/charging_lines.py" --coverage "${WORK}/generator-export.json"
             --reasons "${ROOT}/tests/coverage/charge_sites_unreached.txt" "${ROOT}/pyco-script/src/vm/vm.cpp"
     OUTPUT_VARIABLE sites
     RESULT_VARIABLE result
     ERROR_VARIABLE errors)
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "pyco_script coverage: compile_time_lines.py --coverage failed (${result}):\n${sites}${errors}")
+    message(FATAL_ERROR "pyco_script coverage: charging_lines.py --coverage failed (${result}):\n${sites}${errors}")
 endif()
 string(APPEND report "${sites}")
 

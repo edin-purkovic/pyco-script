@@ -20,7 +20,7 @@ namespace pyco_script
     namespace compile_time
     {
         // 18's limits of a constant expression's run (plans/006-abstraction 04 R7, R27): its steps, work charged among
-        // them at compile time (vm_compile_time.h), and the depth of its calls. The steps' limit is the measure's to
+        // them at compile time (vm_charging.h), and the depth of its calls. The steps' limit is the measure's to
         // set (R27); the tests read it here.
         constexpr uint64_t STEPS = uint64_t{1} << 31;
         constexpr uint32_t DEPTH = 1024;

@@ -1534,7 +1534,7 @@ namespace pyco_script
         value_t _string_value(_checker_t *checker, core::string_view_t text);
 
         // Compile-time evaluation's limits on folding (18, R38): what the strings and arrays that a compile's constant
-        // expressions make count together, held to the runs' own limit (vm::compile_time::MEMORY, AQ664), and the
+        // expressions make count together, held to the runs' own limit (vm::charging::MEMORY, AQ664), and the
         // pairs of elements their comparisons compare.
         constexpr uint64_t FOLD_STEPS_MOST = uint64_t{1} << 20;
 
@@ -1555,7 +1555,7 @@ namespace pyco_script
         bool _fold_values_within(_checker_t *checker, uint64_t count, source::range_t range);
         uint64_t _fold_text_room(const _checker_t *checker);
         // A fold's `bytes` compared, its steps those the compile's running count of compared bytes makes whole at the
-        // compile-time VM's byte rate (R24, R26), asked as `_fold_within` asks; none asked when they make none.
+        // charging VM's byte rate (R24, R26), asked as `_fold_within` asks; none asked when they make none.
         bool _fold_compared(_checker_t *checker, uint64_t bytes, source::range_t range);
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer);
         value_t _float_value(_checker_t *checker, float32_t as_float32, float64_t as_float64, const _float_detail_t &detail);

@@ -1380,8 +1380,11 @@ namespace pyco_script
     // the one before it left; where it holds a string, an array or a map it is lent as `owned`.
     //
     // A trap, or an element that holds a byte its type has no value for, ends the batch at that element: those before
-    // it are done, and `elements_done` says how many, so a host may go on after it. Until 04-2 no value from element to
-    // element holds a string, an array, a map or an interface's value.
+    // it are done, and `elements_done` says how many, so a host may go on after it.
+    //
+    // A value from element to element may hold a string, an array, a map or an interface's value: a `&mutable` one is
+    // lent as `owned`, and a result's are the host's to read until the next entry on the context has ended, as a call's
+    // are. A parameter that is a `span` is the same for every element.
     struct batch_value_t
     {
         argument_t value; // of the first element

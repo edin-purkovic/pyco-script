@@ -22,7 +22,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import handler_check  # noqa: E402
 
-# The compile entry's programs, compiled and never run: their loops run on the compile-time VM alone, whose handlers
+# The compile entry's programs, compiled and never run: their loops run on the charging VM alone, whose handlers
 # charge_measure.py holds.
 COMPILED_ALONE = {"compiled"}
 NO_FALL_THROUGH = {"jump", "return_values", "jump_table", "trap"}

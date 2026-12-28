@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-# tools/verification/compile_time_lines.py: the compile-time VM's second list (plans/006-abstraction 04 R25, R26, R28).
-# vm.cpp is built twice, the run's object with PYCO_SCRIPT_VM_COMPILE_TIME 0 and the compile-time one with it 1, and
+# tools/verification/charging_lines.py: the charging VM's second list (plans/006-abstraction 04 R25, R26, R28).
+# vm.cpp is built twice, the run's object with PYCO_SCRIPT_VM_CHARGING 0 and the compile-time one with it 1, and
 # every line that differs between them is one of the second list's forms. This prints the list, every use of every form
 # with the routine it stands in, each `#if` block and each `_charge_*` helper with its body's lines, so a changed charge
 # shows in the list's diff; and it refuses, exit 1, anything else that names the macro or a form:
-#   - the macro only as `#if PYCO_SCRIPT_VM_COMPILE_TIME` or `#if !PYCO_SCRIPT_VM_COMPILE_TIME`, never in `#ifdef`,
+#   - the macro only as `#if PYCO_SCRIPT_VM_CHARGING` or `#if !PYCO_SCRIPT_VM_CHARGING`, never in `#ifdef`,
 #     `#elif`, an expression or with an `#else`; vm.cpp's default (`#if !defined(...)` then `#define ... 0`) and a
-#     header's guard `#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)` (R26 (d), -Wundef) the only `defined` spellings;
-#   - a `#if PYCO_SCRIPT_VM_COMPILE_TIME` block one of: the forms' definitions, the namespace's open or close, a
+#     header's guard `#if !defined(PYCO_SCRIPT_VM_CHARGING)` (R26 (d), -Wundef) the only `defined` spellings;
+#   - a `#if PYCO_SCRIPT_VM_CHARGING` block one of: the forms' definitions, the namespace's open or close, a
 #     block of `_charge_*` helpers and nothing else, or one of the statement blocks R25 names (KNOWN_BLOCKS), by its
 #     routine;
-#   - a `#if !PYCO_SCRIPT_VM_COMPILE_TIME` block the forms' empty definitions or run-only functions (RUN_ONLY);
+#   - a `#if !PYCO_SCRIPT_VM_CHARGING` block the forms' empty definitions or run-only functions (RUN_ONLY);
 #   - a helper's parameters each a scalar by value or a pointer or a reference to const; a helper named only inside a
 #     form's argument or another helper (R26 (a));
 #   - each form where it may stand (FORMS' places): a handler's CHARGE in a row's body or `_execute`, a routine's
@@ -29,14 +29,14 @@
 #     in the routines KEPT_ROUTINES names; and, in every file that defines a function vm.cpp hands the run's allocator
 #     to (an argument, or a string builder made on it), an allocation from the heap (`heap_allocator()`, a null
 #     allocator), which the counting allocator would not see;
-# Usage: python3 -I tools/verification/compile_time_lines.py [--source <library's src>] <vm.cpp> [<header>...]
-#        python3 -I tools/verification/compile_time_lines.py --coverage <export.json> --reasons <file> <vm.cpp>
-#        python3 -I tools/verification/compile_time_lines.py --self-test [<tree>]
+# Usage: python3 -I tools/verification/charging_lines.py [--source <library's src>] <vm.cpp> [<header>...]
+#        python3 -I tools/verification/charging_lines.py --coverage <export.json> --reasons <file> <vm.cpp>
+#        python3 -I tools/verification/charging_lines.py --self-test [<tree>]
 # The library's sources, where the files handed the run's allocator are found, default to vm.cpp's grandparent.
 #
 # `--coverage` (006/05 R2) holds the charge sites, every use of a form that runs, to the generated programs:
 # <export.json> is `llvm-cov export` of the generator run's own profile. A site's count is the sum over the function
-# records of the compile-time object (their mangled names hold its namespace; the run object's, whose lines are the
+# records of the charging object (their mangled names hold its namespace; the run object's, whose lines are the
 # same, never count): of the expansion region at the form's own line and column, where its macro begins a statement, or
 # of the innermost code region around it, where it stands among a call's arguments. A routine made for several types has
 # a record for each, and they sum. A site at none fails unless <file> names it with its reason, a line
@@ -52,7 +52,7 @@ import re
 import sys
 import tempfile
 
-MACRO = 'PYCO_SCRIPT_VM_COMPILE_TIME'
+MACRO = 'PYCO_SCRIPT_VM_CHARGING'
 
 # Each form, and where it may stand: the kinds of place `_place` gives a line.
 FORMS = {
@@ -96,8 +96,8 @@ FORMS = {
 DECLARING = ('PYCO_SCRIPT_VM_STEPS_PARAMETERS', 'PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS', 'PYCO_SCRIPT_VM_STRETCHES')
 AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_STEPS_ARGUMENTS', 'PYCO_SCRIPT_VM_STEPS_PASSED', 'PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS',
                    'PYCO_SCRIPT_VM_STRING_COUNT', 'PYCO_SCRIPT_VM_ARRAY_COUNT', 'PYCO_SCRIPT_VM_MAP_COUNT', 'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR')
-# The compile-time object's namespace in a mangled name.
-COMPILE_TIME_RECORD = 'N11pyco_script2vm12compile_time'
+# The charging object's namespace in a mangled name.
+CHARGING_RECORD = 'N11pyco_script2vm8charging'
 # llvm-cov's region: its start's line and column, its end's, its count, its file's index in the record's files, the
 # file it expands to, and its kind, 0 code and 1 an expansion.
 CODE_REGION, EXPANSION_REGION = 0, 1
@@ -107,10 +107,10 @@ MACRO_PLACES = {('PYCO_SCRIPT_VM_BRANCH', None): ('handler', 'PYCO_SCRIPT_VM_BRA
 # The forms whose arguments may name a helper.
 CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_COUNT', 'PYCO_SCRIPT_VM_VALUE_CHARGE', 'PYCO_SCRIPT_VM_UNITS_ADD',
             'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE')
-# R25's statement blocks under `#if PYCO_SCRIPT_VM_COMPILE_TIME`, by the routine each stands in.
+# R25's statement blocks under `#if PYCO_SCRIPT_VM_CHARGING`, by the routine each stands in.
 KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)", '_map_row_counted': "the map row's budget (R25)",
                 '_open_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
-# R30's counting allocator, a compile-time block of these functions alone.
+# R30's counting allocator, a charging block of these functions alone.
 COUNTING = {'_owe', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
 # The one directive its block may hold, and its end (AQ596): moving storage (core/containers.h) asks again for the size a
 # block has, and that move is none of the run's.
@@ -129,7 +129,7 @@ NOT_ALLOCATING = {'allocate', 'reallocate', 'free', 'destroy', 'memcpy', 'memmov
 ALLOCATION = re.compile(r'\bcore::(allocate|reallocate)\s*\(\s*([^,]+?)\s*,')
 COUNTED_ALLOCATORS = {'context->run_allocator', 'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept)', 'counter->inner'}
 HEAP = re.compile(r'\bheap_allocator\s*\(\s*\)|\b(?:allocate|reallocate)\s*\(\s*(?:nullptr|0)\s*,|\.allocator\s*=\s*(?:nullptr|0)\b')
-# The functions the run's object alone defines, each under `#if !PYCO_SCRIPT_VM_COMPILE_TIME`.
+# The functions the run's object alone defines, each under `#if !PYCO_SCRIPT_VM_CHARGING`.
 # What the public header's functions call inside a call of the host's, which a constant's run never makes
 # (plans/007-boundary 02 B8), is all of it such.
 RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_room_for_made', '_is_between', '_begin_making', '_end_making', '_hold_made', '_moved_under', '_made_string', '_make_text', 'make_string',
@@ -216,7 +216,7 @@ class _Reader:
 
     def run(self):
         stack = []          # the open conditionals: (kind, number), kind 'on', 'off' or 'other'
-        block_kind = None   # the open compile-time block's kind
+        block_kind = None   # the open charging block's kind
         routine = '(file)'
         place = 'file'
         in_define = None    # the macro being defined, while its lines continue
@@ -253,9 +253,9 @@ class _Reader:
                     stack.append(('on', number))
                     block_kind = self._block_kind(number)
                     if block_kind is None:
-                        self.fail(number, f'a compile-time block that is none of the second list\'s kinds, in {routine}')
+                        self.fail(number, f'a charging block that is none of the second list\'s kinds, in {routine}')
                     elif block_kind == 'statements' and routine not in KNOWN_BLOCKS:
-                        self.fail(number, f'a compile-time statement block in {routine}, which R25 does not name')
+                        self.fail(number, f'a charging statement block in {routine}, which R25 does not name')
                     self.listed.append((number, routine, f'#if {MACRO} ({block_kind}{": " + KNOWN_BLOCKS[routine] if block_kind == "statements" and routine in KNOWN_BLOCKS else ""})'))
                 elif re.fullmatch(r'#if\s+!' + MACRO, stripped):
                     stack.append(('off', number))
@@ -268,7 +268,7 @@ class _Reader:
                 continue
             if stripped.startswith('#else') or stripped.startswith('#elif'):
                 if stack and stack[-1][0] in ('on', 'off'):
-                    self.fail(number, 'an #else or #elif of a compile-time block')
+                    self.fail(number, 'an #else or #elif of a charging block')
                 continue
             if stripped.startswith('#endif'):
                 if stack:
@@ -449,7 +449,7 @@ class _Reader:
         text = [b for b in body if b != '']
         if text and all(b.startswith('#define PYCO_SCRIPT_VM_') or not b.startswith('#') for b in text) and text[0].startswith('#define PYCO_SCRIPT_VM_'):
             return 'forms'
-        if text == ['namespace compile_time', '{'] or text == ['namespace compile_time {'] or text == ['} // namespace compile_time'] or text == ['}']:
+        if text == ['namespace charging', '{'] or text == ['namespace charging {'] or text == ['} // namespace charging'] or text == ['}']:
             return 'namespace'
         if text and HELPER.match('        ' + text[0]):
             return 'helpers'
@@ -459,7 +459,7 @@ class _Reader:
         return 'statements' if text else None
 
     def _off_kind(self, start):
-        # A `#if !PYCO_SCRIPT_VM_COMPILE_TIME` block's kind: the forms' empty definitions, or functions of RUN_ONLY,
+        # A `#if !PYCO_SCRIPT_VM_CHARGING` block's kind: the forms' empty definitions, or functions of RUN_ONLY,
         # each whole, its comment before it.
         body = []
         for raw in self.lines[start:]:
@@ -577,7 +577,7 @@ def check(paths, source=None):
             print(line)
     for failure in failures:
         print(f'REFUSED {failure}')
-    print(f'compile_time_lines: {"refused, " + str(len(failures)) + " finding(s)" if failures else "held"}')
+    print(f'charging_lines: {"refused, " + str(len(failures)) + " finding(s)" if failures else "held"}')
     return 1 if failures else 0
 
 
@@ -587,7 +587,7 @@ class _Site:
         self.short = form[len('PYCO_SCRIPT_VM_'):]
         self.name = ''   # `<routine> <form>`, with `#<k>` where the routine uses the form more than once
         self.count = 0
-        self.held = False  # in any record of the compile-time object
+        self.held = False  # in any record of the charging object
 
 
 def _sites(vm):
@@ -603,11 +603,11 @@ def _sites(vm):
 
 
 def _count_sites(sites, export, vm):
-    # Each site's count, summed over the compile-time object's records. How many such records the export holds.
+    # Each site's count, summed over the charging object's records. How many such records the export holds.
     ending = '/'.join(os.path.abspath(vm).split(os.sep)[-4:])  # pyco-script/src/vm/vm.cpp
     records = 0
     for function in export['data'][0]['functions']:
-        if COMPILE_TIME_RECORD not in function['name']:
+        if CHARGING_RECORD not in function['name']:
             continue
         records += 1
         files = {index for index, name in enumerate(function['filenames']) if name == ending or name.endswith('/' + ending)}
@@ -663,7 +663,7 @@ def coverage(export_path, reasons_path, vm):
     sites = _sites(vm)
     records = _count_sites(sites, json.load(open(export_path)), vm)
     if records == 0:
-        failures.append(f'{export_path} holds no function of the compile-time object')
+        failures.append(f'{export_path} holds no function of the charging object')
     reasons = _read_reasons(reasons_path, sites, failures)
     for site in sites:
         reason = reasons.get(site.name)
@@ -675,7 +675,7 @@ def coverage(export_path, reasons_path, vm):
     for failure in failures:
         print(f'REFUSED {failure}')
     none = sum(1 for site in sites if site.count == 0)
-    print(f'compile_time_lines coverage: {len(sites)} charge sites over {records} records of the compile-time object, {none} at none, {len(reasons)} named with a reason: ' + (f'refused, {len(failures)} finding(s)' if failures else 'held'))
+    print(f'charging_lines coverage: {len(sites)} charge sites over {records} records of the charging object, {none} at none, {len(reasons)} named with a reason: ' + (f'refused, {len(failures)} finding(s)' if failures else 'held'))
     return 1 if failures else 0
 
 
@@ -684,7 +684,7 @@ def _coverage_self_test(tree, scratch, failed):
     vm = os.path.join(tree, 'pyco-script', 'src', 'vm', 'vm.cpp')
     source = '/elsewhere/pyco-script/src/vm/vm.cpp'
     sites = _sites(vm)
-    record = '_ZN11pyco_script2vm12compile_timeL9_plantedEv'
+    record = '_ZN11pyco_script2vm8chargingL9_plantedEv'
     of_run = '_ZN11pyco_script2vmL9_plantedEv'
     once = [s for s in sites if '#' not in s.name and s.form not in AMONG_ARGUMENTS]
     among = [s for s in sites if s.form in AMONG_ARGUMENTS]
@@ -718,7 +718,7 @@ def _coverage_self_test(tree, scratch, failed):
         ('a site the run object alone ran', [function(record, but_one), function(of_run, ran)], '', f'`{one.name}` ran for no generated program'),
         ('a routine made twice, one of them run', [function(record, but_one), function(record, ran, [one])], '', None),
         ('a site\'s line run in another file', [function(record, but_one), function(record, ran, [one], '/elsewhere/other.cpp')], '', f'`{one.name}` ran for no generated program'),
-        ('no record of the compile-time object', [function(of_run, ran)], '', 'holds no function of the compile-time object'),
+        ('no record of the charging object', [function(of_run, ran)], '', 'holds no function of the charging object'),
     ]
     export_path = os.path.join(scratch, 'export.json')
     reasons_path = os.path.join(scratch, 'reasons.txt')
@@ -765,8 +765,8 @@ def self_test(tree=None):
             run(source.replace(old, new, count), label, expect)
         anchor = '        static uint64_t _charge_order(uint64_t first, uint64_t second)'
         plant(anchor, '        static uint64_t _charge_order(uint64_t first, uint64_t second, uint8_t *written)', 'a helper with a pointer to non-const', 'neither a scalar')
-        plant('#if !PYCO_SCRIPT_VM_COMPILE_TIME\n#define PYCO_SCRIPT_VM_CHARGE(units)\n', '#ifdef PYCO_SCRIPT_VM_COMPILE_TIME\n#define PYCO_SCRIPT_VM_CHARGE(units)\n', 'the macro in an #ifdef', 'outside the second list')
-        plant('#if PYCO_SCRIPT_VM_COMPILE_TIME\n                // The text form\'s room', '#if PYCO_SCRIPT_VM_COMPILE_TIME\n#else\n#endif\n#if PYCO_SCRIPT_VM_COMPILE_TIME\n                // The text form\'s room', 'an #else of a block', '#else')
+        plant('#if !PYCO_SCRIPT_VM_CHARGING\n#define PYCO_SCRIPT_VM_CHARGE(units)\n', '#ifdef PYCO_SCRIPT_VM_CHARGING\n#define PYCO_SCRIPT_VM_CHARGE(units)\n', 'the macro in an #ifdef', 'outside the second list')
+        plant('#if PYCO_SCRIPT_VM_CHARGING\n                // The text form\'s room', '#if PYCO_SCRIPT_VM_CHARGING\n#else\n#endif\n#if PYCO_SCRIPT_VM_CHARGING\n                // The text form\'s room', 'an #else of a block', '#else')
         plant(anchor, '        static uint64_t _charge_extra_t = 0;\n' + anchor, 'another definition under a helper block', 'other than a helper')
         plant('            return _text_length(separator) == 0 ? 0 : _charge_search(text, separator);', '            return _text_length(separator) == 0 ? 0 : _charge_search(text, separator);', 'a helper calling a helper (allowed)', None)
         plant('        int32_t order = _text_order(', '        uint64_t misused = _charge_order(0, 0); \\\n        int32_t order = _text_order(', 'a helper named outside a charge, in a handler', 'outside a charge')
@@ -805,16 +805,16 @@ def self_test(tree=None):
         run(source[:at] + '\n            PYCO_SCRIPT_VM_CHARGE(1)\n' + source[at:], 'CHARGE in a stepped routine', 'where it may not stand')
         run(source[:at] + '\n            PYCO_SCRIPT_VM_ARRIVED\n' + source[at:], 'ARRIVED in a stepped routine', 'where it may not stand')
         run(source[:at] + '\n            PYCO_SCRIPT_VM_STEP_GIVEN_BACK\n' + source[at:], 'STEP_GIVEN_BACK in a stepped routine', 'where it may not stand')
-        plant('#if !PYCO_SCRIPT_VM_COMPILE_TIME\n        core::string_view_t dispatch_name()', '#if !PYCO_SCRIPT_VM_COMPILE_TIME\n        static uint32_t _run_only_extra = 0;\n        core::string_view_t dispatch_name()', 'a run-only block with another definition', 'run-only block')
-        plant('#if PYCO_SCRIPT_VM_COMPILE_TIME\n                // The text form\'s room', '                // The text form\'s room', 'an unbalanced block (control of the next plant)', None)
+        plant('#if !PYCO_SCRIPT_VM_CHARGING\n        core::string_view_t dispatch_name()', '#if !PYCO_SCRIPT_VM_CHARGING\n        static uint32_t _run_only_extra = 0;\n        core::string_view_t dispatch_name()', 'a run-only block with another definition', 'run-only block')
+        plant('#if PYCO_SCRIPT_VM_CHARGING\n                // The text form\'s room', '                // The text form\'s room', 'an unbalanced block (control of the next plant)', None)
         reserve = '            uint32_t length = _array_length(_word_at(slot));\n            uint64_t room = count > length ? count : length;'
-        plant(reserve, reserve + '\n#if PYCO_SCRIPT_VM_COMPILE_TIME\n            *steps += 1;\n#endif', 'a statement block in a routine R25 does not name', 'which R25 does not name')
+        plant(reserve, reserve + '\n#if PYCO_SCRIPT_VM_CHARGING\n            *steps += 1;\n#endif', 'a statement block in a routine R25 does not name', 'which R25 does not name')
         compare = '        int32_t order = _text_order('
         for text, label in (('PYCO_SCRIPT_VM_OPERATION_UNITS(x)', 'OPERATION_UNITS in a handler'), ('PYCO_SCRIPT_VM_UNITS_ARGUMENT(&x)', 'UNITS_ARGUMENT in a handler'),
                             ('PYCO_SCRIPT_VM_ROUTINE_SETTLE(x, 1, 0)', 'ROUTINE_SETTLE in a handler'), ('PYCO_SCRIPT_VM_VALUE_CHARGE(1, 0)', 'VALUE_CHARGE in a handler')):
             plant(compare, '        ' + text + ' \\\n' + compare, label, 'where it may not stand')
         hdr = open(header).read()
-        run(source, 'a header\'s guard by #ifdef', 'outside the second list', hdr.replace('#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)', '#ifndef PYCO_SCRIPT_VM_COMPILE_TIME', 1))
+        run(source, 'a header\'s guard by #ifdef', 'outside the second list', hdr.replace('#if !defined(PYCO_SCRIPT_VM_CHARGING)', '#ifndef PYCO_SCRIPT_VM_CHARGING', 1))
         # R30's count: a write to its members elsewhere, a second increment, an allocation the counting allocator does
         # not see, and another function in its block.
         give = '            if (context->counter != nullptr && !_charge(context->counter, units, kept))'
@@ -855,8 +855,8 @@ def self_test(tree=None):
                 failed.append(f'a heap allocation in the text writer: not refused: {found[:3]}')
         _coverage_self_test(tree, scratch, failed)
     for failure in failed:
-        print(f'compile_time_lines self-test: FAILED: {failure}')
-    print('compile_time_lines self-test: ' + ('passed' if not failed else 'FAILED'))
+        print(f'charging_lines self-test: FAILED: {failure}')
+    print('charging_lines self-test: ' + ('passed' if not failed else 'FAILED'))
     return 1 if failed else 0
 
 
@@ -870,6 +870,6 @@ if __name__ == '__main__':
     if len(arguments) >= 2 and arguments[0] == '--source':
         given_source, arguments = arguments[1], arguments[2:]
     if not arguments:
-        print('usage: compile_time_lines.py [--source <src>] <vm.cpp> [<header>...] | --coverage <export.json> --reasons <file> <vm.cpp> | --self-test [<tree>]')
+        print('usage: charging_lines.py [--source <src>] <vm.cpp> [<header>...] | --coverage <export.json> --reasons <file> <vm.cpp> | --self-test [<tree>]')
         sys.exit(2)
     sys.exit(check(arguments, given_source))

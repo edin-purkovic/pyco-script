@@ -10328,7 +10328,7 @@ namespace pyco_script
 
         // ---- work run at compile time (plans/006-abstraction 05 R1, AQ670) ------------------------------------------
         //
-        // The compile-time VM runs a program's constants alone, so what those compute is all it meets of the program.
+        // The charging VM runs a program's constants alone, so what those compute is all it meets of the program.
         // Two functions, each called by a constant and by the run and held one value, do there what a run does
         // elsewhere:
         // - `o_<n>`, every operation on operands of one drawn scalar type, its operators, its comparisons as values and

@@ -6,7 +6,7 @@
 // A step is an instruction executed. A charge is what an operation costs besides: a fixed one, by the row and the
 // operand that selects its work, and one by each unit of work that grows with a run's data, at the unit's rate. So a
 // run's steps bound its time whatever its work. The first two are summed ahead of a run, over each straight stretch of
-// a program's code (06 G5, `verified_program_t`); the compile-time VM charges the third as a run comes to it.
+// a program's code (06 G5, `verified_program_t`); the charging VM charges the third as a run comes to it.
 
 #include "bytecode.h"
 

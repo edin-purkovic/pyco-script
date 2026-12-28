@@ -1,6 +1,6 @@
 #pragma once
-// core/counted_numbers.h - the float parsers with their exact path's work counted, for the compile-time VM alone
-// (plans/006-abstraction 04 R24, R28, AQ510). vm_compile_time.h includes it, never vm.h, so the run's VM, which
+// core/counted_numbers.h - the float parsers with their exact path's work counted, for the charging VM alone
+// (plans/006-abstraction 04 R24, R28, AQ510). vm_charging.h includes it, never vm.h, so the run's VM, which
 // never counts, reads none of it (R25). Each is numbers.h's parser of the same name, whose result it gives exactly,
 // and adds to `*places`, saturating, the work of each exact comparison its rounding takes when Eisel-Lemire's product
 // cannot decide (a decimal near a halfway point): the significant digits it reads into a big integer, at most 769 for

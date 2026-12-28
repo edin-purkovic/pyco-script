@@ -1,4 +1,4 @@
-// tests/vm/charge_tests.cpp - the compile-time VM's charges counted by hand (plans/006-abstraction 04 R24 to R28):
+// tests/vm/charge_tests.cpp - the charging VM's charges counted by hand (plans/006-abstraction 04 R24 to R28):
 // each routine that lends its count to its caller reaching the budget through that count alone, a key's bytes by its
 // parts, and the limit's edge on both objects of vm.cpp.
 //
@@ -17,7 +17,7 @@
 
 #include "differential/each_row.h"
 
-#include <pyco-script/src/vm/vm_compile_time.h>
+#include <pyco-script/src/vm/vm_charging.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +25,7 @@
 using namespace pyco_script;
 using bytecode::CHARGES;
 using bytecode::steps_of;
-namespace charges = pyco_script::vm::compile_time;
+namespace charges = pyco_script::vm::charging;
 
 namespace
 {
@@ -118,11 +118,11 @@ namespace
         bytecode::trap_t trap;
         uint64_t steps;
         uint32_t offset;  // the trapping instruction's word offset
-        uint64_t pending; // what the compile-time VM's last rows owe, not settled at the run's end (R30, AQ517)
+        uint64_t pending; // what the charging VM's last rows owe, not settled at the run's end (R30, AQ517)
     };
 
-    // `function` of `program` run once on the compile-time VM or the run's, with `budget`: 0 none, every step counted;
-    // on the compile-time VM with a count whose limit is `limit` (R6), which counts its blocks made (R30).
+    // `function` of `program` run once on the charging VM or the run's, with `budget`: 0 none, every step counted;
+    // on the charging VM with a count whose limit is `limit` (R6), which counts its blocks made (R30).
     _ran_t _run_limited(test::context_t *context, const bytecode::verified_program_t *program, uint32_t function, const uint64_t *arguments, uint32_t count, bool compile_time, uint64_t budget, uint64_t limit)
     {
         vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = budget, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
@@ -200,7 +200,7 @@ namespace
         return held;
     }
 
-    // One program's case: its E at `first` arguments less its E at `second`, on the compile-time VM, is `expected`;
+    // One program's case: its E at `first` arguments less its E at `second`, on the charging VM, is `expected`;
     // on the run's VM 0; and the edge holds at `first`, on both.
     void _counted(test::context_t *context, const char *text, const uint64_t *first, const uint64_t *second, uint32_t count, uint64_t expected, const char *name)
     {
@@ -222,7 +222,7 @@ namespace
         bool ran = found[0][0].held && found[0][1].held && found[1][0].held && found[1][1].held;
         uint64_t charged = found[0][0].operation - found[0][1].operation;
         bool counted = ran && found[0][0].operation >= found[0][1].operation && charged == expected && found[1][0].operation == found[1][1].operation;
-        printf("pyco-script-vm-tests: %s: the compile-time VM %llu steps apart, by hand %llu; the run's VM %llu and %llu\n", name, static_cast<unsigned long long>(charged), static_cast<unsigned long long>(expected),
+        printf("pyco-script-vm-tests: %s: the charging VM %llu steps apart, by hand %llu; the run's VM %llu and %llu\n", name, static_cast<unsigned long long>(charged), static_cast<unsigned long long>(expected),
                static_cast<unsigned long long>(found[1][0].operation), static_cast<unsigned long long>(found[1][1].operation));
         PYCO_SCRIPT_CHECK(context, counted);
         if (ran)
@@ -235,7 +235,7 @@ namespace
         destroy(&built);
     }
 
-    // Two programs' E apart at `given`, on the compile-time VM, is `expected`, on the run's 0; and the edge holds for
+    // Two programs' E apart at `given`, on the charging VM, is `expected`, on the run's 0; and the edge holds for
     // the first, on both. A step more or fewer is `expected` too: what rows owe is one sum with all owed since the
     // count was last held to its budget, rounded down once (07/06), so the same units may make a step more in one
     // program than in the other. The least unit owed, a visit, is 9.
@@ -255,7 +255,7 @@ namespace
         bool ran = found[0][0].held && found[0][1].held && found[1][0].held && found[1][1].held;
         uint64_t charged = found[0][0].operation - found[0][1].operation;
         bool counted = ran && found[0][0].operation >= found[0][1].operation && charged + 1 >= expected && charged <= expected + 1 && found[1][0].operation == found[1][1].operation;
-        printf("pyco-script-vm-tests: %s: the compile-time VM %llu steps apart, by hand %llu; the run's VM %llu and %llu\n", name, static_cast<unsigned long long>(charged), static_cast<unsigned long long>(expected),
+        printf("pyco-script-vm-tests: %s: the charging VM %llu steps apart, by hand %llu; the run's VM %llu and %llu\n", name, static_cast<unsigned long long>(charged), static_cast<unsigned long long>(expected),
                static_cast<unsigned long long>(found[1][0].operation), static_cast<unsigned long long>(found[1][1].operation));
         PYCO_SCRIPT_CHECK(context, counted);
         if (ran)
@@ -287,7 +287,7 @@ namespace
         }
     }
 
-    // Two programs' case, keys of one place against keys apart: their E apart at `arguments`, on the compile-time VM,
+    // Two programs' case, keys of one place against keys apart: their E apart at `arguments`, on the charging VM,
     // is `expected`, on the run's 0; and the edge holds for the one place's, on both.
     void _placed(test::context_t *context, uint32_t keys, const char *signature, const char *body, const uint64_t *given, uint32_t count, uint64_t expected, const char *name)
     {
@@ -748,7 +748,7 @@ void a_reversal_in_place_is_charged_its_swapped_bytes(test::context_t *context)
         }
     }
     uint64_t charged = ran[0][0].steps - ran[0][1].steps;
-    printf("pyco-script-vm-tests: a fixed array of 4,096 bytes reversed in place: the compile-time VM %llu steps over its zeroing alone, by hand %llu; the run's VM %llu and %llu\n", static_cast<unsigned long long>(charged),
+    printf("pyco-script-vm-tests: a fixed array of 4,096 bytes reversed in place: the charging VM %llu steps over its zeroing alone, by hand %llu; the run's VM %llu and %llu\n", static_cast<unsigned long long>(charged),
            static_cast<unsigned long long>(expected), static_cast<unsigned long long>(ran[1][0].steps), static_cast<unsigned long long>(ran[1][1].steps));
     PYCO_SCRIPT_CHECK(context, ran[0][0].steps >= ran[0][1].steps && charged == expected && ran[1][0].steps == ran[1][1].steps);
     for (uint32_t object = 0; object < 2; object++)
@@ -1033,7 +1033,7 @@ void a_block_made_is_charged_where_the_count_is_held(test::context_t *context)
     // stands before the function's return. Three lists each let go of what stood in their slot, a count, and make a
     // block, floor(3 x (9603 + 66359) / 1024) = 222: so 222 budgets in a row, from the
     // run's own steps down, end at that return, and one fewer ends at the first row that charges its data, since the
-    // whole stretch is counted by then. On the compile-time VM.
+    // whole stretch is counted by then. On the charging VM.
     constexpr uint32_t BUDGETS = 230;
     const char *text = "work :: function(on int) int {\n    one := [on]\n    two := [on]\n    three := [on]\n    return one.length() + two.length() + three.length()\n}\n\nmain :: function() int {\n    return work(0)\n}\n";
     built_program_t built = {};

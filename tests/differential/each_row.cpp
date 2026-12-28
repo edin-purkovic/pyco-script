@@ -1,10 +1,10 @@
-// differential/each_row.cpp - each_row.h: vm.cpp built a third time, as vm_compile_time.cpp builds it, in a namespace
+// differential/each_row.cpp - each_row.h: vm.cpp built a third time, as vm_charging.cpp builds it, in a namespace
 // of its own, by the switch, which every compiler has.
 
-#define PYCO_SCRIPT_VM_COMPILE_TIME 1
+#define PYCO_SCRIPT_VM_CHARGING 1
 #define PYCO_SCRIPT_VM_SWITCH_DISPATCH 1
-#define compile_time each_row
-#include <pyco-script/src/vm/vm_compile_time.h>
+#define charging each_row
+#include <pyco-script/src/vm/vm_charging.h>
 
 #include "each_row.h"
 

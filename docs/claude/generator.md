@@ -81,7 +81,7 @@ dispatch in fewer than 5, with its reason; the coverage run fails on any other s
 
 ## What compile time reaches (plans/006-abstraction 05 R1, R2)
 
-The compile-time VM runs a program's constants alone. Two functions do there what a run does elsewhere (AQ670), each
+The charging VM runs a program's constants alone. Two functions do there what a run does elsewhere (AQ670), each
 called by a constant and by the run and held one value, each in half of the programs that plant no trap:
 
 - **every operation of one drawn scalar type:** its operators, its comparisons as values and as branches, against a
@@ -90,7 +90,7 @@ called by a constant and by the run and held one value, each in half of the prog
 - **the statements of the program's own families,** each drawn one time in two: the fixed, tree, wide, counter, span,
   vector and reach families. The same case holds each one's steps under a sixteenth of the tests' limit.
 
-The coverage run counts the compile-time VM's dispatches a generated program, as it counts the run's, at the same
+The coverage run counts the charging VM's dispatches a generated program, as it counts the run's, at the same
 floor. `tests/coverage/compile_time_unreached.txt` lists each name under it with a mark: `none:`, no source reaches it
 at compile time, or `gap:`, the generator doesn't draw it and a case does. `tests/coverage/charge_sites_unreached.txt`
 lists, with the same marks, each line that pays for work and that no generated constant ran.

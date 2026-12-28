@@ -3,7 +3,7 @@
 # edit that leaves a parameter unused or compares a value with itself is refused by the build's -Werror, and a trial
 # learns so only after its base (006/05-2: WHL8 and VWH4, each a rerun). Every source an edit changes is compiled by the
 # tree's own debug command with no object written; an edited header or .inc, by each source of its directory; and an
-# edited source that another includes, by that one too, as vm.cpp by vm_compile_time.cpp, which turns on code the run's
+# edited source that another includes, by that one too, as vm.cpp by vm_charging.cpp, which turns on code the run's
 # VM has not (006/05-3: MBC5 left a variable unused there alone, and its build failed in the milestone's table). The edit
 # reaches the compiler through an overlay file (clang's -ivfsoverlay), so the tree is only read, and a run may share it.
 # Usage: python3 -I rows_compile.py <tree with a configured debug build> <rows file> [<row>...]
@@ -11,7 +11,7 @@
 #   and not compiled. It prints each row refused with its first errors, and ends 1.
 #        python3 -I rows_compile.py --self-test <tree with a configured debug build>
 #   five planted rows: one that compiles, one that compares a value with itself, one that leaves a parameter unused, one in
-#   a header whose sources refuse it, and one in the VM's source that only the compile-time VM's refuses.
+#   a header whose sources refuse it, and one in the VM's source that only the charging VM's refuses.
 import concurrent.futures, json, os, re, shlex, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))

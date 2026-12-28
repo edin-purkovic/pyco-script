@@ -2896,7 +2896,7 @@ namespace pyco_script
         bool map_keys_equal(const verified_program_t *verified, uint32_t type, const uint8_t *left, const uint8_t *right);
         // What a key's hash or comparison reads, by the same walk (plans/006-abstraction 04 R24, AQ502, AQ517): its
         // bytes, 8 for each scalar part, an enum's tag included, and each string part's length; and the turns the walk
-        // takes over a record's parts, a scalar's or a string's own key taking none. What the compile-time VM charges
+        // takes over a record's parts, a scalar's or a string's own key taking none. What the charging VM charges
         // for a key hashed, and twice of for one compared; it reads the key and changes nothing.
         struct map_key_size_t
         {

@@ -9,7 +9,7 @@
 // and k2 its second doubled until that compile alone takes `--seconds` (0.25), the last count before a refusal, so
 // the difference is long against the timer's noise; a kind refused at its own counts FAILED. Then the time a unit,
 // how many loop iterations a unit costs, and the rate over 1024 R27's rule gives it. Beside it, the steps an
-// iteration costs as the compile-time VM counts them, exact, from `work` run at the two counts on that VM with no
+// iteration costs as the charging VM counts them, exact, from `work` run at the two counts on that VM with no
 // budget (R25), and so the time a charged step; the slowest kind's time a step gives the table of candidate limits.
 // A kind's count passes the step limit, so its timed compiles set the limit past every count by the test mode
 // (`compile_options_t::compile_time_steps`); its counted ones keep the tests' lowered limit.
@@ -42,7 +42,7 @@
 #include <pyco-script/src/bytecode/bytecode.h>
 #include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/core/math.h>
-#include <pyco-script/src/vm/vm_compile_time.h>
+#include <pyco-script/src/vm/vm_charging.h>
 
 #include <math.h>
 #include <stdint.h>
@@ -116,7 +116,7 @@ namespace
     {
         bool compiled;
         uint64_t nanoseconds;
-        uint64_t steps;  // its constants', as the compile-time VM counts them
+        uint64_t steps;  // its constants', as the charging VM counts them
         uint64_t faults; // the page faults of the compile whose time it is
     };
 
@@ -237,7 +237,7 @@ namespace
         }
         bool planted_refused = true;
         // A fixed charge of none has no figure a plant can move: its kind holds its instructions alone.
-        if (kind.charges[0].rate != nullptr && vm::compile_time::steps_of(kind.charges[0].units, kind.charges[0].rate->per_1024) != 0)
+        if (kind.charges[0].rate != nullptr && vm::charging::steps_of(kind.charges[0].units, kind.charges[0].rate->per_1024) != 0)
         {
             bool doubled = constant_kind_check(kind, charged, 2, 1).held;
             bool halved = constant_kind_check(kind, charged, 1, 2).held;
@@ -836,7 +836,7 @@ int main(int argc, char **argv)
             failed++;
             continue;
         }
-        // An iteration's time, and its steps as the compile-time VM counts them, exact: its time a charged step.
+        // An iteration's time, and its steps as the charging VM counts them, exact: its time a charged step.
         double iteration = (static_cast<double>(second.nanoseconds) - static_cast<double>(first.nanoseconds)) / (count - kind.first) / 1e9;
         uint64_t charged = _steps_an_iteration(&source, kind);
         double step = charged == 0 ? 0 : iteration / static_cast<double>(charged);

@@ -145,12 +145,12 @@ namespace pyco_script
         // A context's compile-time count (plans/006-abstraction 04 R6, X10): what a constant's run makes, in the
         // language's terms, held to 18's memory limit. `base` is the compile's own, what its constants hold so far;
         // `used` what the run holds alive, each string's, array's, map's and interface value's block by its type's
-        // layout (vm_compile_time.h, AQ664) and an operation's scratch by its bytes, given back as each is freed;
+        // layout (vm_charging.h, AQ664) and an operation's scratch by its bytes, given back as each is freed;
         // `kept` what the context made and keeps from run to run, its frames' memory in bytes and its stacks'
         // registers and frames. A make that would take their sum past `limit` is refused, as its allocator's refusal
         // is, and sets `past`. It is read only where storage is made and released, never in `_execute`'s primary
         // handlers; a run's context at run time has none.
-        // The last four are the compile-time object's alone (R30's block made, AQ517): `owed` is what a row's work
+        // The last four are the charging object's alone (R30's block made, AQ517): `owed` is what a row's work
         // owes that has no steps to charge, in 1024ths of a step, each block made and each turn of a counting walk
         // at its rate; where the count is next held to its budget it is charged and set back to none, the entry's
         // return last. A constant's run allocates through `counting`, which forwards to `inner`, the run's allocator,
@@ -226,7 +226,7 @@ namespace pyco_script
         struct batch_t
         {
             // The next element from the return of the one before, or null where the batch has ended (`batch_ended`): by
-            // the record, since the compile-time VM's `_execute` is this text too and it runs no batch.
+            // the record, since the charging VM's `_execute` is this text too and it runs no batch.
             const uint32_t *(*next)(context_t *context);
             const batch_value_t *spans; // as the host gave them, for the entries that come to stand inside this one
             uint32_t count;
@@ -371,11 +371,11 @@ namespace pyco_script
             uint32_t trap_frames;
         };
 
-        // The functions below are the run's VM's (vm.cpp.o). The compile-time VM (vm_compile_time.h,
-        // plans/006-abstraction 04 R25) is vm.cpp built again with PYCO_SCRIPT_VM_COMPILE_TIME, which its wrapper alone
-        // defines, and defines the same functions in `vm::compile_time`; there these declarations are left out, so no
+        // The functions below are the run's VM's (vm.cpp.o). The charging VM (vm_charging.h,
+        // plans/006-abstraction 04 R25) is vm.cpp built again with PYCO_SCRIPT_VM_CHARGING, which its wrapper alone
+        // defines, and defines the same functions in `vm::charging`; there these declarations are left out, so no
         // call of the file's finds the run's VM's by its `context_t` argument, and none can call into it.
-#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
+#if !defined(PYCO_SCRIPT_VM_CHARGING)
         // A context with its first stacks; false when the allocator refused them, the context then holding nothing.
         [[nodiscard]] bool create(const options_t &options, context_t *context);
         void destroy(context_t *context);
@@ -392,7 +392,7 @@ namespace pyco_script
         void interrupt(context_t *context);
 #endif
 
-#if PYCO_SCRIPT_COVERAGE && !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
+#if PYCO_SCRIPT_COVERAGE && !defined(PYCO_SCRIPT_VM_CHARGING)
         // How many times each row of the opcode table was dispatched, by every context of the process, by
         // bytecode::opcode_t (plans/003 10 R5): the coverage preset's alone, which the test runner writes out at exit.
         core::view_t<const uint64_t> code_counts();
@@ -415,7 +415,7 @@ namespace pyco_script
         // that stands has the number.
         [[nodiscard]] bool find_given(const context_t *context, uint64_t number, uint32_t index, entered_t *entered, const bytecode::verified_program_t **program);
 
-#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
+#if !defined(PYCO_SCRIPT_VM_CHARGING)
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, each canonical for
         // its parameter's type, and writes its results' bits to `results`, which holds as many as the function's
         // results. An address parameter's argument is the address of a struct of its slot's record, aligned as it is: a
@@ -490,7 +490,7 @@ namespace pyco_script
         uint32_t call_offset(const context_t *context, const bytecode::verified_program_t *program, uint32_t frame);
 #endif
 
-#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
+#if !defined(PYCO_SCRIPT_VM_CHARGING)
         // ---- for the header's functions a host calls inside a call (plans/007-boundary 02 Q1) -----------------------
         //
         // What makes, counts or moves a value is the VM's, so all of it is here and the header's functions only read a
@@ -548,7 +548,7 @@ namespace pyco_script
             uint32_t offset;
             source::range_t range;
         };
-#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
+#if !defined(PYCO_SCRIPT_VM_CHARGING)
         trap_place_t trap_place(const context_t *context);
         // The same of the host's call in progress: where in the script it was called from (B3).
         trap_place_t host_call_place(const context_t *context);

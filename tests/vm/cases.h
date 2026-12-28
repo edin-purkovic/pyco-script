@@ -56,7 +56,7 @@ void strings_functions_scale_linearly(pyco_script::test::context_t *context);
 void strings_results_share_their_text(pyco_script::test::context_t *context);
 void appends_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 void pushes_grow_their_room_by_doubling(pyco_script::test::context_t *context);
-// charge_tests.cpp: the compile-time VM's charges counted by hand (plans/006-abstraction 04 R24 to R28).
+// charge_tests.cpp: the charging VM's charges counted by hand (plans/006-abstraction 04 R24 to R28).
 void a_struct_keys_bytes_are_its_parts(pyco_script::test::context_t *context);
 void a_lone_counted_value_owes_its_count(pyco_script::test::context_t *context);
 void elements_charged_by_their_number_owe_no_count(pyco_script::test::context_t *context);

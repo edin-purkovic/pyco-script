@@ -10,7 +10,7 @@
 #include <pyco-script/src/compile_time/compile_time.h>
 #if PYCO_SCRIPT_COVERAGE
 #include <pyco-script/src/vm/vm.h>
-#include <pyco-script/src/vm/vm_compile_time.h>
+#include <pyco-script/src/vm/vm_charging.h>
 #endif
 
 #include <stdio.h>
@@ -644,7 +644,7 @@ bool work_ratios_measure = false;
 // 005/11 R4: each row's, built-in's and parser type's count of the programs that dispatched it, counted inside this
 // process as the coverage run's counts are (test.cpp, PYCO_SCRIPT_CODE_COUNTS), by the counts' growth over each input.
 // Its names are the counts file's: a row's, `string_call.<built-in>`, `string_call.parse_int.<T>`, and each of them
-// again after `compile_time.` for the compile-time VM's (006/05 R1): a program's constants run while it compiles,
+// again after `compile_time.` for the charging VM's (006/05 R1): a program's constants run while it compiles,
 // inside its input, so what they dispatch counts for it.
 struct _program_counts_t
 {
@@ -653,10 +653,10 @@ struct _program_counts_t
     uint32_t inputs;
 };
 
-// The process's counts, rows then built-ins then parsers, the run's VM's and then the compile-time VM's, into `into`.
+// The process's counts, rows then built-ins then parsers, the run's VM's and then the charging VM's, into `into`.
 static bool _all_counts(core::array_t<uint64_t> *into)
 {
-    core::view_t<const uint64_t> parts[6] = {vm::code_counts(), vm::built_in_counts(), vm::parse_counts(), vm::compile_time::code_counts(), vm::compile_time::built_in_counts(), vm::compile_time::parse_counts()};
+    core::view_t<const uint64_t> parts[6] = {vm::code_counts(), vm::built_in_counts(), vm::parse_counts(), vm::charging::code_counts(), vm::charging::built_in_counts(), vm::charging::parse_counts()};
     core::clear(into);
     for (uint32_t part = 0; part < 6; part++)
     {

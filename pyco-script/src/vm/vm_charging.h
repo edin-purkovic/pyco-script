@@ -1,10 +1,10 @@
 #pragma once
-// vm/vm_compile_time.h - the compile-time VM (plans/006-abstraction 04 R25): vm.cpp built a second time, by
-// vm_compile_time.cpp, with PYCO_SCRIPT_VM_COMPILE_TIME 1, so every definition of the file is in `vm::compile_time`
+// vm/vm_charging.h - the charging VM (plans/006-abstraction 04 R25): vm.cpp built a second time, by
+// vm_charging.cpp, with PYCO_SCRIPT_VM_CHARGING 1, so every definition of the file is in `vm::charging`
 // and the run's VM, `vm.cpp.o`, keeps its code and its names. It runs a constant's program, which compile_time alone
 // calls, and charges as steps the work that grows with a run's data (R24), at bytecode/charges.h's rates, each charge
 // under one of the second list's forms (vm.cpp). It takes vm.h's types as they are: one context type serves both VMs,
-// and the compile-time VM reads the same counter (R6). Each function here is vm.h's of the same name; `interrupt` and
+// and the charging VM reads the same counter (R6). Each function here is vm.h's of the same name; `interrupt` and
 // `dispatch_name` are the run's VM's alone, since no host reaches a constant's run.
 
 #include <pyco-script/src/vm/vm.h>
@@ -16,7 +16,7 @@ namespace pyco_script
 {
     namespace vm
     {
-        namespace compile_time
+        namespace charging
         {
             // What the second list's forms name (vm.cpp): the charges, data the library reads, and their sums.
             using bytecode::CHARGES;
@@ -65,7 +65,7 @@ namespace pyco_script
             void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget);
             [[nodiscard]] bool shrink(context_t *context);
 #if PYCO_SCRIPT_COVERAGE
-            // The compile-time VM's own counts, by the same indexes as vm.h's: a row it dispatched is counted here
+            // The charging VM's own counts, by the same indexes as vm.h's: a row it dispatched is counted here
             // and not in the run's VM's.
             core::view_t<const uint64_t> code_counts();
             core::view_t<const uint64_t> built_in_counts();
@@ -75,6 +75,6 @@ namespace pyco_script
             void release_area(const context_t *context, uint32_t record, uint8_t *area);
             uint32_t call_offset(const context_t *context, const bytecode::verified_program_t *program, uint32_t frame);
             trap_place_t trap_place(const context_t *context);
-        } // namespace compile_time
+        } // namespace charging
     } // namespace vm
 } // namespace pyco_script

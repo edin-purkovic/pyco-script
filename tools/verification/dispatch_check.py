@@ -40,9 +40,9 @@ import subprocess
 import sys
 import tempfile
 
-# The mangled scope of the VM that charges (vm_compile_time.cpp), whose object the check reads too (007/06): the same
+# The mangled scope of the VM that charges (vm_charging.cpp), whose object the check reads too (007/06): the same
 # rules but the step row's count, which its charges take the address of.
-CHARGING = "vm12compile_time"
+CHARGING = "vm8charging"
 # The formats whose body is a `goto` into shared code (vm.cpp's PYCO_SCRIPT_VM_BODY_* of one line).
 EXEMPT_FORMATS = {"switch_table", "call", "return_values", "trap"}
 # _execute's start (the VM's -falign-functions=64 in CMakeLists.txt, AQ340): a cache line.

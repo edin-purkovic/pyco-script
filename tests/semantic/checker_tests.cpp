@@ -4,6 +4,7 @@
 // (tests/spec/).
 
 #include "cases.h"
+#include "test_host/test_host.h"
 
 #include <pyco-script/src/compile_time/compile_time.h>
 
@@ -1153,13 +1154,13 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "main :: function(seed int) int {\n    total := seed\n    s, t := scale(1.0, 2.0, 3.0)\n    return add(LIMIT, STEP, &mutable total) + int(s + t)\n}\n"
                                               "LIMIT :: 10\nSTEP :: LIMIT / 5\nadd :: function(a int, b int, &mutable total int) int {\n    total += a\n    return a + b + STEP\n}\n"
                                               "scale :: function(x float64, y float64, z float64) (float64, float64) {\n    return x * y, z\n}\n",
-                                              {.required_entry = core::text("main")}, "E2007 1 `main`\n"));
+                                              {.expected = {test_host::MAIN, 1}}, "E2007 1 `main`\n"));
     // Constants read before they are declared, so resolving the first resolves the rest first, and a body's use of
     // each: a refusal inside a dependency's resolution is never read as resolved (K2).
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
                                               "A :: B + C * D\nB :: C + int8(1)\nC :: int8(2) * D\nD :: int8(3)\nE :: 1.5 * F\nF :: G / 2.0\nG :: float64(9.0)\n"
                                               "main :: function() int {\n    return int(A + B) + int(E + F + G)\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // Lengths resolved through a struct's default and aliases of a fixed array, each read before it is declared, on
     // R34's walk of type and value nodes: a refusal inside it stops every walk above it, an alias's included, so
     // nothing goes on to read a definition the walk did not finish (06-2b).
@@ -1167,7 +1168,7 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "holder :: struct { cells [N]int, size int = 4 }\nN :: other{}.size\nother :: struct { size int = M }\nM :: 3\n"
                                               "first :: second\nsecond :: grid\ngrid :: [N]int\n"
                                               "main :: function() int {\n    h := holder{}\n    g := first{}\n    return h.cells.length() + g.length()\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // Interfaces (plans/006-abstraction 02): a member's parameters, whose types and modes a refused push can leave of
     // two lengths (R15's E9910 judged none of them then; the spec suite's mutated examples crashed there), a
     // conversion's satisfaction and record, a built-in type's (R16), and member calls.
@@ -1178,14 +1179,14 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "square.grow :: mutable function(step int, rate float) {\n    this.side += step\n}\n"
                                               "main :: function() int {\n    item := shape(square { .side = 2 })\n    seen := 0\n    item.grow(1, 2.0)\n    text := sized(\"abc\")\n"
                                               "    return item.area(3, &mutable seen) + text.length() + seen\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // One pair converted twice: a refusal while the first's record is made leaves the pair whole or not known, so the
     // second never reads a record or a method that is not there (AQ576).
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
                                               "sized :: interface {\n    size :: function() int,\n    twice :: function() int,\n}\n"
                                               "line :: struct { wide int }\nline.size :: function() int {\n    return this.wide\n}\nline.twice :: function() int {\n    return this.wide * 2\n}\n"
                                               "both :: function(first sized, second sized) int {\n    return first.size() + second.twice()\n}\nmain :: function() int {\n    given := line{}\n    return both(given, given)\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // A list that closes in the first body's middle, where the check then ends (AQ595): a refusal before it, or while
     // the check comes out of what it was in, is a refusal still.
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
@@ -1193,7 +1194,7 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "main :: function() int {\n    given := wide{}\n    values := [given.a, missing, given.b, other(given.a, absent)]\n"
                                               "    for value in values {\n        if value == none {\n            wrong := value + nothing\n        }\n    }\n    return unknown\n}\n"
                                               "after :: function() int {\n    text := \"{unmade}\"\n    return text\n}\n",
-                                              {.required_entry = core::text("main")}, "E0202 4 `missing`\nE9905 4 `given.b`\nE0202 4 `other`\n", 2));
+                                              {.expected = {test_host::MAIN, 1}}, "E0202 4 `missing`\nE9905 4 `given.b`\nE0202 4 `other`\n", 2));
     // The checker's five tables of its symbols, read by one index, each grow at the same symbol, and here at an
     // instance's among `main`'s: a refusal at any of the five leaves them of one length, so the calls after it, which
     // the check goes on to (a `return`'s values each, a call with no argument to stop at), index none past its end
@@ -1201,10 +1202,10 @@ void checker_refusal_is_reported(test::context_t *context)
     const char *const INSTANCES = "made :: function[T: defaulted]() T {\n    return T{}\n}\n"
                                   "main :: function() (int, float, string, int8, int16, uint8, int32, bool, int) {\n"
                                   "    return made[int](), made[float](), made[string](), made[int8](), made[int16](), made[uint8](), made[int32](), made[bool](), made[int]()\n}\n";
-    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random, INSTANCES, {.required_entry = core::text("main")}));
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random, INSTANCES, {.expected = {test_host::MAIN, 1}}));
     _source_t source = {.path = "main.pyco", .text = INSTANCES};
     _checked_t checked = {};
-    _check_files(context->allocator, context->allocator, &source, 1, &checked, {.required_entry = core::text("main")});
+    _check_files(context->allocator, context->allocator, &source, 1, &checked, {.expected = {test_host::MAIN, 1}});
     PYCO_SCRIPT_REQUIRE(context, checked.checked);
     // The instances' first symbol, and the last, on the two sides of a growth of the tables.
     uint32_t first = 0;
@@ -1228,7 +1229,7 @@ void checker_refusal_is_reported(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
                                               "s :: struct { a bool, b int64 = int64(14) }\n"
                                               "main :: function() int {\n    return (if s { .b = int64(11) } != s { .a = false, .b = int64(14) } then 1 else 0) + (if s{} == s{} then 2 else 0)\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // A list whose push is refused where the code read "not this": a constant case's ninth value, past the list's first
     // room, made the case no constant, and a built-in's parameter types left the generic it was given to unbound, a
     // false E1401 (AQ588).
@@ -1236,11 +1237,11 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "wide :: enum { many(a int, b int, c int, d int, e int, f int, g int, h int), empty }\n"
                                               "HELD :: wide.many(1, 2, 3, 4, 5, 6, 7, 8)\n"
                                               "main :: function() bool {\n    return HELD == wide.empty\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
                                               "mapped :: function[T, U](value T, change function(T) U) U {\n    return change(value)\n}\n"
                                               "main :: function() int {\n    return mapped(-3, abs)\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // The held paths' ninth step, past their first room: a path counted the step whose push was refused, and the next
     // comparison of two paths read past the steps there are, an argument's here and a method's receiver's after it
     // (AQ588).
@@ -1249,14 +1250,14 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "row :: struct { a int, b int, c int, d int, e int, f int, g int, h int, i cell }\n"
                                               "nine :: function(&mutable a int, &mutable b int, &mutable c int, &mutable d int, &mutable e int, &mutable f int, &mutable g int, &mutable h int, &mutable i cell) {\n    a = i.n\n}\n"
                                               "main :: function() int {\n    s := row{}\n    nine(&mutable s.a, &mutable s.b, &mutable s.c, &mutable s.d, &mutable s.e, &mutable s.f, &mutable s.g, &mutable s.h, &mutable s.i)\n    return s.a\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
                                               "cell :: struct { n int }\ncell.next :: mutable function() int {\n    this.n += 1\n    return this.n\n}\n"
                                               "row :: struct { a int, b int, c int, d int, e int, f int, g int, h int, i cell }\n"
                                               "eight :: function(&mutable a int, &mutable b int, &mutable c int, &mutable d int, &mutable e int, &mutable f int, &mutable g int, &mutable h int, i int) {\n    a = i\n}\n"
                                               "main :: function() int {\n    s := row{}\n    eight(&mutable s.a, &mutable s.b, &mutable s.c, &mutable s.d, &mutable s.e, &mutable s.f, &mutable s.g, &mutable s.h, s.i.next())\n"
                                               "    return s.a\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // A generic's several results, and its signature named inside another's body, each worked out in a list of its own:
     // refused, the call was quiet in error with nothing reported, so the compile ended `faulted` (AQ588).
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
@@ -1265,7 +1266,7 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "applied :: function[T](value T, change function(T) T) T {\n    return change(value)\n}\n"
                                               "outer :: function[T](value T) T {\n    return applied(value, inner[T])\n}\n"
                                               "main :: function() int {\n    a, b := both(3)\n    return outer(a) + b\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // The types an instance and a constraint reach, each noted once met: a refused note was lost to the next push's
     // answer, where one push follows it whatever the note's was, a fixed array's element's here and a distinct type's:
     // the notes' map grows at one of the instance's sixteen. And a generic named with its type arguments, whose list
@@ -1279,14 +1280,14 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "inner :: function[T](value T) T {\n    return value\n}\n"
                                               "applied :: function(value int, change function(int) int) int {\n    return change(value)\n}\n"
                                               "main :: function() bool {\n    return alike([1], [2]) || alike([2]int{}, [2]int{}) || alike(units[int]{}, units[int]{}) || alike(box[int]{}, box[int]{}) || applied(3, inner[int]) == 3\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // A constraint's member, whose signature is made by need: refused in the making, it was read as made (AQ588).
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
                                               "weighted :: interface {\n    weight :: function() int,\n}\npair[T] :: struct { first T, second T }\n"
                                               "pair[T].weight :: function() int {\n    return 3\n}\nscale[T: weighted] :: struct { item T }\n"
                                               "holder[T] :: struct { inner scale[pair[T]] }\n"
                                               "main :: function() int {\n    held := holder[int]{}\n    return held.inner.item.weight()\n}\n",
-                                              {.required_entry = core::text("main")}));
+                                              {.expected = {test_host::MAIN, 1}}));
     // An enum's instance named inside another's, its row the one at which the names' table is full: refused there, the
     // type was given back with no name, and the outer instance's own wrote it (AQ588). The fillers that bring it there
     // are found, since the rows before it are the checker's to choose.
@@ -1304,7 +1305,7 @@ void checker_refusal_is_reported(test::context_t *context)
                  "main :: function() bool {\n    return BOTH == maybe[maybe[int]].nothing\n}\n");
         _source_t filled = {.path = "main.pyco", .text = named};
         _checked_t made = {};
-        _check_files(context->allocator, context->allocator, &filled, 1, &made, {.required_entry = core::text("main")});
+        _check_files(context->allocator, context->allocator, &filled, 1, &made, {.expected = {test_host::MAIN, 1}});
         PYCO_SCRIPT_REQUIRE(context, made.checked);
         for (uint32_t row = core::ARRAY_FIRST_CAPACITY; row < made.model.types.names.count; row *= 2)
         {
@@ -1313,13 +1314,13 @@ void checker_refusal_is_reported(test::context_t *context)
         _destroy(&made);
     }
     PYCO_SCRIPT_CHECK(context, full);
-    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random, named, {.required_entry = core::text("main")}));
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random, named, {.expected = {test_host::MAIN, 1}}));
     // 13's E0615 example mutated, its method reading a field its struct no longer has (l0620, bc7bba2's checker
     // fuzz, seed 3830122764).
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, &random,
                                               "sized :: interface {\n    size :: function() int,\n}\n\nline :: struct { lengthlength int }\n\nline.size :: function() int {\n    return this.length\n}\n\n"
                                               "holder :: struct { item sized, tag int }\n\nmain :: function() int {\n    given := holder { .item = line { .length = 3 }, .tag = 1 }\n    blank := holder { .tag = 2 }\n"
                                               "    return given.item.size() + blank.tag\n}\n",
-                                              {.required_entry = core::text("main")},
+                                              {.expected = {test_host::MAIN, 1}},
                                               "E0604 8 `length`\nE0615 14 `holder { .item = line { .length = 3 }, .tag = 1 }`\nE0604 14 `length`\nE0615 15 `holder { .tag = 2 }`\n"));
 }

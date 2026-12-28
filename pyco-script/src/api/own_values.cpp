@@ -531,6 +531,12 @@ namespace pyco_script
         return found;
     }
 
+    bool is_one_type(const program_t *program, host_type_t one, host_type_t other)
+    {
+        const uint32_t form = program != nullptr ? bytecode::host_type_form(&program->verified, one._name) : bytecode::NO_TYPE_FORM;
+        return form != bytecode::NO_TYPE_FORM && form != bytecode::TWO_TYPE_FORMS && form == bytecode::host_type_form(&program->verified, other._name);
+    }
+
     // `main.mover`, before what differs of it.
     static void _begin_layout(core::clipped_t *said, const type_row_t &type, const char *what, core::string_view_t field, const char *then)
     {

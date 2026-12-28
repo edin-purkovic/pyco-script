@@ -12,6 +12,12 @@ text_t text_of(const char *text)
     return {.data = text, .length = static_cast<uint32_t>(strlen(text))};
 }
 
+bool calls_main(host_t *host)
+{
+    const entry_row_t main = {.name = "main", .signature = "function()", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .any_results = true, .optional = false};
+    return expect_entry(host, &main);
+}
+
 bool same_text(text_t text, const char *expected)
 {
     size_t length = strlen(expected);

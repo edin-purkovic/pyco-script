@@ -38,7 +38,6 @@ namespace
         }
         program_t *program = nullptr;
         compile_options_t options = {};
-        options.required_entry = {.data = "main", .length = 4};
         result.ended = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, options, &program);
         result.steps = compiler->constant_steps;
         // The listing is a text of its length, with no zero after it.

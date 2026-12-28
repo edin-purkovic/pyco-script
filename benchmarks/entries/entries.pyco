@@ -1,0 +1,24 @@
+# What an entry costs its host (plans/007-boundary 03-4): functions that do nearly nothing, called by the host's own
+# loop through pyco_script.h's typed lines, each beside a C++ function that does the same (entries.cpp). By what they
+# take and give: nothing, two numbers and a result, 64 bytes by `&mutable`, a text and a string made of it, a string an
+# earlier entry gave, a state of the host's own, and a call out to the host that calls back in.
+
+import game
+
+export body :: struct { place mat4 }
+export state :: struct { name string, items []int, travelled float }
+
+export nothing :: function() {
+}
+
+export added :: function(a int, b int) int { return a + b }
+
+export pushed :: function(&mutable b body, gain float) { b.place = b.place * gain }
+
+export greeted :: function(name string) string { return name + "!" }
+
+export measured :: function(name string) int { return name.length() }
+
+export updated :: function(&mutable s state, gain float) { s.travelled += gain }
+
+export bounced :: function() { game.bounce() }

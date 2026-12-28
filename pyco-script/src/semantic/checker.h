@@ -560,7 +560,6 @@ namespace pyco_script
             diagnostics::list_t *reported;
             bool instance_failed;
             type_t no_results;                     // a call that returns nothing, interned once it is needed
-            symbol_t entry;                        // the required entry point's symbol, if the root module has one
             symbol_t owner;                        // the definition whose body or value is being checked, or 0
             core::array_t<_use_t> definition_uses; // between module-level definitions, for W0203
             core::array_t<_unreachable_t> unreachable;

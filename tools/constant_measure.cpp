@@ -134,7 +134,6 @@ namespace
         {
             program_t *program = nullptr;
             compile_options_t options = {};
-            options.required_entry = {.data = "main", .length = 4};
             // Past every kind's count (R27): the measure times counts no limit stops, by the test mode.
             options.compile_time_steps = UINT64_MAX;
             uint64_t faults = _page_faults();

@@ -536,6 +536,9 @@ main :: function() int {
   - a required entry point that is missing is an error at the end of the root module (E2006);
   - an entry point whose signature is not the registered one is an error (E2007), whose note shows the registered one;
   - every registered entry point counts as used (W0203).
+- **Two signatures are compared by their types, their modes and their results,** never by their parameters' names. A
+  registration names a type the script declares as a lookup does, and one the script doesn't declare is a difference
+  like any other, since the script is what has it wrong. What the compiler takes, a lookup by the same signature finds.
 - **A generic function is not an entry point:** there is no instance of it to call. A registration that names one is
   E2007, and a run-time lookup of one fails.
 - **An async function or method can be an entry**, which the host starts and then resumes as often as the coroutine

@@ -70,6 +70,11 @@ namespace pyco_script
         return module._host && host::add_constant(&module._host->registry, _module(module), constant);
     }
 
+    bool expect_entry(host_t *host, const entry_row_t *entry)
+    {
+        return host && host::expect_entry(&host->registry, entry);
+    }
+
     bool add_function(module_t module, const function_row_t *function)
     {
         return module._host && host::add_function(&module._host->registry, _module(module), function);

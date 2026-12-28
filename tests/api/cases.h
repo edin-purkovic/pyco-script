@@ -26,6 +26,8 @@ struct api_files_t
 pyco_script::source_files_t source_files(const api_files_t *files);
 pyco_script::text_t text_of(const char *text);
 bool same_text(pyco_script::text_t text, const char *expected);
+// The host says that it calls the program's `main`, whatever it gives, so it is used (W0203); before the first compile.
+bool calls_main(pyco_script::host_t *host);
 // `text` compiled by `compiler` as one file through compile_text (plans/003 09 R16), its status into `compiled`: the
 // program, or null when it did not compile, which is printed with the compiler's diagnostics.
 pyco_script::program_t *compile_printed(pyco_script::compiler_t *compiler, const char *text, const pyco_script::compile_options_t &options = {}, pyco_script::compiled_t *compiled = nullptr);
@@ -133,6 +135,13 @@ void a_hosts_own_value_is_its_programs_and_its_contexts(pyco_script::test::conte
 void a_state_that_an_entry_was_lent_stays_until_it_returns(pyco_script::test::context_t *context);
 void a_functions_own_copy_is_written_as_its_hosts_values_are(pyco_script::test::context_t *context);
 void what_the_context_holds_is_not_its_hosts_to_let_go(pyco_script::test::context_t *context);
+
+// expected_tests.cpp: the entry points a host expects.
+void what_a_host_expects_is_what_it_finds(pyco_script::test::context_t *context);
+void what_a_host_expects_is_held_to_its_rules(pyco_script::test::context_t *context);
+void typed_entries_take_and_give_every_type(pyco_script::test::context_t *context);
+void a_hosts_struct_is_held_where_an_entry_is_found(pyco_script::test::context_t *context);
+void a_hosts_own_values_are_lent_as_its_types_say(pyco_script::test::context_t *context);
 
 // program_tests.cpp: a value given to an entry of another program than its own.
 void a_value_is_its_programs(pyco_script::test::context_t *context);

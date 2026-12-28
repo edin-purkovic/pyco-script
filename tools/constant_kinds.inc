@@ -1719,7 +1719,6 @@ static bool constant_kind_program(const constant_kind_t &kind, uint32_t steps, b
 static pyco_script::compile_options_t constant_kind_counting_options()
 {
     pyco_script::compile_options_t options = {};
-    options.required_entry = {.data = "main", .length = 4};
     options.unoptimized = true;
     options.compile_time_steps = UINT64_MAX;
     return options;

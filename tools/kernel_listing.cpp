@@ -45,7 +45,7 @@ namespace
         }
         compiler_t *compiler = create_compiler({});
         program_t *program = nullptr;
-        compiled_t status = compiler != nullptr ? compile_text(compiler, {.data = _text, .length = static_cast<uint32_t>(length)}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &program)
+        compiled_t status = compiler != nullptr ? compile_text(compiler, {.data = _text, .length = static_cast<uint32_t>(length)}, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &program)
                                                 : compiled_t::none;
         bool listed = false;
         if (status == compiled_t::compiled)

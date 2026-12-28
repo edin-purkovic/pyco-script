@@ -11,16 +11,42 @@
 
 namespace pyco_script
 {
-    function_t find(const program_t *program, const char *name, const char *signature, reason_t *why)
+    static function_t _find(const program_t *program, core::string_view_t name, core::string_view_t signature, core::string_view_t shown, bool any_results, reason_t *why)
     {
         uint32_t length = why != nullptr ? static_cast<uint32_t>(sizeof(why->text)) : 0;
         uint32_t index = 0;
-        bool found = host::find_entry(program != nullptr ? bytecode::program(&program->verified) : nullptr, core::text(name), core::text(signature), why != nullptr ? why->text : nullptr, why != nullptr ? &length : nullptr, &index);
+        bool found = host::find_entry(program != nullptr ? bytecode::program(&program->verified) : nullptr, name, signature, shown, any_results, why != nullptr ? why->text : nullptr, why != nullptr ? &length : nullptr, &index);
         if (why != nullptr)
         {
             why->length = length;
         }
         return found ? function_t{._program = program, ._index = index} : function_t{};
+    }
+
+    function_t find(const program_t *program, const char *name, const char *signature, reason_t *why)
+    {
+        return _find(program, core::text(name), core::text(signature), core::text(signature), false, why);
+    }
+
+    function_t find(const program_t *program, const entry_row_t *entry, reason_t *why)
+    {
+        const char *name = entry != nullptr && entry->name != nullptr ? entry->name : "";
+        if (program == nullptr || (entry != nullptr && entry->signature != nullptr))
+        {
+            const core::string_view_t signature = core::text(entry != nullptr && entry->signature != nullptr ? entry->signature : "");
+            return _find(program, core::text(name), signature, signature, entry != nullptr && entry->any_results, why);
+        }
+        char written[host::SIGNATURE_MOST];
+        char unnamed[host::SIGNATURE_MOST];
+        core::clipped_t out = {.bytes = written, .capacity = sizeof(written), .length = 0, .cut = false};
+        core::clipped_t shown = {.bytes = unnamed, .capacity = sizeof(unnamed), .length = 0, .cut = false};
+        core::clipped_t said = api::room_for(why);
+        bool rows = entry != nullptr && (entry->parameters != nullptr || entry->parameter_count == 0) && (entry->results != nullptr || entry->result_count == 0);
+        core::append(&said, entry == nullptr ? "the row is null" : rows ? "" : "its signature's rows are null");
+        bool right = rows && host::write_signature(&out, host::kept_types(&program->verified), *entry, false, &said) && !out.cut && host::write_signature(&shown, host::kept_types(&program->verified), *entry, true, &said);
+        core::append(&said, out.cut ? "its signature is longer than 4,096 bytes" : "");
+        api::end_reason(why, &said);
+        return right ? _find(program, core::text(name), {.data = out.bytes, .length = out.length}, {.data = shown.bytes, .length = shown.length}, entry->any_results, why) : function_t{};
     }
 
     namespace

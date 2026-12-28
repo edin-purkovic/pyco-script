@@ -67,6 +67,14 @@ namespace game
     {
         return static_cast<int32_t>(text.length);
     }
+
+    static pyco_script::entry_t<void()> _bounced;
+    static uint64_t _bounces;
+
+    static void _bounce(pyco_script::host_call_t *call)
+    {
+        _bounces += pyco_script::call(context_of(call), _bounced) == pyco_script::call_status_t::returned ? 1 : 0;
+    }
 } // namespace game
 
 namespace benchmarks
@@ -85,6 +93,7 @@ namespace benchmarks
         add_method(module, "lifted", game::_lifted, {.effect = effect_t::pure, .traps = {}});
         add_function(module, "named", game::_named, {.effect = effect_t::pure, .traps = {}});
         add_function(module, "length_of", game::_length_of, {.effect = effect_t::pure, .traps = {}});
+        add_function(module, "bounce", game::_bounce, {.effect = effect_t::may_call_script, .traps = {}});
         return is_valid(host) ? host : nullptr;
     }
 
@@ -92,6 +101,17 @@ namespace benchmarks
     {
         static pyco_script::host_t *const HOST = _made();
         return HOST;
+    }
+
+    void set_bounced(pyco_script::entry_t<void()> entry)
+    {
+        game::_bounced = entry;
+        game::_bounces = 0;
+    }
+
+    uint64_t bounces()
+    {
+        return game::_bounces;
     }
 
     // ---- the references: each loop once, its arithmetic checked where `checked`

@@ -1,49 +1,44 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-03-3 (plans/007-boundary 03): a state the host keeps. The public header's values of the host's own, the VM's
-# routines that no entry runs, what stands lent or held, and the block's defaults.
-cut 007-03-3
-SECTION_COUNT
-_count_reach
-_held
-_lent_t
-_meet_held
-_next_lent
-_next_listed
-_reach_t
-_read_waiting
-_release_made
-add_type_default
+# 007-03-4 (plans/007-boundary 03): what a host expects, and the typed calls. The public header's lines alone; the VM
+# is 03-3's.
+cut 007-03-4
+<namespace>
+<none>
+KIND
+asked_t
 assign
-builder_t
+both_t
+call
+compile_options_t
 copy
 destroy
-first_type_default
-has_layout
-held_by
-held_t
-hold_argument
-hold_counted
+elements_of
+entry_line_t
+entry_row_t
+entry_t
+exactly
+expect_entry
+field
+field_t
+find
+find_entry
+has_fields
 initialize
-is_lent_on
-is_reached
-layout_of
-layout_t
-made_kind_t
-new_string
-note_copy
-owned_t
-release_string
-release_value
-retain_value
-rule_t
+is_one_type
+layout_check_t
+own_span_t
+own_t
+owned
+parts_t
+passed_t
+program_t
+reason_t
+received
+received_t
+referred_t
+requires
+result
+script_type
+scripted
 shared_t
-string_held
-take
-taken_t
-type
-type_default
-type_default_count
-type_default_t
-type_of
-write_constant

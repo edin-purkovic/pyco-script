@@ -162,7 +162,9 @@ namespace pyco_script
         {
             host_t *host = create_host(heap_allocator());
             static host_trap_t refused = {};
-            bool kept = offer(host, &refused);
+            // The runner's one entry point (README): `main`, with no parameters and any results.
+            const entry_row_t main = {.name = "main", .signature = "function()", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .any_results = true, .optional = false};
+            bool kept = offer(host, &refused) && expect_entry(host, &main);
             PYCO_SCRIPT_ASSERT(kept, "the test host's declarations taken");
             PYCO_SCRIPT_UNUSED(kept); // checked by the assert only
             return host;

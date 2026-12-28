@@ -1616,7 +1616,6 @@ void a_traps_label_stands_at_its_own_row(test::context_t *context)
         snprintf(text, sizeof text, "import math\nimport strings\ntrapping :: function(n int) int {\n%s}\n\nK :: trapping(0)\n\nmain :: function() int {\n    return K\n}\n", body);
         program_t *program = nullptr;
         compile_options_t options = {};
-        options.required_entry = {.data = "main", .length = 4};
         compiled_t ended = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, options, &program);
         text_t listing = diagnostics_text(compiler);
         char copy[2048] = {};
@@ -1694,7 +1693,6 @@ static void _compiles_to_three(test::context_t *context, compiler_t *compiler, c
                 _filled(text, sizeof text, &at, "three :: function(given [3]int) int {\n    return given.length()\n}\n\nmain :: function() int {\n    return three(held{}.cells)\n}\n", expression, name);
     program_t *program = nullptr;
     compile_options_t options = {};
-    options.required_entry = {.data = "main", .length = 4};
     compiled_t ended = kept ? compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(at)}, options, &program) : compiled_t::failed;
     if (ended != compiled_t::compiled)
     {

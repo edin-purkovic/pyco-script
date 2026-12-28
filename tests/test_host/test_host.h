@@ -34,6 +34,10 @@ namespace pyco_script
 
         constexpr int32_t LIMIT = 100; // `test.LIMIT`
 
+        // What the runner expects of an example, as its host does (docs/language/20 "Entry points"): for the suites
+        // that hand it to the check themselves.
+        constexpr host::expected_t MAIN[] = {{.name = {.data = "main", .length = 4}, .signature = {.data = "function()", .length = 10}, .shown = {.data = "function()", .length = 10}, .any_results = true, .required = true}};
+
         // What `test` holds in one run of a program: its objects' numbers, the first's serial 1, and its log. A run's
         // context has it as its `user_data`, so each engine's run of a program has its own, and they are compared.
         struct run_t

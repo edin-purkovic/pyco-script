@@ -121,7 +121,7 @@ namespace pyco_script
         // A constant's run (plans/006-abstraction 04 R18): the compile's compile-time state, its runner handed to the
         // check and the state gone once the check returns.
         compile_time::state_t running = compile_time::state(allocator, &compiler->program, &compiler->registry, 0, compiler->growth, options.compile_time_steps);
-        kept = kept && semantic::check(&compiler->program, &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->model, {.required_entry = api::view(options.required_entry), .map_seed = 0, .plant_instance_report = false, .runner = compile_time::runner(&running)});
+        kept = kept && semantic::check(&compiler->program, &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->model, {.expected = declared.expected, .map_seed = 0, .plant_instance_report = false, .runner = compile_time::runner(&running)});
         compiler->constant_steps = running.steps_run;
         kept = kept && (!compiler->model.run_faulted || core::append(&compiler->fault, core::view(&running.fault)));
         compile_time::destroy(&running);

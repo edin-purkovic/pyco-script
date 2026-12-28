@@ -1355,6 +1355,103 @@ namespace pyco_script
             return _add_function(registry, &registry->function_names, name, made);
         }
 
+        // ---- the entry points a host expects (03 T14) ---------------------------------------------------------------
+
+        // A type the host declared, by where its row said it is.
+        static bool _say_declared(const void *of, const shared_type_t &type, core::clipped_t *out, core::clipped_t *said)
+        {
+            const registry_t *registry = static_cast<const registry_t *>(of);
+            const uint32_t *known = type.identity == nullptr ? nullptr : core::find(&registry->identities, uint64_t{reinterpret_cast<uintptr_t>(type.identity)});
+            if (known == nullptr)
+            {
+                core::append(said, "`");
+                core::append_shown(said, core::text(type.text));
+                core::append(said, "` was never declared: add it to a module first, or give the name of the script's type it stands for");
+                return false;
+            }
+            core::append(out, registry->types.data[*known].name);
+            return true;
+        }
+
+        bool expect_entry(registry_t *registry, const entry_row_t *entry)
+        {
+            if (!_present(registry, NO_MODULE, entry, "an entry point"))
+            {
+                return false;
+            }
+            const _declaring_t declaring = {.module = NO_MODULE, .type = NO_TYPE, .name = entry->name, .what = "an entry point"};
+            const core::string_view_t name = core::text(entry->name == nullptr ? "" : entry->name);
+            uint32_t dot = 0;
+            while (dot < name.length && name.data[dot] != '.')
+            {
+                dot++;
+            }
+            bool parted = entry->parameter_count > 0 || entry->result_count > 0;
+            const char *why = core::load_relaxed(&registry->closed) != 0                                                                               ? "it was added after a program was compiled with this host"
+                              : entry->name == nullptr                                                                                                 ? "a declaration needs one"
+                                                                                                                                                       : _misnamed(core::slice(name, 0, dot), false, false);
+            why = why == nullptr && dot < name.length ? _misnamed(core::slice(name, dot + 1, name.length), false, true) : why;
+            why = why != nullptr                                                                                                               ? why
+                  : entry->signature != nullptr && parted                                                                                      ? "its signature is given both as text and by its parts"
+                  : (entry->parameters == nullptr && entry->parameter_count > 0) || (entry->results == nullptr && entry->result_count > 0) ? "its signature's rows are null"
+                                                                                                                                               : nullptr;
+            for (uint32_t index = 0; index < registry->expected.count && why == nullptr; index++)
+            {
+                why = core::equal(registry->expected.data[index].name, name) ? "it is expected already" : nullptr;
+            }
+            if (why != nullptr)
+            {
+                return _refuse(registry, declaring, why);
+            }
+            char written[SIGNATURE_MOST];
+            char reason[512];
+            core::clipped_t out = {.bytes = written, .capacity = sizeof(written), .length = 0, .cut = false};
+            core::clipped_t said = {.bytes = reason, .capacity = sizeof(reason), .length = 0, .cut = false};
+            bool right = true;
+            if (entry->signature != nullptr)
+            {
+                core::append(&out, entry->signature);
+            }
+            else
+            {
+                right = write_signature(&out, {.of = registry, .say = _say_declared}, *entry, false, &said);
+            }
+            const core::string_view_t text = {.data = out.bytes, .length = out.length};
+            const signed_t nothing = {};
+            if (right && (out.cut || held_to_signature(nothing, text, false) == signed_as_t::none))
+            {
+                core::append(&said, out.cut ? "its signature is longer than 4,096 bytes" : "its signature is none: one is written `function(count int, &near scene.node) int`, each parameter's name before its type");
+                right = false;
+            }
+            else if (right && entry->any_results && names_results(text))
+            {
+                core::append(&said, "it may give any results, and its signature names some");
+                right = false;
+            }
+            if (!right)
+            {
+                _refusal_t refusal = _begin(registry, declaring);
+                refusal.kept = refusal.kept && append_given(&registry->errors, core::string_view_t{.data = said.bytes, .length = said.length}, said.length); // whole, a name's bytes spelled
+                return _end(&refusal);
+            }
+            expected_t kept = {.name = {}, .signature = {}, .shown = {}, .any_results = entry->any_results, .required = !entry->optional};
+            if (!_keep(registry, name, &kept.name) || !_keep(registry, text, &kept.signature))
+            {
+                return false;
+            }
+            kept.shown = kept.signature;
+            if (entry->signature == nullptr)
+            {
+                out.length = 0;
+                right = write_signature(&out, {.of = registry, .say = _say_declared}, *entry, true, &said); // as it was a moment ago
+                if (!right || !_keep(registry, core::string_view_t{.data = out.bytes, .length = out.length}, &kept.shown))
+                {
+                    return false;
+                }
+            }
+            return core::push(&registry->expected, kept) || _no_memory(registry);
+        }
+
         // Whether a type may have the member `name`, as 06 lets a script's: no other member and no field has it.
         // `*kept` is its name with its type's.
         static bool _member_free(registry_t *registry, const _declaring_t &declaring, core::string_view_t *kept)
@@ -1576,6 +1673,7 @@ namespace pyco_script
                          .raised = {.allocator = allocator},
                          .properties = {.allocator = allocator},
                          .later = {.allocator = allocator},
+                         .expected = {.allocator = allocator},
                          .asked = {.allocator = allocator},
                          .asked_places = {.allocator = allocator},
                          .module_paths = {.allocator = allocator},
@@ -1673,6 +1771,7 @@ namespace pyco_script
             core::destroy(&registry->raised);
             core::destroy(&registry->properties);
             core::destroy(&registry->later);
+            core::destroy(&registry->expected);
             core::destroy(&registry->asked);
             core::destroy(&registry->asked_places);
             core::destroy(&registry->module_paths);
@@ -1729,7 +1828,8 @@ namespace pyco_script
                     .function_names = &registry->function_names,
                     .member_names = &registry->member_names,
                     .trap_names = &registry->trap_names,
-                    .asked = {.data = registry->asked.data, .count = registry->asked.count}};
+                    .asked = {.data = registry->asked.data, .count = registry->asked.count},
+                    .expected = {.data = registry->expected.data, .count = registry->expected.count}};
         }
     } // namespace host
 } // namespace pyco_script

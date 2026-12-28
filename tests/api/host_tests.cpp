@@ -216,7 +216,7 @@ static ended_t _end(test::context_t *context, const api_files_t *files, host_t *
     ended_t ended = {.compiled = compiled_t::none, .status = call_status_t::none, .said = {.bytes = {.allocator = context->allocator}}};
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     program_t *program = nullptr;
-    compile_options_t options = {.root = text_of("main.pyco"), .files = source_files(files), .required_entry = text_of("main"), .unoptimized = unoptimized};
+    compile_options_t options = {.root = text_of("main.pyco"), .files = source_files(files), .unoptimized = unoptimized};
     options.host = host;
     ended.compiled = compile(compiler, options, &program);
     bool kept = true;
@@ -823,6 +823,7 @@ void a_hosts_modules_name_each_others_types(test::context_t *context)
     // `scene` alone is imported, and `physics`, whose types its own are made of, is met through it: its types are named
     // with their own module's path, and importing it is still what lets a script write one.
     host_t *host = create_host(context->allocator);
+    PYCO_SCRIPT_CHECK(context, calls_main(host));
     module_t physics = add_module(host, "physics.shapes");
     module_t unmet = add_module(host, "sound");
     module_t scene = add_module(host, "scene");
@@ -871,6 +872,7 @@ void a_hosts_modules_name_each_others_types(test::context_t *context)
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(alone); index++)
     {
         host_t *lone = create_host(context->allocator);
+        PYCO_SCRIPT_CHECK(context, calls_main(lone));
         module_t shapes = add_module(lone, "physics.shapes");
         module_t scene_alone = add_module(lone, "scene");
         const field_row_t place_field = {.name = "position", .type = _written("vec3"), .offset = 0, .size = 0};

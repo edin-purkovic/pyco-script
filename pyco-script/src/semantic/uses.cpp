@@ -380,9 +380,9 @@ namespace pyco_script
             diagnostics::report(checker->diagnostics, code, range, core::text_of(checker->interner, row.name));
         }
 
-        // W0203 by uses from the roots outward (05 R5): the registered entry point, every exported definition, and any
-        // use outside every definition reach a definition; then whatever a reached one uses. A definition only unused
-        // ones name, itself or each other, stays unreached. A flag per symbol.
+        // W0203 by uses from the roots outward (05 R5): the entry points the host expects, every exported definition,
+        // and any use outside every definition reach a definition; then whatever a reached one uses. A definition only
+        // unused ones name, itself or each other, stays unreached. A flag per symbol.
         static void _reach(_checker_t *checker, core::array_t<bool> *reached)
         {
             const model_t *model = checker->model;
@@ -411,7 +411,7 @@ namespace pyco_script
             for (uint32_t symbol = model->first_declared; symbol < symbols && kept; symbol++)
             {
                 const symbol_row_t &row = model->symbols.data[symbol];
-                if ((row.flags & SYMBOL_EXPORTED) || symbol == checker->entry._value)
+                if (row.flags & (SYMBOL_EXPORTED | SYMBOL_ENTRY))
                 {
                     core::at(reached, symbol) = true;
                     kept = core::push(&queue, {symbol});

@@ -63,7 +63,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
     semantic::resolver_source_t source = {.user_data = built, .list = _list, .read = _read, .host = host != nullptr ? host : test_host::declarations()};
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
     compile_time::state_t running = compile_time::state(allocator, &built->program, &built->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
-    semantic::check_options_t options = {.required_entry = entry ? core::text("main") : core::string_view_t{}, .runner = compile_time::runner(&running)};
+    semantic::check_options_t options = {.expected = {test_host::MAIN, entry ? 1u : 0u}, .runner = compile_time::runner(&running)};
     bool kept = semantic::resolve(source, core::text("main.pyco"), &built->registry, &built->interner, &built->diagnostics, &built->program) &&
                 semantic::check(&built->program, &built->registry, &built->interner, &built->diagnostics, &built->model, options);
     built->constant_steps = running.steps_run;

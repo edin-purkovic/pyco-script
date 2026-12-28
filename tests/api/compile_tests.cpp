@@ -36,13 +36,15 @@ static const char SUM[] = "add :: function(a int, b int) int {\n    return a + b
 void a_host_compiles_a_program_of_its_files(test::context_t *context)
 {
     // Compiled at both levels, its entry runs: the optimized program and the unoptimized give the same results.
+    host_t *host = create_host(context->allocator);
+    PYCO_SCRIPT_CHECK(context, calls_main(host));
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     for (uint32_t level = 0; level < 2 && machine; level++)
     {
         compiled_t compiled = compiled_t::none;
-        program_t *program = compile_printed(compiler, SUM, {.root = {}, .files = {}, .required_entry = text_of("main"), .unoptimized = level == 0, .without_debug_info = false, .warnings_as_errors = false}, &compiled);
+        program_t *program = compile_printed(compiler, SUM, {.root = {}, .files = {}, .unoptimized = level == 0, .without_debug_info = false, .warnings_as_errors = false, .host = host}, &compiled);
         PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && program != nullptr && diagnostic_count(compiler) == 0);
         if (program)
         {
@@ -55,12 +57,15 @@ void a_host_compiles_a_program_of_its_files(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, machine != nullptr);
     destroy(machine);
     destroy(compiler);
+    destroy(host);
 }
 
 void diagnostics_read_back_as_structs_text_and_json(test::context_t *context)
 {
     // An undefined name: E0202 at its line and column, then the same rendered for people and as JSON; an index past the
     // list a zero diagnostic, the host's error as a value (V8); the next compile replaces them.
+    host_t *host = create_host(context->allocator);
+    PYCO_SCRIPT_CHECK(context, calls_main(host));
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     compiled_t compiled = compiled_t::none;
@@ -78,10 +83,11 @@ void diagnostics_read_back_as_structs_text_and_json(test::context_t *context)
     text_t json = diagnostics_json(compiler);
     PYCO_SCRIPT_CHECK(context, _contains(rendered, "E0202"));
     PYCO_SCRIPT_CHECK(context, json.length > 0 && json.data[0] == '{' && _contains(json, "\"E0202\""));
-    program = compile_printed(compiler, SUM, {.root = {}, .files = {}, .required_entry = text_of("main"), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &compiled);
+    program = compile_printed(compiler, SUM, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false, .host = host}, &compiled);
     PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && diagnostic_count(compiler) == 0);
     destroy(program);
     destroy(compiler);
+    destroy(host);
 }
 
 void an_unsupported_construct_is_named(test::context_t *context)
@@ -108,7 +114,7 @@ void an_unsupported_construct_is_named(test::context_t *context)
         program_t *program = nullptr;
         const api_file_t file = {"main.pyco", CASES[index].text};
         const api_files_t files = {&file, 1};
-        compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = CASES[index].unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
+        compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = CASES[index].unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
         if (CASES[index].feature)
         {
             PYCO_SCRIPT_CHECK(context, compiled == compiled_t::unsupported && program == nullptr && same_text(unsupported_feature(compiler), CASES[index].feature) && fault(compiler).length == 0);
@@ -181,7 +187,7 @@ void no_constant_is_run_beside_an_unsupported_construct(test::context_t *context
             program_t *program = nullptr;
             const api_file_t file = {"main.pyco", text};
             const api_files_t files = {&file, 1};
-            compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = text_of("main"), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
+            compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
             text_t feature = unsupported_feature(compiler);
             text_t said = fault(compiler);
             bool held = compiled == compiled_t::unsupported && program == nullptr && same_text(feature, reached.feature) && said.length == 0;
@@ -213,7 +219,7 @@ void a_function_with_a_struct_is_found_by_no_host(test::context_t *context)
     program_t *program = nullptr;
     const api_file_t file = {"main.pyco", text};
     const api_files_t files = {&file, 1};
-    compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
     PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
     const value_type_t NONE[] = {value_type_t::none};
     const parameter_t TAKES_INT32[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
@@ -453,7 +459,7 @@ void one_text_compiles_as_its_files_do(test::context_t *context)
     const api_files_t files = {&file, 1};
     program_t *from_files = nullptr;
     program_t *from_text = nullptr;
-    compiled_t first_compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &from_files);
+    compiled_t first_compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &from_files);
     compiled_t second_compiled = compile_text(second, text_of(WARNED), {}, &from_text);
     PYCO_SCRIPT_CHECK(context, first_compiled == compiled_t::compiled && second_compiled == compiled_t::compiled && from_files && from_text);
     if (from_files && from_text)
@@ -477,7 +483,7 @@ void one_text_compiles_as_its_files_do(test::context_t *context)
     destroy(from_text);
     // Named by options.root, and an import of another module, which a one-text program has none of.
     program_t *imported = nullptr;
-    compiled_t compiled = compile_text(second, text_of("import physics\n\nmain :: function() int {\n    return 0\n}\n"), {.root = text_of("game.pyco"), .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &imported);
+    compiled_t compiled = compile_text(second, text_of("import physics\n\nmain :: function() int {\n    return 0\n}\n"), {.root = text_of("game.pyco"), .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &imported);
     PYCO_SCRIPT_CHECK(context, compiled == compiled_t::failed && imported == nullptr && diagnostic_count(second) >= 1);
     if (diagnostic_count(second) >= 1)
     {
@@ -663,7 +669,7 @@ void a_constants_steps_are_alike_under_every_option(test::context_t *context)
         compiler_t *compiler = create_compiler({.allocator = context->allocator});
         PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
         program_t *program = nullptr;
-        compile_options_t options = {.root = {}, .files = {}, .required_entry = {}, .unoptimized = (form & 1) != 0, .without_debug_info = (form & 2) != 0, .warnings_as_errors = false};
+        compile_options_t options = {.root = {}, .files = {}, .unoptimized = (form & 1) != 0, .without_debug_info = (form & 2) != 0, .warnings_as_errors = false};
         compiled_t compiled = compile_text(compiler, text_of(CONSTANT_WORK), options, &program);
         uint64_t steps = compiler->constant_steps;
         first = form == 0 ? steps : first;
@@ -700,7 +706,7 @@ void a_compile_gives_every_byte_back_open(test::context_t *context)
         compiler_t *compiler = create_compiler({.allocator = allocator_of(&arena)});
         PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
         program_t *program = nullptr;
-        compile_options_t options = {.root = {}, .files = {}, .required_entry = {}, .unoptimized = unoptimized == 1, .without_debug_info = false, .warnings_as_errors = false};
+        compile_options_t options = {.root = {}, .files = {}, .unoptimized = unoptimized == 1, .without_debug_info = false, .warnings_as_errors = false};
         PYCO_SCRIPT_CHECK(context, compile_text(compiler, text_of(TEXT), options, &program) == compiled_t::compiled);
         if (program != nullptr)
         {
@@ -738,7 +744,7 @@ void the_kernels_constants_keep_their_margin(test::context_t *context)
         compiler_t *compiler = create_compiler({.allocator = context->allocator});
         PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
         program_t *program = nullptr;
-        compile_options_t options = {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false};
+        compile_options_t options = {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false};
         compiled_t compiled = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(length)}, options, &program);
         uint64_t steps = compiler->constant_steps;
         printf("pyco-script-api-tests: the constants of %s: %llu steps of the %llu it may take\n", kernel.path, static_cast<unsigned long long>(steps), static_cast<unsigned long long>(kernel.most));
@@ -911,7 +917,7 @@ void a_compilation_and_its_run_never_default_to_the_heap(test::context_t *contex
     program_t *program = nullptr;
     const api_file_t file = {"main.pyco", text};
     const api_files_t files = {&file, 1};
-    compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
     PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && program != nullptr);
     context_t *machine = create_context({.allocator = allocator});
     PYCO_SCRIPT_CHECK(context, machine != nullptr);
@@ -970,7 +976,7 @@ static void _write_pressure(char *out, size_t size, uint32_t dead, uint32_t kept
 static compiled_t _compiled_at(compiler_t *compiler, const char *text, bool unoptimized, bool *e9909)
 {
     program_t *program = nullptr;
-    compiled_t compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .required_entry = text_of("main"), .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    compiled_t compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
     destroy(program);
     *e9909 = compiled == compiled_t::failed && diagnostic_count(compiler) == 1 && _contains(diagnostic(compiler, 0).code, "E9909") && diagnostic(compiler, 0).position.line == 1;
     return compiled;
@@ -1106,7 +1112,7 @@ void a_compile_ends_refused_only_when_its_allocator_refuses(test::context_t *con
             compiler_t *compiler = create_compiler({.allocator = context->allocator});
             PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
             program_t *program = nullptr;
-            compiled_t compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .required_entry = {}, .unoptimized = level == 1, .without_debug_info = false, .warnings_as_errors = false}, &program);
+            compiled_t compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .unoptimized = level == 1, .without_debug_info = false, .warnings_as_errors = false}, &program);
             if (compiled != compiled_t::compiled)
             {
                 text_t why = compiled == compiled_t::failed ? diagnostics_text(compiler) : compiled == compiled_t::unsupported ? unsupported_feature(compiler) : fault(compiler);

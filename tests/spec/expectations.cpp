@@ -650,7 +650,7 @@ namespace pyco_script
             bool kept = semantic::resolve(source, specification->files.data[shown.first_file].path, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
             // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
             compile_time::state_t running = compile_time::state(allocator, &compiled->program, &compiled->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
-            kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running), .layouts = compiled->layouts});
+            kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.expected = {test_host::MAIN, 1}, .runner = compile_time::runner(&running), .layouts = compiled->layouts});
             compile_time::destroy(&running);
             // E9908 is the builder's, reported before the list is finished. A build that faulted is the example's
             // internal failure, never a refusal (AQ469), and nothing of it runs.

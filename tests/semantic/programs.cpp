@@ -99,7 +99,8 @@ static void _compile(const allocator_t *allocator, const allocator_t *checker_al
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18), from the checker's
     // allocator, which a refusal case fails.
     compile_time::state_t running = compile_time::state(checker_allocator, &compiled->program, &compiled->registry, 0, grown, compile_time::TEST_STEPS);
-    semantic::check_options_t options = {.required_entry = entry ? core::text(entry) : core::string_view_t{}, .plant_instance_report = plant, .runner = compile_time::runner(&running)};
+    const host::expected_t expected = {.name = core::text(entry ? entry : ""), .signature = core::text("function()"), .shown = core::text("function()"), .any_results = true, .required = true};
+    semantic::check_options_t options = {.expected = {&expected, entry ? 1u : 0u}, .plant_instance_report = plant, .runner = compile_time::runner(&running)};
     started = clock();
     compiled->checked = compiled->resolved && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, options) &&
                         diagnostics::finish(&compiled->diagnostics, &compiled->registry);

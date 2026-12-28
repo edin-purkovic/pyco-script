@@ -151,10 +151,10 @@ namespace pyco_script
 
         // ---- a signature's text -------------------------------------------------------------------------------------
 
-        // A text being read, by the grammar `read_signature` has, against a function's forms.
+        // A text being read, by the grammar `read_signature` has, against a function's types, or none.
         struct _asked_t
         {
-            const bytecode::program_t *program;
+            const signed_types_t *types;
             core::string_view_t text;
             uint32_t at;
             bool same; // so far
@@ -225,50 +225,21 @@ namespace pyco_script
             return taken;
         }
 
-        // The form of a part of `form`, where it is of `kind`; else nothing to hold what comes next to, and no match.
-        static uint32_t _part(_asked_t *asked, uint32_t form, bytecode::text_kind_t kind, uint32_t part)
+        // A part of `type`, where it is of `kind`; else nothing to hold what comes next to, and no match.
+        static uint32_t _part(_asked_t *asked, uint32_t type, bytecode::text_kind_t kind, uint32_t part)
         {
-            if (form == _NONE || bytecode::text_form(asked->program, form).kind != kind)
+            if (type == _NONE || asked->types->kind(asked->types->of, type) != kind)
             {
                 asked->same = false;
                 return _NONE;
             }
-            return bytecode::text_child(asked->program, bytecode::text_form(asked->program, form).first_child + part).form;
+            return asked->types->part(asked->types->of, type, part);
         }
 
-        // Whether `name` is how a script writes the type of `form`, one with a name: a number's two ways, and a type of
-        // the root module's with the module's path before it or none, as the whole names of the others are.
-        static bool _is_named(const bytecode::program_t *program, uint32_t form, core::string_view_t name)
+        // How many success values a result has, its parts but the last, which is its error; 0 for what is no result.
+        static uint32_t _successes(const _asked_t *asked, uint32_t type)
         {
-            const bytecode::text_form_t &own = bytecode::text_form(program, form);
-            if (own.kind == bytecode::text_kind_t::scalar)
-            {
-                bytecode::type_t type = static_cast<bytecode::type_t>(own.operand);
-                return core::equal(name, bytecode::type_name(type)) || (type == bytecode::type_t::int32 && core::equal(name, core::text("int"))) || (type == bytecode::type_t::float32 && core::equal(name, core::text("float")));
-            }
-            if (own.kind == bytecode::text_kind_t::string)
-            {
-                return core::equal(name, core::text("string"));
-            }
-            core::string_view_t written = _name_of(program, own);
-            if (core::equal(name, written))
-            {
-                return _is_defined(own.kind) || own.kind == bytecode::text_kind_t::vector || own.kind == bytecode::text_kind_t::handle;
-            }
-            core::string_view_t root = bytecode::root_path(program);
-            return _is_defined(own.kind) && name.length == root.length + 1 + written.length && core::equal(core::slice(name, 0, root.length), root) && name.data[root.length] == '.' &&
-                   core::equal(core::slice(name, root.length + 1, name.length), written);
-        }
-
-        // The form of a result's one success value, or of its error; _NONE for what is no result, or one of several.
-        static uint32_t _result_part(const _asked_t *asked, uint32_t form, uint32_t part)
-        {
-            if (form == _NONE || bytecode::text_form(asked->program, form).kind != bytecode::text_kind_t::result)
-            {
-                return _NONE;
-            }
-            const bytecode::text_form_t &payload = bytecode::text_form(asked->program, bytecode::text_child(asked->program, bytecode::text_form(asked->program, form).first_child + part).form);
-            return payload.child_count == 1 ? bytecode::text_child(asked->program, payload.first_child).form : _NONE;
+            return type != _NONE && asked->types->kind(asked->types->of, type) == bytecode::text_kind_t::result ? asked->types->part_count(asked->types->of, type) - 1 : 0;
         }
 
         // Whether what comes next is joined before what holds it ends: by `or`, a result's halves; or with `comma` by
@@ -305,9 +276,10 @@ namespace pyco_script
             {
                 return _operand(asked, form, level, operand);
             }
-            uint32_t success = _result_part(asked, form, 0);
-            uint32_t error = _result_part(asked, form, 1);
-            asked->same = asked->same && success != _NONE;
+            bool result = _successes(asked, form) == 1; // one of several values is a signature's alone
+            uint32_t success = result ? asked->types->part(asked->types->of, form, 0) : _NONE;
+            uint32_t error = result ? asked->types->part(asked->types->of, form, 1) : _NONE;
+            asked->same = asked->same && result;
             _writes(asked, core::text(operand ? "(" : ""));
             bool read = _operand(asked, success, level, true) && _takes_word(asked, "or");
             _writes(asked, core::text(" or "));
@@ -349,7 +321,7 @@ namespace pyco_script
                         length = digit == '_' ? length : length * 10 + static_cast<uint64_t>(digit - '0');
                     }
                     uint32_t element = _part(asked, form, bytecode::text_kind_t::fixed, 0);
-                    asked->same = asked->same && bytecode::record(asked->program, bytecode::text_form(asked->program, form).operand).length == length;
+                    asked->same = asked->same && asked->types->length(asked->types->of, form) == length;
                     if (asked->out != nullptr)
                     {
                         core::append_unsigned(asked->out, length);
@@ -395,16 +367,13 @@ namespace pyco_script
                 name.length = static_cast<uint32_t>(asked->text.data + asked->at - name.data);
             }
             _writes(asked, core::equal(name, core::text("int32")) ? core::text("int") : core::equal(name, core::text("float32")) ? core::text("float") : name);
-            asked->same = asked->same && form != _NONE && _is_named(asked->program, form, name);
+            asked->same = asked->same && form != _NONE && asked->types->is_named(asked->types->of, form, name);
             return true;
         }
 
         // The parameters and the results of a signature from its first byte on; false for a text that is none.
-        static bool _signature(_asked_t *asked, const bytecode::callable_t &entry)
+        static bool _signature(_asked_t *asked, const signed_t &function)
         {
-            const bytecode::function_t function = bytecode::function(asked->program, entry.function);
-            uint32_t parameters = parameter_count(asked->program, entry);
-            uint32_t results = entry.forms.count - parameters;
             if (!_takes_word(asked, "function") || !_takes(asked, '('))
             {
                 return false;
@@ -417,35 +386,35 @@ namespace pyco_script
                 {
                     mode = _takes_word(asked, "mutable") ? bytecode::parameter_mode_t::mutable_reference : bytecode::parameter_mode_t::reference;
                 }
-                bool own = taken < parameters;
+                bool own = taken < function.parameters.count;
                 asked->same = asked->same && own && function.modes.data[taken] == mode;
-                if (_word(asked, false).length == 0 || !_type(asked, own ? entry.forms.data[taken] : _NONE, 0) || (!_takes(asked, ',') && _next(asked) != ')'))
+                if (_word(asked, false).length == 0 || !_type(asked, own ? function.parameters.data[taken] : _NONE, 0) || (!_takes(asked, ',') && _next(asked) != ')'))
                 {
                     return false;
                 }
             }
-            asked->same = asked->same && taken == parameters;
+            asked->same = asked->same && taken == function.parameters.count;
             if (_next(asked) == '\0')
             {
-                asked->same = asked->same && results == 0;
+                asked->same = asked->same && function.results.count == 0;
                 return asked->at == asked->text.length;
             }
+            const uint32_t only = function.results.count == 1 ? function.results.data[0] : _NONE;
             uint32_t from = asked->at;
             if (!_takes(asked, '(') || !_joined(asked, true)) // one, in parentheses of its own or in none
             {
                 asked->at = from;
-                asked->same = asked->same && results == 1;
-                return _type(asked, results == 1 ? entry.forms.data[parameters] : _NONE, 0) && _next(asked) == '\0' && asked->at == asked->text.length;
+                asked->same = asked->same && only != _NONE;
+                return _type(asked, only, 0) && _next(asked) == '\0' && asked->at == asked->text.length;
             }
-            bool result = results == 1 && bytecode::text_form(asked->program, entry.forms.data[parameters]).kind == bytecode::text_kind_t::result;
-            uint32_t success = result ? bytecode::text_child(asked->program, bytecode::text_form(asked->program, entry.forms.data[parameters]).first_child).form : _NONE;
-            // Where a result's success values stand, each a value of its payload, and any other's its own form.
-            uint32_t values = result ? bytecode::text_form(asked->program, success).child_count : results;
+            // Where a result's success values stand, each a part of it, and any other's its own type.
+            uint32_t successes = _successes(asked, only);
+            uint32_t values = successes > 0 ? successes : function.results.count;
             uint32_t given = 0;
             do
             {
-                uint32_t form = given >= values ? _NONE : result ? bytecode::text_child(asked->program, bytecode::text_form(asked->program, success).first_child + given).form : entry.forms.data[parameters + given];
-                if (!_type(asked, form, 0))
+                uint32_t type = given >= values ? _NONE : successes > 0 ? asked->types->part(asked->types->of, only, given) : function.results.data[given];
+                if (!_type(asked, type, 0))
                 {
                     return false;
                 }
@@ -455,17 +424,120 @@ namespace pyco_script
             {
                 return false;
             }
-            asked->same = asked->same && given == values;
             bool fails = _takes_word(asked, "or");
-            asked->same = asked->same && fails == result;
-            if (fails)
+            asked->same = asked->same && given == values && fails == (successes > 0);
+            if (fails && !_operand(asked, successes > 0 ? asked->types->part(asked->types->of, only, successes) : _NONE, 0, true))
             {
-                if (!_operand(asked, result ? _result_part(asked, entry.forms.data[parameters], 1) : _NONE, 0, true))
-                {
-                    return false;
-                }
+                return false;
             }
             return _next(asked) == '\0' && asked->at == asked->text.length;
+        }
+
+        signed_as_t held_to_signature(const signed_t &function, core::string_view_t text, bool any_results)
+        {
+            _asked_t asked = {.types = &function.types, .text = text, .at = 0, .same = true};
+            // With any results the text is read against none, which it then gives none of.
+            const signed_t held = {.types = function.types, .parameters = function.parameters, .modes = function.modes, .results = any_results ? core::view_t<const uint32_t>{} : function.results};
+            bool read = _signature(&asked, held);
+            return !read ? signed_as_t::none : asked.same ? signed_as_t::same : signed_as_t::another;
+        }
+
+        bool names_results(core::string_view_t signature)
+        {
+            _asked_t asked = {.types = nullptr, .text = signature, .at = 0, .same = true};
+            PYCO_SCRIPT_UNUSED(_takes_word(&asked, "function"));
+            uint32_t open = 0;
+            do
+            {
+                char byte = _next(&asked);
+                open += byte == '(' || byte == '[' ? 1 : 0;
+                open -= byte == ')' || byte == ']' ? 1 : 0;
+                asked.at++;
+            } while (open > 0 && asked.at < signature.length);
+            return _next(&asked) != '\0';
+        }
+
+        // ---- a program's types ----
+
+        // Whether `name` is how a script writes the type of `form`, one with a name: a number's two ways, and a type of
+        // the root module's with the module's path before it or none, as the whole names of the others are.
+        static bool _is_named(const bytecode::program_t *program, uint32_t form, core::string_view_t name)
+        {
+            const bytecode::text_form_t &own = bytecode::text_form(program, form);
+            if (own.kind == bytecode::text_kind_t::scalar)
+            {
+                bytecode::type_t type = static_cast<bytecode::type_t>(own.operand);
+                return core::equal(name, bytecode::type_name(type)) || (type == bytecode::type_t::int32 && core::equal(name, core::text("int"))) || (type == bytecode::type_t::float32 && core::equal(name, core::text("float")));
+            }
+            if (own.kind == bytecode::text_kind_t::string)
+            {
+                return core::equal(name, core::text("string"));
+            }
+            core::string_view_t written = _name_of(program, own);
+            if (core::equal(name, written))
+            {
+                return _is_defined(own.kind) || own.kind == bytecode::text_kind_t::vector || own.kind == bytecode::text_kind_t::handle;
+            }
+            return _is_defined(own.kind) && is_type_name(written, bytecode::root_path(program), name);
+        }
+
+        bool is_type_name(core::string_view_t own, core::string_view_t root, core::string_view_t name)
+        {
+            // An instance's arguments, `stack[scene.node]`, may have paths of their own, which say nothing of it.
+            bool rooted = true;
+            for (uint32_t at = 0; at < own.length && own.data[at] != '[' && rooted; at++)
+            {
+                rooted = own.data[at] != '.';
+            }
+            return core::equal(name, own) || (rooted && name.length == root.length + 1 + own.length && core::equal(core::slice(name, 0, root.length), root) && name.data[root.length] == '.' &&
+                                              core::equal(core::slice(name, root.length + 1, name.length), own));
+        }
+
+        static bytecode::text_kind_t _form_kind(const void *of, uint32_t form)
+        {
+            return bytecode::text_form(static_cast<const bytecode::program_t *>(of), form).kind;
+        }
+
+        static uint32_t _form_part_count(const void *of, uint32_t form)
+        {
+            const bytecode::program_t *program = static_cast<const bytecode::program_t *>(of);
+            const bytecode::text_form_t &own = bytecode::text_form(program, form);
+            return own.kind == bytecode::text_kind_t::result ? bytecode::text_form(program, bytecode::text_child(program, own.first_child).form).child_count + 1 : own.child_count;
+        }
+
+        // A form's part; a result's its success payload's values, then its error payload's one.
+        static uint32_t _form_part(const void *of, uint32_t form, uint32_t part)
+        {
+            const bytecode::program_t *program = static_cast<const bytecode::program_t *>(of);
+            const bytecode::text_form_t &own = bytecode::text_form(program, form);
+            if (own.kind != bytecode::text_kind_t::result)
+            {
+                return bytecode::text_child(program, own.first_child + part).form;
+            }
+            const bytecode::text_form_t &success = bytecode::text_form(program, bytecode::text_child(program, own.first_child).form);
+            const bytecode::text_form_t &error = bytecode::text_form(program, bytecode::text_child(program, own.first_child + 1).form);
+            return bytecode::text_child(program, part < success.child_count ? success.first_child + part : error.first_child).form;
+        }
+
+        static uint64_t _form_length(const void *of, uint32_t form)
+        {
+            const bytecode::program_t *program = static_cast<const bytecode::program_t *>(of);
+            return bytecode::record(program, bytecode::text_form(program, form).operand).length;
+        }
+
+        static bool _is_form_named(const void *of, uint32_t form, core::string_view_t name)
+        {
+            return _is_named(static_cast<const bytecode::program_t *>(of), form, name);
+        }
+
+        // A function of a program's by its forms.
+        static signed_t _signed(const bytecode::program_t *program, const bytecode::callable_t &entry)
+        {
+            uint32_t parameters = parameter_count(program, entry);
+            return {.types = {.of = program, .kind = _form_kind, .part_count = _form_part_count, .part = _form_part, .length = _form_length, .is_named = _is_form_named},
+                    .parameters = {.data = entry.forms.data, .count = parameters},
+                    .modes = bytecode::function(program, entry.function).modes,
+                    .results = {.data = entry.forms.data + parameters, .count = entry.forms.count - parameters}};
         }
 
         // ---- a function by its name ---------------------------------------------------------------------------------
@@ -498,7 +570,7 @@ namespace pyco_script
             core::append(why, "` is no function of the program");
         }
 
-        bool find_entry(const bytecode::program_t *program, core::string_view_t name, core::string_view_t signature, char *reason, uint32_t *reason_length, uint32_t *index)
+        bool find_entry(const bytecode::program_t *program, core::string_view_t name, core::string_view_t signature, core::string_view_t shown, bool any_results, char *reason, uint32_t *reason_length, uint32_t *index)
         {
             core::clipped_t why = {.bytes = reason, .capacity = reason == nullptr ? 0 : *reason_length, .length = 0, .cut = false};
             bool found = false;
@@ -514,9 +586,9 @@ namespace pyco_script
             else
             {
                 const bytecode::callable_t entry = bytecode::callable(program, low);
-                _asked_t asked = {.program = program, .text = signature, .at = 0, .same = true};
-                bool read = _signature(&asked, entry);
-                found = read && asked.same;
+                const signed_as_t held = held_to_signature(_signed(program, entry), signature, any_results);
+                bool read = held != signed_as_t::none;
+                found = held == signed_as_t::same;
                 *index = found ? low : *index;
                 if (!found)
                 {
@@ -525,7 +597,7 @@ namespace pyco_script
                     core::append(&why, "` is ");
                     _say_signature(&why, program, entry);
                     core::append(&why, read ? ", and was asked for as `" : ", and what it was asked for as is no signature: `");
-                    core::append_shown(&why, signature);
+                    core::append_shown(&why, shown);
                     core::append(&why, read ? "`" : "`. One is written `function(count int, &near scene.node) int`, each parameter's name before its type");
                 }
             }
@@ -610,7 +682,7 @@ namespace pyco_script
         // A type's text as `keep_types` names it, by the reader of a signature's; false for what is no type.
         static bool _spell_text(core::clipped_t *out, core::string_view_t text, bool operand, core::clipped_t *said)
         {
-            _asked_t asked = {.program = nullptr, .text = text, .at = 0, .same = true, .out = out};
+            _asked_t asked = {.types = nullptr, .text = text, .at = 0, .same = true, .out = out};
             bool read = _type(&asked, _NONE, 0, operand) && _next(&asked) == '\0' && asked.at == text.length;
             if (!read)
             {
@@ -621,8 +693,8 @@ namespace pyco_script
             return read;
         }
 
-        // A type spelled whole from a host's row; false, and why, for a part of it the program knows by no name.
-        static bool _spell(core::clipped_t *out, const bytecode::verified_program_t *program, const shared_type_t &type, uint32_t level, bool operand, core::clipped_t *said)
+        // A type spelled whole from a host's row; false, and why, for a part of it known by no name.
+        static bool _spell(core::clipped_t *out, const declared_types_t &declared, const shared_type_t &type, uint32_t level, bool operand, core::clipped_t *said)
         {
             bool parted = type.form != shared_form_t::written && type.form != shared_form_t::declared;
             bool pair = type.form == shared_form_t::map || type.form == shared_form_t::result;
@@ -636,42 +708,22 @@ namespace pyco_script
             case shared_form_t::written:
                 return _spell_text(out, core::text(type.text), operand, said);
             case shared_form_t::declared:
-            {
-                uint64_t called = bytecode::name_hash(core::text(type.text));
-                uint32_t form = bytecode::host_type_form(program, called);
-                if (form == bytecode::NO_TYPE_FORM || form == bytecode::TWO_TYPE_FORMS)
-                {
-                    uint32_t at = bytecode::asked_type(program, called);
-                    core::append(said, "`");
-                    core::append_shown(said, core::text(type.text));
-                    core::append(said, form == bytecode::NO_TYPE_FORM ? "` names no type of the host's that the program has" : "` names two types of the program's host, `");
-                    if (form == bytecode::TWO_TYPE_FORMS)
-                    {
-                        core::append(said, bytecode::asked_type_name(program, at));
-                        core::append(said, "` and `");
-                        core::append(said, bytecode::asked_type_name(program, at + 1));
-                        core::append(said, "`");
-                    }
-                    return false;
-                }
-                _say_form(out, bytecode::program(program), form, bytecode::root_path(bytecode::program(program)));
-                return true;
-            }
+                return declared.say(declared.of, type, out, said);
             case shared_form_t::optional:
                 core::append(out, "?");
-                return _spell(out, program, *type.element, level + 1, true, said);
+                return _spell(out, declared, *type.element, level + 1, true, said);
             case shared_form_t::fixed:
                 core::append(out, "[");
                 core::append_unsigned(out, type.length);
                 core::append(out, "]");
-                return _spell(out, program, *type.element, level + 1, true, said);
+                return _spell(out, declared, *type.element, level + 1, true, said);
             case shared_form_t::array:
                 core::append(out, "[]");
-                return _spell(out, program, *type.element, level + 1, true, said);
+                return _spell(out, declared, *type.element, level + 1, true, said);
             case shared_form_t::span:
             {
                 core::append(out, "span[");
-                bool spelled = _spell(out, program, *type.element, level + 1, false, said);
+                bool spelled = _spell(out, declared, *type.element, level + 1, false, said);
                 core::append(out, "]");
                 return spelled;
             }
@@ -680,9 +732,9 @@ namespace pyco_script
             {
                 bool map = type.form == shared_form_t::map;
                 core::append(out, map ? "[" : operand ? "(" : "");
-                bool spelled = _spell(out, program, *type.element, level + 1, !map, said);
+                bool spelled = _spell(out, declared, *type.element, level + 1, !map, said);
                 core::append(out, map ? ": " : " or ");
-                spelled = spelled && _spell(out, program, *type.value, level + 1, !map, said);
+                spelled = spelled && _spell(out, declared, *type.value, level + 1, !map, said);
                 core::append(out, map ? "]" : operand ? ")" : "");
                 return spelled;
             }
@@ -691,9 +743,79 @@ namespace pyco_script
             return false;
         }
 
+        // A declared type of a row by what its own language calls it, which the program keeps for its host's types.
+        static bool _say_kept(const void *of, const shared_type_t &type, core::clipped_t *out, core::clipped_t *said)
+        {
+            const bytecode::verified_program_t *program = static_cast<const bytecode::verified_program_t *>(of);
+            uint64_t called = bytecode::name_hash(core::text(type.text));
+            uint32_t form = bytecode::host_type_form(program, called);
+            if (form == bytecode::NO_TYPE_FORM || form == bytecode::TWO_TYPE_FORMS)
+            {
+                uint32_t at = bytecode::asked_type(program, called);
+                core::append(said, "`");
+                core::append_shown(said, core::text(type.text));
+                core::append(said, form == bytecode::NO_TYPE_FORM ? "` names no type of the host's that the program has" : "` names two types of the program's host, `");
+                if (form == bytecode::TWO_TYPE_FORMS)
+                {
+                    core::append(said, bytecode::asked_type_name(program, at));
+                    core::append(said, "` and `");
+                    core::append(said, bytecode::asked_type_name(program, at + 1));
+                    core::append(said, "`");
+                }
+                return false;
+            }
+            _say_form(out, bytecode::program(program), form, bytecode::root_path(bytecode::program(program)));
+            return true;
+        }
+
+        bool spell_type(core::clipped_t *out, const declared_types_t &declared, const shared_type_t &type, bool operand, core::clipped_t *said)
+        {
+            return _spell(out, declared, type, 0, operand, said);
+        }
+
         bool spell_type(core::clipped_t *out, const bytecode::verified_program_t *program, const shared_type_t &type, core::clipped_t *said)
         {
-            return _spell(out, program, type, 0, false, said);
+            return _spell(out, kept_types(program), type, 0, false, said);
+        }
+
+        bool write_signature(core::clipped_t *out, const declared_types_t &declared, const entry_row_t &entry, bool shown, core::clipped_t *said)
+        {
+            core::append(out, "function(");
+            for (uint32_t index = 0; index < entry.parameter_count; index++)
+            {
+                const parameter_row_t &given = entry.parameters[index];
+                if (static_cast<uint32_t>(given.mode) >= bytecode::PARAMETER_MODE_COUNT)
+                {
+                    core::append(said, "the parameter `");
+                    core::append_unsigned(said, index);
+                    core::append(said, "` is passed in no way a parameter is");
+                    return false;
+                }
+                core::append(out, index == 0 ? "" : ", ");
+                core::append(out, given.mode == pyco_script::parameter_mode_t::reference ? "&" : given.mode == pyco_script::parameter_mode_t::mutable_reference ? "&mutable " : "");
+                core::append(out, given.name != nullptr ? given.name : shown ? "" : "value");
+                core::append(out, given.name != nullptr || !shown ? " " : "");
+                if (!spell_type(out, declared, given.type, false, said))
+                {
+                    return false;
+                }
+            }
+            core::append(out, entry.result_count == 0 ? ")" : entry.result_count == 1 ? ") " : ") (");
+            for (uint32_t index = 0; index < entry.result_count; index++)
+            {
+                core::append(out, index == 0 ? "" : ", ");
+                if (!spell_type(out, declared, entry.results[index], false, said))
+                {
+                    return false;
+                }
+            }
+            core::append(out, entry.result_count > 1 ? ")" : "");
+            return true;
+        }
+
+        declared_types_t kept_types(const bytecode::verified_program_t *program)
+        {
+            return {.of = program, .say = _say_kept};
         }
 
         uint32_t find_form(const bytecode::verified_program_t *program, const core::clipped_t &name, core::clipped_t *said, uint64_t *hash)

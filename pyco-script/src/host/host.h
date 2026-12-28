@@ -174,6 +174,16 @@ namespace pyco_script
 
         // What a host declares, in the order it did, so a type stands after every type it is made of. A null map holds
         // no name.
+        // An entry point the host expects of a root module (20 "Entry points", plans/007-boundary 03 T14).
+        struct expected_t
+        {
+            core::string_view_t name;      // `update`, `mover.update`
+            core::string_view_t signature; // as a script writes it, its parameters named
+            core::string_view_t shown;     // the same for a reader: without the names its host gave none of
+            bool any_results;              // whatever it gives is right, and `signature` names no result
+            bool required;
+        };
+
         struct declarations_t
         {
             core::view_t<const module_t> modules;
@@ -196,6 +206,7 @@ namespace pyco_script
             const names_t *member_names;   // each type's method, getter and setter, by the type's name and its own
             const names_t *trap_names;     // each trap by its name with its module's path
             core::view_t<const asked_t> asked; // no hash twice
+            core::view_t<const expected_t> expected; // no name twice
         };
 
         // The module of a dotted path, the host's own type or the constant that `name` names; UINT32_MAX for none.
@@ -240,21 +251,77 @@ namespace pyco_script
         // types alone. False when `scratch` refuses.
         [[nodiscard]] bool give_functions(bytecode::verified_program_t *program, const declarations_t *declarations, const allocator_t *scratch);
 
+        // ---- a signature's text (entries.cpp, plans/007-boundary 03) ------------------------------------------------
+
+        // The types a signature is held to, a program's by their forms or the checker's own: what each is, its parts,
+        // and whether a name is its. A result's parts are its success values, then its error. A type no text names, a
+        // function's, is a `payload`.
+        struct signed_types_t
+        {
+            const void *of;
+            bytecode::text_kind_t (*kind)(const void *of, uint32_t type);
+            uint32_t (*part_count)(const void *of, uint32_t type);
+            uint32_t (*part)(const void *of, uint32_t type, uint32_t part);
+            uint64_t (*length)(const void *of, uint32_t type); // a fixed array's
+            bool (*is_named)(const void *of, uint32_t type, core::string_view_t name);
+        };
+
+        struct signed_t
+        {
+            signed_types_t types;
+            core::view_t<const uint32_t> parameters;
+            core::view_t<const bytecode::parameter_mode_t> modes;
+            core::view_t<const uint32_t> results;
+        };
+
+        enum class signed_as_t : uint32_t
+        {
+            none = 0, // the text is no signature
+            another,
+            same,
+        };
+
+        // Whether `text`, `function(count int, &near scene.node) int`, is the signature of `function`: what a program's
+        // function is found by and what a script's is checked for are one question. With `any_results` the function may
+        // give what it does, and a text that names a result is another's.
+        signed_as_t held_to_signature(const signed_t &function, core::string_view_t text, bool any_results);
+        bool names_results(core::string_view_t signature); // whether a text that is one says what the function gives
+
         // ---- a program's functions, asked for by a host (entries.cpp, plans/007-boundary 03-2) ----------------------
 
         // The function a host can call by `name` and `signature`, written as a function's of its own is
         // (`function(&mutable this main.mover, dt float) int`), and its place among them; false with the reason, one
         // sentence, in `reason`'s `*reason_length` bytes, which then are how many it took, cut at a whole character. A
         // null `reason` asks for none. It allocates nothing and writes nothing else, so any number of threads may ask
-        // at once.
-        bool find_entry(const bytecode::program_t *program, core::string_view_t name, core::string_view_t signature, char *reason, uint32_t *reason_length, uint32_t *index);
+        // at once. With `any_results` the function may give what it does.
+        bool find_entry(const bytecode::program_t *program, core::string_view_t name, core::string_view_t signature, core::string_view_t shown, bool any_results, char *reason, uint32_t *reason_length, uint32_t *index);
         // Each type of a value that the functions a program calls of its host's, and those a host can call of its own,
         // take or give, and each type one of those holds, kept by its name's hash (`bytecode::host_type_form`), whole
         // and as the root module writes it, `[]main.mover` and `[]mover`: of what a host makes a value of, for either,
         // a host's own types and a script's alike. False when `scratch` refuses.
         [[nodiscard]] bool keep_types(bytecode::verified_program_t *program, const allocator_t *scratch);
-        // A type a host writes by its text or its parts, spelled whole at the end of `out` as `keep_types` names it, a
-        // declared one's by what its own language calls it; false, and why in `said`, where the program can't.
+        // Whether `name` is how a script of the root module, whose path is `root`, writes a type of its own name `own`:
+        // whole, or one of the root module's with that path before it.
+        bool is_type_name(core::string_view_t own, core::string_view_t root, core::string_view_t name);
+
+        // Who says a declared type of a host's row, by what its own language calls it or by where it was declared:
+        // its name put at the end of `out`; false, and why in `said`.
+        struct declared_types_t
+        {
+            const void *of;
+            bool (*say)(const void *of, const shared_type_t &type, core::clipped_t *out, core::clipped_t *said);
+        };
+
+        // A type a host writes by its text or its parts, at the end of `out` as the library names it, in parentheses
+        // where it is a result and an `operand` stands; false, and why in `said`, for what is no type.
+        bool spell_type(core::clipped_t *out, const declared_types_t &declared, const shared_type_t &type, bool operand, core::clipped_t *said);
+        // The signature of an entry's rows as a script writes it, in no more than SIGNATURE_MOST bytes, a parameter
+        // its host gave no name by one of ours, or `shown` to a reader with none; false, and why.
+        constexpr uint32_t SIGNATURE_MOST = 4096;
+        bool write_signature(core::clipped_t *out, const declared_types_t &declared, const entry_row_t &entry, bool shown, core::clipped_t *said);
+        // The declared types of a program's host, by what their own language calls them.
+        declared_types_t kept_types(const bytecode::verified_program_t *program);
+        // The same as `keep_types` names it, a declared one's by what its own language calls it.
         bool spell_type(core::clipped_t *out, const bytecode::verified_program_t *program, const shared_type_t &type, core::clipped_t *said);
         // The form of the type of a whole name, and the name's hash in `*hash`; NO_TYPE_FORM, and why in `said`, for
         // one the program has none of, or two.

@@ -9,9 +9,11 @@
 // `--benchmark` reruns every case at its full size and prints the table: a header naming the machine, then a line for
 // each benchmark with its C++ times, plain and checked, Pyco Script's at O0 and optimized, each the least and the
 // median of 5 timed runs after a warm-up, the ratios, and the result; then the boundary's cost of a call through
-// pyco_script.h. It sets --case-seconds=0, since the full sizes pass the per-case limit.
+// pyco_script.h, and an entry's by what it takes and gives. It sets --case-seconds=0, since the full sizes pass the
+// per-case limit.
 
 #include "benchmarks.h"
+#include "entries/entries.h"
 #include "hosted/hosted.h"
 
 #include "test/test.h"
@@ -204,7 +206,7 @@ namespace
             return false;
         }
         compiled->compiler = create_compiler({.allocator = context->allocator});
-        compiled_t status = compiled->compiler ? compile_text(compiled->compiler, {.data = text, .length = length}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &compiled->program) : compiled_t::none;
+        compiled_t status = compiled->compiler ? compile_text(compiled->compiler, {.data = text, .length = length}, {.root = {}, .files = {}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &compiled->program) : compiled_t::none;
         free(text);
         if (status != compiled_t::compiled)
         {
@@ -662,6 +664,261 @@ void the_boundary_is_timed(test::context_t *context)
     _release(&compiled);
 }
 
+// ---- what an entry costs
+// ------------------------------------------------------------------------------------------------
+
+namespace
+{
+    constexpr uint32_t _ENTRY_CALLS = 100000; // in one run of what is timed
+
+    struct _entries_t
+    {
+        context_t *machine;
+        entry_t<void()> nothing;
+        entry_t<int32_t(int32_t, int32_t)> added;
+        entry_t<void(benchmarks::body_t &, float32_t)> pushed;
+        entry_t<string_t(text_t)> greeted;
+        entry_t<int32_t(string_t)> measured;
+        entry_t<void(benchmarks::state_t &, float32_t)> updated;
+        entry_t<void()> bounced;
+        benchmarks::body_t body;
+        benchmarks::state_t state;
+        owned_t<string_t> name;
+        int64_t sum;
+        bool returned;
+    };
+
+    constexpr char _NAME[] = "a name of a length";
+
+    void _keep(_entries_t *entries, call_status_t status)
+    {
+        entries->returned = entries->returned && status == call_status_t::returned;
+    }
+
+    // One kind of entry, called `_ENTRY_CALLS` times by the script's function and by C++'s.
+    void _enter_nothing(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _keep(entries, call(entries->machine, entries->nothing));
+        }
+    }
+    void _enter_added(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            int32_t given = 0;
+            _keep(entries, call(entries->machine, entries->added, &given, static_cast<int32_t>(index), 1));
+            entries->sum += given;
+        }
+    }
+    void _enter_pushed(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _keep(entries, call(entries->machine, entries->pushed, entries->body, 1.0f));
+        }
+    }
+    void _enter_greeted(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            string_t given = {};
+            _keep(entries, call(entries->machine, entries->greeted, &given, _NAME));
+            entries->sum += text_of(given).length;
+        }
+    }
+    void _enter_measured_text(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        const text_t name = text_of(entries->name.value());
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            int32_t given = 0;
+            const argument_t values[] = {{.address = &name, .size = sizeof(name), .kind = argument_kind_t::text}, _given(&given)};
+            _keep(entries, call(entries->machine, entries->measured.function, values, 2));
+            entries->sum += given;
+        }
+    }
+    void _enter_measured(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            int32_t given = 0;
+            _keep(entries, call(entries->machine, entries->measured, &given, entries->name));
+            entries->sum += given;
+        }
+    }
+    void _enter_updated(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _keep(entries, call(entries->machine, entries->updated, entries->state, 1.0f));
+        }
+    }
+    void _enter_bounced(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _keep(entries, call(entries->machine, entries->bounced));
+        }
+    }
+
+    // The C++ counterparts, through pointers, so the calls stay calls.
+    void (*volatile _cpp_entry_nothing)() = benchmarks::entry_nothing;
+    int32_t (*volatile _cpp_added)(int32_t, int32_t) = benchmarks::entry_added;
+    void (*volatile _cpp_pushed)(benchmarks::body_t &, float32_t) = benchmarks::entry_pushed;
+    char *(*volatile _cpp_greeted)(const char *, uint32_t) = benchmarks::entry_greeted;
+    int32_t (*volatile _cpp_measured)(const char *, uint32_t) = benchmarks::entry_measured;
+    void (*volatile _cpp_updated)(benchmarks::state_t &, float32_t) = benchmarks::entry_updated;
+    void (*volatile _cpp_bounced)(void (*)()) = benchmarks::entry_bounced;
+
+    void _plain_nothing(void *)
+    {
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _cpp_entry_nothing();
+        }
+    }
+    void _plain_added(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            entries->sum += _cpp_added(static_cast<int32_t>(index), 1);
+        }
+    }
+    void _plain_pushed(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _cpp_pushed(entries->body, 1.0f);
+        }
+    }
+    void _plain_greeted(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            char *made = _cpp_greeted(_NAME, sizeof(_NAME) - 1);
+            entries->sum += made != nullptr ? 1 : 0;
+            free(made);
+        }
+    }
+    void _plain_measured(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            entries->sum += _cpp_measured(_NAME, sizeof(_NAME) - 1);
+        }
+    }
+    void _plain_updated(void *user_data)
+    {
+        _entries_t *entries = static_cast<_entries_t *>(user_data);
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _cpp_updated(entries->state, 1.0f);
+        }
+    }
+    void _plain_bounced(void *)
+    {
+        for (uint32_t index = 0; index < _ENTRY_CALLS; index++)
+        {
+            _cpp_bounced(_cpp_entry_nothing);
+        }
+    }
+
+    struct _entry_kind_t
+    {
+        const char *name;
+        _timed_t entered;
+        _timed_t plain;
+    };
+    const _entry_kind_t _ENTRY_KINDS[] = {
+        {"nothing", _enter_nothing, _plain_nothing},
+        {"two numbers and a result", _enter_added, _plain_added},
+        {"64 bytes by `&mutable`", _enter_pushed, _plain_pushed},
+        {"a text in, a string out", _enter_greeted, _plain_greeted},
+        {"a text in", _enter_measured_text, _plain_measured},
+        {"a string of the host's own in", _enter_measured, _plain_measured},
+        {"a state of the host's own", _enter_updated, _plain_updated},
+        {"out to the host and in again", _enter_bounced, _plain_bounced},
+    };
+} // namespace
+
+// What an entry costs its host (plans/007-boundary 03-4), by what it takes and gives, through the typed lines, against
+// C++ calls across translation units that do the same. Checked always; timed with `--benchmark`, in nanoseconds an
+// entry.
+void the_entries_are_timed(test::context_t *context)
+{
+    _compiled_t compiled = {};
+    bool made = _compile(context, "entries/entries.pyco", "nothing", "function()", false, &compiled);
+    PYCO_SCRIPT_CHECK(context, made);
+    if (!made)
+    {
+        _release(&compiled);
+        return;
+    }
+    reason_t why = {};
+    _entries_t entries = {};
+    entries.machine = compiled.machine;
+    entries.returned = true;
+    entries.nothing = find_entry<void()>(compiled.program, "nothing", &why);
+    entries.added = find_entry<int32_t(int32_t, int32_t)>(compiled.program, "added", &why);
+    entries.pushed = find_entry<void(benchmarks::body_t &, float32_t)>(compiled.program, "pushed", &why);
+    entries.greeted = find_entry<string_t(text_t)>(compiled.program, "greeted", &why);
+    entries.measured = find_entry<int32_t(string_t)>(compiled.program, "measured", &why);
+    entries.updated = find_entry<void(benchmarks::state_t &, float32_t)>(compiled.program, "updated", &why);
+    entries.bounced = find_entry<void()>(compiled.program, "bounced", &why);
+    bool found = entries.nothing && entries.added && entries.pushed && entries.greeted && entries.measured && entries.updated && entries.bounced;
+    const host_type_t body = type_of<benchmarks::body_t>(compiled.program);
+    const host_type_t state = type_of<benchmarks::state_t>(compiled.program);
+    bool ready = found && initialize(compiled.program, body, &entries.body, sizeof(entries.body), &why) && initialize(compiled.program, state, &entries.state, sizeof(entries.state), &why) &&
+                 assign(entries.machine, &entries.name, {.data = _NAME, .length = sizeof(_NAME) - 1}, &why);
+    PYCO_SCRIPT_CHECK(context, ready);
+    if (!ready)
+    {
+        printf("pyco-script-benchmark-tests: entries.pyco: %.*s\n", static_cast<int>(why.length), why.text);
+        _release(&compiled);
+        return;
+    }
+    benchmarks::set_bounced(entries.nothing);
+    // Each entry once, for what it gives and writes.
+    int32_t sum = 0;
+    int32_t length = 0;
+    string_t greeting = {};
+    const benchmarks::body_t before = entries.body;
+    PYCO_SCRIPT_CHECK(context, call(entries.machine, entries.added, &sum, 40, 2) == call_status_t::returned && sum == 42);
+    PYCO_SCRIPT_CHECK(context, call(entries.machine, entries.greeted, &greeting, "ana") == call_status_t::returned && text_of(greeting).length == 4 && memcmp(text_of(greeting).data, "ana!", 4) == 0);
+    PYCO_SCRIPT_CHECK(context, call(entries.machine, entries.measured, &length, entries.name) == call_status_t::returned && length == static_cast<int32_t>(sizeof(_NAME) - 1));
+    PYCO_SCRIPT_CHECK(context, call(entries.machine, entries.pushed, entries.body, 1.0f) == call_status_t::returned && memcmp(&before, &entries.body, sizeof(before)) == 0);
+    PYCO_SCRIPT_CHECK(context, call(entries.machine, entries.updated, entries.state, 1.5f) == call_status_t::returned && entries.state.travelled == 1.5f);
+    PYCO_SCRIPT_CHECK(context, call(entries.machine, entries.bounced) == call_status_t::returned && benchmarks::bounces() == 1);
+    for (const _entry_kind_t &kind : _ENTRY_KINDS)
+    {
+        if (!_benchmarking)
+        {
+            break;
+        }
+        const _times_t entered = _time(kind.entered, &entries);
+        const _times_t plain = _time(kind.plain, &entries);
+        printf("pyco-script-benchmark-tests: an entry, %s, ns (least/median of 5, %u entries each): through pyco_script.h %.1f/%.1f, C++ across translation units %.1f/%.1f\n", kind.name, _ENTRY_CALLS, entered.least / _ENTRY_CALLS, entered.median / _ENTRY_CALLS, plain.least / _ENTRY_CALLS,
+               plain.median / _ENTRY_CALLS);
+    }
+    PYCO_SCRIPT_CHECK(context, entries.returned && entries.sum >= 0);
+    PYCO_SCRIPT_CHECK(context, destroy(entries.machine, compiled.program, state, &entries.state, sizeof(entries.state)) && assign(entries.machine, &entries.name, {}));
+    _release(&compiled);
+}
+
 namespace
 {
     // One program's text and a compiler, which a timed run compiles at one level and releases.
@@ -678,7 +935,7 @@ namespace
     {
         _compiling_t *compiling = static_cast<_compiling_t *>(user_data);
         program_t *program = nullptr;
-        compiled_t status = compile_text(compiling->compiler, {.data = compiling->text, .length = compiling->length}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = compiling->unoptimized, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &program);
+        compiled_t status = compile_text(compiling->compiler, {.data = compiling->text, .length = compiling->length}, {.root = {}, .files = {}, .unoptimized = compiling->unoptimized, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &program);
         compiling->compiled = status == compiled_t::compiled && compiling->compiled;
         destroy(program);
     }
@@ -1200,13 +1457,14 @@ static const test::case_t CASES[] = {
     {"host_interface_is_benchmarked", host_interface_is_benchmarked, false},
     {"host_text_is_benchmarked", host_text_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
+    {"the_entries_are_timed", the_entries_are_timed, false},
     {"the_compile_is_timed", the_compile_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
     {"against_compares_every_benchmark_it_measured", against_compares_every_benchmark_it_measured, false},
 };
 // Counted by sizeof: PYCO_SCRIPT_COUNT_OF is the library's, from an internal header, which this host does not include.
 constexpr uint32_t CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]);
-static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 4, "a case for each benchmark, the boundary's, the compile's and the two self-tests");
+static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 5, "a case for each benchmark, the boundary's, the entries', the compile's and the two self-tests");
 
 // R4: the machine's load waited on before timing, 5 minutes at most:
 // under 3 for a minute, on a machine of 14 cores where this run holds one. Printed either way.

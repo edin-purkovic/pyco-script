@@ -237,6 +237,11 @@ The note of a stage that measures sets the three side by side.
   same functions, noinline, a method through a table of one, and make a string by `malloc`. Every program is compiled
   with that host, and only these five import it. Their sizes are from one look beside other runs (2026-12-28), C++
   0.77 ns a round for the first two and the interface's, 1.25 for the property's two calls and 17 for the string's.
+- **What an entry costs** (plans/007-boundary 03-4), `entries/`: the host's own loop calls a script's function that does
+  nearly nothing, by `pyco_script.h`'s typed lines, eight kinds by what they take and give, each beside a C++ call
+  across translation units that does the same: a line of nanoseconds an entry each, no row of the table, since what
+  is timed is the call and no kernel. `the_entries_are_timed` holds each to what it gives; the boundary's own two
+  lines, by plain rows, stand above them.
 - **Sizes set at 12-1** (plans/005-data 12 R1): by the rule above from one results-only first run of
   `--benchmark` on release (2026-11-21, load 2.6): the six new kernels, and `calls_16` (C++ 6.70 ms at 9,000,000),
   `transforms` (3.22 ms at 3,000) and `compositions` (6.72 ms at 21,000), which the baseline warned of. `calls_0`,

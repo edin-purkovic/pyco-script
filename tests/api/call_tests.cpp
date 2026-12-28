@@ -98,7 +98,7 @@ struct _calls_t
 static bool _open(test::context_t *context, bool debug, _calls_t *calls)
 {
     calls->compiler = create_compiler({.allocator = context->allocator});
-    calls->program = calls->compiler ? compile_printed(calls->compiler, CALLS, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = !debug, .warnings_as_errors = false}) : nullptr;
+    calls->program = calls->compiler ? compile_printed(calls->compiler, CALLS, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = !debug, .warnings_as_errors = false}) : nullptr;
     calls->machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     return calls->program && calls->machine;
 }
@@ -279,7 +279,7 @@ void a_trap_carries_its_message(test::context_t *context)
                                   "bare :: function(n int) int {\n    return must(check(n))\n}\n";
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
-    program_t *program = compile_printed(compiler, PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    program_t *program = compile_printed(compiler, PROGRAM, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
@@ -371,7 +371,7 @@ void a_run_allocator_holds_the_runs_strings(test::context_t *context)
     // traps; the context's allocator gives none of them, only a trap's message, copied into it.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
-    program_t *program = compile_printed(compiler, _STRINGS_PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    program_t *program = compile_printed(compiler, _STRINGS_PROGRAM, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     core::tracking_allocator_t held = {.parent = context->allocator};
     core::tracking_allocator_t run = {.parent = context->allocator};
@@ -410,7 +410,7 @@ void an_arena_caps_a_runs_strings(test::context_t *context)
     // context's allocator, stays whole when the arena is reset and its buffer overwritten.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
-    program_t *program = compile_printed(compiler, _STRINGS_PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    program_t *program = compile_printed(compiler, _STRINGS_PROGRAM, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
@@ -625,7 +625,7 @@ void a_trap_inside_a_built_in_value_is_its_callers(test::context_t *context)
     {
         compiler_t *compiler = create_compiler({.allocator = context->allocator});
         PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
-        program_t *program = compile_printed(compiler, PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = debug == 0, .warnings_as_errors = false});
+        program_t *program = compile_printed(compiler, PROGRAM, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = debug == 0, .warnings_as_errors = false});
         PYCO_SCRIPT_REQUIRE(context, program != nullptr);
         context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
         PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
@@ -663,7 +663,7 @@ void a_trap_inside_a_built_in_value_is_its_callers(test::context_t *context)
                                    "repeated :: function(count int) int {\n    return make(count, strings.repeat)\n}\n";
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
-    program_t *program = compile_printed(compiler, REPEATED, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    program_t *program = compile_printed(compiler, REPEATED, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
@@ -681,7 +681,7 @@ void a_trap_inside_a_built_in_value_is_its_callers(test::context_t *context)
     // a place of its own.
     static const char DIVIDED[] = "apply :: function(value int, change function(int) int) int {\n    return change(value)\n}\n\n"
                                   "divided :: function(divisor int) int {\n    return apply(12, function(value int) int { return value / divisor })\n}\n";
-    program = compile_printed(compiler, DIVIDED, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    program = compile_printed(compiler, DIVIDED, {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
     const value_t zero[] = {_int32(0)};
     PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("divided"), _signature(ONE_INT32, 1, INT32)), zero, 1, &result, 1) == call_status_t::trapped);
@@ -706,7 +706,7 @@ void a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden(test::contex
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr && machine != nullptr);
     const api_files_t files = {TWO_FILES, PYCO_SCRIPT_COUNT_OF(TWO_FILES)};
     program_t *program = nullptr;
-    PYCO_SCRIPT_REQUIRE(context, compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program) == compiled_t::compiled);
+    PYCO_SCRIPT_REQUIRE(context, compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program) == compiled_t::compiled);
     const value_t zero[] = {_int32(0)};
     value_t result = {};
     PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("first"), _signature(ONE_INT32, 1, INT32)), zero, 1, &result, 1) == call_status_t::trapped);
@@ -791,7 +791,7 @@ void a_refusal_anywhere_in_the_api_ends_clean(test::context_t *context)
                                                   "add :: function(a int, b int) int {\n    item := shape(square { .side = a })\n    seen := 0\n    text := sized(\"ab\")\n"
                                                   "    return item.area(1, &mutable seen) + b + text.length() - seen - 1\n}\n"};
             const api_files_t files = {&file, 1};
-            compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
+            compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
         }
         context_t *machine = program ? create_context({.allocator = allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0}) : nullptr;
         call_status_t status = call_status_t::none;
@@ -869,7 +869,7 @@ void a_refused_listing_ends_the_compile_refused_whatever_the_host_answers(test::
     const api_files_t files = {FILES, PYCO_SCRIPT_COUNT_OF(FILES)};
     source_files_t source = source_files(&files);
     source.list = _careless_list;
-    const compile_options_t options = {.root = text_of("main.pyco"), .files = source, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false};
+    const compile_options_t options = {.root = text_of("main.pyco"), .files = source, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false};
     bool clean = true;
     uint64_t refused = 0;
     for (; refused < 1000000 && clean; refused++)

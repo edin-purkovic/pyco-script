@@ -313,7 +313,7 @@ void an_entry_stands_inside_another(test::context_t *context)
         {"lost", 3, call_status_t::trapped, 0, "nested.lost", "assertion_failed", 2, 19, "too deep: one 3"},
         {"lost", -2, call_status_t::returned, 5, "", "", 0, 0, ""},
         {"elsewhere", 4, call_status_t::returned, 4106, "", "", 0, 0, ""},
-        {"bounded", 50, call_status_t::returned, 15, "", "budget_exhausted", 1, 25, ""},
+        {"bounded", 2000, call_status_t::returned, 15, "", "budget_exhausted", 1, 25, ""}, // more steps in all than the outer's own budget
         {"unbounded", 2, call_status_t::returned, 2, "", "budget_exhausted", 1, 25, ""}, // with no step left to take
         {"spent", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 25, ""},
         {"stopped", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 3, ""},

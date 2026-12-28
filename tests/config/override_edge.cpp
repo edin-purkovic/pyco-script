@@ -38,7 +38,7 @@ int main()
         }
         compiler_t *compiler = create_compiler();
         program_t *program = nullptr;
-        compiled_t compiled = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, {.required_entry = {.data = "main", .length = 4}}, &program);
+        compiled_t compiled = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, {}, &program);
         bool past = compiled == compiled_t::failed && diagnostic_count(compiler) == 1 && diagnostic(compiler, 0).code.length == 5 && memcmp(diagnostic(compiler, 0).code.data, "E9903", 5) == 0;
         bool same = edge.compiles ? compiled == compiled_t::compiled : past;
         if (!same)

@@ -33,7 +33,8 @@ add_library(pyco-script-benchmark-objects OBJECT
     shapes/shapes.cpp
     baked/baked.cpp
     hosted/hosted.cpp
-    boundary/boundary.cpp)
+    boundary/boundary.cpp
+    entries/entries.cpp)
 target_include_directories(pyco-script-benchmark-objects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/tests")
 target_link_libraries(pyco-script-benchmark-objects PRIVATE pyco_script)
 # The programs are read where they lie, so a program edited needs no rebuild.
@@ -100,6 +101,7 @@ foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot appended
     endif()
 endforeach()
 add_test(NAME pyco-script-benchmark-boundary COMMAND pyco-script-benchmark-tests the_boundary_is_timed)
+add_test(NAME pyco-script-benchmark-entries COMMAND pyco-script-benchmark-tests the_entries_are_timed)
 add_test(NAME pyco-script-benchmark-compile COMMAND pyco-script-benchmark-tests the_compile_is_timed)
 add_test(NAME pyco-script-benchmark-self-test COMMAND pyco-script-benchmark-tests the_runner_reports_a_wrong_benchmark)
 

@@ -370,11 +370,11 @@ void api_operations_fuzzed(test::context_t *context)
             {
                 const api_file_t file = {"main.pyco", text};
                 const api_files_t files = {&file, 1};
-                compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = test::below(&random, 2) == 0, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS}, &program);
+                compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .unoptimized = test::below(&random, 2) == 0, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS}, &program);
             }
             else
             {
-                compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = test::below(&random, 2) == 0, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS}, &program);
+                compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .unoptimized = false, .without_debug_info = test::below(&random, 2) == 0, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS}, &program);
             }
             // _KNOWN compiles and _FAILING fails; a mutant may do either, or be unsupported, and nothing is refused or
             // faults on the heap. A program comes exactly with `compiled`, a failure with a diagnostic.

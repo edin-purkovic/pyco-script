@@ -492,9 +492,11 @@ namespace pyco_script
         // A host's type or constant the program uses: a name of its source reaches it, or what one reaches is made of
         // it (20, plans/007-boundary 01 Q6). A program records these alone (D18).
         constexpr uint32_t SYMBOL_HOST_USED = 1u << 13;
+        // An entry point the host expects: used, whoever else uses it (20 "Entry points", W0203).
+        constexpr uint32_t SYMBOL_ENTRY = 1u << 14;
         // A field whose declaration gives its default, which its type's need not be (06): what a host's own value
         // begins with (20, plans/007-boundary 03-3).
-        constexpr uint32_t SYMBOL_OWN_DEFAULT = 1u << 14;
+        constexpr uint32_t SYMBOL_OWN_DEFAULT = 1u << 15;
         // R12's two limits: how deep one instance may ask for another (E9923), and the source bytes a program's
         // instances are charged together, past a floor, for each byte of its source (E9924).
         constexpr uint32_t INSTANCE_DEPTH_MAXIMUM = 64;
@@ -930,7 +932,7 @@ namespace pyco_script
             // A constant's run broke on a fault of ours: the check is `faulted`, whatever else was reported or met
             // (AQ577: an error hid the fault; AQ648: a construct beyond the subset did).
             bool run_faulted;
-            symbol_t entry;    // the required entry point (20 "Entry points"), 0 when none was asked, found, or can run
+            symbol_t entry;    // the first of the entry points expected (20 "Entry points") that is there and can run, or 0
             feature_t feature; // when unsupported
             uint32_t feature_file;
             source::range_t feature_range;
@@ -1076,13 +1078,10 @@ namespace pyco_script
             bool (*give)(void *user_data, const model_t *model, symbol_t record, core::view_t<const bytecode::layout_t> fields, core::array_t<uint32_t> *words);
         };
 
-        // What the host asks of a compilation. M3's one registration is a required entry point (20 "Entry points", K5):
-        // a function of the root module with this name, no parameters and any results, which the example runner gives
-        // as `main`. A missing one is E2006, and one of another signature E2007. M5 grows this into the host's
-        // registrations.
+        // What the host asks of a compilation.
         struct check_options_t
         {
-            core::string_view_t required_entry; // empty: none
+            core::view_t<const host::expected_t> expected; // the entry points the host expects (20), no name twice
             uint64_t map_seed;                  // every map the check makes, the model's included (V13, plans/003 10 R8)
             // A test's plant (plans/006-abstraction 03 R3): the first instance's check reports once, as no instance of
             // a generic checked once may, so the compile must end `faulted` with nothing shown. Never set but by a
@@ -1176,6 +1175,15 @@ namespace pyco_script
         // The same where an operand of `?`, `[]`, `[N]` or `or` goes (grammar.md `type_operand`): a result in
         // parentheses, since `[]int or fault` is another type than `[](int or fault)`.
         [[nodiscard]] bool append_written_operand(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type);
+
+        // A function's types as the reader of a signature's text asks of them (host.h `signed_types_t`), each by its
+        // handle: what a host expects of a script's function is what it finds a program's by.
+        struct signed_by_t
+        {
+            const model_t *model;
+            const program_t *program;
+        };
+        host::signed_types_t signed_types(const signed_by_t *by);
 
         // An instance's name, `largest[int]`, `box[geometry.point]` (14), its arguments as a text form writes them:
         // `whole` for the name it keeps, which its charge paid for (E9924), else held to the bound as any type a

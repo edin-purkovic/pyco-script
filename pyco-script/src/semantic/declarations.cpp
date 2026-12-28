@@ -2205,62 +2205,132 @@ namespace pyco_script
             core::destroy(&seen.dotted);
         }
 
-        // ---- the entry point (20 "Entry points", K5) ----------------------------------------------------------------
+        // ---- the entry points (20 "Entry points", plans/007-boundary 03 T14) ----------------------------------------
 
-        // The required entry point: a function of the root module with no parameters and any results, async or not.
-        // A missing one is E2006 at the end of the root module's last file; anything else of its name is E2007, whose
-        // note shows the registration. A generic function is never one, since it has no instance to call.
-        static void _check_entry(_checker_t *checker)
+        // The function or the method of the root module's that `name` names, `update` or `mover.update`, or what else
+        // is of its name there; 0 for none, and when an allocator refuses.
+        static symbol_t _entry_named(_checker_t *checker, core::string_view_t name)
         {
-            core::string_view_t required = checker->options->required_entry;
-            if (required.length == 0 || checker->program->modules.count == 0)
+            uint32_t dot = 0;
+            while (dot < name.length && name.data[dot] != '.')
             {
-                return;
+                dot++;
             }
-            core::name_t name = {};
-            if (!core::intern(checker->interner, required, &name))
-            {
-                _refused(checker);
-                return;
-            }
-            const symbol_t *found = core::find(&core::at(&checker->scopes, 0).names, name);
-            if (!found)
-            {
-                const module_t &root = core::at(&checker->program->modules, 0);
-                const syntax::tree_t *last = core::at(&checker->program->files, root.first_file + root.file_count - 1);
-                source::location_t end = source::end_of(checker->registry, last->file);
-                diagnostics::report(checker->diagnostics, code_t::e2006, {.start = end, .end = end}, required);
-                return;
-            }
-            checker->entry = *found;
-            const symbol_row_t &row = _row(checker, *found);
-            if (row.flags & SYMBOL_ERRONEOUS)
-            {
-                return;
-            }
-            _context_t context = _context(checker, place_of(row).file);
-            bool entry = row.kind == symbol_kind_t::function;
-            if (entry)
-            {
-                uint32_t part = syntax::child(context.tree, place_of(row).node, _past_annotations(checker, context, place_of(row).node) + 1);
-                bool generic = _kind(context, part) == syntax::node_kind_t::type_parameters;
-                // An async function's signature waits for M7 (`coroutines`), its type the error type, and the
-                // registration takes either kind.
-                entry = !generic && (same(row.type, TYPE_ERROR) || parameter_count(&checker->model->types, row.type) == 0);
-            }
-            if (entry)
-            {
-                // The model names it for what runs it (06's Found 1), when its signature can be called.
-                checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;
-                return;
-            }
-            diagnostics::report(checker->diagnostics, code_t::e2007, _range(context, place_of(row).name_node));
-            core::string_builder_t *note = _scratch(checker);
-            if (!core::append(note, core::text("the host registered `")) || !core::append(note, required) || !core::append(note, core::text(" :: function()`, with any results, async or not")))
+            core::name_t first = {};
+            core::name_t second = {};
+            if (!core::intern(checker->interner, core::slice(name, 0, dot), &first) || (dot < name.length && !core::intern(checker->interner, core::slice(name, dot + 1, name.length), &second)))
             {
                 _refused(checker);
+                return {0};
             }
-            diagnostics::note(checker->diagnostics, core::view(note));
+            const symbol_t *found = core::find(&core::at(&checker->scopes, 0).names, first);
+            if (found == nullptr || dot == name.length)
+            {
+                return found == nullptr ? symbol_t{0} : *found;
+            }
+            // Of a type declared there: one that an alias or an import names has its methods by its own name alone,
+            // which is how `find` has them too. A generic one's stand on it, none of them there to call (AQ731).
+            const symbol_row_t &type = _row(checker, *found);
+            bool generic = type.kind == symbol_kind_t::generic_type;
+            bool own = type.kind == symbol_kind_t::structure || type.kind == symbol_kind_t::enumeration || type.kind == symbol_kind_t::distinct_type;
+            symbol_t member = generic ? _member(checker, *found, second) : own ? _type_member(checker, type.type, second) : symbol_t{0};
+            bool method = member._value != 0 && _row(checker, member).kind == symbol_kind_t::method && _row(checker, member).module == 0;
+            return method ? member : symbol_t{0};
+        }
+
+        // Whether the function's signature is the one expected of it. One in error already, an async one among them
+        // until M7, says no more.
+        static bool _is_expected(_checker_t *checker, const symbol_row_t &row, const host::expected_t &expected)
+        {
+            bool generic = (row.flags & SYMBOL_GENERIC) != 0 || (row.kind == symbol_kind_t::method && _row(checker, row.target).kind == symbol_kind_t::generic_type);
+            if ((row.kind != symbol_kind_t::function && row.kind != symbol_kind_t::method) || generic)
+            {
+                return false; // no instance of a generic one is there to call
+            }
+            if (same(row.type, TYPE_ERROR))
+            {
+                return true;
+            }
+            const type_table_t *types = &checker->model->types;
+            core::array_t<uint32_t> held = {.allocator = checker->allocator};
+            core::array_t<bytecode::parameter_mode_t> modes = {.allocator = checker->allocator};
+            uint32_t parameters = parameter_count(types, row.type);
+            bool kept = true;
+            for (uint32_t index = 0; index < parameters && kept; index++)
+            {
+                kept = core::push(&held, parameter_type(types, row.type, index)._value) && core::push(&modes, static_cast<bytecode::parameter_mode_t>(parameter_mode(types, row.type, index)));
+            }
+            type_t result = result_type(types, row.type);
+            bool several = kind_of(types, result) == type_kind_t::results;
+            uint32_t results = several ? result_count(types, result) : same(result, TYPE_NONE) ? 0 : 1;
+            for (uint32_t index = 0; index < results && kept; index++)
+            {
+                kept = core::push(&held, (several ? result_at(types, result, index) : result)._value);
+            }
+            bool right = true;
+            if (kept)
+            {
+                const signed_by_t by = {.model = checker->model, .program = checker->program};
+                const host::signed_t function = {.types = signed_types(&by), .parameters = {.data = held.data, .count = parameters}, .modes = {.data = modes.data, .count = parameters}, .results = {.data = held.data + parameters, .count = results}};
+                right = host::held_to_signature(function, expected.signature, expected.any_results) == host::signed_as_t::same;
+            }
+            else
+            {
+                _refused(checker);
+            }
+            core::destroy(&held);
+            core::destroy(&modes);
+            return right;
+        }
+
+        // Each entry point the host expects held to the root module: a required one that is missing is E2006 at the end
+        // of its last file; one of another signature, or what is no function to call, is E2007, whose note shows the
+        // one expected. One that is there is used (W0203).
+        static void _check_entries(_checker_t *checker)
+        {
+            const core::view_t<const host::expected_t> expected = checker->options->expected;
+            for (uint32_t index = 0; index < expected.count && checker->program->modules.count > 0 && !checker->refused; index++)
+            {
+                const host::expected_t &entry = expected.data[index];
+                symbol_t found = _entry_named(checker, entry.name);
+                if (checker->refused || (found._value == 0 && !entry.required))
+                {
+                    continue;
+                }
+                if (found._value == 0)
+                {
+                    const module_t &root = core::at(&checker->program->modules, 0);
+                    const syntax::tree_t *last = core::at(&checker->program->files, root.first_file + root.file_count - 1);
+                    source::location_t end = source::end_of(checker->registry, last->file);
+                    diagnostics::report(checker->diagnostics, code_t::e2006, {.start = end, .end = end}, entry.name);
+                    continue;
+                }
+                symbol_row_t &row = _row(checker, found);
+                row.flags |= SYMBOL_ENTRY;
+                if (row.flags & SYMBOL_ERRONEOUS)
+                {
+                    continue;
+                }
+                if (_is_expected(checker, row, entry))
+                {
+                    // The model names the first for what runs it (06's Found 1), when its signature can be called.
+                    symbol_t *first = &checker->model->entry;
+                    *first = first->_value == 0 && !same(row.type, TYPE_ERROR) ? found : *first;
+                    continue;
+                }
+                if (checker->refused)
+                {
+                    return;
+                }
+                diagnostics::report(checker->diagnostics, code_t::e2007, _range(_context(checker, place_of(row).file), place_of(row).name_node));
+                core::string_builder_t *note = _scratch(checker);
+                if (!core::append(note, core::text("the host registered `")) || !core::append(note, entry.name) || !core::append(note, core::text(" :: ")) || !core::append(note, entry.shown) ||
+                    !core::append(note, core::text(entry.any_results ? "`, with any results, async or not" : "`")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+            }
         }
 
         // ---- classification -----------------------------------------------------------------------------------------
@@ -5998,7 +6068,7 @@ namespace pyco_script
             {
                 return;
             }
-            _check_entry(checker);
+            _check_entries(checker);
             // Constants, fields' defaults and enums' cases, in one dependency walk (06, 07, 005/01 R2, 005/03 R1); then
             // whether each enum's values differ.
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
@@ -6388,7 +6458,6 @@ namespace pyco_script
                 .reported = nullptr,
                 .instance_failed = false,
                 .no_results = {0},
-                .entry = {0},
                 .owner = {0},
                 .definition_uses = {.allocator = allocator},
                 .unreachable = {.allocator = allocator},

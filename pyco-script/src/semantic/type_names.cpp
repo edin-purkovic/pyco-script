@@ -519,5 +519,139 @@ namespace pyco_script
             core::destroy(&levels);
             return writer.kept;
         }
+
+        // ---- a signature's types (host.h `signed_types_t`) ----------------------------------------------------------
+
+        static const type_table_t *_types_of(const void *of)
+        {
+            return &static_cast<const signed_by_t *>(of)->model->types;
+        }
+
+        static bytecode::text_kind_t _signed_kind(const void *of, uint32_t type)
+        {
+            switch (kind_of(_types_of(of), {type}))
+            {
+            case type_kind_t::boolean:
+            case type_kind_t::int8:
+            case type_kind_t::int16:
+            case type_kind_t::int32:
+            case type_kind_t::int64:
+            case type_kind_t::uint8:
+            case type_kind_t::uint16:
+            case type_kind_t::uint32:
+            case type_kind_t::uint64:
+            case type_kind_t::float32:
+            case type_kind_t::float64:
+                return bytecode::text_kind_t::scalar;
+            case type_kind_t::string:
+                return bytecode::text_kind_t::string;
+            case type_kind_t::structure:
+                return bytecode::text_kind_t::structure;
+            case type_kind_t::distinct:
+                return bytecode::text_kind_t::distinct;
+            case type_kind_t::enumeration:
+                return bytecode::text_kind_t::enumeration;
+            case type_kind_t::optional:
+                return bytecode::text_kind_t::optional;
+            case type_kind_t::result:
+                return bytecode::text_kind_t::result;
+            case type_kind_t::array:
+                return bytecode::text_kind_t::array;
+            case type_kind_t::fixed:
+                return bytecode::text_kind_t::fixed;
+            case type_kind_t::map:
+                return bytecode::text_kind_t::map;
+            case type_kind_t::span:
+                return bytecode::text_kind_t::span;
+            case type_kind_t::vector:
+            case type_kind_t::quaternion:
+            case type_kind_t::matrix:
+                return bytecode::text_kind_t::vector;
+            case type_kind_t::interface:
+                return bytecode::text_kind_t::interface;
+            case type_kind_t::handle:
+                return bytecode::text_kind_t::handle;
+            case type_kind_t::none: // what no text names
+            case type_kind_t::error:
+            case type_kind_t::untyped_integer:
+            case type_kind_t::untyped_float:
+            case type_kind_t::signature:
+            case type_kind_t::results:
+            case type_kind_t::parameter:
+                return bytecode::text_kind_t::payload;
+            }
+            return bytecode::text_kind_t::payload;
+        }
+
+        static uint32_t _signed_part_count(const void *of, uint32_t type)
+        {
+            const type_table_t *types = _types_of(of);
+            if (kind_of(types, {type}) != type_kind_t::result)
+            {
+                return kind_of(types, {type}) == type_kind_t::map ? 2 : 1;
+            }
+            type_t success = result_success(types, {type});
+            return 1 + (kind_of(types, success) == type_kind_t::results ? result_count(types, success) : 1);
+        }
+
+        static uint32_t _signed_part(const void *of, uint32_t type, uint32_t part)
+        {
+            const type_table_t *types = _types_of(of);
+            switch (kind_of(types, {type}))
+            {
+            case type_kind_t::optional:
+                return optional_value(types, {type})._value;
+            case type_kind_t::array:
+                return array_element(types, {type})._value;
+            case type_kind_t::fixed:
+                return fixed_element(types, {type})._value;
+            case type_kind_t::span:
+                return span_element(types, {type})._value;
+            case type_kind_t::map:
+                return (part == 0 ? map_key(types, {type}) : map_value(types, {type}))._value;
+            case type_kind_t::result:
+            {
+                type_t success = result_success(types, {type});
+                bool several = kind_of(types, success) == type_kind_t::results;
+                return (part + 1 == _signed_part_count(of, type) ? result_error(types, {type}) : several ? result_at(types, success, part) : success)._value;
+            }
+            default:
+                PYCO_SCRIPT_ASSERT(false, "a type of parts, which the reader asked its kind first");
+                return TYPE_ERROR._value;
+            }
+        }
+
+        static uint64_t _signed_length(const void *of, uint32_t type)
+        {
+            return fixed_length(_types_of(of), {type});
+        }
+
+        static bool _is_signed_name(const void *of, uint32_t type, core::string_view_t name)
+        {
+            const signed_by_t *by = static_cast<const signed_by_t *>(of);
+            const type_table_t *types = &by->model->types;
+            type_kind_t kind = kind_of(types, {type});
+            if (_named(kind) && kind != type_kind_t::parameter)
+            {
+                core::string_view_t own = core::at(&types->names, type);
+                uint32_t module = symbol(by->model, {_definition_of(types, {type})}).module;
+                core::string_view_t path = core::at(&by->program->modules, module).path;
+                bool whole = name.length == path.length + 1 + own.length && core::equal(core::slice(name, 0, path.length), path) && name.data[path.length] == '.' && core::equal(core::slice(name, path.length + 1, name.length), own);
+                return whole || (module == 0 && host::is_type_name(own, path, name));
+            }
+            if (kind == type_kind_t::vector || kind == type_kind_t::matrix)
+            {
+                core::string_view_t word = core::text(kind == type_kind_t::matrix ? "mat" : same(vector_component(types, {type}), TYPE_INT32) ? "ivec" : "vec");
+                uint32_t count = kind == type_kind_t::matrix ? matrix_count(types, {type}) : vector_count(types, {type});
+                return name.length == word.length + 1 && core::equal(core::slice(name, 0, word.length), word) && name.data[word.length] == static_cast<char>('0' + count);
+            }
+            return core::equal(name, kind == type_kind_t::quaternion ? core::text("quat") : _built_in_name(kind)) || (kind == type_kind_t::int32 && core::equal(name, core::text("int32"))) ||
+                   (kind == type_kind_t::float32 && core::equal(name, core::text("float32")));
+        }
+
+        host::signed_types_t signed_types(const signed_by_t *by)
+        {
+            return {.of = by, .kind = _signed_kind, .part_count = _signed_part_count, .part = _signed_part, .length = _signed_length, .is_named = _is_signed_name};
+        }
     } // namespace semantic
 } // namespace pyco_script

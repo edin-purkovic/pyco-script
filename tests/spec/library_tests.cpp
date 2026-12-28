@@ -758,7 +758,7 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
     compile_time::state_t running = compile_time::state(allocator, &program, &registry, seed, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     bool kept = semantic::resolve(source, specification->files.data[example->first_file].path, &registry, &interner, &list, &program, {.map_seed = seed}) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed, .runner = compile_time::runner(&running), .layouts = layouts});
+                semantic::check(&program, &registry, &interner, &list, &model, {.expected = {test_host::MAIN, 1}, .map_seed = seed, .runner = compile_time::runner(&running), .layouts = layouts});
     compile_time::destroy(&running);
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
     kept = kept && !model.run_faulted && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}) == ir::built_t::built);
@@ -1764,7 +1764,7 @@ static void _check_one(test::context_t *context, semantic::resolver_source_t sou
     ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
     compile_time::state_t running = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
-    *sound = semantic::resolve(source, root, &registry, &interner, &list, &program) && semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
+    *sound = semantic::resolve(source, root, &registry, &interner, &list, &program) && semantic::check(&program, &registry, &interner, &list, &model, {.expected = {test_host::MAIN, 1}, .runner = compile_time::runner(&running)});
     compile_time::destroy(&running);
     *compiled = *sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
     *sound = *sound && (!*compiled || ir::build_program(&model, &program, &registry, &list, &built_ir) == ir::built_t::built) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
@@ -1860,7 +1860,7 @@ static void _check_listed(test::context_t *context, const _mutated_example_t *fi
     semantic::model_t model = {.allocator = allocator};
     compile_time::state_t running = compile_time::state(allocator, &program, &listed->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     listed->checked = semantic::resolve(source, root, &listed->registry, &listed->interner, &listed->list, &program) &&
-                      semantic::check(&program, &listed->registry, &listed->interner, &listed->list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
+                      semantic::check(&program, &listed->registry, &listed->interner, &listed->list, &model, {.expected = {test_host::MAIN, 1}, .runner = compile_time::runner(&running)});
     listed->status = model.status;
     compile_time::destroy(&running);
     semantic::destroy(&model);
@@ -2348,7 +2348,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
         compile_time::state_t compiling = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&compiling)});
+                semantic::check(&program, &registry, &interner, &list, &model, {.expected = {test_host::MAIN, 1}, .runner = compile_time::runner(&compiling)});
         compile_time::destroy(&compiling);
         bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
         sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir) == ir::built_t::built) && diagnostics::finish(&list, &registry);
@@ -2411,7 +2411,7 @@ static pyco_script::compiled_t _compiled_by_the_api(core::string_view_t text, bo
         return pyco_script::compiled_t::refused;
     }
     pyco_script::program_t *program = nullptr;
-    pyco_script::compiled_t compiled = pyco_script::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS, .host = test_host::shared()}, &program);
+    pyco_script::compiled_t compiled = pyco_script::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = compile_time::TEST_STEPS, .host = test_host::shared()}, &program);
     if (program != nullptr)
     {
         pyco_script::destroy(program);

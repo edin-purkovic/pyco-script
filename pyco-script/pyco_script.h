@@ -278,6 +278,42 @@ namespace pyco_script
     // `template <> struct pyco_script::stands_for<my_vector> { using type = pyco_script::vector3_t; };`
     template <typename own> struct stands_for;
 
+    // A host's own struct for one a script declares, said once beside it: the script's name for it, and its fields. The
+    // name leaves out its module's path, and is then the `mover` of whichever script is compiled, or has it, for one of
+    // a module it imports: `shapes.box`.
+    //
+    //     template <> struct pyco_script::script_type<mover_t>
+    //     {
+    //         static constexpr const char *NAME = "mover";
+    //         static bool has_layout(const layout_check_t &check)
+    //         {
+    //             return has_fields(check, {field("speed", &mover_t::speed), field("name", &mover_t::name)});
+    //         }
+    //     };
+    //
+    // It then stands in a signature, by itself or in what holds one, and `find_entry` holds its layout to the script's.
+    template <typename own> struct script_type;
+
+    struct program_t;
+    struct reason_t;
+    namespace typed
+    {
+        struct asked_t // the structs held to a program so far, each asked once; past the room for them, once more
+        {
+            const void *types[16];
+            uint32_t count;
+        };
+    } // namespace typed
+    // A program whose types a host's structs are held to, and who asked it of the struct in hand.
+    struct layout_check_t
+    {
+        const program_t *program;
+        reason_t *why;
+        const void *_type;
+        const layout_check_t *_outer;
+        typed::asked_t *_asked;
+    };
+
     // ---- offering things to scripts ---------------------------------------------------------------------------------
 
     // Everything a host offers its scripts (docs/language/20, "Host modules"), registered once and then only read: the
@@ -462,6 +498,27 @@ namespace pyco_script
         function_row_t set;
     };
 
+    // A function the host will call: `update`, or a method, `mover.update`, its type the script's own. Its signature is
+    // a text, `function(&mutable this main.mover, dt float) int`, or its parameters' and results' rows; a type the
+    // script declares goes by its name, with the root module's path or without. With `any_results` it may give what it
+    // does, and the signature names no result.
+    struct entry_row_t
+    {
+        const char *name;
+        const char *signature;
+        const parameter_row_t *parameters;
+        uint32_t parameter_count;
+        const shared_type_t *results;
+        uint32_t result_count;
+        bool any_results;
+        bool optional; // a program without it is right too
+    };
+
+    // An entry point the host expects of each program compiled with it (docs/language/20-the-host.md, "Entry points"):
+    // one that is missing is an error of the script's, E2006, and one of another signature E2007, which says the one
+    // expected. What it holds a script to is what `find` finds a function by. Refused as an `add_*` is.
+    bool expect_entry(host_t *host, const entry_row_t *entry);
+
     bool add_function(module_t module, const function_row_t *function);
     // A method of its first parameter's type: a handle, taken by value, or a struct the host declared.
     bool add_method(module_t module, const function_row_t *method);
@@ -546,6 +603,7 @@ namespace pyco_script
         template <typename type> inline constexpr spelling_t<type> SPELLING = {};
 
         template <typename own> concept stands = requires { typename stands_for<own>::type; };
+        template <typename own> concept scripted = requires { script_type<own>::NAME; };
 
         // A C++ type as the plain forms name it: one an `add_*` declared, unless it is one of those below.
         template <typename type> struct shared_t
@@ -566,6 +624,11 @@ namespace pyco_script
         {
             return {.text = text, .form = shared_form_t::written, .length = 0, .identity = nullptr, .element = nullptr, .value = nullptr};
         }
+
+        template <scripted own> struct shared_t<own>
+        {
+            static constexpr shared_type_t TYPE = written(script_type<own>::NAME);
+        };
 
         // An integer of C++'s, by its size and its sign, whichever it is.
         template <typename type> constexpr value_type_t integer()
@@ -717,6 +780,70 @@ namespace pyco_script
             static constexpr bool SAME = true;
         };
 
+        // Whether each struct a type has in it that stands for a script's lies as the script's does, one inside itself
+        // asked once.
+        template <typename type> struct parts_t
+        {
+            static bool held(const layout_check_t &)
+            {
+                return true;
+            }
+        };
+        template <typename type> struct parts_t<const type> : parts_t<type>
+        {
+        };
+        template <scripted own> struct parts_t<own>
+        {
+            static bool held(const layout_check_t &check)
+            {
+                bool asked = false;
+                for (const layout_check_t *outer = &check; outer != nullptr && !asked; outer = outer->_outer)
+                {
+                    asked = outer->_type == &SPELLING<own>;
+                }
+                for (uint32_t index = 0; index < check._asked->count && !asked; index++)
+                {
+                    asked = check._asked->types[index] == &SPELLING<own>;
+                }
+                if (!asked && check._asked->count < sizeof(check._asked->types) / sizeof(check._asked->types[0]))
+                {
+                    check._asked->types[check._asked->count++] = &SPELLING<own>;
+                }
+                return asked || script_type<own>::has_layout({.program = check.program, .why = check.why, ._type = &SPELLING<own>, ._outer = &check, ._asked = check._asked});
+            }
+        };
+        template <typename first, typename second> struct both_t
+        {
+            static bool held(const layout_check_t &check)
+            {
+                return parts_t<first>::held(check) && parts_t<second>::held(check);
+            }
+        };
+        template <typename type> struct parts_t<owned_t<type>> : parts_t<type>
+        {
+        };
+        template <typename value> struct parts_t<optional_t<value>> : parts_t<value>
+        {
+        };
+        template <typename element, size_t count> struct parts_t<element[count]> : parts_t<element>
+        {
+        };
+        template <typename element, size_t count> struct parts_t<const element[count]> : parts_t<element>
+        {
+        };
+        template <typename element> struct parts_t<array_t<element>> : parts_t<element>
+        {
+        };
+        template <typename element> struct parts_t<span_t<element>> : parts_t<element>
+        {
+        };
+        template <typename key, typename value> struct parts_t<map_t<key, value>> : both_t<key, value>
+        {
+        };
+        template <typename value, typename failure> struct parts_t<result_t<value, failure>> : both_t<value, failure>
+        {
+        };
+
         // What a type stands for, itself where nothing says so.
         template <typename type> struct stood_for_t
         {
@@ -748,12 +875,13 @@ namespace pyco_script
         uint32_t offset;
         uint32_t size;
         const shared_type_t *_type;
+        bool (*_held)(const layout_check_t &check); // whether what it has of a script's lies as the script's
 
         // A base's field is one of every struct that inherits it.
         template <typename derived> operator field_t<derived>() const
         {
             const type *base = reinterpret_cast<const derived *>(typed::ROOM<derived>.bytes);
-            return {.name = name, .offset = offset + typed::place_in<derived>(base), .size = size, ._type = _type};
+            return {.name = name, .offset = offset + typed::place_in<derived>(base), .size = size, ._type = _type, ._held = _held};
         }
     };
 
@@ -762,7 +890,7 @@ namespace pyco_script
     template <typename type, typename member> field_t<type> field(const char *name, member type::*place)
     {
         const type *in = reinterpret_cast<const type *>(typed::ROOM<type>.bytes);
-        return {.name = name, .offset = typed::place_in<type>(__builtin_addressof(in->*place)), .size = static_cast<uint32_t>(sizeof(member)), ._type = &typed::shared_t<member>::TYPE};
+        return {.name = name, .offset = typed::place_in<type>(__builtin_addressof(in->*place)), .size = static_cast<uint32_t>(sizeof(member)), ._type = &typed::shared_t<member>::TYPE, ._held = typed::parts_t<member>::held};
     }
 
     template <typename type> struct case_t
@@ -870,7 +998,6 @@ namespace pyco_script
     {
         text_t root; // the root module's file, as "main.pyco"
         source_files_t files;
-        text_t required_entry;   // a function the root module must have (E2006), as the example runner's `main`; empty for none
         bool unoptimized;        // the passes left out: Pyco Script compiles to optimized bytecode unless a test asks
         bool without_debug_info; // no source positions, so a trap gives its function and offset alone
         bool warnings_as_errors; // a warning keeps its code and becomes an error
@@ -972,6 +1099,8 @@ namespace pyco_script
     // one, and none that takes a function value. It reads the program and writes `*why` alone, so any number of threads
     // may ask at once. [[nodiscard]]: the handle is the only answer.
     [[nodiscard]] function_t find(const program_t *program, const char *name, const char *signature, reason_t *why = nullptr);
+    // The same by the row a host expects it by (`expect_entry`), a declared type by what its own language calls it.
+    [[nodiscard]] function_t find(const program_t *program, const entry_row_t *entry, reason_t *why = nullptr);
 
     struct context_options_t
     {
@@ -1127,6 +1256,9 @@ namespace pyco_script
     // makers above, kept by a host that asks often. The zero type for one the program hasn't, with the reason.
     host_type_t type_of(const program_t *program, const shared_type_t *type, reason_t *why = nullptr);
 
+    // Whether two names are of one type the program has, as `mover` and `main.mover` are; false where it hasn't one.
+    bool is_one_type(const program_t *program, host_type_t one, host_type_t other);
+
     struct layout_t
     {
         uint32_t size;
@@ -1172,6 +1304,16 @@ namespace pyco_script
         const type_row_t row = {.name = name, .size = static_cast<uint32_t>(sizeof(type)), .alignment = static_cast<uint32_t>(alignof(type)), .fields = rows, .field_count = count, .identity = nullptr, .spelling = typed::SPELLING<type>.text};
         return has_layout(program, &row, why);
     }
+    // The same of a struct that `script_type` says, and of what its own fields have of a script's.
+    template <typename type, uint32_t count> [[nodiscard]] bool has_fields(const layout_check_t &check, const field_t<type> (&fields)[count])
+    {
+        bool held = has_layout(check.program, script_type<type>::NAME, fields, check.why);
+        for (uint32_t index = 0; index < count && held; index++)
+        {
+            held = fields[index]._held(check);
+        }
+        return held;
+    }
     template <typename type> host_type_t type_of(const program_t *program, reason_t *why = nullptr)
     {
         return type_of(program, &typed::shared_t<type>::TYPE, why);
@@ -1192,6 +1334,31 @@ namespace pyco_script
         return assign(context, reinterpret_cast<string_t *>(to), text, why);
     }
     template <typename type> bool destroy(context_t *context, const program_t *program, owned_t<type> *value, reason_t *why = nullptr)
+    {
+        const host_type_t own = type_of<type>(program, why);
+        return own._name != 0 && destroy(context, program, own, value, static_cast<uint32_t>(sizeof(type)), why);
+    }
+    // The same of a struct of the host's own that stands for a script's (`script_type`), and of a plain one beside it:
+    // a result taken as `mover_t` is kept in an `own_mover_t`. Its type is asked by its name each time; a host with
+    // thousands asks once, by `type_of`, and gives it to the plain forms.
+    template <typed::scripted type> [[nodiscard]] bool initialize(const program_t *program, type *value, reason_t *why = nullptr)
+    {
+        const host_type_t own = type_of<type>(program, why);
+        return own._name != 0 && initialize(program, own, value, static_cast<uint32_t>(sizeof(type)), why);
+    }
+    template <typed::scripted type, typed::scripted given> [[nodiscard]] bool copy(const program_t *program, type *to, const given &from, reason_t *why = nullptr)
+    {
+        static_assert(sizeof(type) == sizeof(given), "the two stand for one struct of the script's");
+        const host_type_t own = type_of<type>(program, why);
+        return own._name != 0 && is_one_type(program, own, type_of<given>(program, why)) && copy(program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
+    }
+    template <typed::scripted type, typed::scripted given> [[nodiscard]] bool assign(context_t *context, const program_t *program, type *to, const given &from, reason_t *why = nullptr)
+    {
+        static_assert(sizeof(type) == sizeof(given), "the two stand for one struct of the script's");
+        const host_type_t own = type_of<type>(program, why);
+        return own._name != 0 && is_one_type(program, own, type_of<given>(program, why)) && assign(context, program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
+    }
+    template <typed::scripted type> bool destroy(context_t *context, const program_t *program, type *value, reason_t *why = nullptr)
     {
         const host_type_t own = type_of<type>(program, why);
         return own._name != 0 && destroy(context, program, own, value, static_cast<uint32_t>(sizeof(type)), why);
@@ -1679,6 +1846,328 @@ namespace pyco_script
         uint32_t count = 0;
         const void *first = elements_of(static_cast<const void *>(&array), &count);
         return {.first = static_cast<const element *>(first), .count = count, .stride = sizeof(element)};
+    }
+
+    // ---- a script's functions, from C++'s own types ----
+    //
+    //     using update_t = void(mover_t &, float32_t);
+    //     expect_entry<update_t>(host, "mover.update");                    // before the first compile
+    //     const entry_t<update_t> update = find_entry<update_t>(program, "mover.update", &why);
+    //     call_status_t status = call(context, update, mover, 0.016f);
+    //
+    //     const entry_t<int32_t(text_t, const array_t<int32_t> &)> total = ...;
+    //     int32_t given = 0;
+    //     status = call(context, total, &given, "a name", numbers);
+    //
+    // A C++ function's type says the signature: a `T` by value, which the entry copies, a `const T &` by `&`, which it
+    // reads where it stands, a `T &` by `&mutable`, a string
+    // as a `text_t`, or as a `string_t` that a maker or an entry gave, a `span_t<const T>` and a `span_t<T>`; and one
+    // result, a `result_t`, or a `values_t` of two to four. **An argument is of its parameter's own type,** with no
+    // conversion C++ would make in silence: `0.5f` for a `float32_t`.
+    //
+    // A `T &` is lent by its type's kind (`argument_kind_t`): a struct that has an `owned_t` is the host's own, and any
+    // other `value`, what the context holds. `owned(mover)` says that a plain struct is the host's own, one that
+    // `initialize` or `copy` made in memory C++ copies by its bytes, or a span of them; and an `owned_t<T>` is taken
+    // where a `T &` is.
+
+    template <typename signature> struct entry_t
+    {
+        function_t function;
+
+        explicit operator bool() const // whether it was found
+        {
+            return function._program != nullptr;
+        }
+    };
+
+    namespace typed
+    {
+        template <typename type> struct own_t
+        {
+            type *_at;
+        };
+        template <typename element> struct own_span_t
+        {
+            span_t<element> _span;
+        };
+    } // namespace typed
+
+    template <typename type> typed::own_t<type> owned(type &value)
+    {
+        return {._at = __builtin_addressof(value)};
+    }
+    template <typename element> typed::own_span_t<element> owned(span_t<element> values)
+    {
+        return {._span = values};
+    }
+
+    namespace typed
+    {
+        template <typename type> inline constexpr argument_kind_t KIND = __is_trivially_copyable(type) ? argument_kind_t::value : argument_kind_t::owned;
+
+        // `value` as its parameter's type, which it is, or a C++ integer of its size and sign.
+        template <typename type, typename given> const type *exactly(const given &value)
+        {
+            constexpr bool NUMBERS = number<type>() != value_type_t::none && number<type>() == number<given>() && !__is_enum(type) && !__is_enum(given);
+            static_assert(same_t<type, given>::SAME || same_t<owned_t<type>, given>::SAME || NUMBERS,
+                          "an argument is of its parameter's own type, as the entry's signature has it: `0.5f` for a `float32_t`; write the conversion where one is meant");
+            return reinterpret_cast<const type *>(__builtin_addressof(value));
+        }
+
+        // A parameter of a script's function as C++ passes it: its row, and the argument a value of the host's is.
+        template <typename type> struct passed_t
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::value, .in_place = false};
+            const type *at;
+
+            template <typename given> passed_t(const given &value) : at(exactly<type>(value))
+            {
+            }
+            argument_t argument() const
+            {
+                return {.address = at, .size = static_cast<uint32_t>(sizeof(type)), .kind = argument_kind_t::value};
+            }
+        };
+        template <typename type> struct passed_t<const type &> : passed_t<type>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::reference, .in_place = false};
+            using passed_t<type>::passed_t;
+        };
+        template <typename type> struct passed_t<type &>
+        {
+            static_assert(!same_t<type, text_t>::SAME, "a string an entry writes is a `string_t &`, one that `make_text` made or an entry gave, or an `owned_t<string_t> &` of the host's own");
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::mutable_reference, .in_place = false};
+            type *at;
+            argument_kind_t kind;
+
+            passed_t(type &value) : at(__builtin_addressof(value)), kind(KIND<type>)
+            {
+            }
+            passed_t(owned_t<type> &value) : at(reinterpret_cast<type *>(__builtin_addressof(value))), kind(argument_kind_t::owned)
+            {
+            }
+            passed_t(own_t<type> value) : at(value._at), kind(argument_kind_t::owned)
+            {
+            }
+            template <typename given> passed_t(const given &)
+            {
+                static_assert(NEVER<given>, "an entry writes this parameter, a `T &`: give it a variable of that very type, or `owned(...)` of one");
+            }
+            argument_t argument() const
+            {
+                return {.address = at, .size = static_cast<uint32_t>(sizeof(type)), .kind = kind};
+            }
+        };
+        template <> struct passed_t<text_t>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<string_t>::TYPE, .mode = parameter_mode_t::value, .in_place = false};
+            text_t text;
+
+            passed_t(const text_t &given) : text(given)
+            {
+            }
+            // A literal, without the zero it ends with.
+            template <size_t size> passed_t(const char (&literal)[size]) : text{.data = literal, .length = static_cast<uint32_t>(size - 1)}
+            {
+            }
+            template <size_t size> passed_t(char (&)[size]) = delete; // how much of it is the text, only the host knows
+            argument_t argument() const
+            {
+                return {.address = &text, .size = static_cast<uint32_t>(sizeof(text)), .kind = argument_kind_t::text};
+            }
+        };
+        template <> struct passed_t<const text_t &> : passed_t<text_t>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<string_t>::TYPE, .mode = parameter_mode_t::reference, .in_place = false};
+            using passed_t<text_t>::passed_t;
+        };
+        template <typename element> struct passed_t<span_t<element>>
+        {
+            static constexpr shared_type_t SPAN = {.text = nullptr, .form = shared_form_t::span, .length = 0, .identity = nullptr, .element = &shared_t<element>::TYPE, .value = nullptr};
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = SPAN, .mode = parameter_mode_t::mutable_reference, .in_place = false};
+            span_t<element> span;
+            argument_kind_t kind;
+
+            passed_t(const span_t<element> &given) : span(given), kind(KIND<element>)
+            {
+            }
+            passed_t(const own_span_t<element> &given) : span(given._span), kind(argument_kind_t::owned)
+            {
+            }
+            argument_t argument() const
+            {
+                return {.address = &span, .size = static_cast<uint32_t>(sizeof(span)), .kind = kind};
+            }
+        };
+        template <typename element> struct passed_t<span_t<const element>>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = passed_t<span_t<element>>::SPAN, .mode = parameter_mode_t::reference, .in_place = false};
+            span_t<const element> span;
+
+            passed_t(const span_t<const element> &given) : span(given)
+            {
+            }
+            passed_t(const span_t<element> &given) : span{.first = given.first, .count = given.count, .stride = given.stride}
+            {
+            }
+            argument_t argument() const
+            {
+                return {.address = &span, .size = static_cast<uint32_t>(sizeof(span)), .kind = argument_kind_t::value};
+            }
+        };
+        template <typename element> struct passed_t<const span_t<element> &> : passed_t<span_t<element>>
+        {
+            using passed_t<span_t<element>>::passed_t;
+        };
+        template <typename type> struct passed_t<type *>
+        {
+            static_assert(NEVER<type>, "a script has no pointers: an entry is lent a `const T &`, a `T &` or a `span_t<T>`, and a text as a `text_t`");
+        };
+        template <typename type> struct passed_t<type &&>
+        {
+            static_assert(NEVER<type>, "a script's value is passed as a `T`, a `const T &` or a `T &`");
+        };
+
+        // Where what an entry gives is put.
+        template <typename type> argument_t received(type *at)
+        {
+            static_assert(!same_t<type, text_t>::SAME, "a string an entry gives is a `string_t`, which `text_of` reads");
+            static_assert(__is_trivially_copyable(type), "what an entry gives stands until the next one has ended, so no struct with an `owned_t` receives it: take it as the plain type, and keep it by `copy(program, &own, given)`");
+            return {.address = at, .size = static_cast<uint32_t>(sizeof(type)), .kind = argument_kind_t::value};
+        }
+        template <typename type> struct received_t
+        {
+            static constexpr uint32_t COUNT = 1;
+            static constexpr shared_type_t ROWS[] = {shared_t<type>::TYPE};
+
+            static void put(type *results, argument_t *values)
+            {
+                values[0] = received(results);
+            }
+            static bool held(const layout_check_t &check)
+            {
+                return parts_t<type>::held(check);
+            }
+        };
+        template <> struct received_t<void>
+        {
+            static constexpr uint32_t COUNT = 0;
+            static constexpr shared_type_t ROWS[1] = {};
+
+            static void put(void *, argument_t *)
+            {
+            }
+            static bool held(const layout_check_t &)
+            {
+                return true;
+            }
+        };
+        template <typename... results> struct received_t<values_t<results...>>
+        {
+            static constexpr uint32_t COUNT = sizeof...(results);
+            static constexpr shared_type_t ROWS[] = {shared_t<results>::TYPE...};
+
+            static void put(values_t<results...> *given, argument_t *values)
+            {
+                values[0] = received(&given->first);
+                values[1] = received(&given->second);
+                if constexpr (COUNT > 2)
+                {
+                    values[2] = received(&given->third);
+                }
+                if constexpr (COUNT > 3)
+                {
+                    values[3] = received(&given->fourth);
+                }
+            }
+            static bool held(const layout_check_t &check)
+            {
+                return (parts_t<results>::held(check) && ...);
+            }
+        };
+        template <typename type> struct received_t<type *>
+        {
+            static_assert(NEVER<type>, "a script has no pointers: it gives the value, a `string_t` for a string");
+        };
+        template <typename type> struct received_t<type &>
+        {
+            static_assert(NEVER<type>, "a script's function gives its result by value");
+        };
+
+        template <typename type> struct referred_t
+        {
+            using plain = type;
+        };
+        template <typename type> struct referred_t<type &>
+        {
+            using plain = type;
+        };
+
+        template <typename signature> struct entry_line_t
+        {
+            static_assert(NEVER<signature>, "an entry's signature is a C++ function's type: `find_entry<void(mover_t &, float32_t)>(program, \"mover.update\")`");
+        };
+        template <typename result, typename... taken> struct entry_line_t<result(taken...)>
+        {
+            static constexpr uint32_t PARAMETER_COUNT = sizeof...(taken);
+            static constexpr parameter_row_t PARAMETERS[PARAMETER_COUNT + 1] = {passed_t<taken>::ROW..., {}};
+
+            static entry_row_t row(const char *name, bool required)
+            {
+                return {.name = name, .signature = nullptr, .parameters = PARAMETERS, .parameter_count = PARAMETER_COUNT, .results = received_t<result>::ROWS, .result_count = received_t<result>::COUNT, .any_results = false, .optional = !required};
+            }
+            static bool held(const layout_check_t &check)
+            {
+                return (parts_t<typename referred_t<taken>::plain>::held(check) && ...) && received_t<result>::held(check);
+            }
+            static call_status_t run(context_t *context, const call_options_t &options, function_t function, result *results, const passed_t<taken> &...each)
+            {
+                argument_t values[PARAMETER_COUNT + received_t<result>::COUNT + 1] = {each.argument()..., {}};
+                received_t<result>::put(results, values + PARAMETER_COUNT);
+                return call(context, function, values, PARAMETER_COUNT + received_t<result>::COUNT, options);
+            }
+        };
+    } // namespace typed
+
+    template <typename signature> bool expect_entry(host_t *host, const char *name, bool required = true)
+    {
+        const entry_row_t row = typed::entry_line_t<signature>::row(name, required);
+        return expect_entry(host, &row);
+    }
+
+    // `find`, and each struct of the signature that stands for a script's held to the program's layout of it. None is
+    // found where one differs, and `*why` says how.
+    template <typename signature> [[nodiscard]] entry_t<signature> find_entry(const program_t *program, const char *name, reason_t *why = nullptr)
+    {
+        using line = typed::entry_line_t<signature>;
+        const entry_row_t row = line::row(name, true);
+        const function_t found = find(program, &row, why);
+        typed::asked_t asked = {};
+        const layout_check_t check = {.program = program, .why = why, ._type = nullptr, ._outer = nullptr, ._asked = &asked};
+        return {.function = found._program != nullptr && line::held(check) ? found : function_t{}};
+    }
+
+    template <typename result, typename... taken, typename... given>
+        requires(!typed::same_t<result, void>::SAME)
+    [[nodiscard]] call_status_t call(context_t *context, const call_options_t &options, const entry_t<result(taken...)> &entry, result *results, given &&...values)
+    {
+        static_assert(sizeof...(given) == sizeof...(taken), "an entry is given a value for each parameter of its signature, after where its results go");
+        if constexpr (sizeof...(given) == sizeof...(taken))
+        {
+            return typed::entry_line_t<result(taken...)>::run(context, options, entry.function, results, typed::passed_t<taken>(static_cast<given &&>(values))...);
+        }
+    }
+    template <typename... taken, typename... given> [[nodiscard]] call_status_t call(context_t *context, const call_options_t &options, const entry_t<void(taken...)> &entry, given &&...values)
+    {
+        static_assert(sizeof...(given) == sizeof...(taken), "an entry is given a value for each parameter of its signature");
+        if constexpr (sizeof...(given) == sizeof...(taken))
+        {
+            return typed::entry_line_t<void(taken...)>::run(context, options, entry.function, nullptr, typed::passed_t<taken>(static_cast<given &&>(values))...);
+        }
+    }
+    template <typename signature, typename... given> [[nodiscard]] call_status_t call(context_t *context, const entry_t<signature> &entry, given &&...values)
+    {
+        return call(context, call_options_t{}, entry, static_cast<given &&>(values)...);
     }
 
     enum class trap_kind_t : uint32_t

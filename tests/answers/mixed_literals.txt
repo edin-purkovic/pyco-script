@@ -1,0 +1,97 @@
+tests/answers/mixed_literals.txt: an array's and a map's literal with a constant, a value, `none` and an optional side
+by side.
+Written by the compiler's second reader from the specification, apart from its author's sets.
+It holds 9 programs, each after a line of four `#`, its name and its answer.
+
+#### constant_then_optional=1
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    r := [1, maybe]
+    return int(r[0] ?? 9)
+}
+#### float_then_optional=e0903
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    r := [1.5, maybe]
+    return int(r[0] ?? 9)
+}
+#### map_constant_then_optional=1
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    r := ["a": 1, "b": maybe]
+    for _, value in r { return int(value ?? 9) }
+    return 0
+}
+#### none_then_constant=e0801
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    r := [none, 1]
+    return r.length()
+}
+#### none_then_optional=e0801
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    r := [none, maybe]
+    return r.length()
+}
+#### optional_then_constant=1
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    r := [maybe, 1]
+    return int(r[1] ?? 9)
+}
+#### optional_then_value=1
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    x := uint8(1)
+    r := [maybe, x]
+    return int(r[1] ?? 9)
+}
+#### string_then_optional=e0903
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    r := ["a", maybe]
+    return r.length()
+}
+#### value_then_optional=e0903
+fault :: enum { gone, bad }
+
+none_of :: function() ?uint8 { return none }
+
+main :: function() int {
+    maybe := none_of()
+    x := uint8(1)
+    r := [x, maybe]
+    return int(r[0] ?? 9)
+}

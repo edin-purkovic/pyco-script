@@ -1,0 +1,2980 @@
+tests/answers/waiting.txt: a constant that waits for its type (a shift, a ternary, a match, a negation), in each place
+that gives it one.
+Written by the compiler's second reader from the specification, apart from its author's sets.
+It holds 150 programs, each after a line of four `#`, its name and its answer.
+
+#### arm-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := if n == 4 then x else (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(r)
+}
+#### arm-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := if n == 4 then x else (-(if c then -4 else 5))
+    return int(r)
+}
+#### arm-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := if n == 4 then x else (if c then 1 << n else 5)
+    return int(r)
+}
+#### arm-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := if n == 4 then x else (1 << n)
+    return int(r)
+}
+#### arm-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := if n == 4 then x else ((1 << n) + 1)
+    return int(r)
+}
+#### arm-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := if n == 4 then x else (if c then 4 else 5)
+    return int(r)
+}
+#### assigned-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x = (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(x)
+}
+#### assigned-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x = (-(if c then -4 else 5))
+    return int(x)
+}
+#### assigned-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x = (if c then 1 << n else 5)
+    return int(x)
+}
+#### assigned-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x = (1 << n)
+    return int(x)
+}
+#### assigned-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x = ((1 << n) + 1)
+    return int(x)
+}
+#### assigned-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x = (if c then 4 else 5)
+    return int(x)
+}
+#### both_waiting-match=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (match n {
+            3 => 6
+            _ => 7
+        }) > 1 then 1 else 0
+}
+#### both_waiting-negated=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (-(if c then -4 else 5)) > 1 then 1 else 0
+}
+#### both_waiting-nested=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (if c then 1 << n else 5) > 1 then 1 else 0
+}
+#### both_waiting-shift=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (1 << n) > 1 then 1 else 0
+}
+#### both_waiting-sum=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if ((1 << n) + 1) > 1 then 1 else 0
+}
+#### both_waiting-ternary=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (if c then 4 else 5) > 1 then 1 else 0
+}
+#### chain_left-match=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (match n {
+            3 => 6
+            _ => 7
+        }) + 1 + x
+    return int(r)
+}
+#### chain_left-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (-(if c then -4 else 5)) + 1 + x
+    return int(r)
+}
+#### chain_left-nested=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (if c then 1 << n else 5) + 1 + x
+    return int(r)
+}
+#### chain_left-shift=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (1 << n) + 1 + x
+    return int(r)
+}
+#### chain_left-sum=12
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ((1 << n) + 1) + 1 + x
+    return int(r)
+}
+#### chain_left-ternary=7
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (if c then 4 else 5) + 1 + x
+    return int(r)
+}
+#### chain_right-match=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (1 + (match n {
+            3 => 6
+            _ => 7
+        }))
+    return int(r)
+}
+#### chain_right-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (1 + (-(if c then -4 else 5)))
+    return int(r)
+}
+#### chain_right-nested=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (1 + (if c then 1 << n else 5))
+    return int(r)
+}
+#### chain_right-shift=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (1 + (1 << n))
+    return int(r)
+}
+#### chain_right-sum=12
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (1 + ((1 << n) + 1))
+    return int(r)
+}
+#### chain_right-ternary=7
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (1 + (if c then 4 else 5))
+    return int(r)
+}
+#### chain_two-match=14
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ((match n {
+            3 => 6
+            _ => 7
+        }) + (match n {
+            3 => 6
+            _ => 7
+        })) + x
+    return int(r)
+}
+#### chain_two-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ((-(if c then -4 else 5)) + (-(if c then -4 else 5))) + x
+    return int(r)
+}
+#### chain_two-nested=18
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ((if c then 1 << n else 5) + (if c then 1 << n else 5)) + x
+    return int(r)
+}
+#### chain_two-shift=18
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ((1 << n) + (1 << n)) + x
+    return int(r)
+}
+#### chain_two-sum=20
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (((1 << n) + 1) + ((1 << n) + 1)) + x
+    return int(r)
+}
+#### chain_two-ternary=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ((if c then 4 else 5) + (if c then 4 else 5)) + x
+    return int(r)
+}
+#### clamp-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(clamp((match n {
+            3 => 6
+            _ => 7
+        }), x, 200))
+}
+#### clamp-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(clamp((-(if c then -4 else 5)), x, 200))
+}
+#### clamp-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(clamp((if c then 1 << n else 5), x, 200))
+}
+#### clamp-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(clamp((1 << n), x, 200))
+}
+#### clamp-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(clamp(((1 << n) + 1), x, 200))
+}
+#### clamp-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(clamp((if c then 4 else 5), x, 200))
+}
+#### compound-match=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x += (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(x)
+}
+#### compound-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x += (-(if c then -4 else 5))
+    return int(x)
+}
+#### compound-nested=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x += (if c then 1 << n else 5)
+    return int(x)
+}
+#### compound-shift=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x += (1 << n)
+    return int(x)
+}
+#### compound-sum=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x += ((1 << n) + 1)
+    return int(x)
+}
+#### compound-ternary=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    x += (if c then 4 else 5)
+    return int(x)
+}
+#### element-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [x, (match n {
+            3 => 6
+            _ => 7
+        })]
+    return int(r[1])
+}
+#### element-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [x, (-(if c then -4 else 5))]
+    return int(r[1])
+}
+#### element-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [x, (if c then 1 << n else 5)]
+    return int(r[1])
+}
+#### element-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [x, (1 << n)]
+    return int(r[1])
+}
+#### element-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [x, ((1 << n) + 1)]
+    return int(r[1])
+}
+#### element-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [x, (if c then 4 else 5)]
+    return int(r[1])
+}
+#### element_first-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [(match n {
+            3 => 6
+            _ => 7
+        }), x]
+    return int(r[0])
+}
+#### element_first-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [(-(if c then -4 else 5)), x]
+    return int(r[0])
+}
+#### element_first-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [(if c then 1 << n else 5), x]
+    return int(r[0])
+}
+#### element_first-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [(1 << n), x]
+    return int(r[0])
+}
+#### element_first-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [((1 << n) + 1), x]
+    return int(r[0])
+}
+#### element_first-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := [(if c then 4 else 5), x]
+    return int(r[0])
+}
+#### equal-match=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (match n {
+            3 => 6
+            _ => 7
+        }) != x then 1 else 0
+}
+#### equal-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (-(if c then -4 else 5)) != x then 1 else 0
+}
+#### equal-nested=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (if c then 1 << n else 5) != x then 1 else 0
+}
+#### equal-shift=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (1 << n) != x then 1 else 0
+}
+#### equal-sum=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if ((1 << n) + 1) != x then 1 else 0
+}
+#### equal-ternary=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if (if c then 4 else 5) != x then 1 else 0
+}
+#### fallback-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    maybe := ?uint8{}
+    r := maybe ?? (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(r)
+}
+#### fallback-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    maybe := ?uint8{}
+    r := maybe ?? (-(if c then -4 else 5))
+    return int(r)
+}
+#### fallback-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    maybe := ?uint8{}
+    r := maybe ?? (if c then 1 << n else 5)
+    return int(r)
+}
+#### fallback-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    maybe := ?uint8{}
+    r := maybe ?? (1 << n)
+    return int(r)
+}
+#### fallback-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    maybe := ?uint8{}
+    r := maybe ?? ((1 << n) + 1)
+    return int(r)
+}
+#### fallback-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    maybe := ?uint8{}
+    r := maybe ?? (if c then 4 else 5)
+    return int(r)
+}
+#### float-match=18
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := f * (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(r * 2.0)
+}
+#### float-negated=12
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := f * (-(if c then -4 else 5))
+    return int(r * 2.0)
+}
+#### float-nested=e0302
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := f * (if c then 1 << n else 5)
+    return int(r * 2.0)
+}
+#### float-shift=e0302
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := f * (1 << n)
+    return int(r * 2.0)
+}
+#### float-sum=e0302
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := f * ((1 << n) + 1)
+    return int(r * 2.0)
+}
+#### float-ternary=12
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := f * (if c then 4 else 5)
+    return int(r * 2.0)
+}
+#### infer-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(last(x, (match n {
+            3 => 6
+            _ => 7
+        })))
+}
+#### infer-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(last(x, (-(if c then -4 else 5))))
+}
+#### infer-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(last(x, (if c then 1 << n else 5)))
+}
+#### infer-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(last(x, (1 << n)))
+}
+#### infer-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(last(x, ((1 << n) + 1)))
+}
+#### infer-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(last(x, (if c then 4 else 5)))
+}
+#### infer_first-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(pick((match n {
+            3 => 6
+            _ => 7
+        }), x))
+}
+#### infer_first-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(pick((-(if c then -4 else 5)), x))
+}
+#### infer_first-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(pick((if c then 1 << n else 5), x))
+}
+#### infer_first-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(pick((1 << n), x))
+}
+#### infer_first-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(pick(((1 << n) + 1), x))
+}
+#### infer_first-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(pick((if c then 4 else 5), x))
+}
+#### left-match=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (match n {
+            3 => 6
+            _ => 7
+        }) + x
+    return int(r)
+}
+#### left-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (-(if c then -4 else 5)) + x
+    return int(r)
+}
+#### left-nested=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (if c then 1 << n else 5) + x
+    return int(r)
+}
+#### left-shift=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (1 << n) + x
+    return int(r)
+}
+#### left-sum=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ((1 << n) + 1) + x
+    return int(r)
+}
+#### left-ternary=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := (if c then 4 else 5) + x
+    return int(r)
+}
+#### less-match=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if x < (match n {
+            3 => 6
+            _ => 7
+        }) then 1 else 0
+}
+#### less-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if x < (-(if c then -4 else 5)) then 1 else 0
+}
+#### less-nested=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if x < (if c then 1 << n else 5) then 1 else 0
+}
+#### less-shift=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if x < (1 << n) then 1 else 0
+}
+#### less-sum=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if x < ((1 << n) + 1) then 1 else 0
+}
+#### less-ternary=1
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return if x < (if c then 4 else 5) then 1 else 0
+}
+#### map_value-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ["a": x, "b": (match n {
+            3 => 6
+            _ => 7
+        })]
+    return int(r["b"] ?? 0)
+}
+#### map_value-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ["a": x, "b": (-(if c then -4 else 5))]
+    return int(r["b"] ?? 0)
+}
+#### map_value-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ["a": x, "b": (if c then 1 << n else 5)]
+    return int(r["b"] ?? 0)
+}
+#### map_value-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ["a": x, "b": (1 << n)]
+    return int(r["b"] ?? 0)
+}
+#### map_value-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ["a": x, "b": ((1 << n) + 1)]
+    return int(r["b"] ?? 0)
+}
+#### map_value-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := ["a": x, "b": (if c then 4 else 5)]
+    return int(r["b"] ?? 0)
+}
+#### max-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max(x, (match n {
+            3 => 6
+            _ => 7
+        })))
+}
+#### max-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max(x, (-(if c then -4 else 5))))
+}
+#### max-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max(x, (if c then 1 << n else 5)))
+}
+#### max-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max(x, (1 << n)))
+}
+#### max-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max(x, ((1 << n) + 1)))
+}
+#### max-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max(x, (if c then 4 else 5)))
+}
+#### max_first-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max((match n {
+            3 => 6
+            _ => 7
+        }), x))
+}
+#### max_first-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max((-(if c then -4 else 5)), x))
+}
+#### max_first-nested=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max((if c then 1 << n else 5), x))
+}
+#### max_first-shift=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max((1 << n), x))
+}
+#### max_first-sum=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max(((1 << n) + 1), x))
+}
+#### max_first-ternary=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    return int(max((if c then 4 else 5), x))
+}
+#### or-match=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x | (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(r)
+}
+#### or-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x | (-(if c then -4 else 5))
+    return int(r)
+}
+#### or-nested=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x | (if c then 1 << n else 5)
+    return int(r)
+}
+#### or-shift=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x | (1 << n)
+    return int(r)
+}
+#### or-sum=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x | ((1 << n) + 1)
+    return int(r)
+}
+#### or-ternary=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x | (if c then 4 else 5)
+    return int(r)
+}
+#### range-match=4
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    count := 0
+    for value in x ..< (match n {
+            3 => 6
+            _ => 7
+        }) { count += int(value) - int(value) + 1 }
+    return count
+}
+#### range-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    count := 0
+    for value in x ..< (-(if c then -4 else 5)) { count += int(value) - int(value) + 1 }
+    return count
+}
+#### range-nested=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    count := 0
+    for value in x ..< (if c then 1 << n else 5) { count += int(value) - int(value) + 1 }
+    return count
+}
+#### range-shift=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    count := 0
+    for value in x ..< (1 << n) { count += int(value) - int(value) + 1 }
+    return count
+}
+#### range-sum=7
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    count := 0
+    for value in x ..< ((1 << n) + 1) { count += int(value) - int(value) + 1 }
+    return count
+}
+#### range-ternary=2
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    count := 0
+    for value in x ..< (if c then 4 else 5) { count += int(value) - int(value) + 1 }
+    return count
+}
+#### right-match=8
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(r)
+}
+#### right-negated=e0304
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (-(if c then -4 else 5))
+    return int(r)
+}
+#### right-nested=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (if c then 1 << n else 5)
+    return int(r)
+}
+#### right-shift=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (1 << n)
+    return int(r)
+}
+#### right-sum=11
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + ((1 << n) + 1)
+    return int(r)
+}
+#### right-ternary=6
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := x + (if c then 4 else 5)
+    return int(r)
+}
+#### ternary_argument-T=5
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return max(x, if x > y then 4 else 5)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_argument-u8=5
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return max(x, if x > y then 4 else 5)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_compared-T=3
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return if x > (if y > x then 1 else 2) then x else y
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_compared-u8=3
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return if x > (if y > x then 1 else 2) then x else y
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_list-T=5
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    l := [x, if x > y then 4 else 5]
+    return l[1]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_list-u8=5
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    l := [x, if x > y then 4 else 5]
+    return l[1]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### wide-match=7
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := big + (match n {
+            3 => 6
+            _ => 7
+        })
+    return int(r)
+}
+#### wide-negated=5
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := big + (-(if c then -4 else 5))
+    return int(r)
+}
+#### wide-nested=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := big + (if c then 1 << n else 5)
+    return int(r)
+}
+#### wide-shift=9
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := big + (1 << n)
+    return int(r)
+}
+#### wide-sum=10
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := big + ((1 << n) + 1)
+    return int(r)
+}
+#### wide-ternary=5
+n_of :: function(value int) int { return value }
+
+pick :: function[T](first T, _second T) T { return first }
+
+last :: function[T](_first T, second T) T { return second }
+
+main :: function() int {
+    n := n_of(3)
+    c := n == 3
+    x := uint8(2)
+    big := int64(1)
+    f := 1.5
+    _ = c
+    _ = x
+    _ = big
+    _ = f
+    r := big + (if c then 4 else 5)
+    return int(r)
+}

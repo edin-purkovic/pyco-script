@@ -1,0 +1,127 @@
+tests/answers/generic_literals.txt: `++`, `--`, a sum with a constant and a shift, on a distinct type, a vector and in a
+generic's body.
+Written by the compiler's second reader from the specification, apart from its author's sets.
+It holds 16 programs, each after a line of four `#`, its name and its answer.
+
+#### decrement=4
+f :: function[T: integer](x T) T {
+    y := x
+    y--
+    return y
+}
+
+main :: function() int { return f(5) }
+#### distinct_float_increment=2
+meters :: distinct float
+
+main :: function() int {
+    d := meters(1.5)
+    d++
+    return int(float(d))
+}
+#### distinct_increment=6
+meters :: distinct int
+
+main :: function() int {
+    d := meters(5)
+    d++
+    return int(d)
+}
+#### distinct_plus=6
+meters :: distinct int
+
+main :: function() int {
+    d := meters(5)
+    d += 1
+    return int(d)
+}
+#### float_increment=2
+main :: function() int {
+    d := 1.5
+    d++
+    return int(d)
+}
+#### float_plus=2
+main :: function() int {
+    d := 1.5
+    d += 1
+    return int(d)
+}
+#### increment=6
+f :: function[T: integer](x T) T {
+    y := x
+    y++
+    return y
+}
+
+main :: function() int { return f(5) }
+#### increment_numeric=6
+f :: function[T: numeric](x T) T {
+    y := x
+    y++
+    return y
+}
+
+main :: function() int { return f(5) }
+#### instance_at_distinct=6
+meters :: distinct int
+
+f :: function[T: integer](x T) T {
+    y := x
+    y += 1
+    return y
+}
+
+main :: function() int { return int(f(meters(5))) }
+#### plain_shift_compound=2
+f :: function(x uint8, n int) uint8 {
+    y := x
+    y >>= n
+    return y
+}
+
+main :: function() int { return int(f(5, 1)) }
+#### plus=6
+f :: function[T: integer](x T) T {
+    y := x
+    y += 1
+    return y
+}
+
+main :: function() int { return f(5) }
+#### shift=e0301
+f :: function[T: integer](x T, n int) T {
+    return x >> n
+}
+
+main :: function() int { return f(5, 1) }
+#### shift_compound=e0301
+f :: function[T: integer](x T, n int) T {
+    y := x
+    y >>= n
+    return y
+}
+
+main :: function() int { return f(5, 1) }
+#### shift_compound_T=2
+f :: function[T: integer](x T, n T) T {
+    y := x
+    y >>= n
+    return y
+}
+
+main :: function() int { return f(5, 1) }
+#### shift_compound_const=2
+f :: function[T: integer](x T) T {
+    y := x
+    y >>= 1
+    return y
+}
+
+main :: function() int { return f(5) }
+#### vector_increment=e0302
+main :: function() int {
+    d := ivec2(1, 2)
+    d++
+    return d.x
+}

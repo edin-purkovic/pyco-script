@@ -1,0 +1,27 @@
+tests/answers/compound_ints.txt: an element read by a call that writes the element, by itself and as a compound
+assignment's value.
+Written by the compiler's second reader from the specification, apart from its author's sets.
+It holds 2 programs, each after a line of four `#`, its name and its answer.
+
+#### int_compound=2
+pick :: function(&mutable held []int) int {
+    held[0] = 9
+    return 0
+}
+
+main :: function() int {
+    held := [1]
+    held[0] += held[pick(&mutable held)]
+    return held[0]
+}
+#### int_piece=1
+pick :: function(&mutable held []int) int {
+    held[0] = 9
+    return 0
+}
+
+main :: function() int {
+    held := [1]
+    made := held[pick(&mutable held)]
+    return made
+}

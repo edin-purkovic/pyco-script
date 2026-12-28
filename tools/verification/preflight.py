@@ -147,6 +147,11 @@ OPEN_SITES = {
     ("tests/generator/generator_tests.cpp", 'FILE *file = fopen(chapter_path, "wb");'): "an argument: --chapter=<path>, written",
     ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "w");'): "a writer: the self-test's planted files in TMPDIR, removed after",
     ("tests/coverage/codes.cpp", 'const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";'): "the environment: TMPDIR, where the self-test plants its files",
+    # 007/07: programs of our own that ctest gives their files by name, so ctest_carry.py reads those (tests/answers/,
+    # tests/readme/).
+    ("tests/answers/host.cpp", 'FILE *file = fopen(path, "rb");'): "arguments: the programs its first argument lists, which answers.py wrote for the run",
+    ("tests/answers/host.cpp", 'FILE *list = fopen(arguments[1], "rb");'): "an argument: the list answers.py wrote for the run",
+    ("tests/answers/host.cpp", 'FILE *out = fopen(arguments[2], "wb");'): "an argument: the answers, written",
 }
 # A site whose line is written alike more than once in its file, by how many times.
 OPEN_REPEATS = {

@@ -1,0 +1,453 @@
+tests/answers/waiting_places.txt: a constant that waits for its type, each place twice: the type written (`-u8`), and a
+generic's T (`-T`).
+Written by the compiler's second reader from the specification, apart from its author's sets.
+It holds 42 programs, each after a line of four `#`, its name and its answer.
+
+#### argument_of_T-T=5
+g :: function[T: integer](a T, b T) T {
+    _ = a
+    return b
+}
+
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return g(x, if x > y then 4 else 5)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### argument_of_T-u8=5
+g :: function[T: integer](a T, b T) T {
+    _ = a
+    return b
+}
+
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return g(x, if x > y then 4 else 5)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### constant_expression-T=6
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return x + (1 + 2)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### constant_expression-u8=6
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return x + (1 + 2)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### default_kept-T=e1404
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return if x == y then T{} else 5
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### default_kept-u8=5
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return if x == y then uint8{} else 5
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### fallback-T=3
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    l := [x]
+    return l.last() ?? 5
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### fallback-u8=3
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    l := [x]
+    return l.last() ?? 5
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### field-T=5
+box[T] :: struct { item T }
+
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    b := box[T] { .item = if x > y then 4 else 5 }
+    return b.item
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### field-u8=5
+box[T] :: struct { item T }
+
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    b := box[uint8] { .item = if x > y then 4 else 5 }
+    return b.item
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### match_operand-T=7
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return x + (match x {
+        3 => 4
+        _ => 5
+    })
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### match_operand-u8=7
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return x + (match x {
+        3 => 4
+        _ => 5
+    })
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### match_pushed-T=4
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    l := [x]
+    l.push(match x {
+        3 => 4
+        _ => 5
+    })
+    return l[1]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### match_pushed-u8=4
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    l := [x]
+    l.push(match x {
+        3 => 4
+        _ => 5
+    })
+    return l[1]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### negated-T=4
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return ~x & 7
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### negated-u8=4
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return ~x & 7
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### nested-T=6
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return if x > y then 4 else if x == y then 5 else 6
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### nested-u8=6
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return if x > y then 4 else if x == y then 5 else 6
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### optional-T=5
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    l := []T{}
+    return l.last() ?? 5
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### optional-u8=5
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    l := []uint8{}
+    return l.last() ?? 5
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### parenthesized-T=7
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return (7)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### parenthesized-u8=7
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return (7)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### range_bound-T=7
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    r := y
+    for i in 0 ..< 3 {
+        _ = i
+        r += 1
+    }
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### range_bound-u8=7
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    r := y
+    for i in 0 ..< 3 {
+        _ = i
+        r += 1
+    }
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### several-T=9
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    a, b := x, y
+    a, b = 4, 5
+    return a + b
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### several-u8=9
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    a, b := x, y
+    a, b = 4, 5
+    return a + b
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### shift_added-T=11
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return x + (1 << x)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### shift_added-u8=11
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return x + (1 << x)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### shift_of_constant-T=8
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return 1 << x
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### shift_of_constant-u8=8
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return 1 << x
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### shift_of_constant_place-T=8
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    r := x
+    r = 1 << x
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### shift_of_constant_place-u8=8
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    r := x
+    r = 1 << x
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_assigned-T=5
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    r := x
+    r = if x > y then 4 else 5
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_assigned-u8=5
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    r := x
+    r = if x > y then 4 else 5
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_compound-T=8
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    r := x
+    r += if x > y then 4 else 5
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_compound-u8=8
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    r := x
+    r += if x > y then 4 else 5
+    return r
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_element-T=5
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    l := [x]
+    l[0] = if x > y then 4 else 5
+    return l[0]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_element-u8=5
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    l := [x]
+    l[0] = if x > y then 4 else 5
+    return l[0]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_operand-T=8
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    return x + (if x > y then 4 else 5)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_operand-u8=8
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    return x + (if x > y then 4 else 5)
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_pushed-T=5
+f :: function[T: integer](x T, y T) T {
+    _ = y
+    l := [x]
+    l.push(if x > y then 4 else 5)
+    return l[1]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}
+#### ternary_pushed-u8=5
+f :: function(x uint8, y uint8) uint8 {
+    _ = y
+    l := [x]
+    l.push(if x > y then 4 else 5)
+    return l[1]
+}
+
+main :: function() int {
+    return int(f(uint8(3), uint8(4)))
+}

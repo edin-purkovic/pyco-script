@@ -564,6 +564,8 @@ before it quits (`-k "process kill"`), or a server that leaves first hands the t
 | `pyco-script-syntax-fuzzes-standing-seed`, `pyco-script-spec-fuzzes-standing-seed`, `pyco-script-generator-standing-seed` | Every fuzz on its standing seed, `--seed=20261027` (plans/003 10 R3), beside each suite's own run on a fresh one: the lexer's and the parser's random inputs; the parser's, the checker's and the IR's mutated examples, the bytecode fuzz and the coverage-guided fuzzer's two targets; the generator's | all |
 | `pyco-script-generator-hang-is-bounded` | The generator's fuzz on input 3 alone, made to spin past `GENERATOR_INPUT_MILLISECONDS` on the processor (`--planted-slow-input=3`), failing as V3's hang with the bound's line (R10) | all |
 | `pyco-script-generator-one-input` | The generator's fuzz on one input alone, `--seed=20261025 --input=404`, as a failure's line says to repeat it (plans/003 10 R3, AQ24): at 003-10-1 a program that traps with a planted integer_overflow, so the fuzz's mix of returns is held only to a sample of `MIX_PROGRAMS_LEAST` programs or more | all |
+| `pyco-script-answers-<set>` | One set of programs whose answers were worked out apart from the compiler, each compiled at both levels and run through `pyco_script.h` alone ([below](#programs-with-worked-out-answers)) | all |
+| `pyco-script-answers-self-test` | The sets' runner on programs planted with a wrong answer of every kind, each found wrong as planted and nothing else, and a host that stops at its second program of three | all |
 | `pyco-script-core-vectors-nan-seed-a`, `-b` | `vectors_compute_as_their_components_do` on `--seed=13794758618500078039` and `--seed=1`, whose 9- and 16-component float vectors meet two NaN operands, where release's vectorized routine commutes add and multiply (AQ300): a NaN alike with any NaN, every other bit exact | all |
 | `pyco-script-builder-asserts-a-recorded-suffix` | The IR builder's assert that a suffix another follows has its type recorded at its arguments (AQ294): `pyco-script-ir-tests --deliberate-unrecorded-suffix` clears the record of `vec4(a)` in `vec4(a).w` and builds, which must report and trap; without asserts `an_unrecorded_suffix_is_refused` holds the refusal | asserts on |
 | `pyco-script-runner-refuses-a-case-past-its-bytes` | A case allocating without end, under `--case-bytes=1048576`, has its allocations refused there and fails with its FAIL line, exit code 1, its summary reached (AQ101) | all |
@@ -634,6 +636,56 @@ Also part of every build, not of ctest:
   `namespace pyco` not `pyco_script`, the qualifier `pyco::`, a `PYCO_` macro not `PYCO_SCRIPT_`, and an include of
   `pyco.h` or `pyco_config.h`; each line named by its file and line. Its patterns write the old names with one letter in
   brackets, so it holds none itself. It runs as the column check does, and the library depends on it.
+
+## Programs with worked-out answers
+
+The suites hold Pyco Script's engines to each other, and a fault that all of them share passes: they share one checker and
+one IR builder. `tests/answers/` holds the whole of it to `docs/language/` instead. Each set makes small programs that
+cross two features of the language, every one with the answer its writer worked out from the specification, by hand or by
+a model that knows nothing of the compiler. Four faults that every suite passed, AQ681 to AQ684, were found this way.
+
+**A rule of the language that crosses two features gets a set, or a line in one,** in the change that adds the rule: every
+type or place by every use, its answers worked out by hand, each value once known only in the run and once a constant.
+An answer is never taken from a run. A program that ends otherwise is a fault of the compiler or of the answer, and the
+specification says which.
+
+```sh
+ctest --preset debug -R pyco-script-answers              # every set
+python3 -I tests/answers/answers.py tests/answers/steps.py --host=build/debug/bin/pyco-script-answers-host \
+    --into=build/debug/answers --lldb=$(which lldb) --seed=77   # one, on a seed a run printed
+python3 -I tests/answers/answers.py tests/answers/order.py --write=<directory>   # its programs alone, to read or keep
+```
+
+A run prints the set, its seed when it draws, how many programs were wrong, and for each its path, what was worked out
+and what came. The wrong programs stay in the run's directory, `<name>=<answer>.pyco`.
+
+| Set | Programs | What it crosses |
+|---|---|---|
+| `compound` | 10 | 238 cases of a compound assignment whose value changes its target: every type by every kind of target by every way of changing it |
+| `compound_first` | 26 | the same at a map's value, a span's element, a match's bound part, an optional's value, a component, `this` through an interface, and a chain |
+| `compound_forms` | 15 | a string's `+=`, which is built in its target's place, where that could go wrong |
+| `compound_ints` | 2 | an element read by a call that writes it |
+| `compound_places` | 217 | what the value of a compound assignment stands in, and by what call the target's variable is written |
+| `compound_steps` | 264 | every spelling of a place that a `&mutable` argument or a mutating method's receiver may have, beside a string's `+=` |
+| `order` | 335 | an earlier part changed by a later one: every construct with parts, by type, by place, in a body and as a constant |
+| `steps` | 100 | 3,000 drawn functions against a model of the specification: the order of evaluation, references, `defer`, steps, matches, captures, `try`, spans, labels |
+| `model` | 200 | 3,000 more against a second model: every integer type and compound operator, distinct types, interface values, generics, swizzles, sorting |
+| `model_traps` | 150 | the second model's functions that trap, by the trap's name |
+| `interfaces` | 2,916 | a struct with a part that holds no interface's value, between two parts of every kind, in every container and as a constant |
+| `empties` | 1,558 | a constant record with an empty part of an interface's type, by every field beside it and every place it stands in |
+| `waiting_forms` | 129 | 7,713 cases of a constant that waits for its type: its form, by the place, the type and the generic's or plain function around it |
+| `waiting_values` | 1,057 | one waiting expression in one type at every place that gives a type, also called for a constant, and what a type refuses |
+| `waiting` | 150 | waiting constants in each place that gives a type, written by hand |
+| `waiting_places` | 42 | each place twice, by the type written and by a generic's T |
+| `expected_types` | 288 | a waiting constant where the place expects a type, an optional or a result of it |
+| `divide` | 21 | waiting constants under a division, a conversion and a shift's count |
+| `literals` | 1,038 | a literal at every place that gives one a type, also called for a constant |
+| `lengths` | 730 | an array literal whose length waits for its place |
+| `distinct_literals` | 77 | a literal converted to a distinct type |
+| `mixed_literals` | 9 | a literal of a constant, a value, `none` and an optional |
+| `generic_literals` | 16 | `++`, `--` and sums with constants, on distinct types, vectors and in generics |
+| `prefixes` | 1,372 | a chain that starts with constants, before an operand of every family |
+| `floats` | 446 | decimal constants in `float` and `float64`, by place |
 
 ## Formatting
 

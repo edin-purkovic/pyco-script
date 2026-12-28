@@ -1,58 +1,44 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-02-2 (plans/007-boundary 02): a host's functions, methods and properties are declared and called from a script. The
-# routine that makes the call ends it by the language's own trap where the function had no memory, and the headers the VM
-# reads declare the header's rows, what a function calls inside a call, and what a program keeps of its host's types.
-cut 007-02-2
-RAISED_OUT_OF_MEMORY
+# 007-02-3 (plans/007-boundary 02): a host's functions by C++'s own types. No line of the VM's changes: the public header,
+# which the VM reads, declares the typed layer and what it calls, and the program's and the VM's headers what a type is
+# found by where C++ alone names it.
+cut 007-02-3
+<namespace>
+<none>
+ARRAY
+COUNTED
+NEVER
+TWO_TYPE_FORMS
 add_function
 add_method
 add_property
-add_trap
-argument
-argument_bytes
-asked_type
-asked_type_name
+between_t
 breach_t
-call_host
-called_from
-context_of
-context_options_t
-effect_t
+copy_argument
+count
+count_t
+counted_t
+element
 elements_of
-entry_count
-forget_host
-form_checked
-function_row_t
-give
-give_bytes
-give_text
-host_call_t
-host_trap_hash
-host_trap_t
-host_type_form
-host_type_t
-host_value_name
+function_options_t
+give_one
+given_t
+held_t
 insert_entry
 keep_asked_type
-keep_host_name
-lent_bytes
-lent_elements
+line_t
 make_array
-make_text
-name_hash
-next_entry
+number
 parameter_row_t
-property_row_t
-raise
-raise_out_of_memory
-set_host_type_form
-shared_form_t
-span_t
-text_of
-type_of
-user_data
-verified_program_t
-write
-write_bytes
-write_element
+requires
+result
+result_row_t
+result_t
+row
+shared_t
+string_t
+taken_t
+type_spelled
+value
+values_t

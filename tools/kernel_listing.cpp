@@ -1,5 +1,6 @@
 // tools/kernel_listing.cpp - prints each benchmark kernel's optimized bytecode, as the benchmark runner compiles it
-// (compile_text, debug info kept, warnings as errors), by the disassembler (pyco-script/src/bytecode/disassembler.cpp):
+// (compile_text, debug info kept, warnings as errors, with hosted.pyco's host), by the disassembler
+// (pyco-script/src/bytecode/disassembler.cpp):
 //
 //     build/release/bin/pyco-script-kernel-listing benchmarks/*/*.pyco
 //
@@ -7,6 +8,8 @@
 // tools/verification/handler_rows.py reads it for each kernel's inner-loop rows, which the handler check's table must
 // name (AQ303), and its ctest entry pyco-script-handler-rows runs it. It exits 1 at the first file it cannot read or
 // compile.
+
+#include "hosted/hosted.h"
 
 #include <pyco-script/pyco_script.h>
 #include <pyco-script/src/api/api.h>
@@ -42,7 +45,7 @@ namespace
         }
         compiler_t *compiler = create_compiler({});
         program_t *program = nullptr;
-        compiled_t status = compiler != nullptr ? compile_text(compiler, {.data = _text, .length = static_cast<uint32_t>(length)}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = true}, &program)
+        compiled_t status = compiler != nullptr ? compile_text(compiler, {.data = _text, .length = static_cast<uint32_t>(length)}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &program)
                                                 : compiled_t::none;
         bool listed = false;
         if (status == compiled_t::compiled)

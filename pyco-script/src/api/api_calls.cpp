@@ -215,6 +215,36 @@ namespace pyco_script
         return _argument_at(call, index, size, false);
     }
 
+    bool copy_argument(host_call_t *call, uint32_t index, void *to, uint32_t size)
+    {
+        const bytecode::host_place_t *place = _argument_place(call, index, false);
+        if (place == nullptr)
+        {
+            const uint8_t *at = _argument_at(call, index, size, false);
+            if (at != nullptr)
+            {
+                memcpy(to, at, size);
+            }
+            return at != nullptr;
+        }
+        if (bytecode::scalar_layout(place->type).size != size)
+        {
+            _wrong_argument(call, index);
+            return false;
+        }
+        const scalar_t held = _value_of(place->type, vm::arguments_of(call)[place->at]).as;
+        memcpy(to, &held, size);
+        return true;
+    }
+
+    // A scalar of `type` by its bytes.
+    static value_t _scalar_from(bytecode::type_t type, const void *bytes)
+    {
+        value_t value = {.type = api::value_type(type), .as = {}};
+        memcpy(&value.as, bytes, static_cast<size_t>(bytecode::scalar_layout(type).size));
+        return value;
+    }
+
     void *lent_bytes(host_call_t *call, uint32_t index, uint32_t size)
     {
         const bytecode::host_place_t *place = _argument_place(call, index, true);
@@ -241,8 +271,24 @@ namespace pyco_script
 
     void write_bytes(host_call_t *call, uint32_t index, const void *value, uint32_t size)
     {
+        const bytecode::host_place_t *place = _argument_place(call, index, false);
+        if (place != nullptr && place->writes && bytecode::scalar_layout(place->type).size == size)
+        {
+            write(call, index, _scalar_from(place->type, value));
+            return;
+        }
         uint8_t *to = _argument_at(call, index, size, true);
-        if (to != nullptr && !vm::store_value(call->context, call->callee->places[index].form, to, static_cast<const uint8_t *>(value)))
+        if (to == nullptr || call->raised != 0)
+        {
+            return;
+        }
+        // Any bytes are a value where the type has nothing T6 tests and nothing counted, as a matrix has.
+        const bytecode::host_place_t &lent = call->callee->places[index];
+        if (!lent.checked && !bytecode::record_counted(call->context->program, lent.record))
+        {
+            memcpy(to, value, size);
+        }
+        else if (!vm::store_value(call->context, lent.form, to, static_cast<const uint8_t *>(value)))
         {
             vm::breach(call->context, vm::breach_t::wrong_value, index);
         }
@@ -254,11 +300,11 @@ namespace pyco_script
     {
         const bytecode::verified_program_t *program = call->context->program;
         uint32_t form = bytecode::host_type_form(program, type._name);
-        if (form == bytecode::NO_TYPE_FORM)
+        if (form == bytecode::NO_TYPE_FORM || form == bytecode::TWO_TYPE_FORMS)
         {
-            vm::breach(call->context, vm::breach_t::unused_type, bytecode::asked_type(program, type._name));
+            vm::breach(call->context, form == bytecode::TWO_TYPE_FORMS ? vm::breach_t::two_types : vm::breach_t::unused_type, bytecode::asked_type(program, type._name));
         }
-        return form;
+        return form == bytecode::TWO_TYPE_FORMS ? bytecode::NO_TYPE_FORM : form;
     }
 
     // The bytes a value of the form's child takes, an array's element's, a map's key's or its value's.
@@ -347,6 +393,10 @@ namespace pyco_script
         else
         {
             elements_of(slot, &count);
+        }
+        if (call->raised != 0)
+        {
+            return;
         }
         if (element >= count)
         {
@@ -447,6 +497,11 @@ namespace pyco_script
     {
         const bytecode::host_callee_t &callee = *call->callee;
         const bytecode::host_place_t *place = index < callee.declared_count ? &callee.places[callee.parameter_count + index] : nullptr;
+        if (place != nullptr && place->record == bytecode::NO_RECORD && bytecode::scalar_layout(place->type).size == size)
+        {
+            give(call, index, _scalar_from(place->type, result));
+            return;
+        }
         if (place == nullptr || place->record == bytecode::NO_RECORD || bytecode::record_layout(call->context->program, place->record).size != size)
         {
             vm::breach(call->context, vm::breach_t::result, index);
@@ -589,6 +644,9 @@ namespace pyco_script
         case vm::breach_t::unused_type:
             typed = " a type that no function this program calls takes, gives or holds";
             break;
+        case vm::breach_t::two_types:
+            typed = " which its own language calls alike: keep a `host_type_t` of the one it makes";
+            break;
         case vm::breach_t::wrong_parts:
             typed = " from parts of another type";
             break;
@@ -609,8 +667,10 @@ namespace pyco_script
         {
             core::string_view_t name = bytecode::asked_type_name(&context->program->verified, machine.breach_value);
             bool after_name = name.length > 0;
+            bool alike = machine.breach == vm::breach_t::two_types;
             kept = kept && core::append(&said, core::text(" made a value of ")) && (!after_name || (core::append_byte(&said, '`') && core::append(&said, name) && core::append_byte(&said, '`'))) &&
-                   core::append(&said, core::text(after_name && machine.breach == vm::breach_t::unused_type ? "," : "")) && core::append(&said, core::text(after_name ? typed : typed + 1));
+                   (!alike || (core::append(&said, core::text(" or `")) && core::append(&said, bytecode::asked_type_name(&context->program->verified, machine.breach_value + 1)) && core::append_byte(&said, '`'))) &&
+                   core::append(&said, core::text(after_name && machine.breach != vm::breach_t::wrong_parts ? "," : "")) && core::append(&said, core::text(after_name ? typed : typed + 1));
         }
         kept = kept && core::append(&said, core::text(before)) && (after == nullptr || (core::append_unsigned(&said, machine.breach_value) && _say_named(&said, &context->program->verified, machine, after) && core::append(&said, core::text(after))));
         if (kept)

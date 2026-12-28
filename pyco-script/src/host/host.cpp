@@ -901,7 +901,12 @@ namespace pyco_script
             // The names of the types its functions make values of, for a breach that says which one it was.
             for (uint32_t at = 0; at < declarations->asked.count && functions > 0 && !refused; at++)
             {
-                refused = !bytecode::keep_asked_type(program, declarations->types.data[declarations->asked.data[at]].name);
+                const asked_t &asked = declarations->asked.data[at];
+                core::string_view_t name = declarations->types.data[asked.type].name;
+                bool alike = asked.other != UINT32_MAX;
+                uint32_t form = alike ? bytecode::TWO_TYPE_FORMS : bytecode::host_type_form(program, bytecode::name_hash(name));
+                refused = !bytecode::keep_asked_type(program, asked.hash, name) || (alike && !bytecode::keep_asked_type(program, 0, declarations->types.data[asked.other].name)) ||
+                          (form != bytecode::NO_TYPE_FORM && !bytecode::set_host_type_form(program, asked.hash, form));
             }
             PYCO_SCRIPT_ASSERT(refused || bytecode::host_functions_given(program), "a program held to a host has each function it calls there");
             return !refused;

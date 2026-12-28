@@ -1313,3 +1313,28 @@ export marks :: function(which int) (int, int, int, int, int) {
     destroy(running);
     destroy(program);
 }
+
+// ---- another file's own type of one name
+// -----------------------------------------------------------------------------
+
+// `other_spots() []other_spot`, of this file's `spot_t`, which C++ calls what it calls typed_tests.cpp's.
+static host_type_t _other_spots_type;
+
+static array_t<spot_t> _other_spots(host_call_t *call)
+{
+    const spot_t made = {};
+    array_t<spot_t> spots = {};
+    if (!make_array(call, _other_spots_type, &made, 1, sizeof(spot_t), &spots))
+    {
+        raise_out_of_memory(call);
+    }
+    return spots;
+}
+
+bool offer_another_spot(module_t scene)
+{
+    const shared_type_t type = _written("[]scene.other_spot");
+    bool declared = add_type(scene, "other_spot", {field("x", &spot_t::x), field("y", &spot_t::y)});
+    _other_spots_type = type_of(scene._host, &type);
+    return declared && add_function(scene, "other_spots", _other_spots);
+}

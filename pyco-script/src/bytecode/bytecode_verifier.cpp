@@ -9458,7 +9458,7 @@ namespace pyco_script
 
         bool set_host_type_form(verified_program_t *verified, uint64_t type, uint32_t form)
         {
-            PYCO_SCRIPT_ASSERT(type != 0 && form < text_form_count(&verified->_program), "a type of the program's host, and its form");
+            PYCO_SCRIPT_ASSERT(type != 0 && (form < text_form_count(&verified->_program) || form == TWO_TYPE_FORMS), "a type of the program's host, and its form");
             return core::insert(&verified->_given_types, type, form);
         }
 
@@ -9493,10 +9493,10 @@ namespace pyco_script
             return _given_name(verified, static_cast<uint32_t>(host_callee(verified, index).places - verified->_host_places) + at);
         }
 
-        bool keep_asked_type(verified_program_t *verified, core::string_view_t name)
+        bool keep_asked_type(verified_program_t *verified, uint64_t type, core::string_view_t name)
         {
             PYCO_SCRIPT_ASSERT(verified->_given_name_ends.count == verified->_host_place_count + verified->_asked_types.count, "every value's name kept before a type's");
-            return core::push(&verified->_asked_types, name_hash(name)) && keep_host_name(verified, name);
+            return core::push(&verified->_asked_types, type) && keep_host_name(verified, name);
         }
 
         uint32_t asked_type(const verified_program_t *verified, uint64_t type)

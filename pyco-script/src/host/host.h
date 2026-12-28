@@ -50,6 +50,7 @@ namespace pyco_script
             uint32_t depth;  // how deep its record nests (bytecode::layout_t), 0 a scalar
             bool hashable;   // a map's key may be of it (09)
             bool of_handles; // a handle, or a type that holds one, of which no constant is
+            bool counted;    // a string, an array or a map, or a type that holds one, whose counts a script keeps
         };
 
         // A struct's field, in the order of the offsets, each at or past the end of the one before it (H11).
@@ -157,6 +158,17 @@ namespace pyco_script
             uint32_t needed;
         };
 
+        // A type a function may make values of, and the hash it is asked for by: its name's (bytecode::name_hash), or
+        // that of what its own language calls it, which its row gave. Two files may each have a type of one name of
+        // their own, and an array of either is then called the same: the second such type is `other`, and whoever makes
+        // one of them says which.
+        struct asked_t
+        {
+            uint64_t hash;
+            uint32_t type;
+            uint32_t other; // UINT32_MAX for none
+        };
+
         using names_t = core::hash_map_t<core::string_view_t, uint32_t>;
 
         // What a host declares, in the order it did, so a type stands after every type it is made of. A null map holds
@@ -182,7 +194,7 @@ namespace pyco_script
             const names_t *function_names; // each module's own function, by its name with the module's path
             const names_t *member_names;   // each type's method, getter and setter, by the type's name and its own
             const names_t *trap_names;     // each trap by its name with its module's path
-            core::view_t<const uint32_t> asked; // the types a function may make values of (`type_of`), each once
+            core::view_t<const asked_t> asked; // no hash twice
         };
 
         // The module of a dotted path, the host's own type or the constant that `name` names; UINT32_MAX for none.

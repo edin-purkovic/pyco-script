@@ -31,7 +31,8 @@ namespace pyco_script
             core::array_t<uint32_t> raised;
             core::array_t<property_t> properties;
             core::array_t<later_t> later;
-            core::array_t<uint32_t> asked; // the types `type_of` answered, each once
+            core::array_t<asked_t> asked;                      // what a function may make values of
+            core::hash_map_t<uint64_t, uint32_t> asked_places; // where in it each hash is
             names_t module_paths;
             names_t type_names;
             names_t constant_names;

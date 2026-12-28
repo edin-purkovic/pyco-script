@@ -109,6 +109,7 @@ namespace pyco_script
             // The makers' (the public header's `make_array`, `insert_entry`), each with its type's place among those
             // the host asked for (`bytecode::asked_type`), UINT32_MAX for another:
             unused_type, // a type that no function the program calls takes, gives or holds
+            two_types,   // one asked for by what the host's own language calls two of them, at its place and the next
             wrong_parts, // one made of parts of another type or size, or as an array where it is a map
         };
 

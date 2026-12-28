@@ -189,6 +189,18 @@ namespace benchmarks
     bool calls_checked(const int32_t *arguments, uint64_t *result);
     uint64_t calls_through(const int32_t *arguments);
     bool calls_through_checked(const int32_t *arguments, uint64_t *result);
+    // A host's functions called from a script (hosted/hosted.cpp, plans/007-boundary 02): the same functions called
+    // from C++.
+    uint64_t host_numbers(const int32_t *arguments);
+    bool host_numbers_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t host_struct(const int32_t *arguments);
+    bool host_struct_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t host_property(const int32_t *arguments);
+    bool host_property_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t host_interface(const int32_t *arguments);
+    bool host_interface_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t host_text(const int32_t *arguments);
+    bool host_text_checked(const int32_t *arguments, uint64_t *result);
     // Dynamic arrays (arrays/arrays.cpp, 06 R7, R26): `sum_index` and `sum_for` share `sum_index`, since C++ walks an
     // array one way.
     uint64_t sum_index(const int32_t *arguments);

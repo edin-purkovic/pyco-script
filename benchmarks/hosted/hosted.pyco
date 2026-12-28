@@ -1,0 +1,51 @@
+# A host's functions called from a script (plans/007-boundary 02, D10): what a call costs with two numbers, with a
+# struct by `&`, through a property read and written, through an interface, and with a string given and one made. The
+# host is hosted.cpp's `game`, whose functions do nearly nothing; the C++ references call the same functions.
+
+import game
+
+export host_numbers :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total = game.added(total, index % 2)
+    }
+    return total
+}
+
+export host_struct :: function(n int) int {
+    body := game.body { .at = vec3(1.0, 2.0, 3.0) }
+    total := 0
+    for index in 0 ..< n {
+        body.weight = index % 3
+        total += game.weighed(body)
+    }
+    return total
+}
+
+export host_property :: function(n int) int {
+    thing := game.thing_of(0)
+    thing.energy = 0
+    for index in 0 ..< n {
+        thing.energy += index % 2
+    }
+    return thing.energy
+}
+
+lifting :: interface { lifted :: function(more int) int }
+
+export host_interface :: function(n int) int {
+    items := [lifting(game.thing_of(1)), game.thing_of(2)]
+    total := 0
+    for index in 0 ..< n {
+        total += items[index % 2].lifted(1)
+    }
+    return total
+}
+
+export host_text :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total += game.length_of(game.named(index))
+    }
+    return total
+}

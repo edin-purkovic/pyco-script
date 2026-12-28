@@ -2437,6 +2437,8 @@ namespace pyco_script
         // refuses one that has it, as it refuses the second of two of one hash.
         uint64_t name_hash(core::string_view_t name);
         uint64_t host_trap_hash(const verified_program_t *verified, uint32_t index); // of the program's trap `index`
+        // What a hash that two types are asked for by has for its form: neither's.
+        constexpr uint32_t TWO_TYPE_FORMS = NO_TYPE_FORM - 1;
         // The text form of each of the host's types that the functions it calls take, give or hold (N5), by its name's
         // hash; NO_TYPE_FORM for any other. Given a host anew, the last's are forgotten first, the names below too.
         // False when the allocator refuses.
@@ -2448,8 +2450,9 @@ namespace pyco_script
         [[nodiscard]] bool keep_host_name(verified_program_t *verified, core::string_view_t name);
         core::string_view_t host_value_name(const verified_program_t *verified, uint32_t index, uint32_t at);
         // The name of a type the host's functions make values of, kept after every value's, for a breach that names it:
-        // its place among them by its hash, UINT32_MAX for any other, and its name by that place, empty past them.
-        [[nodiscard]] bool keep_asked_type(verified_program_t *verified, core::string_view_t name);
+        // its place among them by its hash, UINT32_MAX for any other, and its name by that place, empty past them. The
+        // second of two of one hash stands after the first, its own hash 0.
+        [[nodiscard]] bool keep_asked_type(verified_program_t *verified, uint64_t type, core::string_view_t name);
         uint32_t asked_type(const verified_program_t *verified, uint64_t type);
         core::string_view_t asked_type_name(const verified_program_t *verified, uint32_t at);
         // Whether a value of `form` holds a byte T6's walk tests: a `bool`, a presence, a tag or an enum's value.

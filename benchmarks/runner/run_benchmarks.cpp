@@ -12,6 +12,7 @@
 // pyco_script.h. It sets --case-seconds=0, since the full sizes pass the per-case limit.
 
 #include "benchmarks.h"
+#include "hosted/hosted.h"
 
 #include "test/test.h"
 
@@ -129,6 +130,12 @@ namespace
         {"shapes_grown", "shapes_grown", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000}, {1250}, {4}, {2}, 1215368976, 1212209216, benchmarks::shapes_grown, benchmarks::shapes_grown_checked, nullptr, "shapes/shapes.pyco"},
         {"baked", "baked", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::baked, benchmarks::baked_checked, nullptr, "baked/baked.pyco"},
         {"unbaked", "unbaked", {_ONE_INT, 1, _UINT32_RESULT, 1}, {10000000}, {1250000}, {1000}, {500}, 2834860809u, 2923884457u, benchmarks::unbaked, benchmarks::unbaked_checked, nullptr, "baked/baked.pyco"},
+        // A host's functions called from a script (plans/007-boundary 02), their sizes by the same rule.
+        {"host_numbers", "host_numbers", {_ONE_INT, 1, _INT32_RESULT, 1}, {21000000}, {2625000}, {1000}, {500}, 500, 250, benchmarks::host_numbers, benchmarks::host_numbers_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_struct", "host_struct", {_ONE_INT, 1, _INT32_RESULT, 1}, {21000000}, {2625000}, {1000}, {500}, 999, 499, benchmarks::host_struct, benchmarks::host_struct_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_property", "host_property", {_ONE_INT, 1, _INT32_RESULT, 1}, {13000000}, {1625000}, {1000}, {500}, 500, 250, benchmarks::host_property, benchmarks::host_property_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_interface", "host_interface", {_ONE_INT, 1, _INT32_RESULT, 1}, {21000000}, {2625000}, {1000}, {500}, 2500, 1250, benchmarks::host_interface, benchmarks::host_interface_checked, nullptr, "hosted/hosted.pyco"},
+        {"host_text", "host_text", {_ONE_INT, 1, _INT32_RESULT, 1}, {1000000}, {125000}, {1000}, {500}, 5000, 2500, benchmarks::host_text, benchmarks::host_text_checked, nullptr, "hosted/hosted.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -204,7 +211,7 @@ namespace
             return false;
         }
         compiled->compiler = create_compiler({.allocator = context->allocator});
-        compiled_t status = compiled->compiler ? compile_text(compiled->compiler, {.data = text, .length = length}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = true}, &compiled->program) : compiled_t::none;
+        compiled_t status = compiled->compiler ? compile_text(compiled->compiler, {.data = text, .length = length}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &compiled->program) : compiled_t::none;
         free(text);
         if (status != compiled_t::compiled)
         {
@@ -669,7 +676,7 @@ namespace
     {
         _compiling_t *compiling = static_cast<_compiling_t *>(user_data);
         program_t *program = nullptr;
-        compiled_t status = compile_text(compiling->compiler, {.data = compiling->text, .length = compiling->length}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = compiling->unoptimized, .without_debug_info = false, .warnings_as_errors = true}, &program);
+        compiled_t status = compile_text(compiling->compiler, {.data = compiling->text, .length = compiling->length}, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = compiling->unoptimized, .without_debug_info = false, .warnings_as_errors = true, .compile_time_steps = 0, .host = benchmarks::hosted_host()}, &program);
         compiling->compiled = status == compiled_t::compiled && compiling->compiled;
         destroy(program);
     }
@@ -1119,6 +1126,31 @@ void unbaked_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[37]);
 }
 
+void host_numbers_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[38]);
+}
+
+void host_struct_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[39]);
+}
+
+void host_property_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[40]);
+}
+
+void host_interface_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[41]);
+}
+
+void host_text_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[42]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -1160,6 +1192,11 @@ static const test::case_t CASES[] = {
     {"shapes_grown_is_benchmarked", shapes_grown_is_benchmarked, false},
     {"baked_is_benchmarked", baked_is_benchmarked, false},
     {"unbaked_is_benchmarked", unbaked_is_benchmarked, false},
+    {"host_numbers_is_benchmarked", host_numbers_is_benchmarked, false},
+    {"host_struct_is_benchmarked", host_struct_is_benchmarked, false},
+    {"host_property_is_benchmarked", host_property_is_benchmarked, false},
+    {"host_interface_is_benchmarked", host_interface_is_benchmarked, false},
+    {"host_text_is_benchmarked", host_text_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_compile_is_timed", the_compile_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},

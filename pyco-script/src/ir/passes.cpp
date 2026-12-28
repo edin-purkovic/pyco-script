@@ -26,9 +26,9 @@
 //   lowered at most twice. The value then dominates every use of the parameter, given what the verifier checks: SSA
 //   whose every use its definition dominates, and every block reachable.
 // - **Dead code:** marking from the roots, every terminator and every instruction the table gives an effect
-//   (has_effect: every opcode with a trap kind, `step` and `call`), through what each marked instruction uses and each
-//   marked parameter's incoming arguments. What is not marked goes: instructions, and block parameters with their
-//   arguments.
+//   (has_effect: every opcode with a trap kind, `step` and `call`) but a call of a host's function whose own effect
+//   lets it go (`_may_go`), with the spans made for it, through what each marked instruction uses and each marked
+//   parameter's incoming arguments. What is not marked goes: instructions, and block parameters with their arguments.
 //
 // Nothing recurses: the worklists, the walks and the resolution of replacements use explicit stacks.
 
@@ -1377,6 +1377,7 @@ namespace pyco_script
             _graph_t graph;
             core::array_t<uint8_t> live_value;
             core::array_t<uint8_t> live_instruction;
+            core::array_t<uint32_t> makers; // for each access, the `span_make` that goes with its call; UINT32_MAX for none
             core::array_t<uint32_t> values; // values found used
             bool refused;
         };
@@ -1386,10 +1387,11 @@ namespace pyco_script
             _destroy(&pass->graph);
             core::destroy(&pass->live_value);
             core::destroy(&pass->live_instruction);
+            core::destroy(&pass->makers);
             core::destroy(&pass->values);
         }
 
-        // An instruction is live: each value it uses is.
+        // An instruction is live: each value it uses is, and each span made for it, which it alone consumes.
         static void _live(_dead_code_t *pass, uint32_t instruction)
         {
             const function_t *function = pass->function;
@@ -1403,9 +1405,77 @@ namespace pyco_script
             {
                 pass->refused = pass->refused || !core::push(&pass->values, function->operands.data[operand]._value);
             }
+            for (uint32_t access = row.first_access; access < row.first_access + row.access_count; access++)
+            {
+                uint32_t maker = pass->makers.data[access];
+                if (maker != UINT32_MAX && !pass->live_instruction.data[maker])
+                {
+                    pass->live_instruction.data[maker] = 1; // which uses no value: its accesses alone
+                }
+            }
         }
 
-        static bool _dead_code(const function_t *function, _rewrite_t *rewrite)
+        // Whether a call of a host's function may go where nothing uses what it gives (20 "Effects", plans/007-boundary
+        // 02 T1, N2): its function only reads, names no trap, and gives scalars alone. One that names a trap keeps its
+        // place among all that may be seen.
+        static bool _may_go(const program_t *program, const instruction_t &row)
+        {
+            if (row.opcode != opcode_t::host_call)
+            {
+                return false;
+            }
+            const host_function_t &called = core::at(&program->host_functions, row.immediate);
+            bool goes = (called.effect == bytecode::host_effect_t::reads || called.effect == bytecode::host_effect_t::pure) && called.trap_count == 0;
+            uint32_t first = called.signature.first_type + called.signature.parameter_count;
+            for (uint32_t index = 0; index < called.signature.result_count && goes; index++)
+            {
+                goes = !is_structure(core::at(&program->types, first + index));
+            }
+            return goes;
+        }
+
+        // The roots of a block: every terminator, and every instruction the table gives an effect, whether or not its
+        // results are used. That is every operation that may trap, by its trap kinds, and `step` and `call` (R7), but
+        // the calls of a host's that may go, each with the spans made for it alone (AQ718): a call that takes one
+        // sliced stays, since the slice may trap. `made` is each slot's last maker, and `goes` whether an instruction
+        // may go.
+        static void _roots(_dead_code_t *pass, const program_t *program, uint32_t block, core::array_t<uint32_t> *made, core::array_t<uint8_t> *goes)
+        {
+            const function_t *function = pass->function;
+            const block_t &row = function->blocks.data[block];
+            for (uint32_t index = row.first_instruction; index < row.first_instruction + row.instruction_count; index++)
+            {
+                const instruction_t &held = function->instructions.data[index];
+                if (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)
+                {
+                    made->data[function->accesses.data[held.first_access].slot] = index;
+                    continue;
+                }
+                bool may = _may_go(program, held);
+                for (uint32_t access = held.first_access; access < held.first_access + held.access_count && may; access++)
+                {
+                    uint32_t maker = made->data[function->accesses.data[access].slot];
+                    may = maker == UINT32_MAX || function->instructions.data[maker].opcode == opcode_t::span_make;
+                }
+                for (uint32_t access = held.first_access; access < held.first_access + held.access_count && may; access++)
+                {
+                    uint32_t maker = made->data[function->accesses.data[access].slot];
+                    pass->makers.data[access] = maker;
+                    goes->data[maker == UINT32_MAX ? index : maker] = 1;
+                }
+                goes->data[index] = may ? 1 : 0;
+            }
+            for (uint32_t index = row.first_instruction; index < row.first_instruction + row.instruction_count; index++)
+            {
+                opcode_t opcode = function->instructions.data[index].opcode;
+                if (goes->data[index] == 0 && (is_terminator(opcode) || has_effect(opcode)))
+                {
+                    _live(pass, index);
+                }
+            }
+        }
+
+        static bool _dead_code(const program_t *program, const function_t *function, _rewrite_t *rewrite)
         {
             const allocator_t *allocator = rewrite->becomes.allocator;
             _dead_code_t pass = {
@@ -1413,24 +1483,20 @@ namespace pyco_script
                 .graph = {.owner = {.allocator = allocator}, .first_incoming = {.allocator = allocator}, .incoming = {.allocator = allocator}},
                 .live_value = {.allocator = allocator},
                 .live_instruction = {.allocator = allocator},
+                .makers = {.allocator = allocator},
                 .values = {.allocator = allocator},
                 .refused = false,
             };
             bool kept = _read_graph(function, &pass.graph) && _fill(&pass.live_value, function->values.count, uint8_t{0}) && _fill(&pass.live_instruction, function->instructions.count, uint8_t{0});
-            // The roots: every terminator, and every instruction the table gives an effect, whether or not its results
-            // are used. That is every operation that may trap, by its trap kinds, and `step` and `call` (R7).
+            core::array_t<uint32_t> made = {.allocator = allocator};
+            core::array_t<uint8_t> goes = {.allocator = allocator};
+            kept = kept && _fill(&pass.makers, function->accesses.count, UINT32_MAX) && _fill(&made, function->slots.count, UINT32_MAX) && _fill(&goes, function->instructions.count, uint8_t{0});
             for (uint32_t block = 0; block < function->blocks.count && kept; block++)
             {
-                const block_t &row = function->blocks.data[block];
-                for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count; instruction++)
-                {
-                    opcode_t opcode = function->instructions.data[instruction].opcode;
-                    if (is_terminator(opcode) || has_effect(opcode))
-                    {
-                        _live(&pass, instruction);
-                    }
-                }
+                _roots(&pass, program, block, &made, &goes);
             }
+            core::destroy(&made);
+            core::destroy(&goes);
             // A used result makes its instruction live; a used parameter makes the argument each edge passes it used.
             while (kept && !pass.refused && pass.values.count > 0)
             {
@@ -1506,7 +1572,7 @@ namespace pyco_script
                 kept = kept && _copies(read, &rewrite);
                 break;
             case pass_t::dead_code:
-                kept = kept && _dead_code(read, &rewrite);
+                kept = kept && _dead_code(program, read, &rewrite);
                 break;
             }
             kept = kept && _rebuild(program, function, &rewrite);

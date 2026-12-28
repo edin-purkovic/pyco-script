@@ -293,6 +293,8 @@ namespace pyco_script
             uint32_t index = registry->types.count;
             uint64_t hash = bytecode::name_hash(type.name);
             const uint32_t *same = core::find(&registry->type_hashes, hash);
+            const uint32_t *spelled = core::find(&registry->asked_places, hash); // of a type that is not there yet
+            same = same == nullptr && spelled != nullptr ? &registry->asked.data[*spelled].type : same;
             if (hash == 0 || same != nullptr)
             {
                 _refuse_hash(registry, "a type", type.name, same != nullptr ? registry->types.data[*same].name : core::string_view_t{});
@@ -432,7 +434,8 @@ namespace pyco_script
                               .module = NO_MODULE,
                               .depth = layout.depth,
                               .hashable = false,
-                              .of_handles = held.of_handles || second.of_handles};
+                              .of_handles = held.of_handles || second.of_handles,
+                              .counted = kind == type_kind_t::array || kind == type_kind_t::map || held.counted || second.counted};
                 kept = _keep(registry, core::view(&name), &own);
                 row.name = own;
                 made = kept ? _add_type(registry, row) : UINT32_MAX;
@@ -441,6 +444,37 @@ namespace pyco_script
             core::destroy(&name);
             *refused = *refused || !kept;
             return made;
+        }
+
+        // A type a function may make values of, kept by the hash it is asked for by; a second type of that hash beside
+        // the first.
+        static bool _ask(registry_t *registry, uint64_t hash, uint32_t type)
+        {
+            const uint32_t *known = core::find(&registry->asked_places, hash);
+            if (known != nullptr)
+            {
+                asked_t &asked = registry->asked.data[*known];
+                asked.other = asked.type != type && asked.other == UINT32_MAX ? type : asked.other;
+                return true;
+            }
+            uint32_t place = registry->asked.count;
+            return core::reserve_grown(&registry->asked, uint64_t{place} + 1) && core::insert(&registry->asked_places, hash, place) && core::push(&registry->asked, asked_t{.hash = hash, .type = type, .other = UINT32_MAX});
+        }
+
+        // An array's or a map's type and what its row's own language calls it, by which a function that makes one finds
+        // it: kept, or UINT32_MAX with the reason where that is another type's name in a script.
+        static uint32_t _spelled(registry_t *registry, core::string_view_t spelling, uint32_t type, core::string_builder_t *reason, bool *refused)
+        {
+            uint64_t hash = bytecode::name_hash(spelling);
+            const uint32_t *known = core::find(&registry->type_hashes, hash);
+            if (hash == 0 || (known != nullptr && *known != type))
+            {
+                *refused = *refused || !(core::append_byte(reason, '`') && append_given(reason, spelling) && core::append(reason, core::text("` names another type in a script, by which a function would make that one: give it another `text`, or none")));
+                return UINT32_MAX;
+            }
+            bool kept = _ask(registry, hash, type);
+            *refused = *refused || !kept;
+            return kept ? type : UINT32_MAX;
         }
 
         // The type a row gives (shared_type_t); UINT32_MAX with the reason.
@@ -508,7 +542,9 @@ namespace pyco_script
                                : given.form == shared_form_t::map    ? type_kind_t::map
                                : given.form == shared_form_t::span   ? type_kind_t::span
                                                                      : type_kind_t::result;
-            return made_type(registry, kind, element, value, given.length, reason, refused);
+            uint32_t made = made_type(registry, kind, element, value, given.length, reason, refused);
+            bool spelled = made != UINT32_MAX && given.text != nullptr && (kind == type_kind_t::array || kind == type_kind_t::map);
+            return spelled ? _spelled(registry, core::text(given.text), made, reason, refused) : made;
         }
 
         // The same of a type that lies in memory, a field's or a constant's: not one a function's signature has alone.
@@ -759,6 +795,7 @@ namespace pyco_script
                 row.depth = held.depth > row.depth ? held.depth : row.depth;
                 row.hashable = row.hashable && held.hashable;
                 row.of_handles = row.of_handles || held.of_handles;
+                row.counted = row.counted || held.counted;
             }
             row.depth++;
             if (taken && row.depth > bytecode::RECORD_DEPTH_MAXIMUM)
@@ -1223,6 +1260,7 @@ namespace pyco_script
                 const type_t &type = registry->types.data[parameter.type];
                 bool writes = parameter.mode == bytecode::parameter_mode_t::mutable_reference;
                 bool quiet = made->effect == bytecode::host_effect_t::pure || made->effect == bytecode::host_effect_t::reads;
+                bool in_place = row.signature == nullptr && row.parameters[index].in_place;
                 const char *misnamed = parameter.name.length == 0 ? nullptr : _misnamed(parameter.name, false, true);
                 for (uint32_t before = 0; before < index && misnamed == nullptr; before++)
                 {
@@ -1233,6 +1271,7 @@ namespace pyco_script
                                     : type.kind == type_kind_t::span && parameter.mode == bytecode::parameter_mode_t::value            ? "a span is passed by `&` or by `&mutable`"
                                     : type.kind == type_kind_t::function && parameter.mode != bytecode::parameter_mode_t::value        ? "a function is passed by value"
                                     : type.kind == type_kind_t::function && made->effect != bytecode::host_effect_t::may_call_script   ? "a host's function given a script's may call it: declare it `may_call_script`"
+                                    : in_place && type.counted                                                                         ? "it holds a string, an array or a map, which no function writes where it stands: offer the function by a row that takes the call, and write what it is lent by `write_element` or `write_bytes`"
                                     : writes && quiet                                                                                  ? "the function writes it, and one declared `pure` or `reads` writes nothing"
                                                                                                                                        : nullptr;
                 made->takes_function = made->takes_function || type.kind == type_kind_t::function;
@@ -1502,12 +1541,12 @@ namespace pyco_script
                 _end(&refusal);
             }
             core::destroy(&reason);
-            bool known = refused || found == UINT32_MAX;
-            for (uint32_t at = 0; at < registry->asked.count && !known; at++)
+            if (refused || found == UINT32_MAX)
             {
-                known = registry->asked.data[at] == found;
+                return 0;
             }
-            return refused || (!known && !core::push(&registry->asked, found) && !_no_memory(registry)) || found == UINT32_MAX ? 0 : bytecode::name_hash(registry->types.data[found].name);
+            uint64_t hash = bytecode::name_hash(registry->types.data[found].name);
+            return _ask(registry, hash, found) || _no_memory(registry) ? hash : 0;
         }
 
         bool add_later(registry_t *registry, uint32_t module, uint32_t type, const char *name, later_kind_t kind)
@@ -1536,6 +1575,7 @@ namespace pyco_script
                          .properties = {.allocator = allocator},
                          .later = {.allocator = allocator},
                          .asked = {.allocator = allocator},
+                         .asked_places = {.allocator = allocator},
                          .module_paths = {.allocator = allocator},
                          .type_names = {.allocator = allocator},
                          .constant_names = {.allocator = allocator},
@@ -1604,7 +1644,8 @@ namespace pyco_script
                                                             .module = NO_MODULE,
                                                             .depth = row.kind != type_kind_t::vector ? scalar.depth : row.columns == 0 ? 1u : 2u,
                                                             .hashable = row.kind == type_kind_t::string || !floats,
-                                                            .of_handles = false})
+                                                            .of_handles = false,
+                                                            .counted = row.kind == type_kind_t::string})
                                      : UINT32_MAX;
                 kept = made != UINT32_MAX && (row.other == nullptr || core::insert(&registry->type_names, core::text(row.other), made));
             }
@@ -1631,6 +1672,7 @@ namespace pyco_script
             core::destroy(&registry->properties);
             core::destroy(&registry->later);
             core::destroy(&registry->asked);
+            core::destroy(&registry->asked_places);
             core::destroy(&registry->module_paths);
             core::destroy(&registry->type_names);
             core::destroy(&registry->constant_names);

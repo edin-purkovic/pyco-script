@@ -230,6 +230,38 @@ namespace pyco_script
         uint32_t stride;
     };
 
+    // `T or E`, one value: what a function that can fail gives, by what each is. It is a function's one result alone.
+    template <typename value, typename failure> struct result_t
+    {
+        uint32_t tag; // 0 for `held`, 1 for `failed`
+        union
+        {
+            value held;
+            failure failed;
+        };
+    };
+
+    // The several results of a C++ function, `return {.first = near, .second = count};`, two to four.
+    template <typename... results> struct values_t;
+    template <typename one, typename two> struct values_t<one, two>
+    {
+        one first;
+        two second;
+    };
+    template <typename one, typename two, typename three> struct values_t<one, two, three>
+    {
+        one first;
+        two second;
+        three third;
+    };
+    template <typename one, typename two, typename three, typename four> struct values_t<one, two, three, four>
+    {
+        one first;
+        two second;
+        three third;
+        four fourth;
+    };
+
     // A host's own type that stands for one of the above, of the same size, alignment and layout:
     // `template <> struct pyco_script::stands_for<my_vector> { using type = pyco_script::vector3_t; };`
     template <typename own> struct stands_for;
@@ -281,8 +313,8 @@ namespace pyco_script
         declared,    // the type `identity` was given for; `text` is how its own language writes it, for a reason
         optional,    // of `element`
         fixed,       // `length` of `element`
-        array,       // of `element`
-        map,         // from `element` to `value`
+        array,       // of `element`; a `text` its own language calls it by, or null, is what `type_spelled` finds it by
+        map,         // from `element` to `value`, and the same
         span,        // of `element`: a parameter's alone, by `&` or `&mutable`
         result,      // `element or value`, what a success gives and what a failure does: a function's one result alone
     };
@@ -388,6 +420,7 @@ namespace pyco_script
         const char *name; // for a diagnostic, or null
         shared_type_t type;
         parameter_mode_t mode;
+        bool in_place; // the function writes what it is lent where it stands, so none that holds a string, an array or a map
     };
 
     // A function of the host's. Its signature is a text, a function's type as a script writes it with its parameters
@@ -649,11 +682,15 @@ namespace pyco_script
         };
         template <typename element> struct shared_t<array_t<element>>
         {
-            static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::array, .length = 0, .identity = nullptr, .element = &shared_t<element>::TYPE, .value = nullptr};
+            static constexpr shared_type_t TYPE = {.text = SPELLING<array_t<element>>.text, .form = shared_form_t::array, .length = 0, .identity = nullptr, .element = &shared_t<element>::TYPE, .value = nullptr};
         };
         template <typename key, typename value> struct shared_t<map_t<key, value>>
         {
-            static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::map, .length = 0, .identity = nullptr, .element = &shared_t<key>::TYPE, .value = &shared_t<value>::TYPE};
+            static constexpr shared_type_t TYPE = {.text = SPELLING<map_t<key, value>>.text, .form = shared_form_t::map, .length = 0, .identity = nullptr, .element = &shared_t<key>::TYPE, .value = &shared_t<value>::TYPE};
+        };
+        template <typename value, typename failure> struct shared_t<result_t<value, failure>>
+        {
+            static constexpr shared_type_t TYPE = {.text = nullptr, .form = shared_form_t::result, .length = 0, .identity = nullptr, .element = &shared_t<value>::TYPE, .value = &shared_t<failure>::TYPE};
         };
 
         template <typename first, typename second> struct same_t
@@ -969,12 +1006,16 @@ namespace pyco_script
     // until the function returns. **A span whose elements hold a string, an array or a map is read there, and written
     // by `write_element` alone:** the script counts what each holds, and bytes put over one are counted by nobody.
     const void *argument_bytes(host_call_t *call, uint32_t index, uint32_t size);
+    // Any argument, a number, an enum's value and a handle too, copied: false, `to` as it was, for another size. It
+    // holds the size alone, so a `float` read as an `int` is that `int`'s bits; `argument` holds the type.
+    bool copy_argument(host_call_t *call, uint32_t index, void *to, uint32_t size);
     void give_bytes(host_call_t *call, uint32_t index, const void *result, uint32_t size);
     // A `string` result from its text, copied: with no memory for it the entry ends `out_of_memory`, and a text that is
     // no UTF-8 is a value its type doesn't have.
     void give_text(host_call_t *call, uint32_t index, text_t text);
-    // What a script lent by `&mutable`, written over: a scalar, any other value, or in place, where nothing in its type
-    // holds a string, an array or a map, whose counts the script keeps.
+    // What a script lent by `&mutable`, written over: a scalar, any value by its bytes, or in place, where nothing in
+    // its type holds a string, an array or a map, whose counts the script keeps. Once a function has raised a trap, the
+    // first two and `write_element` write nothing.
     void write(host_call_t *call, uint32_t index, const value_t &value);
     void write_bytes(host_call_t *call, uint32_t index, const void *value, uint32_t size);
     void *lent_bytes(host_call_t *call, uint32_t index, uint32_t size);
@@ -1000,6 +1041,11 @@ namespace pyco_script
     // script's own map stays as it is, and `map` is then another.
     [[nodiscard]] bool insert_entry(host_call_t *call, host_type_t type, const void *key, uint32_t key_size, const void *value, uint32_t value_size, void *map);
 
+    // The type of an array or a map that one of the host's rows gave a `text` for, what its own language calls it: for
+    // the makers above, where a function kept no `host_type_t`. Where two types are called so, as an array of each of
+    // two files' own `spot_t` is, a maker given it ends the entry `broken_promise`, and `type_of` tells them apart.
+    host_type_t type_spelled(const char *spelling);
+
     // What a string, an `array_t` or a `map_t` holds, to read: good as long as it is, and no longer than the call. A
     // string's text has no zero byte after it.
     text_t text_of(const string_t &string);
@@ -1017,6 +1063,400 @@ namespace pyco_script
     context_t *context_of(host_call_t *call);
     void *user_data(host_call_t *call); // its context's
     position_t called_from(host_call_t *call); // where the script calls it
+
+    // ---- functions, from C++'s own types ----
+    //
+    // `add_function(scene, "square", square, {.effect = effect_t::pure});` offers an ordinary C++ function, and its own
+    // type says the rest. Each parameter is one of a script's:
+    //
+    //   - `T` is passed by value, `const T &` by `&` and `T &` by `&mutable`, a `T` that is a number, an enum, a
+    //     handle, a struct of the host's or one of the types above.
+    //   - What `T &` names is the function's own until it returns, and then takes the place of the script's variable;
+    //     where the function raised a trap, the variable stays as it was. That is a copy in and one back, 5 ns a call
+    //     for a `mat4` past the 8 that one lent by `lent_bytes` takes (Apple M4 Pro), so a large struct that a function
+    //     changes often is lent better so, for which it takes the call, or as one element of a span.
+    //   - `text_t` is a `string`, its text to read until the function returns.
+    //   - `span_t<const T>` is a `span[T]` by `&` and `span_t<T>` by `&mutable`, its elements where they stand, so what
+    //     is written to one is written. One whose `T` holds a string, an array or a map is written by `write_element`.
+    //   - `host_call_t *`, the first, is no parameter of the script's: it is the call, for the functions above.
+    //
+    // The result is one value; a `text_t`, of which a `string` is made; a `result_t`, a script's `T or E`; or several,
+    // a `values_t`. A function throws nothing out of itself.
+    struct function_options_t
+    {
+        effect_t effect;
+        span_t<const host_trap_t> traps; // those it may raise, and no other
+    };
+
+    namespace typed
+    {
+        // Numbers from 0 that count a function's parameters.
+        template <uint32_t... at> struct counted_t
+        {
+        };
+        template <uint32_t count, uint32_t... at> struct count_t : count_t<count - 1, count - 1, at...>
+        {
+        };
+        template <uint32_t... at> struct count_t<0, at...>
+        {
+            using all = counted_t<at...>;
+        };
+
+        template <typename type> inline constexpr bool NEVER = false;
+        // A string, an array or a map, as far as C++ sees: what a struct of the host's holds, only its host knows.
+        template <typename type> inline constexpr bool COUNTED = false;
+        template <> inline constexpr bool COUNTED<string_t> = true;
+        template <typename element> inline constexpr bool COUNTED<array_t<element>> = true;
+        template <typename key, typename value> inline constexpr bool COUNTED<map_t<key, value>> = true;
+        template <typename type> inline constexpr bool ARRAY = false;
+        template <typename element, size_t count> inline constexpr bool ARRAY<element[count]> = true;
+
+        // The kind of a C++ number, a `bool` or an enum; none for any other type, a handle's too, which only its host
+        // tells from a struct.
+        template <typename type> constexpr value_type_t number()
+        {
+            if constexpr (__is_class(type) || __is_union(type) || ARRAY<type>)
+            {
+                return value_type_t::none;
+            }
+            else if constexpr (__is_enum(type))
+            {
+                return number<__underlying_type(type)>();
+            }
+            else if constexpr (same_t<type, bool>::SAME)
+            {
+                return value_type_t::boolean;
+            }
+            else if constexpr (static_cast<type>(0.5) != static_cast<type>(0))
+            {
+                return sizeof(type) == 4 ? value_type_t::float32 : value_type_t::float64;
+            }
+            else
+            {
+                return integer<type>();
+            }
+        }
+
+        // A value's bytes, of a type that may have no default constructor.
+        template <typename type> struct held_t
+        {
+            static_assert(__is_trivially_copyable(type), "a script's values are copied by their bytes, so this type's copy constructor, its assignment and its destructor are the compiler's");
+            alignas(type) unsigned char bytes[sizeof(type)];
+
+            held_t(host_call_t *call, uint32_t index)
+            {
+                constexpr value_type_t KIND = number<type>();
+                if constexpr (KIND != value_type_t::none)
+                {
+                    const scalar_t given = argument(call, index, KIND);
+                    __builtin_memcpy(bytes, &given, sizeof(type));
+                }
+                else if (!copy_argument(call, index, bytes, sizeof(type)))
+                {
+                    __builtin_memset(bytes, 0, sizeof(type)); // of another size, which its row rules out
+                }
+            }
+
+            type &value()
+            {
+                return *reinterpret_cast<type *>(bytes);
+            }
+        };
+
+        // A parameter of a C++ function: its row, its value for one call, and what is written of it after.
+        template <typename type> struct taken_t : held_t<type>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::value, .in_place = false};
+            using held_t<type>::held_t;
+
+            void written(host_call_t *, uint32_t)
+            {
+            }
+        };
+        template <typename type> struct taken_t<type &> : held_t<type>
+        {
+            static_assert(!same_t<type, text_t>::SAME, "a string a function writes is a `string_t &`, and `make_text` makes its next one");
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::mutable_reference, .in_place = false};
+            using held_t<type>::held_t;
+
+            void written(host_call_t *call, uint32_t index)
+            {
+                write_bytes(call, index, this->bytes, sizeof(type));
+            }
+        };
+        // By `&`: the bytes where they stand, but for a number and for what may be a handle, whose bits are passed.
+        template <typename type> struct taken_t<const type &>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::reference, .in_place = false};
+            const type *at;
+
+            taken_t(host_call_t *call, uint32_t index) : at(static_cast<const type *>(argument_bytes(call, index, sizeof(type))))
+            {
+            }
+            const type &value()
+            {
+                return *at;
+            }
+            void written(host_call_t *, uint32_t)
+            {
+            }
+        };
+        template <typename type>
+            requires(number<type>() != value_type_t::none || (!ARRAY<type> && sizeof(type) == 8))
+        struct taken_t<const type &> : held_t<type>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::reference, .in_place = false};
+            using held_t<type>::held_t;
+
+            void written(host_call_t *, uint32_t)
+            {
+            }
+        };
+        template <> struct taken_t<text_t>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<string_t>::TYPE, .mode = parameter_mode_t::value, .in_place = false};
+            text_t text;
+
+            taken_t(host_call_t *call, uint32_t index)
+            {
+                const string_t *given = static_cast<const string_t *>(argument_bytes(call, index, sizeof(string_t)));
+                text = given != nullptr ? text_of(*given) : text_t{};
+            }
+            text_t &value()
+            {
+                return text;
+            }
+            void written(host_call_t *, uint32_t)
+            {
+            }
+        };
+        template <> struct taken_t<const text_t &> : taken_t<text_t>
+        {
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<string_t>::TYPE, .mode = parameter_mode_t::reference, .in_place = false};
+            using taken_t<text_t>::taken_t;
+        };
+        template <typename element> struct taken_t<span_t<element>>
+        {
+            static constexpr bool WRITES = !same_t<element, const element>::SAME;
+            static_assert(!WRITES || !COUNTED<typename stood_for_t<element>::plain>, "a span of strings, arrays or maps is only read by its own type, `span_t<const T>`: a function that writes one is offered by a row, takes the call and writes each element by `write_element`");
+            static constexpr shared_type_t SPAN = {.text = nullptr, .form = shared_form_t::span, .length = 0, .identity = nullptr, .element = &shared_t<element>::TYPE, .value = nullptr};
+            static constexpr parameter_row_t ROW = {.name = nullptr, .type = SPAN, .mode = WRITES ? parameter_mode_t::mutable_reference : parameter_mode_t::reference, .in_place = WRITES};
+            span_t<element> span;
+
+            taken_t(host_call_t *call, uint32_t index)
+            {
+                const void *given = argument_bytes(call, index, sizeof(span));
+                span = given != nullptr ? *static_cast<const span_t<element> *>(given) : span_t<element>{};
+            }
+            span_t<element> &value()
+            {
+                return span;
+            }
+            void written(host_call_t *, uint32_t)
+            {
+            }
+        };
+        template <typename element> struct taken_t<const span_t<element> &> : taken_t<span_t<element>>
+        {
+            using taken_t<span_t<element>>::taken_t;
+        };
+        template <typename type> struct taken_t<type *>
+        {
+            static_assert(NEVER<type>, "a script has no pointers: take a `const T &`, a `T &` or a `span_t<T>`, and a text as a `text_t`; a `host_call_t *` comes first");
+        };
+        template <typename type> struct taken_t<type &&>
+        {
+            static_assert(NEVER<type>, "a script's value is passed as a `T`, a `const T &` or a `T &`");
+        };
+
+        // One result: its type's row, and its value given.
+        template <typename type> struct result_row_t
+        {
+            static constexpr shared_type_t TYPE = shared_t<type>::TYPE;
+        };
+        template <> struct result_row_t<text_t>
+        {
+            static constexpr shared_type_t TYPE = shared_t<string_t>::TYPE;
+        };
+        template <typename type> void give_one(host_call_t *call, uint32_t index, const type &value)
+        {
+            static_assert(__is_trivially_copyable(type), "a script's values are copied by their bytes, so this type's copy constructor, its assignment and its destructor are the compiler's");
+            constexpr value_type_t KIND = number<type>();
+            if constexpr (same_t<type, text_t>::SAME)
+            {
+                give_text(call, index, value);
+            }
+            else if constexpr (KIND != value_type_t::none)
+            {
+                value_t given = {.type = KIND, .as = {}};
+                __builtin_memcpy(&given.as, &value, sizeof(type));
+                give(call, index, given);
+            }
+            else
+            {
+                give_bytes(call, index, __builtin_addressof(value), sizeof(type));
+            }
+        }
+
+        // All that a C++ function gives.
+        template <typename type> struct given_t
+        {
+            static constexpr uint32_t COUNT = 1;
+            static constexpr shared_type_t ROWS[] = {result_row_t<type>::TYPE};
+
+            static void give_all(host_call_t *call, const type &value)
+            {
+                give_one(call, 0, value);
+            }
+        };
+        template <> struct given_t<void>
+        {
+            static constexpr uint32_t COUNT = 0;
+            static constexpr shared_type_t ROWS[1] = {};
+        };
+        template <typename... results> struct given_t<values_t<results...>>
+        {
+            static constexpr uint32_t COUNT = sizeof...(results);
+            static constexpr shared_type_t ROWS[] = {result_row_t<results>::TYPE...};
+
+            static void give_all(host_call_t *call, const values_t<results...> &value)
+            {
+                give_one(call, 0, value.first);
+                give_one(call, 1, value.second);
+                if constexpr (COUNT > 2)
+                {
+                    give_one(call, 2, value.third);
+                }
+                if constexpr (COUNT > 3)
+                {
+                    give_one(call, 3, value.fourth);
+                }
+            }
+        };
+        template <typename type> struct given_t<type *>
+        {
+            static_assert(NEVER<type>, "a script has no pointers: give the value, a `text_t` for a string");
+        };
+        template <typename type> struct given_t<type &>
+        {
+            static_assert(NEVER<type>, "a function gives its result by value");
+        };
+
+        // What stands between a script's call and a C++ function of one type, whose address is its `function_data`.
+        template <bool takes_call, typename function, typename result, typename... taken> struct between_t
+        {
+            using gives = given_t<result>;
+            static constexpr uint32_t PARAMETER_COUNT = sizeof...(taken);
+            static constexpr parameter_row_t PARAMETERS[PARAMETER_COUNT + 1] = {taken_t<taken>::ROW..., {}};
+
+            static void called(host_call_t *call, void *function_data) noexcept
+            {
+                _run(call, reinterpret_cast<function *>(function_data), typename count_t<PARAMETER_COUNT>::all{});
+            }
+
+            template <uint32_t... at> static void _run(host_call_t *call, function *own, counted_t<at...> places)
+            {
+                _finish(call, own, places, taken_t<taken>(call, at)...);
+            }
+
+            template <uint32_t... at> static void _finish(host_call_t *call, function *own, counted_t<at...>, taken_t<taken> &&...each)
+            {
+                if constexpr (gives::COUNT == 0)
+                {
+                    _own(call, own, each...);
+                }
+                else
+                {
+                    gives::give_all(call, _own(call, own, each...));
+                }
+                (each.written(call, at), ...);
+            }
+
+            static result _own(host_call_t *call, function *own, taken_t<taken> &...each)
+            {
+                if constexpr (takes_call)
+                {
+                    return own(call, each.value()...);
+                }
+                else
+                {
+                    static_cast<void>(call);
+                    return own(each.value()...);
+                }
+            }
+        };
+        template <typename function> struct line_t
+        {
+            static_assert(NEVER<function>, "a function of a script's is a C++ function: a lambda that captures nothing is one with a `+` before it");
+        };
+        template <typename result, typename... taken> struct line_t<result(taken...)> : between_t<false, result(taken...), result, taken...>
+        {
+        };
+        template <typename result, typename... taken> struct line_t<result(host_call_t *, taken...)> : between_t<true, result(host_call_t *, taken...), result, taken...>
+        {
+        };
+        template <typename result, typename... taken> struct line_t<result(taken...) noexcept> : line_t<result(taken...)>
+        {
+        };
+
+        template <typename function> function_row_t row(const char *name, function *called, const function_options_t &options)
+        {
+            using line = line_t<function>;
+            // The row lists its traps side by side; a list that isn't so has none it can be, which is refused.
+            bool beside = options.traps.stride == 0 || options.traps.stride == sizeof(host_trap_t);
+            return {.name = name,
+                    .signature = nullptr,
+                    .parameters = line::PARAMETERS,
+                    .parameter_count = line::PARAMETER_COUNT,
+                    .results = line::gives::ROWS,
+                    .result_count = line::gives::COUNT,
+                    .called = called != nullptr ? line::called : nullptr,
+                    .function_data = reinterpret_cast<void *>(called),
+                    .effect = options.effect,
+                    .traps = beside ? options.traps.first : nullptr,
+                    .trap_count = options.traps.count};
+        }
+    } // namespace typed
+
+    template <typename function> bool add_function(module_t module, const char *name, function *called, const function_options_t &options = {})
+    {
+        const function_row_t row = typed::row(name, called, options);
+        return add_function(module, &row);
+    }
+    // A method of its first parameter's type: `add_method(scene, "child", child, {.effect = effect_t::reads});`
+    template <typename function> bool add_method(module_t module, const char *name, function *called, const function_options_t &options = {})
+    {
+        const function_row_t row = typed::row(name, called, options);
+        return add_method(module, &row);
+    }
+    // A property of a handle: `add_property(scene, "position", position_of, set_position);`, or without its last, one a
+    // script only reads. Its getter reads, `effect_t::reads`, and neither raises a trap; a row says otherwise.
+    template <typename getter> bool add_property(module_t module, const char *name, getter *get)
+    {
+        const property_row_t row = {.name = name, .get = typed::row(name, get, {.effect = effect_t::reads, .traps = {}}), .set = {}};
+        return add_property(module, &row);
+    }
+    template <typename getter, typename setter> bool add_property(module_t module, const char *name, getter *get, setter *set)
+    {
+        const property_row_t row = {.name = name, .get = typed::row(name, get, {.effect = effect_t::reads, .traps = {}}), .set = typed::row(name, set, {})};
+        return add_property(module, &row);
+    }
+
+    // The makers and the readers above, of a C++ type's own parts.
+    template <typename element> [[nodiscard]] bool make_array(host_call_t *call, const element *elements, uint32_t count, array_t<element> *array)
+    {
+        return make_array(call, type_spelled(typed::SPELLING<array_t<element>>.text), elements, count, sizeof(element), array);
+    }
+    template <typename key, typename value> [[nodiscard]] bool insert_entry(host_call_t *call, map_t<key, value> *map, const key &entry, const value &held)
+    {
+        return insert_entry(call, type_spelled(typed::SPELLING<map_t<key, value>>.text), __builtin_addressof(entry), sizeof(key), __builtin_addressof(held), sizeof(value), map);
+    }
+    template <typename element> span_t<const element> elements_of(const array_t<element> &array)
+    {
+        uint32_t count = 0;
+        const void *first = elements_of(static_cast<const void *>(&array), &count);
+        return {.first = static_cast<const element *>(first), .count = count, .stride = sizeof(element)};
+    }
 
     enum class trap_kind_t : uint32_t
     {

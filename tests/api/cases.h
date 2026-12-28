@@ -96,6 +96,11 @@ void a_host_refuses_what_no_function_is(pyco_script::test::context_t *context);
 void a_refusal_while_functions_are_offered_ends_clean(pyco_script::test::context_t *context);
 void a_hosts_function_makes_and_reads_values(pyco_script::test::context_t *context);
 void a_program_is_held_to_its_hosts_functions(pyco_script::test::context_t *context);
+void a_functions_type_is_its_signature(pyco_script::test::context_t *context);
+void typed_functions_take_and_give_every_value(pyco_script::test::context_t *context);
+// function_tests.cpp's own `spot_t`, in a module that has typed_tests.cpp's: `other_spot`, and a function that gives an
+// array of them.
+bool offer_another_spot(pyco_script::module_t scene);
 void a_handle_names_by_name(pyco_script::test::context_t *context);
 void a_hosts_function_writes_an_element(pyco_script::test::context_t *context);
 void a_host_is_closed_by_its_first_compile(pyco_script::test::context_t *context);

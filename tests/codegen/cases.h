@@ -137,11 +137,13 @@ void interface_values_lower_from_the_ir_as_they_run_there(pyco_script::test::con
 // host_tests.cpp (plans/007-boundary 02)
 void a_hosts_calls_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
 void a_hosts_functions_stand_where_a_scripts_do(pyco_script::test::context_t *context);
+void a_hosts_typed_functions_stand_where_a_scripts_do(pyco_script::test::context_t *context);
 void a_hosts_result_stands_apart_from_its_arguments(pyco_script::test::context_t *context);
 void a_property_is_written_as_a_field_is(pyco_script::test::context_t *context);
 void a_hosts_methods_stand_behind_an_interface(pyco_script::test::context_t *context);
 void a_hosts_names_are_reached_in_every_way(pyco_script::test::context_t *context);
 void a_hosts_method_is_called_on_what_a_scripts_is(pyco_script::test::context_t *context);
+void a_host_call_goes_only_where_its_effect_lets_it(pyco_script::test::context_t *context);
 void a_function_is_one_value_by_every_name(pyco_script::test::context_t *context);
 void an_empty_interface_value_traps_at_its_call(pyco_script::test::context_t *context);
 void the_ir_verifier_holds_interface_values(pyco_script::test::context_t *context);

@@ -143,6 +143,11 @@ The note of a stage that measures sets the three side by side.
 | the same after a `mutable` member on each | `shapes_grown(rounds int) uint32` | 10000 | 4, 1215368976 | 2, 1212209216 |
 | a 4,096-entry table made by a constant's call, `baked/` | `baked(n int) uint32` | 10000000 | 1000, 2834860809 | 500, 2923884457 |
 | the same table made anew for every 65,536 lookups | `unbaked(n int) uint32` | 10000000 | 1000, 2834860809 | 500, 2923884457 |
+| a host's function of two numbers (007/02), `hosted/` | `host_numbers(n int) int` | 21000000 | 1000, 500 | 500, 250 |
+| one of a struct by `&` | `host_struct(n int) int` | 21000000 | 1000, 999 | 500, 499 |
+| a host's property read and written | `host_property(n int) int` | 13000000 | 1000, 500 | 500, 250 |
+| a handle's method through an interface | `host_interface(n int) int` | 21000000 | 1000, 2500 | 500, 1250 |
+| a string a host makes, given to another of its functions | `host_text(n int) int` | 1000000 | 1000, 5000 | 500, 2500 |
 
 - **Full sizes:** each is set to give the plain C++ reference 15 ms or more and Pyco Script optimized 1 s or less, on
   `release` (Apple M4 Pro). A kernel is sized again once its reference has read under 10.5 ms, the floor and 5%, at a
@@ -227,6 +232,11 @@ The note of a stage that measures sets the three side by side.
   Their references' machine code was read (release, 006-05-3): each virtual call and each call through a function
   pointer is still one, and `shapes_grown`'s checked reference tests the count at every call. `baked`'s and
   `unbaked`'s checked references are their plain ones, since the compiler drops a bound no masked index can pass.
+- **M5's kernels** (plans/007-boundary 02), `hosted/`: what a script's call of its host costs. The host's functions do
+  nearly nothing and are offered by `pyco_script.h`'s typed lines, as an embedder offers them; the references call the
+  same functions, noinline, a method through a table of one, and make a string by `malloc`. Every program is compiled
+  with that host, and only these five import it. Their sizes are from one look beside other runs (2026-12-28), C++
+  0.77 ns a round for the first two and the interface's, 1.25 for the property's two calls and 17 for the string's.
 - **Sizes set at 12-1** (plans/005-data 12 R1): by the rule above from one results-only first run of
   `--benchmark` on release (2026-11-21, load 2.6): the six new kernels, and `calls_16` (C++ 6.70 ms at 9,000,000),
   `transforms` (3.22 ms at 3,000) and `compositions` (6.72 ms at 21,000), which the baseline warned of. `calls_0`,

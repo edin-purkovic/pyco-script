@@ -95,6 +95,11 @@ namespace pyco_script
         return {._name = host ? host::type_of(&host->registry, type) : 0};
     }
 
+    host_type_t type_spelled(const char *spelling)
+    {
+        return {._name = bytecode::name_hash(core::text(spelling))};
+    }
+
     bool api::add_later(module_t module, const char *type, const char *name, host::later_kind_t kind)
     {
         host::registry_t *registry = &module._host->registry;

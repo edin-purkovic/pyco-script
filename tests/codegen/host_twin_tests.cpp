@@ -42,6 +42,12 @@ namespace
         uint64_t bits;
     };
 
+    // `[3]int`, which C++ passes by value and gives inside a struct alone.
+    struct three_t
+    {
+        int32_t at[3];
+    };
+
     // A type that crosses: its name in a function's, how a script writes it, a scalar's kind or a record's bytes, a
     // constant value of it, a live one of `n`, and whether the constant alone has the type, so a module's constant can
     // be made of it.
@@ -56,6 +62,11 @@ namespace
         bool typed;
     };
 } // namespace
+
+template <> struct pyco_script::stands_for<three_t>
+{
+    using type = int32_t[3];
+};
 
 static constexpr crossing_t TYPES[] = {
     {"bool", "bool", value_type_t::boolean, 1, "true", "n > 2", true},
@@ -175,7 +186,73 @@ static bool _add(module_t probe, const char *name, const crossing_t &type, const
     return add_function(probe, &row);
 }
 
-static host_t *_probe()
+// The same four as C++ functions, offered by a line each.
+template <typename type> static type _typed_same(type value)
+{
+    return value;
+}
+
+template <typename type> static type _typed_seen(const type &value)
+{
+    return value;
+}
+
+template <typename type> static type _typed_swap(type &at, type value)
+{
+    type held = at;
+    at = value;
+    return held;
+}
+
+template <typename type> static values_t<type, int32_t> _typed_two(type, int32_t count, const type &second)
+{
+    return {.first = second, .second = count + 1};
+}
+
+template <typename type> static void _add_typed(module_t probe, const char *id)
+{
+    char names[4][48];
+    snprintf(names[0], sizeof(names[0]), "same_%s", id);
+    snprintf(names[1], sizeof(names[1]), "seen_%s", id);
+    snprintf(names[2], sizeof(names[2]), "swap_%s", id);
+    snprintf(names[3], sizeof(names[3]), "two_%s", id);
+    PYCO_SCRIPT_UNUSED(add_function(probe, names[0], _typed_same<type>) && add_function(probe, names[1], _typed_seen<type>) && add_function(probe, names[2], _typed_swap<type>) &&
+                       add_function(probe, names[3], _typed_two<type>)); // `is_valid` tells
+}
+
+static void _add_every_typed(module_t probe)
+{
+    _add_typed<bool>(probe, "bool");
+    _add_typed<int8_t>(probe, "int8");
+    _add_typed<int16_t>(probe, "int16");
+    _add_typed<int32_t>(probe, "int");
+    _add_typed<int64_t>(probe, "int64");
+    _add_typed<uint8_t>(probe, "uint8");
+    _add_typed<uint16_t>(probe, "uint16");
+    _add_typed<uint32_t>(probe, "uint32");
+    _add_typed<uint64_t>(probe, "uint64");
+    _add_typed<float32_t>(probe, "float");
+    _add_typed<float64_t>(probe, "float64");
+    _add_typed<level_t>(probe, "level");
+    _add_typed<thing_t>(probe, "thing");
+    _add_typed<string_t>(probe, "string");
+    _add_typed<vector2_t>(probe, "vec2");
+    _add_typed<vector3_t>(probe, "vec3");
+    _add_typed<vector4_t>(probe, "vec4");
+    _add_typed<matrix3_t>(probe, "mat3");
+    _add_typed<spot_t>(probe, "spot");
+    _add_typed<bag_t>(probe, "bag");
+    _add_typed<optional_t<int32_t>>(probe, "maybe_int");
+    _add_typed<optional_t<string_t>>(probe, "maybe_text");
+    _add_typed<optional_t<spot_t>>(probe, "maybe_spot");
+    _add_typed<three_t>(probe, "three");
+    _add_typed<array_t<int32_t>>(probe, "ints");
+    _add_typed<array_t<string_t>>(probe, "texts");
+    _add_typed<array_t<spot_t>>(probe, "spots");
+    _add_typed<map_t<string_t, int32_t>>(probe, "ages");
+}
+
+static host_t *_probe(bool typed)
 {
     host_t *host = create_host();
     module_t probe = add_module(host, "probe");
@@ -183,6 +260,11 @@ static host_t *_probe()
     add_handle<thing_t>(probe, "thing");
     add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
     add_type(probe, "bag", {field("name", &bag_t::name), field("items", &bag_t::items), field("level", &bag_t::level)});
+    if (typed)
+    {
+        _add_every_typed(probe);
+        return host;
+    }
     for (const crossing_t &type : TYPES)
     {
         PYCO_SCRIPT_UNUSED(_add(probe, "same", type, "function(value $) $", _same) && _add(probe, "seen", type, "function(&value $) $", _same) && _add(probe, "swap", type, "function(&mutable at $, value $) $", _swap) &&
@@ -296,7 +378,7 @@ static bool _written(core::string_builder_t *out, const char *text, const crossi
 
 // What `text`'s `main` gives on every engine at `level`, the engines held alike, into `out`; false, and said, when it
 // can't be built or they part.
-static bool _runs_with(test::context_t *context, const char *text, const host::declarations_t *host, uint32_t level, differential::compared_host_t *hosted, core::string_builder_t *out, const char *library = nullptr)
+static bool _runs_with(test::context_t *context, const char *text, const host::declarations_t *host, uint32_t level, differential::compared_host_t *hosted, core::string_builder_t *out, const char *library = nullptr, ir::trap_t ends = ir::trap_t::none)
 {
     built_program_t built = {};
     const ir_file_t files[2] = {{"main.pyco", text}, {"lib.pyco", library}};
@@ -321,7 +403,7 @@ static bool _runs_with(test::context_t *context, const char *text, const host::d
         alike = differential::interpret(context->allocator, &built.ir, &built.registry, entry, limits, hosted, &outcome, &ran, &difference, plain_forms(&built)) == differential::compared_t::alike && ran == interpreter::ran_t::ran &&
                 differential::run_alike(context->allocator, &built.ir, &built.registry, entry, limits, &outcome, &program, &difference, nullptr, plain_forms(&built), hosted) == differential::compared_t::alike;
     }
-    if (!alike || outcome.trap != ir::trap_t::none)
+    if (!alike || outcome.trap != ends)
     {
         printf("level %u, trap %u: %.*s\n%s\n", level, static_cast<uint32_t>(outcome.trap), static_cast<int>(difference.bytes.count), difference.bytes.data, text);
         alike = false;
@@ -340,9 +422,9 @@ static bool _runs(test::context_t *context, const char *text, const host::declar
     return _runs_with(context, text, host, level, &hosted, out);
 }
 
-void a_hosts_functions_stand_where_a_scripts_do(test::context_t *context)
+static void _stand_where_a_scripts_do(test::context_t *context, bool typed)
 {
-    host_t *host = _probe();
+    host_t *host = _probe(typed);
     text_t errors = host_errors(host);
     if (errors.length > 0)
     {
@@ -397,9 +479,19 @@ void a_hosts_functions_stand_where_a_scripts_do(test::context_t *context)
             }
         }
     }
-    printf("pyco-script-codegen-tests: a host's functions and their twins: %u programs, %u apart\n", programs, apart);
+    printf("pyco-script-codegen-tests: a host's functions%s and their twins: %u programs, %u apart\n", typed ? ", offered by a line each," : "", programs, apart);
     PYCO_SCRIPT_CHECK(context, programs > 200 && apart == 0);
     destroy(host);
+}
+
+void a_hosts_functions_stand_where_a_scripts_do(test::context_t *context)
+{
+    _stand_where_a_scripts_do(context, false);
+}
+
+void a_hosts_typed_functions_stand_where_a_scripts_do(test::context_t *context)
+{
+    _stand_where_a_scripts_do(context, true);
 }
 
 // ---- N3 ------------------------------------------------------------------------------------------------------------
@@ -1471,5 +1563,304 @@ speaker.said :: function() string {
         }
     }
     printf("pyco-script-codegen-tests: a function by every name it has: %u programs\n", programs);
+    destroy(host);
+}
+
+// ---- what its effect lets the optimizer do --------------------------------------------------------------------------
+
+namespace
+{
+    // The calls of each run's host, in order: the function's number in the thousands and what it was given.
+    struct called_t
+    {
+        const host::declarations_t *host;
+        int32_t calls[differential::HOSTED_RUNS][64];
+        uint32_t counts[differential::HOSTED_RUNS];
+        uint32_t begun;
+        uint32_t run; // the last begun
+    };
+
+    // A call a program makes, and whether it may go: its result unused, its function one that only reads or less, that
+    // names no trap and gives no struct.
+    struct expected_t
+    {
+        int32_t call;
+        bool goes;
+    };
+} // namespace
+
+static host_trap_t _effect_lost;
+
+static void _called(host_call_t *call, int32_t number, int32_t given)
+{
+    called_t *called = static_cast<called_t *>(user_data(call));
+    if (called->counts[called->run] < 64)
+    {
+        called->calls[called->run][called->counts[called->run]++] = number * 1000 + given;
+    }
+}
+
+template <int32_t number> static int32_t _told(host_call_t *call, int32_t given)
+{
+    _called(call, number, given);
+    return given * 10;
+}
+
+static spot_t _told_spot(host_call_t *call, int32_t given)
+{
+    _called(call, 5, given);
+    return {.x = 1.0f, .count = given};
+}
+
+static void _told_nothing(host_call_t *call, int32_t given)
+{
+    _called(call, 6, given);
+}
+
+static values_t<int32_t, int32_t> _told_two(host_call_t *call, int32_t given)
+{
+    _called(call, 7, given);
+    return {.first = given, .second = given * 10};
+}
+
+// One of each kind of parameter: what it is told is the sum of the numbers it is given, or a text's length.
+static int32_t _told_span(host_call_t *call, span_t<const int32_t> numbers)
+{
+    int32_t sum = 0;
+    for (uint32_t at = 0; at < numbers.count; at++)
+    {
+        sum += numbers.first[at];
+    }
+    _called(call, 10, sum);
+    return sum * 10;
+}
+
+static int32_t _told_list(host_call_t *call, array_t<int32_t> numbers)
+{
+    _called(call, 11, static_cast<int32_t>(elements_of(numbers).count));
+    return 0;
+}
+
+static int32_t _told_seen_list(host_call_t *call, const array_t<int32_t> &numbers)
+{
+    _called(call, 12, static_cast<int32_t>(elements_of(numbers).count));
+    return 0;
+}
+
+static int32_t _told_map(host_call_t *call, const map_t<string_t, int32_t> &ages)
+{
+    _called(call, 13, static_cast<int32_t>(entry_count(&ages)));
+    return 0;
+}
+
+static int32_t _told_seen_spot(host_call_t *call, const spot_t &spot)
+{
+    _called(call, 14, spot.count);
+    return 0;
+}
+
+static int32_t _told_by_spot(host_call_t *call, spot_t spot)
+{
+    _called(call, 15, spot.count);
+    return 0;
+}
+
+static int32_t _told_text(host_call_t *call, text_t text)
+{
+    _called(call, 16, static_cast<int32_t>(text.length));
+    return 0;
+}
+
+static array_t<int32_t> _items_of(host_call_t *call, thing_t)
+{
+    _called(call, 17, 0);
+    const int32_t items[] = {4, 5};
+    array_t<int32_t> made = {};
+    if (!make_array(call, items, 2, &made))
+    {
+        raise_out_of_memory(call);
+    }
+    return made;
+}
+
+static int32_t _raised(host_call_t *call, int32_t given)
+{
+    _called(call, 8, given);
+    raise(call, _effect_lost);
+    return 0;
+}
+
+static bool _give_called(bytecode::verified_program_t *program, void *user)
+{
+    return host::give_functions(program, static_cast<called_t *>(user)->host, nullptr);
+}
+
+static void *_begin_called(void *user, uint32_t run)
+{
+    called_t *called = static_cast<called_t *>(user);
+    called->begun = (run == 0 ? 0 : called->begun) | 1u << run;
+    called->counts[run] = 0;
+    called->run = run;
+    return called;
+}
+
+static bool _called_alike(void *user, core::string_builder_t *difference)
+{
+    const called_t *called = static_cast<const called_t *>(user);
+    for (uint32_t run = 1; run < differential::HOSTED_RUNS; run++)
+    {
+        if ((called->begun & 1u << run) != 0 && (called->counts[run] != called->counts[0] || memcmp(called->calls[run], called->calls[0], called->counts[0] * sizeof(int32_t)) != 0))
+        {
+            PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the host was called otherwise in run ")) && core::append_unsigned(difference, run));
+            return false;
+        }
+    }
+    return true;
+}
+
+void a_host_call_goes_only_where_its_effect_lets_it(test::context_t *context)
+{
+    // T1, N2 and Q5: over one level's code every engine makes the same calls in the same order; and the optimized
+    // program's are the other's but for those that may go: none added, none moved, one that names a trap kept in its
+    // place between two that write; with an argument of every kind, whose span goes with its call (AQ718).
+    host_t *host = create_host();
+    module_t probe = add_module(host, "probe");
+    add_type(probe, "spot", {field("x", &spot_t::x), field("count", &spot_t::count)});
+    _effect_lost = add_trap(probe, "lost");
+    const span_t<const host_trap_t> lost = {.first = &_effect_lost, .count = 1, .stride = 0};
+    bool offered = add_function(probe, "pure", _told<0>, {.effect = effect_t::pure, .traps = {}}) && add_function(probe, "reads", _told<1>, {.effect = effect_t::reads, .traps = {}}) && add_function(probe, "writes", _told<2>) &&
+                   add_function(probe, "pure_raising", _told<3>, {.effect = effect_t::pure, .traps = lost}) && add_function(probe, "reads_raising", _told<4>, {.effect = effect_t::reads, .traps = lost}) &&
+                   add_function(probe, "spot_of", _told_spot, {.effect = effect_t::pure, .traps = {}}) && add_function(probe, "nothing", _told_nothing, {.effect = effect_t::reads, .traps = {}}) &&
+                   add_function(probe, "two", _told_two, {.effect = effect_t::pure, .traps = {}}) && add_function(probe, "raised", _raised, {.effect = effect_t::reads, .traps = lost}) &&
+                   add_function(probe, "total", _told_span, {.effect = effect_t::reads, .traps = {}}) && add_function(probe, "listed", _told_list, {.effect = effect_t::reads, .traps = {}}) &&
+                   add_function(probe, "seen_list", _told_seen_list, {.effect = effect_t::reads, .traps = {}}) && add_function(probe, "mapped", _told_map, {.effect = effect_t::pure, .traps = {}}) &&
+                   add_function(probe, "seen_spot", _told_seen_spot, {.effect = effect_t::pure, .traps = {}}) && add_function(probe, "by_spot", _told_by_spot, {.effect = effect_t::pure, .traps = {}}) &&
+                   add_function(probe, "lettered", _told_text, {.effect = effect_t::pure, .traps = {}}) && add_handle<thing_t>(probe, "thing") && add_property(probe, "items", _items_of);
+    text_t errors = host_errors(host);
+    printf("%.*s", static_cast<int>(errors.length), errors.data);
+    PYCO_SCRIPT_REQUIRE(context, offered && is_valid(host));
+    host::close(&host->registry);
+    const host::declarations_t declared = host::declarations(&host->registry);
+    static const char *const PROGRAMS[] = {R"pyco(import probe
+
+main :: function() string {
+    _ = probe.writes(1)
+    _ = probe.pure(2)
+    _ = probe.reads(3)
+    _ = probe.writes(4)
+    _ = probe.pure_raising(5)
+    _ = probe.reads_raising(6)
+    _ = probe.spot_of(7)
+    probe.nothing(8)
+    _, second := probe.two(9)
+    _ = probe.two(10)
+    _ = probe.pure(probe.writes(11))
+    held := probe.pure(12)
+    if probe.reads(14) > 3 {
+        _ = probe.reads(probe.pure(15))
+    }
+    for index in 0 ..< 2 {
+        _ = probe.reads(index)
+        _ = probe.writes(index + 20)
+    }
+    return "{held} {second}"
+}
+)pyco",
+                                           R"pyco(import probe
+
+main :: function() string {
+    _ = probe.writes(1)
+    _ = probe.pure(2)
+    _ = probe.raised(3)
+    _ = probe.writes(4)
+    return ""
+}
+)pyco",
+                                           R"pyco(import probe
+
+row :: struct { items []int }
+
+passed_on :: function(&numbers span[int]) int {
+    _ = probe.total(numbers)
+    return probe.total(numbers[0 ..< 1])
+}
+
+main :: function() string {
+    xs := [1, 2]
+    fixed := [2]int{}
+    fixed[0] = 5
+    ages := ["a": 1, "b": 2]
+    spot := probe.spot { .count = 4 }
+    held := row { .items = [7] }
+    thing := probe.thing{}
+    _ = probe.total(xs)
+    _ = probe.total(fixed)
+    _ = probe.total([6, 8])
+    _ = probe.total(held.items)
+    _ = probe.total(thing.items)
+    _ = probe.total(xs[0 ..< 1])
+    _ = probe.pure(probe.total(xs))
+    _ = probe.pure(probe.total(xs[1 ..< 2]))
+    _ = probe.pure(probe.total(thing.items))
+    _ = probe.listed(xs)
+    _ = probe.seen_list(xs)
+    _ = probe.mapped(ages)
+    _ = probe.seen_spot(spot)
+    _ = probe.by_spot(spot)
+    _ = probe.lettered("n{xs[0]}")
+    for index in 0 ..< 2 {
+        _ = probe.total(xs)
+        _ = probe.total([index])
+        _ = probe.pure(probe.seen_spot(probe.spot { .count = index }))
+    }
+    total := 1
+    total = probe.total(xs)
+    total = 3
+    used := probe.total(xs)
+    return "{total} {used} {passed_on(xs)}"
+}
+)pyco"};
+    static const expected_t WANTED[] = {{2001, false}, {2, true},   {1003, true}, {2004, false}, {3005, false}, {4006, false}, {5007, false}, {6008, true},  {7009, false},  {7010, true}, {2011, false},
+                                        {110, true},   {12, false}, {1014, false}, {15, true},   {1150, true},  {1000, true},  {2020, false}, {1001, true}, {2021, false}};
+    static const expected_t RAISED[] = {{2001, false}, {2, true}, {8003, false}};
+    // A call that takes a slice stays, since the slice may trap; and a property's array is got, a struct as it lies.
+    static const expected_t KINDS[] = {{10003, true}, {10005, true}, {10014, true}, {10007, true}, {17000, false}, {10009, true}, {10001, false}, {10003, true}, {30, true},     {10002, false}, {20, true},     {17000, false}, {10009, true}, {90, true},
+                                       {11002, true}, {12002, true}, {13002, true}, {14004, true}, {15004, true},  {16002, true}, {10003, true},  {10000, true}, {14000, true},  {0, true},      {10003, true}, {10001, true},   {14001, true}, {0, true},
+                                       {10003, true}, {10003, false}, {10003, true}, {10001, false}};
+    const core::view_t<const expected_t> LOGS[] = {{.data = WANTED, .count = PYCO_SCRIPT_COUNT_OF(WANTED)}, {.data = RAISED, .count = PYCO_SCRIPT_COUNT_OF(RAISED)}, {.data = KINDS, .count = PYCO_SCRIPT_COUNT_OF(KINDS)}};
+    static const char *const GIVEN[] = {"120 90", "", "3 30 10"};
+    for (uint32_t which = 0; which < 3; which++)
+    {
+        const core::view_t<const expected_t> wanted = LOGS[which];
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            called_t called = {.host = &declared, .calls = {}, .counts = {}, .begun = 0, .run = 0};
+            differential::compared_host_t hosted = {.give = _give_called, .begin = _begin_called, .alike = _called_alike, .user = &called, .ends = {}};
+            core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
+            bool held = _runs_with(context, PROGRAMS[which], &declared, level, &hosted, &gives, nullptr, which == 1 ? ir::trap_t::host_trap : ir::trap_t::none) && core::equal(core::view(&gives), core::text(GIVEN[which]));
+            uint32_t made = 0;
+            for (uint32_t at = 0; at < wanted.count && held; at++)
+            {
+                if (level == 1 && wanted.data[at].goes)
+                {
+                    continue;
+                }
+                held = made < called.counts[0] && called.calls[0][made] == wanted.data[at].call;
+                made++;
+            }
+            held = held && made == called.counts[0];
+            if (!held)
+            {
+                printf("program %u at level %u gives `%.*s` and calls", which, level, static_cast<int>(gives.bytes.count), gives.bytes.data);
+                for (uint32_t at = 0; at < called.counts[0]; at++)
+                {
+                    printf(" %d", called.calls[0][at]);
+                }
+                printf("\n");
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            core::destroy(&gives.bytes);
+        }
+    }
     destroy(host);
 }

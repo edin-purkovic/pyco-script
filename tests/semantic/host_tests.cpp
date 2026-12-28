@@ -42,10 +42,10 @@ void a_hosts_functions_are_called_as_a_scripts_are(test::context_t *context)
     const host_case_t CASES[] = {
         {"calls", "export main :: function() (int, bool, ?test.object) {\n    made := test.make(4)\n    test.log(\"made\")\n    return test.square(3) + made.doubled(), made == test.make(1), test.find(1)\n}\n", ""},
         {"a result not used", "export main :: function() {\n    test.square(3)\n}\n", "E0403 main.pyco:4 `test.square(3)`\n"},
-        {"a count of arguments", "export main :: function() int {\n    return test.square()\n}\n", "E0505 main.pyco:4 `test.square()`\n  note `test.square` is the host's: `function(value int) int`\n"},
-        {"an argument's type", "export main :: function() int {\n    return test.square(\"3\")\n}\n", "E0506 main.pyco:4 `\"3\"`\n  note `test.square` is the host's: `function(value int) int`\n"},
+        {"a count of arguments", "export main :: function() int {\n    return test.square()\n}\n", "E0505 main.pyco:4 `test.square()`\n  note `test.square` is the host's: `function(int) int`\n"},
+        {"an argument's type", "export main :: function() int {\n    return test.square(\"3\")\n}\n", "E0506 main.pyco:4 `\"3\"`\n  note `test.square` is the host's: `function(int) int`\n"},
         {"a marker", "export main :: function() int {\n    three := 3\n    return test.square(&mutable three)\n}\n", "E0509 main.pyco:5 `&mutable`\n"},
-        {"a method's argument", "export main :: function(object test.object) int {\n    return object.doubled(1)\n}\n", "E0505 main.pyco:4 `object.doubled(1)`\n  note `test.object.doubled` is the host's: `function(object test.object) int`\n"},
+        {"a method's argument", "export main :: function(object test.object) int {\n    return object.doubled(1)\n}\n", "E0505 main.pyco:4 `object.doubled(1)`\n  note `test.object.doubled` is the host's: `function(test.object) int`\n"},
         {"a method not called", "export main :: function(object test.object) int {\n    twice := object.doubled\n    return 1\n}\n", "E1202 main.pyco:4 `object.doubled`\n"},
         {"no such function", "export main :: function() {\n    test.logs(\"a\")\n}\n", "E1713 main.pyco:4 `test.logs`\n"},
         {"no such member", "export main :: function(object test.object) int {\n    return object.values\n}\n", "E0604 main.pyco:4 `values`\n  note the nearest property is `value`\n"},

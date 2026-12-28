@@ -275,6 +275,8 @@ void a_hosts_own_value_begins_as_its_fields_do(test::context_t *context)
                                          "fault :: enum { bad, told(text string) }\n"
                                          "cell :: struct { health int = 100, kind int, name string = \"cell\" }\n"
                                          "label :: distinct cell\n"
+                                         "late :: enum { first = 5, zero = 0 }\n"
+                                         "inner :: struct { a int = 5, b bool = true }\n"
                                          "row :: struct { cells [5]cell, one cell = cell { .kind = 3 }, spin quat }\n\n"
                                          "digit :: function(n int) int or fault {\n    if n < 0 {\n        fail fault.told(\"below {n}\")\n    }\n    return n\n}\n\n"
                                          "all :: struct {\n"
@@ -285,7 +287,9 @@ void a_hosts_own_value_begins_as_its_fields_do(test::context_t *context)
                                          "    maybe ?string = \"m\", never ?string, items []int = [1, 2, 3], bare []int, seen [string: int] = [\"a\": 1], blank [string: int],\n"
                                          "    at vec3 = vec3(1.0, 0.0, 2.0), here vec3, turn quat = quat{ .x = 1.0 }, still quat, place mat4,\n"
                                          "    mine cell = cell { .health = 0 }, its cell, named label = label(cell { .name = \"\" }), plain label,\n"
-                                         "    four [4]int = [4, 3, 2, 1], none_yet [4]int, rows [3]row, levels [2]level = [level.mid, level.low], lows [2]level\n"
+                                         "    four [4]int = [4, 3, 2, 1], none_yet [4]int, rows [3]row, levels [2]level = [level.mid, level.low], lows [2]level,\n"
+                                         "    nought inner = inner { .a = 0, .b = false }, five inner, unturned quat = quat(0.0, 0.0, 0.0, 0.0), zeroed late = late.zero, begun late,\n"
+                                         "    noughts [2]inner = [inner { .a = 0, .b = false }, inner { .a = 0, .b = false }], fives [2]inner\n"
                                          "}\n\n"
                                          "show :: function(&v all) string { return \"{v}\" }\n"
                                          "own :: function() string { return \"{all{}}\" }\n";
@@ -1014,6 +1018,7 @@ void a_functions_own_copy_is_written_as_its_hosts_values_are(test::context_t *co
             const argument_t filling[] = {_of(&n), _of(&made)};
             right = right && call(running, find(program, "filled", "function(n int) scene.pack"), filling, 2) == call_status_t::returned && copy(program, type, &writing.own[index], &made, sizeof(made));
         }
+        release_results(running); // so the host's own values alone hold what the function may let go
         string_t text = {};
         const argument_t values[] = {_of(&text)};
         const call_status_t status = call(running, find(program, FUNCTIONS[kind], "function() string"), values, 1);

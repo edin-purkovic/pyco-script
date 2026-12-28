@@ -1,44 +1,31 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-03-4 (plans/007-boundary 03): what a host expects, and the typed calls. The public header's lines alone; the VM
-# is 03-3's.
-cut 007-03-4
-<namespace>
-<none>
-KIND
-asked_t
-assign
-both_t
-call
-compile_options_t
-copy
-destroy
-elements_of
-entry_line_t
-entry_row_t
+# 007-04-1 (plans/007-boundary 04): a batch, one function run over many elements of its host's memory in one entry (04
+# T1 to T8, B1 to B8): the ranges by their strides, the element's turn, its place in the report, and the call's checks
+# shared with it; and a string the library makes for itself, which moves no stack (AQ734).
+cut 007-04-1
+_begin_entry
+_bound
+_end_entry
+_execute
+_give_kept
+_give_scalars
+_give_values
+_made_string
+_make_rows
+_make_text
+_next_element
+_take_own
+batch_kind_t
+batch_row_t
+batch_t
+batch_value_t
+context_t
+elements_done
+enter
+enter_batch
 entry_t
-exactly
-expect_entry
-field
-field_t
-find
-find_entry
-has_fields
-initialize
-is_one_type
-layout_check_t
-own_span_t
-own_t
-owned
-parts_t
-passed_t
-program_t
-reason_t
-received
-received_t
-referred_t
-requires
-result
-script_type
-scripted
-shared_t
+make_string
+ran_t
+run_batch
+trap_t

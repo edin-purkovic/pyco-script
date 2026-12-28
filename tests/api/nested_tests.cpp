@@ -384,3 +384,71 @@ void an_entry_stands_inside_another(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, refusals > 40);
     destroy(host);
 }
+
+// ---- texts given to an entry inside another (AQ734)
+// ------------------------------------------------------------------
+
+namespace
+{
+    struct texted_t
+    {
+        const program_t *program;
+        char joined[32];
+        int32_t total;
+        call_status_t called;
+        call_status_t ran;
+    };
+} // namespace
+
+template <typename type> static argument_t _of(const type *value, argument_kind_t kind = argument_kind_t::value)
+{
+    return {.address = value, .size = static_cast<uint32_t>(sizeof(type)), .kind = kind};
+}
+
+static void _texted(host_call_t *call)
+{
+    texted_t *texted = static_cast<texted_t *>(user_data(call));
+    context_t *context = context_of(call);
+    const text_t first = _text("one");
+    const text_t second = _text("three");
+    string_t joined = {};
+    const argument_t values[] = {_of(&first, argument_kind_t::text), _of(&second, argument_kind_t::text), _of(&joined)};
+    texted->called = pyco_script::call(context, find(texted->program, "joined", "function(a string, &b string) string"), values, 3);
+    const text_t given = text_of(joined);
+    snprintf(texted->joined, sizeof(texted->joined), "%.*s", static_cast<int>(given.length), given.data);
+    // The same two for every element of a batch.
+    const int32_t numbers[] = {1, 2, 3, 4};
+    texted->total = 0;
+    const batch_value_t spans[] = {{.value = _of(&numbers[0]), .stride = 4}, {.value = values[0], .stride = 0}, {.value = values[1], .stride = 0}, {.value = _of(&texted->total), .stride = 0}};
+    texted->ran = run_batch(context, find(texted->program, "measured", "function(n int, a string, &b string, &mutable total int)"), 4, spans, 4);
+}
+
+void an_entry_inside_another_is_given_texts(test::context_t *context)
+{
+    // Each text is a string made as the entry begins, while a host's function stands on the stacks that hold the
+    // entry's registers: with the stacks moved at every call and still, at both levels.
+    static const char *const SCRIPT = "import scene\n\nexport joined :: function(a string, &b string) string { return a + b }\n"
+                                      "export measured :: function(n int, a string, &b string, &mutable total int) { total += n * (a.length() * 10 + b.length()) }\n"
+                                      "export outer :: function() int {\n    scene.texted()\n    return 3\n}\n";
+    texted_t texted = {};
+    host_t *host = create_host(context->allocator);
+    PYCO_SCRIPT_CHECK(context, add_function(add_module(host, "scene"), "texted", _texted, {.effect = effect_t::may_call_script, .traps = {}}));
+    for (uint32_t which = 0; which < 4; which++)
+    {
+        program_t *program = _compiled(context, host, SCRIPT, which < 2);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        texted.program = program;
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        context_t *running = create_context({.allocator = core::allocator_of(&tracking), .user_data = &texted});
+        running->machine.relocate_at_every_call = which % 2 == 1;
+        int32_t gave = 0;
+        const argument_t result[] = {_of(&gave)};
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "outer", "function() int"), result, 1) == call_status_t::returned && gave == 3);
+        PYCO_SCRIPT_CHECK(context, texted.called == call_status_t::returned && strcmp(texted.joined, "onethree") == 0 && texted.ran == call_status_t::returned && texted.total == 10 * 35);
+        destroy(running);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        core::destroy(&tracking);
+        destroy(program);
+    }
+    destroy(host);
+}

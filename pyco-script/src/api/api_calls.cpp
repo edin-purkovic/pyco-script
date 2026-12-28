@@ -867,10 +867,11 @@ namespace pyco_script
         uint32_t function = innermost ? machine.trap_function : machine.frames[frame].function; // one that didn't begin has no frame
         uint32_t offset = innermost ? machine.trap_offset : vm::call_offset(&machine, &context->program->verified, frame + 1);
         bytecode::function_t shown = bytecode::function(block, function);
+        bool entered = frame == machine.trap_first; // the entry's own, which a batch ran for an element (04 Q6)
         // A function with no source has no place (006/01 R24): named alone.
         if (shown.no_source)
         {
-            return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false};
+            return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false, .has_element = false, .element = 0};
         }
         bytecode::debug_position_t at = {};
         bool placed = innermost && machine.trap_at_entry ? bytecode::has_debug(block) : bytecode::debug_position(block, function, offset, &at);
@@ -880,7 +881,7 @@ namespace pyco_script
         {
             position = {.file = api::text(bytecode::debug_path(block, at.file)), .line = at.line, .column = at.column, .end_line = at.end_line, .end_column = at.end_column};
         }
-        return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = offset, .position = position, .has_source = true};
+        return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = offset, .position = position, .has_source = true, .has_element = entered && machine.trap_has_element, .element = entered && machine.trap_has_element ? machine.elements_done : 0};
     }
 
     // The innermost frame with a source (006/01 R24), by the VM's own walk, the one every comparison of the engines
@@ -938,6 +939,7 @@ namespace pyco_script
             trap_t frame = trap_frame(context, index);
             kept = index == 0 ? core::append(&context->rendered, api::view(frame.name)) && core::append(&context->rendered, core::text(" in ")) : core::append(&context->rendered, core::text("  called from "));
             kept = kept && core::append(&context->rendered, api::view(frame.function)) && (!frame.has_source || (core::append(&context->rendered, core::text(" at ")) && _append_place(&context->rendered, frame)));
+            kept = kept && (!frame.has_element || (core::append(&context->rendered, core::text(", element ")) && core::append_unsigned(&context->rendered, frame.element)));
             if (kept && index == 0 && context->machine.has_message)
             {
                 kept = core::append(&context->rendered, core::text(": ")) && core::append(&context->rendered, api::view(trap_message(context)));

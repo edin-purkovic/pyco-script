@@ -185,6 +185,54 @@ namespace pyco_script
         // An entry while it runs (plans/007-boundary 03-1): where its own part of the context's stacks begins, and what
         // stood in the context before it, which its end puts back. It stands on the native stack of the `run` that
         // made it, so an entry inside an entry allocates nothing to begin.
+        enum class ran_t : uint32_t
+        {
+            returned = 0, // `results` holds the function's results, its write-backs after them
+            trapped,      // the context's report says where, with the call stack in its frames
+            busy,         // nothing ran: an entry of the context's is running, which ends with `breach_t::entry`
+            refused,      // a batch's element holds a byte its type has no value for: those before it are done (04 T8)
+        };
+
+        struct context_t;
+
+        // One turn of a batch (plans/007-boundary 04 B2, B3): how a register is bound anew for the next element, or
+        // where what a scalar came to be goes when one ends.
+        enum class batch_kind_t : uint8_t
+        {
+            same = 0,     // `bits`, whatever the element
+            address,      // the element's place
+            loaded,       // the scalar that stands there; with a stride of 0 a sum's, as the last element left it
+            copied,       // the element's bytes, in the entry's own at `bits`
+            copied_short, // the same of 8 to 16 bytes
+        };
+        struct batch_row_t
+        {
+            uint8_t *from; // the first element's place
+            uint64_t bits;
+            uint32_t stride;
+            uint32_t size;
+            uint32_t value; // among those the batch was given
+            uint32_t form;  // of an element whose bytes are looked at first, or NO_TYPE_FORM
+            bytecode::type_t type;
+            batch_kind_t kind;
+            uint8_t at; // the register
+        };
+        struct batch_t
+        {
+            // The next element from the return of the one before, or null where the batch has ended (`batch_ended`): by
+            // the record, since the compile-time VM's `_execute` is this text too and it runs no batch.
+            const uint32_t *(*next)(context_t *context);
+            const batch_value_t *spans; // as the host gave them, for the entries that come to stand inside this one
+            uint32_t count;
+            uint32_t element; // the one that runs: as many are done
+            const batch_row_t *given; // the scalars an element gives, written as it ends
+            uint32_t given_count;
+            const batch_row_t *bound;
+            uint32_t bound_count;
+            bool looks; // an element's bytes are looked at first, those of one of `bound` at least
+            uint32_t wrong; // the value whose bytes ended it
+        };
+
         struct entry_t
         {
             entry_t *outer; // the one it stands in, whose host function started it; null for the outermost
@@ -200,6 +248,7 @@ namespace pyco_script
             uint64_t step_budget;
             uint64_t steps;
             bool own_steps; // counted from 0, none of them the outer's
+            batch_t *batch; // null for a plain entry
             uint32_t chunk;
             uint64_t used;
         };
@@ -278,6 +327,9 @@ namespace pyco_script
             const bytecode::verified_program_t *trap_program;
             const bytecode::verified_program_t *reported; // the same, held for as long as the report stands; or null
             uint32_t trap_first;
+            ran_t batch_ended;       // how the running batch did, set as its last element returned
+            uint32_t elements_done;  // of the last entry, a batch; 0 of any other
+            bool trap_has_element;   // the report is a batch's, and `elements_done` the element it ended at
             uint32_t trap_frames;
         };
 
@@ -313,13 +365,6 @@ namespace pyco_script
         core::view_t<const uint64_t> parse_counts();
 #endif
 
-        enum class ran_t : uint32_t
-        {
-            returned = 0, // `results` holds the function's results, its write-backs after them
-            trapped,      // the context's report says where, with the call stack in its frames
-            busy,         // nothing ran: an entry of the context's is running, which ends with `breach_t::entry`
-        };
-
 #if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, each canonical for
         // its parameter's type, and writes its results' bits to `results`, which holds as many as the function's
@@ -338,6 +383,10 @@ namespace pyco_script
         // context's (`made_kind_t::record`). What is given by value, and a text's string, is the entry's own copy with
         // counts of its own, whatever becomes of the host's while it runs (AQ727).
         [[nodiscard]] ran_t enter(context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, const allocator_t *run_allocator, uint64_t step_budget);
+        // The same for each of `count` elements, 1 at least, in one entry: `values` are the first one's, and `spans`
+        // say how far each stands from the next (04). `refused` where an element holds a wrong byte, its value in
+        // `*wrong`.
+        [[nodiscard]] ran_t enter_batch(context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong);
         // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
         // in progress, `program`'s: a variable of the script's, which holds its counts.
         bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);

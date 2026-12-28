@@ -103,6 +103,7 @@ void a_functions_type_is_its_signature(pyco_script::test::context_t *context);
 void typed_functions_take_and_give_every_value(pyco_script::test::context_t *context);
 // nested_tests.cpp: an entry a host's function starts inside the one that called it.
 void an_entry_stands_inside_another(pyco_script::test::context_t *context);
+void an_entry_inside_another_is_given_texts(pyco_script::test::context_t *context);
 // entry_tests.cpp: a host's call of a script's function, every value by its address.
 void a_function_is_found_by_its_signature(pyco_script::test::context_t *context);
 void an_entry_takes_and_gives_every_kind_of_value(pyco_script::test::context_t *context);
@@ -118,6 +119,8 @@ void what_a_host_makes_is_for_the_next_entry(pyco_script::test::context_t *conte
 void what_a_host_makes_of_another_program_holds_it(pyco_script::test::context_t *context);
 void what_a_host_owns_outlives_the_entry_around(pyco_script::test::context_t *context);
 void what_is_read_out_of_a_result_is_the_contexts(pyco_script::test::context_t *context);
+void what_is_made_between_entries_is_the_contexts(pyco_script::test::context_t *context);
+void a_function_is_found_by_each_parameters_mode(pyco_script::test::context_t *context);
 void a_call_grows_with_what_it_is_lent(pyco_script::test::context_t *context);
 
 // crossing_tests.cpp: a value of every type through every mode of an entry.
@@ -140,6 +143,10 @@ void what_the_context_holds_is_not_its_hosts_to_let_go(pyco_script::test::contex
 void what_a_host_expects_is_what_it_finds(pyco_script::test::context_t *context);
 void what_a_host_expects_is_held_to_its_rules(pyco_script::test::context_t *context);
 void typed_entries_take_and_give_every_type(pyco_script::test::context_t *context);
+void a_batch_is_a_loop_of_calls(pyco_script::test::context_t *context);
+void a_batchs_elements_are_apart_as_their_bytes_are(pyco_script::test::context_t *context);
+void a_batch_ends_at_its_element(pyco_script::test::context_t *context);
+void a_batch_is_refused_before_its_first_element(pyco_script::test::context_t *context);
 void a_hosts_struct_is_held_where_an_entry_is_found(pyco_script::test::context_t *context);
 void a_hosts_own_values_are_lent_as_its_types_say(pyco_script::test::context_t *context);
 

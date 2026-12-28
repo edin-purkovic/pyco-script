@@ -57,7 +57,9 @@ namespace pyco_script
             const context_t *context;
             const bytecode::verified_program_t *program;
             const bytecode::entry_callee_t *callee;
-            const argument_t *values;
+            const argument_t *values; // of a batch's first element
+            const batch_value_t *spans; // how far each stands from the next, or null for a call
+            uint32_t count;             // the elements
             core::clipped_t why;
         };
     } // namespace
@@ -75,6 +77,74 @@ namespace pyco_script
             core::append(&asked->why, result ? "result " : "argument ");
             core::append_unsigned(&asked->why, value - (result ? asked->callee->parameter_count : 0));
         }
+    }
+
+    static uint32_t _stride(const _asked_t *asked, uint32_t index)
+    {
+        return asked->spans != nullptr ? asked->spans[index].stride : 0;
+    }
+
+    // What the entry is lent of value `index`, over all of a batch's elements.
+    static api::range_t _range(const _asked_t *asked, uint32_t index)
+    {
+        const argument_t &value = asked->values[index];
+        const uint32_t stride = _stride(asked, index);
+        return stride != 0 ? api::range_of_elements(asked->callee->places[index], value.address, value.size, stride, asked->count) : api::range_of(asked->program, asked->callee->places[index], value.address, value.size);
+    }
+
+    // Whether the values of all elements stand where they may: from one to the next no nearer than their size and at
+    // their alignment, within the address space, and nothing in them that a batch gives no element (04).
+    static bool _spans(_asked_t *asked, uint32_t index, const bytecode::layout_t &layout)
+    {
+        const bytecode::host_place_t &place = asked->callee->places[index];
+        const uint32_t stride = _stride(asked, index);
+        if (stride == 0)
+        {
+            if (asked->spans != nullptr && place.result)
+            {
+                _begin(asked, index);
+                core::append(&asked->why, " has one place for every element: give it one each, or have the function write a `&mutable`");
+                return false;
+            }
+            // What the context holds is written in a copy, which its host gets once the entry has returned; an element
+            // that is done has written where the next one reads.
+            const vm::context_t &machine = asked->context->machine;
+            const api::range_t written = _range(asked, index);
+            bool copied = asked->spans != nullptr && place.writes && place.counted && asked->values[index].kind != argument_kind_t::owned;
+            if (copied && !vm::is_lent_on(&machine, machine.program, written.from, static_cast<uint64_t>(written.to - written.from)))
+            {
+                _begin(asked, index);
+                core::append(&asked->why, " holds a string, an array, a map or an interface's value and is written: a batch writes the host's own alone, which `owned` lends");
+                return false;
+            }
+            return true;
+        }
+        const char *what = api::is_span(asked->program, place) ? " is a span for each element, which a batch has none of: give one that is the same for all" : place.counted ? " holds a string, an array, a map or an interface's value for each element, which a batch has none of yet" : nullptr;
+        if (what != nullptr)
+        {
+            _begin(asked, index);
+            core::append(&asked->why, what);
+            return false;
+        }
+        if (stride < layout.size || stride % layout.alignment != 0)
+        {
+            _begin(asked, index);
+            core::append(&asked->why, " has its elements ");
+            core::append_unsigned(&asked->why, stride);
+            core::append(&asked->why, stride == 1 ? " byte apart, and one takes " : " bytes apart, and one takes ");
+            core::append_unsigned(&asked->why, layout.size);
+            core::append(&asked->why, " at a multiple of ");
+            core::append_unsigned(&asked->why, layout.alignment);
+            return false;
+        }
+        const uint64_t length = asked->count == 0 ? 0 : uint64_t{asked->count - 1} * stride + layout.size;
+        if (length > UINTPTR_MAX - reinterpret_cast<uintptr_t>(asked->values[index].address))
+        {
+            _begin(asked, index);
+            core::append(&asked->why, " has elements past the end of the address space");
+            return false;
+        }
+        return true;
     }
 
     // Whether a value stands where one of its type does: its size, its address, a text for a string, a span's elements.
@@ -112,7 +182,8 @@ namespace pyco_script
             return false;
         }
         uintptr_t address = reinterpret_cast<uintptr_t>(value.address);
-        if (address == 0 || address % layout.alignment != 0)
+        bool none = asked->count == 0 && _stride(asked, index) != 0; // no element, so no place for one
+        if ((address == 0 && !none) || address % layout.alignment != 0)
         {
             _begin(asked, index);
             core::append(&asked->why, address == 0 ? " has no address" : " stands at no multiple of ");
@@ -148,7 +219,7 @@ namespace pyco_script
                 return false;
             }
         }
-        return true;
+        return _spans(asked, index, layout);
     }
 
     // Whether nothing the entry writes meets anything else it is lent (T5).
@@ -162,11 +233,11 @@ namespace pyco_script
             {
                 continue;
             }
-            api::range_t written = api::range_of(asked->program, callee.places[index], asked->values[index].address, asked->values[index].size);
+            const api::range_t written = _range(asked, index);
             for (uint32_t other = 0; other < count; other++)
             {
                 bool before = other < index && callee.places[other].writes; // that pair is asked already
-                if (other != index && !before && api::overlaps(written, api::range_of(asked->program, callee.places[other], asked->values[other].address, asked->values[other].size)))
+                if (other != index && !before && api::overlaps(written, _range(asked, other)))
                 {
                     _begin(asked, index);
                     core::append(&asked->why, " is written, and lies over ");
@@ -188,7 +259,7 @@ namespace pyco_script
         const bytecode::entry_callee_t &callee = *asked->callee;
         for (uint32_t index = 0; index < callee.parameter_count + callee.declared_count; index++)
         {
-            const api::range_t range = api::range_of(asked->program, callee.places[index], asked->values[index].address, asked->values[index].size);
+            const api::range_t range = _range(asked, index);
             const api::standing_t standing = api::standing_of(asked->context->machine, range, false);
             switch (standing.how)
             {
@@ -278,6 +349,20 @@ namespace pyco_script
         return false;
     }
 
+    // Whether what stands `ahead` bytes past the first element's place is a value of its type, or why it isn't.
+    static bool _is_right(_asked_t *asked, uint32_t index, uint64_t ahead)
+    {
+        const bytecode::host_place_t &place = asked->callee->places[index];
+        const uint8_t *at = static_cast<const uint8_t *>(asked->values[index].address) + ahead;
+        bool right = !place.checked || bytecode::value_holds(asked->program, place.form, at);
+        if (!right)
+        {
+            _begin(asked, index);
+            bytecode::say_wrong_value(asked->program, place.form, at, &asked->why);
+        }
+        return right;
+    }
+
     // Whether the call is one its function takes, or why it isn't, in the order 20 lists.
     static bool _is_held(_asked_t *asked, uint32_t count, const call_options_t &options)
     {
@@ -304,11 +389,10 @@ namespace pyco_script
         }
         for (uint32_t index = 0; index < callee.parameter_count && !callee.plain; index++)
         {
-            const bytecode::host_place_t &place = callee.places[index];
-            if (place.checked && !bytecode::value_holds(asked->program, place.form, static_cast<const uint8_t *>(asked->values[index].address)))
+            bool none = asked->count == 0 && _stride(asked, index) != 0;
+            if (!none && !_is_right(asked, index, 0))
             {
-                _begin(asked, index);
-                bytecode::say_wrong_value(asked->program, place.form, static_cast<const uint8_t *>(asked->values[index].address), &asked->why);
+                core::append(&asked->why, _stride(asked, index) != 0 ? ", at element 0" : "");
                 return false;
             }
         }
@@ -321,22 +405,38 @@ namespace pyco_script
         return _is_apart(asked) && (asked->context->machine.entry == nullptr || _is_free(asked)) && _is_its_own(asked) && (!callee.counted || _is_counted_right(asked));
     }
 
-    call_status_t call(context_t *context, function_t function, const argument_t *values, uint32_t count, const call_options_t &options)
+    // What an entry that began came to.
+    static call_status_t _ended(context_t *context, vm::ran_t ran)
     {
-        // The boundary (V8): the handle of a function a host can call, and a value of its type for each parameter and
-        // each result. Anything else is the host's error, said in words, and nothing runs. Such a call is the last
-        // call, so the last trap is cleared, and the context holds no program a host may since have destroyed.
-        //
-        // First of all, a call made by a function of the host's while the context runs an entry, before a word of that
-        // entry's is touched (plans/007-boundary 02 B5).
-        if (!vm::may_enter(&context->machine))
+        if (ran != vm::ran_t::trapped)
         {
-            vm::breach(&context->machine, vm::breach_t::entry);
-            return call_status_t::busy;
+            return call_status_t::returned;
         }
+        if (context->machine.trap == bytecode::trap_t::host_breach)
+        {
+            api::say_breach(context);
+            return call_status_t::broken_promise;
+        }
+        return call_status_t::trapped;
+    }
+
+    // The refusal said, and the last call's report gone, whose program a host may since have destroyed.
+    static call_status_t _mismatched(context_t *context, _asked_t *asked)
+    {
+        context->refusal_length = core::finish(&asked->why);
+        context->program = nullptr;
+        vm::forget_report(&context->machine);
+        return call_status_t::mismatched;
+    }
+
+    // The boundary (V8): the handle of a function a host can call, and a value of its type for each parameter and each
+    // result. Anything else is the host's error, said in words, and nothing runs. Such a call is the last call, so the
+    // last trap is cleared, and the context holds no program a host may since have destroyed. `spans` are a batch's.
+    static call_status_t _entered(context_t *context, function_t function, const argument_t *values, const batch_value_t *spans, uint32_t elements, uint32_t count, const call_options_t &options)
+    {
         const program_t *program = function._program;
         context->refusal_length = 0;
-        _asked_t asked = {.context = context, .program = nullptr, .callee = nullptr, .values = values, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
+        _asked_t asked = {.context = context, .program = nullptr, .callee = nullptr, .values = values, .spans = spans, .count = elements, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
         bool held = program != nullptr && function._index < bytecode::callable_count(bytecode::program(&program->verified));
         if (!held)
         {
@@ -348,29 +448,89 @@ namespace pyco_script
             asked.callee = &bytecode::entry_callee(&program->verified, function._index);
             held = _is_held(&asked, count, options);
         }
+        context->machine.elements_done = 0;
         if (!held)
         {
-            context->refusal_length = core::finish(&asked.why);
-            context->program = nullptr;
-            vm::forget_report(&context->machine);
-            return call_status_t::mismatched;
+            return _mismatched(context, &asked);
         }
         context->program = program;
-        // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
-        // (R7).
-        vm::ran_t ran = vm::enter(&context->machine, &program->verified, *asked.callee, values, options.run_allocator, options.step_budget);
-        context->program = program; // the last entry's to have ended, whatever others it had inside it
-        context->refusal_length = 0;
-        if (ran != vm::ran_t::trapped)
+        if (elements == 0)
         {
+            vm::forget_report(&context->machine); // a batch of none: no step, and no trap left to read
             return call_status_t::returned;
         }
-        if (context->machine.trap == bytecode::trap_t::host_breach)
+        // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
+        // (R7).
+        uint32_t wrong = 0;
+        vm::ran_t ran = spans == nullptr ? vm::enter(&context->machine, &program->verified, *asked.callee, values, options.run_allocator, options.step_budget)
+                                         : vm::enter_batch(&context->machine, &program->verified, *asked.callee, values, spans, elements, options.run_allocator, options.step_budget, &wrong);
+        context->program = program; // the last entry's to have ended, whatever others it had inside it
+        context->refusal_length = 0;
+        if (ran == vm::ran_t::refused)
         {
-            api::say_breach(context);
-            return call_status_t::broken_promise;
+            const uint32_t done = context->machine.elements_done;
+            static_cast<void>(_is_right(&asked, wrong, uint64_t{done} * _stride(&asked, wrong)));
+            core::append(&asked.why, ", at element ");
+            core::append_unsigned(&asked.why, done);
+            return _mismatched(context, &asked);
         }
-        return call_status_t::trapped;
+        return _ended(context, ran);
+    }
+
+    // First of all, a call made by a function of the host's while the context runs an entry, before a word of that
+    // entry's is touched (plans/007-boundary 02 B5).
+    static bool _is_busy(context_t *context)
+    {
+        bool busy = !vm::may_enter(&context->machine);
+        if (busy)
+        {
+            vm::breach(&context->machine, vm::breach_t::entry);
+        }
+        return busy;
+    }
+
+    call_status_t call(context_t *context, function_t function, const argument_t *values, uint32_t count, const call_options_t &options)
+    {
+        return _is_busy(context) ? call_status_t::busy : _entered(context, function, values, nullptr, 1, count, options);
+    }
+
+    call_status_t run_batch(context_t *context, function_t function, uint32_t count, const batch_value_t *values, uint32_t value_count, const call_options_t &options)
+    {
+        if (_is_busy(context))
+        {
+            return call_status_t::busy;
+        }
+        // The first element's values, one after another as a call has them.
+        argument_t few[16];
+        bool many = value_count > PYCO_SCRIPT_COUNT_OF(few);
+        argument_t *first = many ? static_cast<argument_t *>(core::allocate(context->allocator, sizeof(argument_t) * size_t{value_count}, alignof(argument_t))) : few;
+        if (first == nullptr || count > INT32_MAX)
+        {
+            _asked_t asked = {.context = context, .program = nullptr, .callee = nullptr, .values = nullptr, .spans = values, .count = count, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
+            core::append(&asked.why, first == nullptr ? api::NO_MEMORY : "a batch has at most 2,147,483,647 elements");
+            context->machine.elements_done = 0;
+            if (many)
+            {
+                core::free(context->allocator, first, sizeof(argument_t) * size_t{value_count}, alignof(argument_t));
+            }
+            return _mismatched(context, &asked);
+        }
+        for (uint32_t index = 0; index < value_count; index++)
+        {
+            first[index] = values[index].value;
+        }
+        const batch_value_t none = {}; // a function that takes nothing and gives nothing has no list, and is a batch's too
+        call_status_t status = _entered(context, function, first, value_count > 0 ? values : &none, count, value_count, options);
+        if (many)
+        {
+            core::free(context->allocator, first, sizeof(argument_t) * size_t{value_count}, alignof(argument_t));
+        }
+        return status;
+    }
+
+    uint32_t elements_done(const context_t *context)
+    {
+        return context->machine.elements_done;
     }
 
     void release_results(context_t *context)

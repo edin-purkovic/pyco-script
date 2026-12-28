@@ -101,16 +101,23 @@ namespace pyco_script
         bool is_string(text_t text, core::clipped_t *said);
 
         // Memory lent to an entry, or to a host's function by a script (lent.cpp): empty for what is given by value,
-        // of which an entry has a copy of its own, and for a span its elements.
+        // of which an entry has a copy of its own, and for a span its elements. A batch's elements stand `stride` bytes
+        // apart, `size` of them each; 0 and all of it for one place.
         struct range_t
         {
             const uint8_t *from;
             const uint8_t *to;
             bool writes;
+            uint32_t stride;
+            uint64_t size;
         };
         bool is_span(const bytecode::verified_program_t *program, const bytecode::host_place_t &place);
         range_t range_of(const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const void *address, uint64_t size);
-        // An empty one overlaps nothing, wherever it stands (11 "Exclusivity").
+        // The same of `count` elements, each `size` bytes and `stride` after the last: those given by value too.
+        range_t range_of_elements(const bytecode::host_place_t &place, const void *address, uint64_t size, uint32_t stride, uint32_t count);
+        // Whether a byte of one is a byte of the other. An empty one overlaps nothing, wherever it stands (11
+        // "Exclusivity"). Elements of one stride, or elements and one place, are held to their own bytes, those between
+        // them being nobody's; elements of two strides to their whole ranges (plans/007-boundary 04 T3).
         bool overlaps(const range_t &one, const range_t &other);
 
         // How a range stands to what the context's entries were lent (T6).

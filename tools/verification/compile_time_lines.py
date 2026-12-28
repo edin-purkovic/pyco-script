@@ -128,10 +128,10 @@ HEAP = re.compile(r'\bheap_allocator\s*\(\s*\)|\b(?:allocate|reallocate)\s*\(\s*
 # The functions the run's object alone defines, each under `#if !PYCO_SCRIPT_VM_COMPILE_TIME`.
 # What the public header's functions call inside a call of the host's, which a constant's run never makes
 # (plans/007-boundary 02 B8), is all of it such.
-RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_room_for_made', '_is_between', '_begin_making', '_end_making', '_hold_made', '_moved_under', '_made_string', 'make_string',
+RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_room_for_made', '_is_between', '_begin_making', '_end_making', '_hold_made', '_moved_under', '_made_string', '_make_text', 'make_string',
             '_made_array', 'make_array', '_part_operand', '_inserted_entry', 'insert_entry', '_result_place', 'give_scalar', 'give_record', 'store_value', 'own_elements', 'next_entry',
             # An entry by its values' addresses, which a constant's run is never (plans/007-boundary 03-2).
-            '_kept_bytes', '_is_span', '_span_at', 'is_lent_on', '_is_in_place', '_kept_copy', '_take_own', '_take_values', '_give_values', 'enter', '_begin_standing', '_next_standing', '_next_listed', '_next_lent', '_keyed', '_listed_count', '_count_of', '_reach', '_meet', '_meet_held', '_read_waiting', 'is_reached', '_count_reach', '_is_anothers_block', 'is_anothers', 'is_given_anothers', '_held_as', '_held', 'held_by', 'string_held',
+            '_kept_bytes', '_is_span', '_span_at', 'is_lent_on', '_is_in_place', '_kept_copy', '_take_own', '_take_values', '_give_scalars', '_give_kept', '_make_rows', 'enter', '_bound', '_next_element', 'enter_batch', '_begin_standing', '_next_standing', '_next_listed', '_next_lent', '_keyed', '_listed_count', '_count_of', '_reach', '_meet', '_meet_held', '_read_waiting', 'is_reached', '_count_reach', '_is_anothers_block', 'is_anothers', 'is_given_anothers', '_held_as', '_held', 'held_by', 'string_held',
             'retain_value', 'release_value', 'write_constant', 'new_string', 'release_string', 'release_results', 'note_copy', 'hold_counted')
 LOCALS = re.compile(r'\bpyco_script_(charged_steps|settled_\w+)\b')
 HELPER = re.compile(r'^\s*static\s+uint64_t\s+(_charge_\w+)\s*\((.*)\)\s*$')

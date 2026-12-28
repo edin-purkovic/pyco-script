@@ -1128,7 +1128,8 @@ namespace pyco_script
         none = 0,
         returned,   // each result stands at its address
         trapped,    // trap() says which and where, with the call stack
-        mismatched, // the handle, or a value isn't what the function takes: nothing ran, and trap_message() says why
+        mismatched, // the handle, or a value isn't what the function takes: nothing ran, or of a batch the elements before
+                    // the one that holds it (`elements_done`), and trap_message() says why
         broken_promise, // a function of the host's did what its declaration doesn't allow: trap() says where, trap_message() what
         busy,           // a function of the host's that isn't `may_call_script` called this while an entry of the context
                         // ran: nothing ran, and that entry ends `broken_promise`
@@ -1211,6 +1212,32 @@ namespace pyco_script
     // writing. Its trap is that function's to read with trap(), to handle or to raise as one of its own; what was read
     // is gone once the function returns, or starts another entry.
     [[nodiscard]] call_status_t call(context_t *context, function_t function, const argument_t *values, uint32_t count, const call_options_t &options = {});
+
+    // ---- one function over many elements ---------------------------------------------------------------------------
+    //
+    // `run_batch` runs a function once for each of `count` elements of the host's own memory, in one entry: exactly a
+    // loop of calls, element after element, at a fraction of their cost (docs/language/20, "Batches"). A value is one
+    // of `call`'s with a stride: 0 for one that is the same for every element, and else the distance in bytes from one
+    // element's to the next's, at least its type's size and a multiple of its alignment, so a field of an array of the
+    // host's own structs is given by its address in the first and the struct's size. A result has a place for each.
+    //
+    // **Nothing the function writes meets a byte of anything else it is lent, in any two elements.** One given by value
+    // from element to element counts as one by `&` there, though each element has a copy of its own, since a later
+    // version runs several elements at once. A `&mutable` that is the same for every element is a sum: each finds what
+    // the one before it left; where it holds a string, an array or a map it is lent as `owned`.
+    //
+    // A trap, or an element that holds a byte its type has no value for, ends the batch at that element: those before
+    // it are done, and `elements_done` says how many, so a host may go on after it. Until 04-2 no value from element to
+    // element holds a string, an array, a map or an interface's value.
+    struct batch_value_t
+    {
+        argument_t value; // of the first element
+        uint32_t stride;
+    };
+    [[nodiscard]] call_status_t run_batch(context_t *context, function_t function, uint32_t count, const batch_value_t *values, uint32_t value_count, const call_options_t &options = {});
+    // How many elements of the last batch are done, however it ended; 0 after a `call`.
+    uint32_t elements_done(const context_t *context);
+
     // Gives back now what the last entry's results and what the host made since hold, and its trap's report, for a host
     // that destroys a program with its allocator and keeps the context; the next entry does it otherwise.
     void release_results(context_t *context);
@@ -2207,6 +2234,8 @@ namespace pyco_script
         uint32_t offset; // in words of the function's code
         position_t position;
         bool has_source; // false for a frame of a function with no source of its own
+        bool has_element; // the frame is a batch's function, and `element` the one it ran for, from 0
+        uint32_t element;
     };
 
     // The readers of the last trap, trap(), trap_frame() and render_trap(), read the program the last call ran, so a

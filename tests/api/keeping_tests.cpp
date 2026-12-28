@@ -655,6 +655,7 @@ static bool _lends(test::context_t *context, void *user_data, uint32_t count, do
 {
     lending_t *lending = static_cast<lending_t *>(user_data);
     PYCO_SCRIPT_UNUSED(context);
+    release_results(lending->running); // what the size measured before this one left, which each word is looked for in
     bool made = core::resize(&lending->names, count);
     for (uint32_t index = 0; index < count && made; index++)
     {
@@ -681,4 +682,63 @@ void a_call_grows_with_what_it_is_lent(test::context_t *context)
     destroy(lending.running);
     destroy(program);
     destroy(host);
+}
+
+void what_is_made_between_entries_is_the_contexts(test::context_t *context)
+{
+    // Q2: between entries a host makes from the context's allocator, whatever the last entry had of its own, which its
+    // host may take back whole once that has ended.
+    static const char SCRIPT[] = "measured :: function(name string) int {\n    longer := name + \"!\"\n    return longer.length()\n}\n";
+    program_t *program = nullptr;
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_CHECK(context, compile_text(compiler, {.data = SCRIPT, .length = sizeof(SCRIPT) - 1}, {}, &program) == compiled_t::compiled);
+    destroy(compiler);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    core::tracking_allocator_t kept = {.parent = context->allocator};
+    core::tracking_allocator_t entrys = {.parent = context->allocator};
+    context_t *running = create_context({.allocator = core::allocator_of(&kept)});
+    const function_t measured = find(program, "measured", "function(name string) int");
+    string_t name = {};
+    int32_t length = 0;
+    PYCO_SCRIPT_CHECK(context, make_text(running, _text("a name of its own"), &name));
+    for (uint32_t turn = 0; turn < 3; turn++)
+    {
+        const argument_t values[] = {_of(&name), _of(&length)};
+        PYCO_SCRIPT_CHECK(context, call(running, measured, values, 2, {.run_allocator = core::allocator_of(&entrys), .step_budget = 0}) == call_status_t::returned && length == 18);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&entrys) == 0);
+        const uint64_t held = core::live_count(&kept);
+        PYCO_SCRIPT_CHECK(context, make_text(running, _text("a name of its own"), &name) && core::live_count(&entrys) == 0 && core::live_count(&kept) == held + 1);
+    }
+    destroy(running);
+    PYCO_SCRIPT_CHECK(context, core::live_count(&kept) == 0 && core::live_count(&entrys) == 0 && core::error_count(&kept) == 0 && core::error_count(&entrys) == 0);
+    core::destroy(&kept);
+    core::destroy(&entrys);
+    destroy(program);
+}
+
+void a_function_is_found_by_each_parameters_mode(test::context_t *context)
+{
+    // 20: a signature is the function's own, each parameter's mode with it: nine of one's and another's, three found.
+    static const char SCRIPT[] = "mover :: struct { speed float }\n"
+                                 "held :: function(m mover, n int) float { return m.speed }\n"
+                                 "read :: function(&m mover, &n int) float { return m.speed }\n"
+                                 "moved :: function(&mutable m mover, &mutable n int) float {\n    m.speed += 1.0\n    n += 1\n    return m.speed\n}\n";
+    static const char *const NAMES[] = {"held", "read", "moved"};
+    static const char *const MODES[] = {"", "&", "&mutable "};
+    program_t *program = nullptr;
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_CHECK(context, compile_text(compiler, {.data = SCRIPT, .length = sizeof(SCRIPT) - 1}, {}, &program) == compiled_t::compiled);
+    destroy(compiler);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    for (uint32_t name = 0; name < 3; name++)
+    {
+        for (uint32_t which = 0; which < 9; which++)
+        {
+            char signature[96];
+            snprintf(signature, sizeof(signature), "function(%sm mover, %sn int) float", MODES[which / 3], MODES[which % 3]);
+            const bool found = find(program, NAMES[name], signature)._program != nullptr;
+            PYCO_SCRIPT_CHECK(context, found == (which / 3 == name && which % 3 == name));
+        }
+    }
+    destroy(program);
 }

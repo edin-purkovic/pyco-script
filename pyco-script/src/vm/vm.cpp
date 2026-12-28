@@ -8040,8 +8040,21 @@ namespace pyco_script
                 {
                     given[slot] = registers[first + slot];
                 }
-                context->frame_count--;
                 context->steps = steps;
+                if (context->entry->batch != nullptr) [[unlikely]]
+                {
+                    const uint32_t *next = context->entry->batch->next(context); // the frame stays, for as long as there is one
+                    if (next != nullptr)
+                    {
+                        steps = context->steps;
+                        pc = next;
+                        _watch(&net, program, frame->function);
+                        PYCO_SCRIPT_VM_NEXT();
+                    }
+                    context->frame_count--;
+                    return context->batch_ended;
+                }
+                context->frame_count--;
                 return ran_t::returned;
             }
             for (uint32_t slot = 0; slot < count; slot++)
@@ -8559,6 +8572,37 @@ namespace pyco_script
             return made->elements;
         }
 
+        static uint64_t _made_string(context_t *context, const char *bytes, uint32_t length)
+        {
+            const _making_t standing = _begin_making(context, context->program);
+            uint64_t made = _new_text(context, length, length);
+            if (made != 0)
+            {
+                memcpy(_text(made) + 1, bytes, length);
+                made = _hold_made(context, standing, made, made_kind_t::string) ? made : 0;
+            }
+            _end_making(context, standing);
+            return made;
+        }
+
+        // A string of the host's bytes, the context's and on its list, 0 for none; false for bytes that are no text and
+        // when an allocator refuses.
+        static bool _make_text(context_t *context, const char *bytes, uint64_t length, uint64_t *word)
+        {
+            if ((bytes == nullptr && length > 0) || length > bytecode::STRING_BYTES_MAXIMUM || core::valid_utf8_length(bytes, static_cast<uint32_t>(length)) != length)
+            {
+                return false;
+            }
+            if (length == 0)
+            {
+                *word = 0;
+                return true;
+            }
+            uint64_t made = _made_string(context, bytes, static_cast<uint32_t>(length));
+            *word = made != 0 ? made : *word;
+            return made != 0;
+        }
+
         // The entry's own copies, at `own`, below its frame's memory until it ends: each struct, string, array and map
         // it is given by value, with a count more for all that stands in it, so the host may write its own over or
         // let it go meanwhile (AQ727); a text's string; and a span's slot. False when an allocator refuses.
@@ -8579,7 +8623,7 @@ namespace pyco_script
                     text_t text = {};
                     memcpy(&text, values[at].address, sizeof(text));
                     uint64_t word = 0;
-                    if (!make_string(context, text.data, text.length, &word))
+                    if (!_make_text(context, text.data, text.length, &word))
                     {
                         return false;
                     }
@@ -8664,40 +8708,45 @@ namespace pyco_script
             return callee.own_size == 0 || _take_own(context, callee, values, base, own);
         }
 
-        // What an entry that returned gives its host, at the host's addresses: its scalars from the registers at
-        // `base`, where the return left them, and what the context keeps, from its list's `kept` on, in the order
-        // `_take_values` put it there, the results' first.
-        static void _give_values(context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t base, uint32_t kept)
+        // What an entry that returned gives its host, at the host's addresses: its scalars, from its registers, where
+        // the return left them.
+        static void _give_scalars(const bytecode::entry_callee_t &callee, const argument_t *values, const uint64_t *registers)
+        {
+            for (uint32_t at = 0; at < callee.parameter_count + callee.declared_count; at++)
+            {
+                const bytecode::host_place_t &place = callee.places[at];
+                if (place.writes && place.record == bytecode::NO_RECORD)
+                {
+                    // The host's own memory, which it gave for writing; little-endian.
+                    memcpy(const_cast<void *>(values[at].address), &registers[place.result ? place.at : place.back], values[at].size);
+                }
+            }
+        }
+
+        // And what the context keeps, from its list's `kept` on, in the order `_take_values` put it there, the results'
+        // first.
+        static void _give_kept(context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t kept)
         {
             const bytecode::verified_program_t *verified = context->program;
             uint32_t count = callee.parameter_count + callee.declared_count;
-            for (uint32_t turn = 0; turn < count; turn++)
+            for (uint32_t turn = 0; turn < count && callee.counted; turn++)
             {
                 uint32_t at = turn < callee.declared_count ? callee.parameter_count + turn : turn - callee.declared_count;
                 const bytecode::host_place_t &place = callee.places[at];
-                if (!place.writes)
+                if (!place.writes || place.record == bytecode::NO_RECORD || (place.result ? !place.counted : _is_in_place(context, verified, place, values[at])))
                 {
                     continue;
                 }
-                // The host's own memory, which it gave for writing.
                 void *to = const_cast<void *>(values[at].address);
-                if (place.record == bytecode::NO_RECORD)
+                const made_t &made = context->made[kept++];
+                const uint8_t *from = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(made.word));
+                if (made.kind == made_kind_t::elements)
                 {
-                    uint64_t bits = context->registers[base + (place.result ? place.at : place.back)];
-                    memcpy(to, &bits, static_cast<size_t>(bytecode::scalar_layout(place.type).size));
+                    const bytecode::span_slot_t span = _span_at(to);
+                    memcpy(span.address, reinterpret_cast<const bytecode::array_header_t *>(from)->elements, static_cast<size_t>(uint64_t{span.length} * span.size));
+                    continue;
                 }
-                else if (place.result ? place.counted : !_is_in_place(context, verified, place, values[at]))
-                {
-                    const made_t &made = context->made[kept++];
-                    const uint8_t *from = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(made.word));
-                    if (made.kind == made_kind_t::elements)
-                    {
-                        const bytecode::span_slot_t span = _span_at(to);
-                        memcpy(span.address, reinterpret_cast<const bytecode::array_header_t *>(from)->elements, static_cast<size_t>(uint64_t{span.length} * span.size));
-                        continue;
-                    }
-                    memcpy(to, from, static_cast<size_t>(bytecode::record_layout(verified, place.record).size));
-                }
+                memcpy(to, from, static_cast<size_t>(bytecode::record_layout(verified, place.record).size));
             }
         }
 
@@ -8819,6 +8868,7 @@ namespace pyco_script
                       .step_budget = context->step_budget,
                       .steps = context->steps,
                       .own_steps = outer == nullptr || step_budget != 0,
+                      .batch = nullptr,
                       .chunk = context->chunk,
                       .used = context->used};
             context->entry = entry;
@@ -8847,7 +8897,9 @@ namespace pyco_script
             }
             context->entry = outer;
             context->step_budget = entry.step_budget;
-            if (outer != nullptr || ran == ran_t::returned)
+            context->elements_done = entry.batch != nullptr ? entry.batch->element : 0;
+            context->trap_has_element = entry.batch != nullptr && ran == ran_t::trapped;
+            if (outer != nullptr || ran != ran_t::trapped)
             {
                 _close_memory(context, entry.chunk, entry.used); // the outermost's after a trap by the next that opens
             }
@@ -8917,8 +8969,161 @@ namespace pyco_script
             ran = ran == ran_t::returned ? _run_open(context, base, nullptr) : ran;
             if (ran == ran_t::returned)
             {
-                _give_values(context, callee, values, base, entry.made);
+                _give_scalars(callee, values, context->registers + base);
+                _give_kept(context, callee, values, entry.made);
             }
+            _end_entry(context, verified, ran);
+            return ran;
+        }
+
+        // One register bound for the element `ahead` bytes past the first.
+        static PYCO_SCRIPT_INLINE uint64_t _bound(const batch_row_t &row, uint64_t ahead)
+        {
+            const uint8_t *at = row.from + ahead;
+            switch (row.kind)
+            {
+            case batch_kind_t::same:
+                return row.bits;
+            case batch_kind_t::address:
+                return reinterpret_cast<uintptr_t>(at);
+            case batch_kind_t::loaded:
+                return _load_field(at, static_cast<uint8_t>(row.type));
+            case batch_kind_t::copied:
+                memcpy(reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(row.bits)), at, row.size);
+                return row.bits;
+            case batch_kind_t::copied_short:
+            {
+                // Its first eight bytes and its last, which meet or overlap: no call, for a fifth of a nanosecond.
+                uint8_t *own = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(row.bits));
+                uint64_t first = 0;
+                uint64_t last = 0;
+                memcpy(&first, at, sizeof(first));
+                memcpy(&last, at + row.size - sizeof(last), sizeof(last));
+                memcpy(own, &first, sizeof(first));
+                memcpy(own + row.size - sizeof(last), &last, sizeof(last));
+                return row.bits;
+            }
+            }
+            return 0;
+        }
+
+        // A batch's next element (plans/007-boundary 04 B2), from the return of the one before, whose frame's memory is
+        // given back and whose results stand in its first registers: what an entry's end does, then what the next
+        // entry's start does, in that order. Its function's first instruction, or null where the batch has ended, as
+        // `batch_ended` says.
+        static const uint32_t *_next_element(context_t *context)
+        {
+            batch_t *batch = context->entry->batch;
+            frame_t *frame = &context->frames[context->entry->first_frame];
+            uint64_t *registers = context->registers + frame->base;
+            for (uint32_t index = 0; index < batch->given_count; index++)
+            {
+                const batch_row_t &row = batch->given[index];
+                _store_field(row.from + uint64_t{batch->element} * row.stride, static_cast<uint8_t>(row.type), registers[row.at]);
+            }
+            batch->element++;
+            context->batch_ended = ran_t::returned;
+            if (batch->element == batch->count)
+            {
+                return nullptr;
+            }
+            for (uint32_t index = 0; index < batch->bound_count && batch->looks; index++)
+            {
+                const batch_row_t &row = batch->bound[index];
+                if (row.form != bytecode::NO_TYPE_FORM && !bytecode::value_holds(context->program, row.form, row.from + uint64_t{batch->element} * row.stride)) [[unlikely]]
+                {
+                    batch->wrong = row.value;
+                    context->batch_ended = ran_t::refused;
+                    return nullptr;
+                }
+            }
+            const bytecode::callee_t &callee = bytecode::callee(context->program, frame->function);
+            bool stopped = ++context->steps > (context->step_budget == 0 ? UINT64_MAX : context->step_budget) || _interrupted(context);
+            if (stopped || !_hold_memory(context, frame, callee.memory_size)) [[unlikely]]
+            {
+                if (stopped)
+                {
+                    _meet_interrupt(context);
+                }
+                context->trap_function = frame->function;
+                context->trap_offset = 0;
+                const bytecode::function_t entry = bytecode::function(bytecode::program(context->program), frame->function);
+                context->batch_ended = _entry_trapped(context, entry, stopped ? bytecode::trap_t::budget_exhausted : bytecode::trap_t::out_of_memory);
+                return nullptr;
+            }
+            _zero_counted(callee, frame->memory);
+            for (uint32_t index = 0; index < batch->bound_count; index++)
+            {
+                const batch_row_t &row = batch->bound[index];
+                registers[row.at] = _bound(row, uint64_t{batch->element} * row.stride);
+            }
+            _poison(registers, callee.parameter_count, callee.frame_size);
+            return callee.code;
+        }
+
+        // What each turn of a batch does, from its first element's registers as `_take_values` left them: `rows` has
+        // room for a row a value and one more for each that is written.
+        static void _make_rows(const context_t *context, const bytecode::entry_callee_t &callee, const argument_t *values, uint32_t base, batch_row_t *rows, batch_t *batch)
+        {
+            batch_row_t *given = rows;
+            batch->given = given;
+            batch_row_t *bound = rows + callee.written_count;
+            batch->bound = bound;
+            for (uint32_t at = 0; at < callee.parameter_count + callee.declared_count; at++)
+            {
+                const bytecode::host_place_t &place = callee.places[at];
+                const uint32_t stride = batch->spans[at].stride;
+                bool scalar = place.record == bytecode::NO_RECORD;
+                bool looked_at = place.checked && !place.result && stride != 0;
+                batch_row_t row = {.from = static_cast<uint8_t *>(const_cast<void *>(values[at].address)), .bits = context->registers[base + place.at], .stride = stride, .size = values[at].size, .value = at, .form = looked_at ? place.form : bytecode::NO_TYPE_FORM, .type = place.type, .kind = batch_kind_t::same, .at = place.at};
+                if (scalar && place.writes)
+                {
+                    batch_row_t gives = row;
+                    gives.at = place.result ? place.at : place.back;
+                    given[batch->given_count++] = gives;
+                }
+                if (scalar && place.result)
+                {
+                    continue; // no register of the function's before it returns
+                }
+                if (stride != 0 || (scalar && place.writes))
+                {
+                    bool copied = !scalar && !place.result && place.mode == bytecode::parameter_mode_t::value;
+                    row.kind = scalar ? batch_kind_t::loaded : !copied ? batch_kind_t::address : row.size - 8 <= 8 ? batch_kind_t::copied_short : batch_kind_t::copied;
+                }
+                batch->looks = batch->looks || row.form != bytecode::NO_TYPE_FORM;
+                bound[batch->bound_count++] = row;
+            }
+        }
+
+        ran_t enter_batch(context_t *context, const bytecode::verified_program_t *verified, const bytecode::entry_callee_t &callee, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, uint32_t *wrong)
+        {
+            PYCO_SCRIPT_ASSERT(count > 0, "a batch of none runs nothing (the API answers it)");
+            entry_t entry;
+            if (!_begin_entry(context, &entry, &callee, values, step_budget))
+            {
+                return ran_t::busy;
+            }
+            batch_t batch = {.next = _next_element, .spans = spans, .count = count, .element = 0, .given = nullptr, .given_count = 0, .bound = nullptr, .bound_count = 0, .looks = false, .wrong = 0};
+            entry.batch = &batch;
+            uint32_t base = 0;
+            uint8_t *own = nullptr;
+            const uint64_t rows = bytecode::place_aligned(sizeof(batch_row_t) * (uint64_t{callee.parameter_count} + callee.declared_count + callee.written_count));
+            ran_t ran = _open_entry(context, verified, callee.function, run_allocator, callee.own_size + rows, &own, &base);
+            if (ran == ran_t::returned && !_take_values(context, callee, values, base, own))
+            {
+                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), callee.function), bytecode::trap_t::out_of_memory);
+            }
+            if (ran == ran_t::returned)
+            {
+                _make_rows(context, callee, values, base, reinterpret_cast<batch_row_t *>(own + callee.own_size), &batch);
+                ran = _run_open(context, base, nullptr);
+            }
+            if (ran == ran_t::returned)
+            {
+                _give_kept(context, callee, values, entry.made);
+            }
+            *wrong = batch.wrong;
             _end_entry(context, verified, ran);
             return ran;
         }
@@ -9528,8 +9733,9 @@ namespace pyco_script
             return true;
         }
 
-        // In the test mode, the stacks moved by each of these too: a host's pointer to its arguments is good until it
-        // calls any (Q2).
+        // In the test mode, the stacks moved by each of these too, which a host's function calls: its pointer to its
+        // arguments is good until then (Q2). What the library makes for itself moves none, since it holds the stacks'
+        // own addresses (AQ734).
         static void _moved_under(context_t *context)
         {
             if (context->relocate_at_every_call && context->host_call != nullptr)
@@ -9538,34 +9744,10 @@ namespace pyco_script
             }
         }
 
-        static uint64_t _made_string(context_t *context, const char *bytes, uint32_t length)
-        {
-            const _making_t standing = _begin_making(context, context->program);
-            uint64_t made = _new_text(context, length, length);
-            if (made != 0)
-            {
-                memcpy(_text(made) + 1, bytes, length);
-                made = _hold_made(context, standing, made, made_kind_t::string) ? made : 0;
-            }
-            _end_making(context, standing);
-            return made;
-        }
-
         bool make_string(context_t *context, const char *bytes, uint64_t length, uint64_t *word)
         {
             _moved_under(context);
-            if ((bytes == nullptr && length > 0) || length > bytecode::STRING_BYTES_MAXIMUM || core::valid_utf8_length(bytes, static_cast<uint32_t>(length)) != length)
-            {
-                return false;
-            }
-            if (length == 0)
-            {
-                *word = 0;
-                return true;
-            }
-            uint64_t made = _made_string(context, bytes, static_cast<uint32_t>(length));
-            *word = made != 0 ? made : *word;
-            return made != 0;
+            return _make_text(context, bytes, length, word);
         }
 
         static bool _made_array(context_t *context, const _making_t &standing, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word)

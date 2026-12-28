@@ -29,12 +29,28 @@ namespace pyco_script
                 from = span.address;
                 size = uint64_t{span.length} * span.size;
             }
-            return {.from = from, .to = from + size, .writes = place.writes};
+            return {.from = from, .to = from + size, .writes = place.writes, .stride = 0, .size = size};
+        }
+
+        range_t range_of_elements(const bytecode::host_place_t &place, const void *address, uint64_t size, uint32_t stride, uint32_t count)
+        {
+            const uint8_t *from = static_cast<const uint8_t *>(address);
+            return count == 0 ? range_t{} : range_t{.from = from, .to = from + uint64_t{count - 1} * stride + size, .writes = place.writes, .stride = stride, .size = size};
         }
 
         bool overlaps(const range_t &one, const range_t &other)
         {
-            return one.from != one.to && other.from != other.to && one.from < other.to && other.from < one.to;
+            bool meets = one.from != one.to && other.from != other.to && one.from < other.to && other.from < one.to;
+            const uint64_t stride = one.stride != 0 ? one.stride : other.stride;
+            if (!meets || stride == 0 || (one.stride != 0 && other.stride != 0 && one.stride != other.stride))
+            {
+                return meets;
+            }
+            // Where an element of the second begins after one of the first's, or after the one place, in every stride:
+            // apart where it does so past the first's end, and ends before the next begins. Where the ranges meet, the
+            // bytes that would meet are there.
+            const uint64_t after = other.from >= one.from ? static_cast<uint64_t>(other.from - one.from) % stride : (stride - static_cast<uint64_t>(one.from - other.from) % stride) % stride;
+            return after < one.size || after + other.size > stride;
         }
 
         // Whether `range` lies in a block that the value at `place`, or an element of its span, holds to any depth: of
@@ -42,7 +58,7 @@ namespace pyco_script
         static bool _is_reached(const vm::context_t &machine, const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const void *address, uint64_t size, const range_t &range)
         {
             const uint8_t *at = static_cast<const uint8_t *>(address);
-            const range_t lent = is_span(program, place) ? range_of(program, place, address, size) : range_t{.from = at, .to = at + size, .writes = place.writes};
+            const range_t lent = is_span(program, place) ? range_of(program, place, address, size) : range_t{.from = at, .to = at + size, .writes = place.writes, .stride = 0, .size = size};
             if (!place.counted || lent.from == lent.to)
             {
                 return false;
@@ -62,7 +78,7 @@ namespace pyco_script
             *address = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(vm::arguments_of(machine.host_call)[place.at]));
             *size = bytecode::record_layout(machine.program, place.record).size;
             // By value too: the function has the script's own memory for it, to read.
-            return is_span(machine.program, place) ? range_of(machine.program, place, *address, *size) : range_t{.from = *address, .to = *address + *size, .writes = place.writes};
+            return is_span(machine.program, place) ? range_of(machine.program, place, *address, *size) : range_t{.from = *address, .to = *address + *size, .writes = place.writes, .stride = 0, .size = *size};
         }
 
         standing_t standing_of(const vm::context_t &machine, const range_t &range, bool reached)
@@ -98,8 +114,10 @@ namespace pyco_script
                 for (uint32_t at = 0; entry->callee != nullptr && at < entry->callee->parameter_count + entry->callee->declared_count; at++)
                 {
                     const bytecode::host_place_t &place = entry->callee->places[at];
-                    const range_t held = range_of(program, place, entry->values[at].address, entry->values[at].size);
-                    if (((range.writes || held.writes) && overlaps(range, held)) || (reached && _is_reached(machine, program, place, entry->values[at].address, entry->values[at].size, range)))
+                    const argument_t &value = entry->values[at];
+                    const uint32_t stride = entry->batch != nullptr ? entry->batch->spans[at].stride : 0;
+                    const range_t held = stride != 0 ? range_of_elements(place, value.address, value.size, stride, entry->batch->count) : range_of(program, place, value.address, value.size);
+                    if (((range.writes || held.writes) && overlaps(range, held)) || (reached && _is_reached(machine, program, place, value.address, value.size, range)))
                     {
                         return {.how = lent_t::held, .holder = bytecode::function(bytecode::program(program), entry->callee->function).name, .writes = held.writes};
                     }

@@ -655,6 +655,20 @@ memory, and needs no syntax of its own.
   zero overlaps nothing. The VM checks this at every entry, from each argument's base and length, and refuses the
   call with an error to the host, so a host's mistake is an error, never silent aliasing.
 - Element types are shareable ([below](#host-layouts)). Results go to output spans the host provides, one per result.
+- *Pending user review (plans/007-boundary 04):* what follows here, up to the coroutines' line:
+  - **What may not overlap is the elements' own bytes.** Two fields of one array of structs, each a span whose elements
+    stand a struct apart, are lent for writing side by side, and so is one place between the elements of a span. Two
+    spans whose elements stand differently far apart overlap where the memory from the first element to the last does.
+  - **A parameter by value that is a span** gives each element a copy of its own, and overlaps as one by `&` would,
+    since a host may not rely on when an element is read. One that is the same for every element is read once, before
+    the first, and overlaps nothing.
+  - **A `&mutable` parameter that is the same for every element is a sum:** each element finds what the one before it
+    left. A result is always a span.
+  - **An element that holds a byte its type has no value for** ends the batch there, as a trap would, and the host is
+    told which argument and which element. It is looked for before the element's step is counted, as in a call.
+  - **An element is counted from 0,** in a trap's report and its text. However a batch ended, the host can read how many
+    elements are done, and run the rest as a batch of its own.
+  - **A batch of no elements** runs nothing and counts no step.
 - **A batch's function is never async** ([23](23-coroutines.md#steps-depth-and-events)): a batch is a loop of calls,
   and suspending one element would need a state per element.
 - **A function over spans is an ordinary entry too:** `integrate :: function(&mutable positions span[vec3], ...)` loops

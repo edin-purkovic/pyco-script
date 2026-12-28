@@ -107,7 +107,7 @@ namespace pyco_script
     static bool _is_free(const vm::context_t &machine, const void *at, uint64_t size, bool counted, const char *then, core::clipped_t *said)
     {
         const uint8_t *from = static_cast<const uint8_t *>(at);
-        const api::standing_t standing = machine.entry == nullptr ? api::standing_t{} : api::standing_of(machine, {.from = from, .to = from + size, .writes = true}, PYCO_SCRIPT_ASSERTS != 0);
+        const api::standing_t standing = machine.entry == nullptr ? api::standing_t{} : api::standing_of(machine, {.from = from, .to = from + size, .writes = true, .stride = 0, .size = size}, PYCO_SCRIPT_ASSERTS != 0);
         switch (standing.how)
         {
         case api::lent_t::none:

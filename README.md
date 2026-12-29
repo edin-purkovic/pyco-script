@@ -51,8 +51,9 @@ main :: function() string {
 
 **For the host that embeds it**
 
-- **One library, one header.** Link `libpyco_script.a` and include `pyco-script/pyco_script.h`. The library uses
-  no C++ standard library, no exceptions and no RTTI, and keeps no global state a run depends on.
+- **One library, one header,** and the same in C. Link `libpyco_script.a` and include `pyco-script/pyco_script.h`, or
+  `pyco-script/pyco_script_c.h` from C. The library uses no C++ standard library, no exceptions and no RTTI, and keeps no
+  global state a run depends on.
 - **Your allocator, your files.** Every byte goes through an `allocator_t`: pass your own, or none for the C
   library's heap. Source is read through your callbacks, so the library needs no file system.
 - **A script's failure is a trap, not a crash.** The VM runs only bytecode its verifier has accepted, and every
@@ -251,6 +252,85 @@ script: 12 against 5
 damage: 7
 ```
 
+From C, or from a language that can call C, a host includes `pyco_script_c.h`, C99 by itself. It has every plain
+function of the C++ header under a C name, and the same structs, member by member. This one prints the same:
+
+```c
+#include <pyco-script/pyco_script_c.h>
+#include <stdio.h>
+#include <string.h>
+
+static void log_line(pyco_script_host_call_t *call, void *function_data)
+{
+    const pyco_script_string_t *line = pyco_script_argument_bytes(call, 0, sizeof(*line));
+    const pyco_script_text_t text = pyco_script_text_of(*line);
+    (void)function_data;
+    printf("script: %.*s\n", (int)text.length, text.data);
+}
+
+int main(void)
+{
+    const char *source =
+        "import game\n"
+        "\n"
+        "export damage :: function(attack int, armor int) int {\n"
+        "    dealt := if attack > armor then attack - armor else 0\n"
+        "    game.log(\"{attack} against {armor}\")\n"
+        "    return dealt\n"
+        "}\n";
+
+    // A function of the host's by its row: its name, its signature as a script writes it, and what is called.
+    pyco_script_host_t *host = pyco_script_create_host(NULL);
+    const pyco_script_function_row_t log = {.name = "log", .signature = "function(line string)", .called = log_line};
+    pyco_script_add_function(pyco_script_add_module(host, "game"), &log);
+
+    pyco_script_compiler_t *compiler = pyco_script_create_compiler(NULL);
+    pyco_script_program_t *program = NULL;
+    const pyco_script_compile_options_t options = {.host = host};
+    const pyco_script_text_t text = {source, (uint32_t)strlen(source)};
+    if (pyco_script_compile_text(compiler, text, &options, &program) != PYCO_SCRIPT_COMPILED_COMPILED)
+    {
+        const pyco_script_text_t report = pyco_script_diagnostics_text(compiler);
+        fwrite(report.data, 1, report.length, stderr);
+        return 1;
+    }
+
+    pyco_script_reason_t why;
+    const pyco_script_function_t damage = pyco_script_find(program, "damage", "function(attack int, armor int) int", &why);
+    if (why.length > 0)
+    {
+        fprintf(stderr, "%s\n", why.text);
+        return 1;
+    }
+
+    // What the call takes and then what it gives, each by its address and its size.
+    const int32_t attack = 12;
+    const int32_t armor = 5;
+    int32_t dealt = 0;
+    const pyco_script_argument_t values[] = {
+        {.address = &attack, .size = sizeof(attack)},
+        {.address = &armor, .size = sizeof(armor)},
+        {.address = &dealt, .size = sizeof(dealt)},
+    };
+    pyco_script_context_t *context = pyco_script_create_context(NULL);
+    if (pyco_script_call(context, damage, values, 3, NULL) == PYCO_SCRIPT_CALL_STATUS_RETURNED)
+    {
+        printf("damage: %d\n", (int)dealt);
+    }
+    else
+    {
+        const pyco_script_text_t trap = pyco_script_render_trap(context);
+        fwrite(trap.data, 1, trap.length, stderr);
+    }
+
+    pyco_script_destroy_context(context);
+    pyco_script_destroy_program(program);
+    pyco_script_destroy_compiler(compiler);
+    pyco_script_destroy_host(host);
+    return 0;
+}
+```
+
 With CMake, add your clone as a subdirectory and link the library. Added this way, the library and its link checks
 are built, and no test is:
 
@@ -273,7 +353,8 @@ program declares.
 [`pyco-script/pyco_script.h`](pyco-script/pyco_script.h) is the whole public API and documents each call: compiling
 from a host's files or from one text, diagnostics as structs, text or JSON, what a host offers its scripts, calls and
 batches, values a host keeps, limits, interrupts, traps, and an arena allocator for the strings, arrays, maps and
-interface values a call makes.
+interface values a call makes. [`pyco-script/pyco_script_c.h`](pyco-script/pyco_script_c.h) is the same in C, and says for
+each type of a script's what a C host writes for it.
 
 ## Status
 
@@ -294,7 +375,7 @@ them.
 **Not built yet**
 
 - Coroutines (`async`, `await`, tasks).
-- A C header for hosts written in C and other languages, and a budget that bounds an entry's time.
+- A budget that bounds an entry's time.
 - Tooling: a command-line compiler, serialized bytecode with a runtime-only library, hot reload.
 - A stable release. Until then the API and the bytecode format may change.
 
@@ -346,6 +427,7 @@ runs are kept beside them as baselines.
 | Path | Contents |
 |---|---|
 | `pyco-script/pyco_script.h` | The public header |
+| `pyco-script/pyco_script_c.h` | The public header for C, and for every language that can call it |
 | `pyco-script/src/` | The library, one directory per module: `core`, `source`, `diagnostics`, `syntax`, `bytecode`, `host`, `vm`, `semantic`, `ir`, `codegen`, `compile_time`, `api` |
 | `docs/language/` | The language specification |
 | `tests/` | The test suites, the oracles they compare against, the fuzzer and its corpora |

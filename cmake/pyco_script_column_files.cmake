@@ -15,7 +15,7 @@ function(pyco_script_column_files root out)
     endif()
     file(GLOB_RECURSE files ${depends} LIST_DIRECTORIES false RELATIVE "${root}"
         "${root}/pyco-script/*.h" "${root}/pyco-script/*.cpp" "${root}/pyco-script/*.inc"
-        "${root}/tests/*.h" "${root}/tests/*.cpp" "${root}/tests/*.inc"
+        "${root}/tests/*.h" "${root}/tests/*.cpp" "${root}/tests/*.inc" "${root}/tests/*.c"
         "${root}/cmake/*.h" "${root}/cmake/*.cpp" "${root}/cmake/*.cmake"
         "${root}/tools/*.h" "${root}/tools/*.cpp"
         "${root}/benchmarks/*.h" "${root}/benchmarks/*.cpp"

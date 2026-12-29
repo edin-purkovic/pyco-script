@@ -1,5 +1,6 @@
 #pragma once
-// pyco_script.h - Pyco Script's public API: the one header a program that embeds Pyco Script includes.
+// pyco_script.h - Pyco Script's public API: the one header a program that embeds Pyco Script includes. A program in C,
+// or in a language that calls C, includes pyco_script_c.h, which has every plain function here under a C name.
 //
 // It holds the allocator interface through which every byte Pyco Script uses is allocated; what a host offers its
 // scripts, modules of types, functions, constants, events and annotations; a compiler context that compiles a program
@@ -1314,8 +1315,9 @@ namespace pyco_script
         // Gives every value the call makes (W6), 0 the context's, or the other's for an entry inside another: its
         // strings, arrays, maps and interface values, and the scratch of its sorts, equality walks and text forms. It
         // gets each back by the time the call returns or traps, so a host may reset an arena (arena_t) after each call
-        // instead. The context's stacks and its frames' memory stay the context's allocator's, as does a trap's
-        // message.
+        // instead. So an entry that leaves its host a string, an array or a map, as a result or in what it is lent by
+        // `&mutable`, takes none and is `mismatched`. The context's stacks and its frames' memory stay the context's
+        // allocator's, as does a trap's message.
         const allocator_t *run_allocator;
         // This entry's own, 0 the context's. An entry inside another given one is bounded by it alone, its steps not
         // counted in the other's; given none, it counts on in the other's and has what that one has left.

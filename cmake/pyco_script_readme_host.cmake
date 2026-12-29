@@ -1,11 +1,12 @@
-# Cuts the README's C++ program out of it, for tests/CMakeLists.txt to build as a host builds its own
-# (plans/007-boundary 07-2):
+# Cuts the README's C++ program out of it, or its C one, for tests/CMakeLists.txt to build as a host builds its own
+# (plans/007-boundary 07-2, 08):
 #
-#   cmake -DREADME=<README.md> -DHOST=<the .cpp to write> -DPRINTS=<the .txt to write> -P pyco_script_readme_host.cmake
+#   cmake -DREADME=<README.md> -DHOST=<the .cpp or .c to write> -DPRINTS=<the .txt to write> [-DKIND=c]
+#         -P pyco_script_readme_host.cmake
 #
-# HOST gets the ```cpp block's lines under a #line, so an error of the compiler's names the README's own line; PRINTS
-# gets the ```text block that follows it, what the program prints. It fails when the README holds another number of C++
-# programs than one, or no such block after it.
+# HOST gets the ```cpp block's lines, or the ```c block's, under a #line, so an error of the compiler's names the
+# README's own line; PRINTS gets the ```text block that follows the C++ one, what both programs print. It fails when the
+# README holds another number of either than one, or no such block after the first.
 
 if(NOT README OR NOT HOST OR NOT PRINTS)
     message(FATAL_ERROR "pyco_script_readme_host.cmake needs -DREADME, -DHOST and -DPRINTS")
@@ -32,6 +33,13 @@ function(cut_block from kind out)
     set(${out}_BEFORE "${before}" PARENT_SCOPE)
 endfunction()
 
+if(KIND STREQUAL "c")
+    cut_block("${text}" c c_program)
+    string(FIND "${c_program_REST}" "\n```c\n" another)
+    if(NOT another EQUAL -1)
+        message(FATAL_ERROR "${README} holds more than one C program, and this check builds one")
+    endif()
+endif()
 cut_block("${text}" cpp program)
 string(FIND "${program_REST}" "\n```cpp\n" another)
 if(NOT another EQUAL -1)
@@ -43,6 +51,10 @@ if(NOT between EQUAL -1)
     message(FATAL_ERROR "${README}: another block stands between the C++ program and what it prints")
 endif()
 
+if(KIND STREQUAL "c")
+    set(program "${c_program}")
+    set(program_BEFORE "${c_program_BEFORE}")
+endif()
 # The program's first line in the README: the lines before the block's fence, the fence's own, and one.
 string(REGEX MATCHALL "\n" lines "${program_BEFORE}")
 list(LENGTH lines line)

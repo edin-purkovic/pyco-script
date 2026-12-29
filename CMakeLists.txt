@@ -1,4 +1,5 @@
-# Pyco Script: one static library, `pyco_script`, with one public header, <pyco-script/pyco_script.h>. When Pyco Script
+# Pyco Script: one static library, `pyco_script`, with one public header, <pyco-script/pyco_script.h>, and the same for
+# C and what can call it, <pyco-script/pyco_script_c.h>. When Pyco Script
 # is the top-level project it also builds its test suites; a host that adds it with add_subdirectory gets the library
 # alone.
 #
@@ -255,6 +256,7 @@ pyco_script_add_module(api
     pyco-script/src/api/host_calls.cpp
     pyco-script/src/api/compiler.cpp
     pyco-script/src/api/api_calls.cpp
+    pyco-script/src/api/c_header.cpp
     pyco-script/src/api/entry_calls.cpp
     pyco-script/src/api/lent.cpp
     pyco-script/src/api/own_values.cpp

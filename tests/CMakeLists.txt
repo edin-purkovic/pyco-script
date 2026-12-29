@@ -296,6 +296,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND CMAKE_BUILD_TYPE MATCHES "^(Rel
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_path_check.cmake")
 endif()
 
+# The C header, by a host in C (plans/007-boundary 08). C is asked for here, where the tests are built, so a project
+# that embeds the library alone needs no C compiler of CMake's.
+enable_language(C)
+add_subdirectory(c)
+
 # The README held to the library (plans/007-boundary 07-2): each program of the language in it compiled and run, with
 # what its last line says it returns, and its two reports, by tests/readme/readme.cpp; its C++ program, cut out of it at
 # every build and built as a host's own, with the block under it for what it prints; and a README with each of those
@@ -317,6 +322,26 @@ add_custom_command(
     DEPENDS "${PROJECT_SOURCE_DIR}/README.md" "${PROJECT_SOURCE_DIR}/cmake/pyco_script_readme_host.cmake"
     COMMENT "Cutting the README's C++ program out of it"
     VERBATIM)
+# And its C program, which prints what the C++ one does.
+set(readme_c_host "${CMAKE_CURRENT_BINARY_DIR}/readme/readme_c_host.c")
+set(readme_c_prints "${CMAKE_CURRENT_BINARY_DIR}/readme/readme_c_host.txt")
+add_custom_command(
+    OUTPUT "${readme_c_host}" "${readme_c_prints}"
+    COMMAND "${CMAKE_COMMAND}" "-DREADME=${PROJECT_SOURCE_DIR}/README.md" "-DHOST=${readme_c_host}" "-DPRINTS=${readme_c_prints}" -DKIND=c
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_readme_host.cmake"
+    DEPENDS "${PROJECT_SOURCE_DIR}/README.md" "${PROJECT_SOURCE_DIR}/cmake/pyco_script_readme_host.cmake"
+    COMMENT "Cutting the README's C program out of it"
+    VERBATIM)
+add_executable(pyco-script-readme-c-host "${readme_c_host}")
+set_target_properties(pyco-script-readme-c-host PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF LINKER_LANGUAGE CXX)
+target_link_libraries(pyco-script-readme-c-host PRIVATE pyco_script)
+pyco_script_configure_host(pyco-script-readme-c-host)
+add_test(NAME pyco-script-readme-c-host
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:pyco-script-readme-c-host>"
+        "-DEXPECTED=${readme_c_prints}"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
 add_executable(pyco-script-readme-host "${readme_host}")
 target_link_libraries(pyco-script-readme-host PRIVATE pyco_script)
 pyco_script_configure_host(pyco-script-readme-host)

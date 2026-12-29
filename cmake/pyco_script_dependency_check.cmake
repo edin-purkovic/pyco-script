@@ -63,8 +63,9 @@ set(fuzz_pattern "^(__sanitizer_cov_|section\\$(start|end)\\$__DATA\\$__sancov_(
 # static's `_ZZN11pyco_script`, a guard's `_ZGVZN11pyco_script`, a const member's `_ZNK11pyco_script`. A test library
 # outside pyco_script, as the benchmarks' `benchmarks` is, defines names outside it (AQ49). Besides, the sanitizer
 # instruments each object with a definition of its own where the sanitizers are built in, and the profile runtime's
-# records where coverage is.
-set(owned_pattern "^_Z[A-Z]*NK?11pyco_script")
+# records where coverage is. The C header's functions, which src/api/c_header.cpp alone defines, are C's, with no
+# namespace but the name's own beginning (plans/007-boundary 08).
+set(owned_pattern "^(_Z[A-Z]*NK?11pyco_script|pyco_script_[a-z])")
 # ASan's `___asan_globals_registered`, three underscores in C.
 set(sanitizer_defined_pattern "^_*__asan_")
 set(coverage_defined_pattern "^(__covrec_|__profc_|__profd_|__llvm_)")

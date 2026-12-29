@@ -81,6 +81,7 @@ struct oracle_report_t
     uint32_t constants_trapped;                 // Q11's constants met E1802, each held to its call's run (R11)
     uint32_t constants_limited;                 // and those met E9903 for their work, each held to its call's (AQ593)
     uint64_t constant_steps;                    // its constants' runs' steps at compile time, summed (006/05 R4)
+    pyco_script::drawn_module::writings_t wrote; // by its module's functions, in the VM's last run of them (AQ775)
     uint32_t made;                              // 1 when it was held to itself with no constant held whole (006/05 R16)
     pyco_script::core::string_builder_t detail; // what failed, for the report
 };

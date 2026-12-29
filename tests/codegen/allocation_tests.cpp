@@ -87,6 +87,41 @@ void entry_zeros_stand_in_for_zero_rows(test::context_t *context)
     }
 }
 
+// AQ774: the `copy_constant` rows of each program, one struct literal in it, at O0 and optimized. A literal writes its
+// type's default only where it leaves out a field whose default isn't zero.
+#define UNIT "unit :: struct { hp int = 100, steps int, rank int = 7 }\n\nf :: function(n int) unit {\n    return "
+#define READS_UNIT "\n}\n\nmain :: function() int {\n    made := f(3)\n    return made.hp * 10000 + made.steps * 100 + made.rank\n}\n"
+#define OUTER "inner :: struct { a int = 3, b int }\n\nouter :: struct { inside inner, last int }\n\nf :: function(n int) outer {\n    return "
+#define READS_OUTER "\n}\n\nmain :: function() int {\n    made := f(3)\n    return made.inside.a * 10000 + made.inside.b * 100 + made.last\n}\n"
+static const _shape_t LITERALS[] = {
+    {"every field given", UNIT "unit { .hp = n, .steps = n + 1, .rank = n + 2 }" READS_UNIT, 0, 0},
+    {"a field left out whose default is zero", UNIT "unit { .rank = n + 2, .hp = n }" READS_UNIT, 0, 0},
+    {"a field left out whose default isn't", UNIT "unit { .hp = n, .steps = n + 1 }" READS_UNIT, 1, 1},
+    {"the zero one alone given", UNIT "unit { .steps = n }" READS_UNIT, 1, 1},
+    {"a struct left out that begins as another value than zero", OUTER "outer { .last = n }" READS_OUTER, 1, 1},
+    {"that struct given", OUTER "outer { .inside = inner { .a = n } }" READS_OUTER, 0, 0},
+    {"that struct given by a literal that leaves its own out", OUTER "outer { .inside = inner { .b = n } }" READS_OUTER, 1, 1},
+};
+#undef UNIT
+#undef READS_UNIT
+#undef OUTER
+#undef READS_OUTER
+
+void a_literal_writes_its_default_only_for_what_it_leaves_out(test::context_t *context)
+{
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(LITERALS); index++)
+    {
+        const _shape_t &shape = LITERALS[index];
+        uint32_t o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::copy_constant);
+        uint32_t optimized = opcodes_in(context, shape.text, true, bytecode::opcode_t::copy_constant);
+        if (o0 != shape.o0 || optimized != shape.optimized)
+        {
+            printf("%s: %u constants copied at O0 and %u optimized, %u and %u expected\n", shape.name, o0, optimized, shape.o0, shape.optimized);
+        }
+        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && runs_alike(context, shape.text, shape.name));
+    }
+}
+
 // Constants read in place (R41; plans/006-abstraction 05 R16): each program's `copy_constant` rows at O0 and optimized,
 // and its `constant_address` rows optimized. A temporary written whole by a constant that has a place, of any type, and
 // then only read is the constant itself, its reference loaded as a constant is, so before a loop: read by a path or an

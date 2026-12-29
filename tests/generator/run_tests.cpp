@@ -22,6 +22,8 @@ static const test::case_t CASES[] = {
     {"a_host_calls_every_program_alike", a_host_calls_every_program_alike},
     {"the_walk_sees_each_difference", the_walk_sees_each_difference},
     {"the_host_family_draws_every_pair", the_host_family_draws_every_pair},
+    {"a_lent_value_is_written_in_every_way", a_lent_value_is_written_in_every_way},
+    {"a_module_refused_memory_ends_its_entry", a_module_refused_memory_ends_its_entry},
     {"a_module_that_does_otherwise_is_found", a_module_that_does_otherwise_is_found},
     {"a_call_that_raises_ends_its_program", a_call_that_raises_ends_its_program},
     {"a_call_let_go_at_one_level_is_found", a_call_let_go_at_one_level_is_found},

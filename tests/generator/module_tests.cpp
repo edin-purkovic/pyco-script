@@ -4,6 +4,7 @@
 
 #include "cases.h"
 
+#include "differential/offered_module.h"
 #include "generator/generator.h"
 #include "oracle.h"
 
@@ -106,6 +107,104 @@ static bool _changed(test::random_t *random, drawn_module::table_t *table)
         }
     }
     return false;
+}
+
+void a_lent_value_is_written_in_every_way(test::context_t *context)
+{
+    // AQ775: that a write into a block another variable shares goes into a copy of it is seen only where one is made,
+    // so what the drawn functions wrote is counted: elements of arrays that have some, where they stand and one by one.
+    // 80 programs wrote 6 to 62 of the first over nine seeds, and more of the second.
+    test::random_t random = {.state = test::seed(context)};
+    const generator::options_t options = _hosted_alone();
+    const uint32_t array = static_cast<uint32_t>(drawn_module::kind_t::array);
+    const uint32_t in_place = static_cast<uint32_t>(drawn_module::writing_t::in_place);
+    const uint32_t by_element = static_cast<uint32_t>(drawn_module::writing_t::by_element);
+    drawn_module::writings_t wrote = {};
+    uint32_t input = 0;
+    for (; input < 500 && (wrote.count[in_place][array] < 20 || wrote.count[by_element][array] < 20); input++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+        oracle_report_t report = {};
+        judge(context->allocator, &program, &report);
+        if (report.check != oracle_check_t::none)
+        {
+            printf("input %u: %s: %.*s\n", input, oracle_check_name(report.check), static_cast<int>(report.detail.bytes.count), report.detail.bytes.data);
+            print_program(&program);
+        }
+        PYCO_SCRIPT_CHECK(context, report.check == oracle_check_t::none);
+        for (uint32_t kind = 0; kind < drawn_module::KIND_COUNT; kind++)
+        {
+            for (uint32_t writing = 0; writing < drawn_module::WRITING_COUNT; writing++)
+            {
+                wrote.count[writing][kind] += report.wrote.count[writing][kind];
+            }
+        }
+        destroy(&report);
+        generator::destroy(&program);
+    }
+    static const char *const WRITINGS[] = {"whole", "where it stands", "by element"};
+    static_assert(PYCO_SCRIPT_COUNT_OF(WRITINGS) == drawn_module::WRITING_COUNT, "a name for each way of writing");
+    for (uint32_t writing = 0; writing < drawn_module::WRITING_COUNT; writing++)
+    {
+        printf("pyco-script-generator-tests: written %s:", WRITINGS[writing]);
+        for (uint32_t kind = 0; kind < drawn_module::KIND_COUNT; kind++)
+        {
+            printf(" %u", wrote.count[writing][kind]);
+        }
+        printf(", %u of arrays, in %u programs\n", wrote.count[writing][array], input);
+    }
+    PYCO_SCRIPT_CHECK(context, wrote.count[in_place][array] >= 20 && wrote.count[by_element][array] >= 20);
+}
+
+void a_module_refused_memory_ends_its_entry(test::context_t *context)
+{
+    // AQ777: the call of a program with a module, compiled and run as a host does it, one allocation of the call
+    // refused, spread over all it makes: what its functions make, what a write into a shared array copies, what a
+    // function of the script's that one of them calls makes. Each ends the entry with `out_of_memory`, or is the copy
+    // of a trap's message, and nothing leaks.
+    test::random_t random = {.state = test::seed(context)};
+    const generator::options_t options = _hosted_alone();
+    const uint32_t programs = test::iterations(context, 8);
+    uint32_t ran_out = 0;
+    bool clean = true;
+    for (uint32_t input = 0; input < programs && clean; input++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program) && program.module.count == 1);
+        core::string_builder_t words = {.bytes = {.allocator = context->allocator}};
+        differential::offered_module_t offered;
+        PYCO_SCRIPT_REQUIRE(context, differential::make_offered_module(context->allocator, program.module.data, false, &offered, &words));
+        core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
+        for (uint32_t file = 0; file < program.files.count; file++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, core::push(&files, {.path = generator::path(&program, file), .text = generator::text(&program, file)}));
+        }
+        differential::hosted_input_t hosted = {.files = {.data = files.data, .count = files.count}, .calls = true, .results = {}, .result_count = program.main_result_count, .judged = false, .trap = {}, .result_bits = {}, .host = offered.offered.host, .hosted = &offered.hosted, .compiles = true};
+        for (uint32_t result = 0; result < program.main_result_count; result++)
+        {
+            hosted.results[result] = program.main_results[result];
+        }
+        // A draw of 2 mod 3 refuses one of the call's own; 40 of them, the steps apart that a call's count is not a
+        // multiple of.
+        for (uint64_t at = 0; at < 40 && clean; at++)
+        {
+            differential::refusal_report_t refusal = {};
+            clean = differential::refuses_cleanly(context->allocator, &hosted, 2 + 3 * (at * 7919), &refusal);
+            if (!clean)
+            {
+                printf("input %u: allocation %llu of %llu refused: %s (compiled %u, called %u)\n", input, static_cast<unsigned long long>(refusal.refused_at), static_cast<unsigned long long>(refusal.allocations), refusal.ended, refusal.compiled, refusal.status);
+                print_program(&program);
+            }
+            ran_out += clean && strcmp(refusal.ended, "out_of_memory") == 0 ? 1 : 0;
+        }
+        core::destroy(&files);
+        differential::destroy(&offered);
+        core::destroy(&words.bytes);
+        generator::destroy(&program);
+    }
+    printf("pyco-script-generator-tests: %u programs with a module, %u of their calls refused memory\n", programs, ran_out);
+    PYCO_SCRIPT_CHECK(context, clean && ran_out >= programs);
 }
 
 void a_module_that_does_otherwise_is_found(test::context_t *context)

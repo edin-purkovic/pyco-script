@@ -4851,9 +4851,36 @@ namespace pyco_script
             }
         }
 
-        // `point { .x = 1 }` (06): its type's default value in `place`, then each value it gives, in the order written,
-        // into its field (R7): a field of `place` itself, which may be a path, a case's payload field's or a wrapping's
-        // value's (005/04-1: building from the slot alone stored past a payload's field when a value did not fold).
+        // Whether every bit of `value`, of a value's form or a scalar's, is zero.
+        static bool _is_all_zero(_builder_t *builder, semantic::value_t value)
+        {
+            bool scalar = !_record_value(builder->model, value) && !semantic::is_string(&builder->model->types, semantic::representation(&builder->model->types, semantic::constant(builder->model, value).type));
+            return scalar ? semantic::constant(builder->model, value).bits == 0 : _is_zero_value(builder, value);
+        }
+
+        // Whether a struct's literal gives every field that isn't zero in `whole`, its type's default, so what it
+        // leaves out is zero (AQ774). A field is given once (E0605), so counting those it gives says how many there may
+        // be, and the walk of the type's fields ends at the first past them.
+        static bool _leaves_out_zeros(_builder_t *builder, uint32_t node, type_t type, semantic::value_t whole)
+        {
+            uint32_t given = 0;
+            for (uint32_t index = 1; index < _count(builder, node); index++)
+            {
+                uint32_t field = semantic::field_index(builder->model, _symbol(builder, _child(builder, node, index)));
+                given += _is_all_zero(builder, semantic::member(builder->model, whole, field)) ? 0u : 1u;
+            }
+            uint32_t held = 0;
+            for (uint32_t field = 0; field < structure(builder->ir, type).field_count && held <= given; field++)
+            {
+                held += _is_all_zero(builder, semantic::member(builder->model, whole, field)) ? 0u : 1u;
+            }
+            return held == given;
+        }
+
+        // `point { .x = 1 }` (06): its type's default value in `place`, or zeros where the fields it leaves out hold
+        // nothing else, then each value it gives, in the order written, into its field (R7): a field of `place`
+        // itself, which may be a path, a case's payload field's or a wrapping's value's (005/04-1: building from the
+        // slot alone stored past a payload's field when a value did not fold).
         PYCO_SCRIPT_NOINLINE static _place_t _literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
         {
             if (_math(builder, type))
@@ -4862,7 +4889,11 @@ namespace pyco_script
             }
             source::range_t range = _range(builder, node);
             semantic::value_t whole = _default_value(builder, type);
-            if (whole._value != 0)
+            if (whole._value != 0 && _leaves_out_zeros(builder, node, type, whole))
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &place, 1);
+            }
+            else if (whole._value != 0)
             {
                 _value_into(builder, whole, place, range);
             }
@@ -4871,8 +4902,8 @@ namespace pyco_script
                 // A struct with no default: one that holds an interface value in a field the literal gives (006/02
                 // R10; E0615 otherwise), or one whose default a compile-time run's literal reaches before the walk
                 // makes it (AQ494), each field it leaves out resolved by need at its check. So the place is zeroed and
-                // each field it leaves out written with its own default: a scalar's stored, any other whole, a
-                // vector's and a struct's alike (AQ495: a scalar's was read as a struct value).
+                // each field it leaves out written with its own default, unless that is zero: a scalar's stored,
+                // any other whole, a vector's and a struct's alike (AQ495: a scalar's was read as a struct value).
                 _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &place, 1);
                 semantic::symbol_t structure_symbol = structure(builder->ir, type).symbol;
                 uint32_t fields = structure(builder->ir, type).field_count;
@@ -4885,11 +4916,12 @@ namespace pyco_script
                     }
                     semantic::value_t own = semantic::symbol(builder->model, {structure_symbol._value + 1 + field}).value;
                     type_t written = field_type(builder->ir, type, field);
-                    if (!given && own._value != 0 && !is_scalar(written))
+                    given = given || own._value == 0 || _is_all_zero(builder, own); // a zero stands already
+                    if (!given && !is_scalar(written))
                     {
                         _value_into(builder, own, _field_of(builder, place, field), range);
                     }
-                    else if (!given && own._value != 0)
+                    else if (!given)
                     {
                         _store(builder, _field_of(builder, place, field), _constant(builder, written, semantic::constant(builder->model, own).bits), range);
                     }
@@ -6044,13 +6076,6 @@ namespace pyco_script
                 _refused(builder);
             }
             return !_stopped(builder);
-        }
-
-        // Whether every bit of `value`, of a value's form or a scalar's, is zero.
-        static bool _is_all_zero(_builder_t *builder, semantic::value_t value)
-        {
-            bool scalar = !_record_value(builder->model, value) && !semantic::is_string(&builder->model->types, semantic::representation(&builder->model->types, semantic::constant(builder->model, value).type));
-            return scalar ? semantic::constant(builder->model, value).bits == 0 : _is_zero_value(builder, value);
         }
 
         // The defaults that a struct gives its own fields, whole in the block, but for a zero where the field's type

@@ -40,6 +40,8 @@ namespace pyco_script
                 return 8;
             case kind_t::vector:
             case kind_t::integer_vector:
+            case kind_t::quaternion:
+            case kind_t::matrix:
             case kind_t::text:
             case kind_t::structure:
             case kind_t::enumeration:
@@ -52,6 +54,13 @@ namespace pyco_script
                 return 0;
             }
             return 0;
+        }
+
+        uint32_t part_count(const table_t *table, uint32_t type)
+        {
+            const type_t &row = table->types[type];
+            const bool has = row.kind == kind_t::fixed || row.kind == kind_t::vector || row.kind == kind_t::integer_vector || row.kind == kind_t::quaternion || row.kind == kind_t::matrix;
+            return row.kind == kind_t::structure ? table->structures[row.index].count : has ? row.length : 0;
         }
 
         // Where a struct's field stands, its gap after the first; past the last, where its fields end.
@@ -105,7 +114,10 @@ namespace pyco_script
             }
             case kind_t::vector:
             case kind_t::integer_vector:
+            case kind_t::quaternion:
                 return {.size = static_cast<uint32_t>(sizeof(float32_t)) * row.length, .alignment = alignof(float32_t)};
+            case kind_t::matrix:
+                return {.size = static_cast<uint32_t>(sizeof(float32_t)) * row.length * row.length, .alignment = alignof(float32_t)};
             case kind_t::text:
             case kind_t::array:
             case kind_t::map:
@@ -173,6 +185,12 @@ namespace pyco_script
                 break;
             case kind_t::integer_vector:
                 snprintf(text, room, "ivec%u", row.length);
+                break;
+            case kind_t::quaternion:
+                snprintf(text, room, "quat");
+                break;
+            case kind_t::matrix:
+                snprintf(text, room, "mat%u", row.length);
                 break;
             case kind_t::text:
                 snprintf(text, room, "string");
@@ -284,6 +302,8 @@ namespace pyco_script
                 case kind_t::float64:
                 case kind_t::vector:
                 case kind_t::integer_vector:
+                case kind_t::quaternion:
+                case kind_t::matrix:
                 case kind_t::text:
                     break;
                 case kind_t::structure:
@@ -466,6 +486,8 @@ namespace pyco_script
             case kind_t::float64:
             case kind_t::vector:
             case kind_t::integer_vector:
+            case kind_t::quaternion:
+            case kind_t::matrix:
             case kind_t::text:
                 return true;
             case kind_t::structure:

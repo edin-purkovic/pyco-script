@@ -43,6 +43,8 @@ namespace pyco_script
 
         constexpr uint32_t HOSTED_RESULTS_MOST = 3;
 
+        struct compared_host_t;
+
         // A fuzzed input as a host compiles it, its root first, and `main`'s results when the host is to call it.
         struct hosted_input_t
         {
@@ -55,6 +57,11 @@ namespace pyco_script
             bool judged;
             ir::trap_t trap;
             uint64_t result_bits[HOSTED_RESULTS_MOST];
+            // The host it is compiled with, and whose `begin` makes what each run's functions keep, anew; the test host
+            // and a run of its own where both are null.
+            host_t *host;
+            const compared_host_t *hosted;
+            bool compiles; // so a whole run that doesn't is a failure: else what it is here for is passed over (AQ777)
         };
 
         // How a refused run ended.
@@ -226,6 +233,7 @@ namespace pyco_script
 
         // The runs a program is compared over: the interpreter's, the evaluator's and the VM's two.
         constexpr uint32_t HOSTED_RUNS = 4;
+        constexpr uint32_t HOSTED_RUN_VM = 2;
 
         // The host of a comparison. `give` gives a program the functions it calls, false when it could not. `begin`, or
         // null, gives run `run` what its context's `user_data` is, made anew; `alike`, or null, whether the runs begun

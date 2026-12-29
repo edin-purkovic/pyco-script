@@ -103,6 +103,7 @@ static const test::case_t CASES[] = {
     {"immediates_are_taken_on_the_sides_r2_allows", immediates_are_taken_on_the_sides_r2_allows},
     {"the_check_finds_wrong_code", the_check_finds_wrong_code},
     {"coalescing_leaves_the_moves_a_shape_needs", coalescing_leaves_the_moves_a_shape_needs},
+    {"a_literal_writes_its_default_only_for_what_it_leaves_out", a_literal_writes_its_default_only_for_what_it_leaves_out},
     {"entry_zeros_stand_in_for_zero_rows", entry_zeros_stand_in_for_zero_rows},
     {"constants_are_read_in_place", constants_are_read_in_place},
     {"every_operation_has_a_slot_effect", every_operation_has_a_slot_effect},

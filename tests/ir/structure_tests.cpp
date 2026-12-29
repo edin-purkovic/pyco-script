@@ -353,7 +353,7 @@ void payloads_run_as_values(test::context_t *context)
 // Two struct types, one inside the other: a callee with a struct parameter of each mode and a struct result, and a
 // caller whose literals, copies, loads, stores, comparison and call each take slots. The point's y defaults to 2, so
 // its literal copies its default constant, not a `zero` (R7).
-static const char SLOTS_PROGRAM[] = "point :: struct { x int, y int = 2 }\npair :: struct { a point, flag bool }\n\n"
+static const char SLOTS_PROGRAM[] = "point :: struct { x int, y int = 2 }\npair :: struct { a point, flag bool, last int = 3 }\n\n"
                                     "shift :: function(spot point, &mutable moved point) point {\n    moved.x = spot.y\n    return spot\n}\n\n"
                                     "main :: function() (bool, int) {\n    base := 1\n    first := point { .x = base }\n    second := first\n    third := shift(first, &mutable second)\n"
                                     "    both := pair { .a = third, .flag = base > 0 }\n    return first == third, both.a.x\n}\n";

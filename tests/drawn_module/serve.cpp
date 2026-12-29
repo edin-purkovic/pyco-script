@@ -93,6 +93,15 @@ namespace pyco_script
             return _is_signed(kind) ? static_cast<uint64_t>(static_cast<int64_t>(bits << unused) >> unused) : (bits << unused) >> unused;
         }
 
+        // The bits of 1.0f, a quaternion's `w` and a matrix's diagonal in their defaults (15).
+        static constexpr uint64_t _ONE = 0x3F800000u;
+
+        // Whether a type's parts are floats, held by their bits.
+        static bool _is_floats(kind_t kind)
+        {
+            return kind == kind_t::vector || kind == kind_t::quaternion;
+        }
+
         static float32_t _single(uint64_t bits)
         {
             const uint32_t low = static_cast<uint32_t>(bits);
@@ -276,13 +285,14 @@ namespace pyco_script
             }
             case kind_t::vector:
             case kind_t::integer_vector:
+            case kind_t::quaternion:
             {
                 known_t *parts = _parts(served, row.length);
                 for (uint32_t at = 0; at < row.length; at++)
                 {
                     uint32_t low = 0;
                     memcpy(&low, from + 4 * at, sizeof(low));
-                    parts[at].bits = row.kind == kind_t::vector ? low : _wrapped(kind_t::int32, low);
+                    parts[at].bits = row.kind == kind_t::integer_vector ? _wrapped(kind_t::int32, low) : low;
                 }
                 value.count = row.length;
                 value.parts = parts;
@@ -312,10 +322,11 @@ namespace pyco_script
                 return value;
             }
             case kind_t::fixed:
+            case kind_t::matrix:
             case kind_t::array:
             {
                 uint32_t count = row.length;
-                const uint8_t *elements = row.kind == kind_t::fixed ? from : static_cast<const uint8_t *>(elements_of(from, &count));
+                const uint8_t *elements = row.kind == kind_t::fixed || row.kind == kind_t::matrix ? from : static_cast<const uint8_t *>(elements_of(from, &count));
                 return _load_elements(served, row.element, elements, count);
             }
             case kind_t::map:
@@ -377,6 +388,7 @@ namespace pyco_script
             }
             case kind_t::vector:
             case kind_t::integer_vector:
+            case kind_t::quaternion:
                 for (uint32_t at = 0; at < value.count; at++)
                 {
                     memcpy(to + 4 * at, &value.parts[at].bits, 4);
@@ -396,15 +408,16 @@ namespace pyco_script
                 }
                 return stored;
             case kind_t::fixed:
+            case kind_t::matrix:
             case kind_t::array:
             {
                 const uint32_t size = layout_of_type(table, row.element).size;
-                uint8_t *elements = row.kind == kind_t::fixed ? to : _take(served, value.count * size);
+                uint8_t *elements = row.kind == kind_t::fixed || row.kind == kind_t::matrix ? to : _take(served, value.count * size);
                 for (uint32_t at = 0; at < value.count && stored; at++)
                 {
                     stored = _store(served, row.element, value.parts[at], elements + at * size);
                 }
-                if (row.kind == kind_t::fixed || (served->call == nullptr && value.count == 0))
+                if (row.kind == kind_t::fixed || row.kind == kind_t::matrix || (served->call == nullptr && value.count == 0))
                 {
                     return stored;
                 }
@@ -461,9 +474,11 @@ namespace pyco_script
                 return one.length == other.length && (one.length == 0 || memcmp(one.text, other.text, one.length) == 0);
             case kind_t::vector:
             case kind_t::integer_vector:
+            case kind_t::quaternion:
             case kind_t::structure:
             case kind_t::optional:
             case kind_t::fixed:
+            case kind_t::matrix:
             case kind_t::array:
             {
                 bool equal = one.count == other.count;
@@ -471,7 +486,7 @@ namespace pyco_script
                 {
                     const known_t &left = one.parts[at];
                     const known_t &right = other.parts[at];
-                    equal = row.kind == kind_t::vector           ? _single(left.bits) == _single(right.bits)
+                    equal = _is_floats(row.kind)                 ? _single(left.bits) == _single(right.bits)
                             : row.kind == kind_t::integer_vector ? left.bits == right.bits
                                                                  : _is_equal(table, row.kind == kind_t::structure ? table->fields[table->structures[row.index].first + at] : row.element, left, right);
                 }
@@ -507,7 +522,8 @@ namespace pyco_script
             return NONE;
         }
 
-        // A type's default (03, 06 to 09): an enum's its first case, a struct's and a fixed array's those of its parts.
+        // A type's default (03, 06 to 09, 15): an enum's its first case, a struct's and a fixed array's those of its
+        // parts, a quaternion's and a matrix's the identity.
         static known_t _default(served_t *served, uint32_t type)
         {
             const table_t *table = served->table;
@@ -517,7 +533,7 @@ namespace pyco_script
             {
                 value.bits = static_cast<uint64_t>(table->cases[table->enumerations[row.index].first]);
             }
-            const uint32_t count = row.kind == kind_t::structure ? table->structures[row.index].count : row.kind == kind_t::fixed || row.kind == kind_t::vector || row.kind == kind_t::integer_vector ? row.length : 0;
+            const uint32_t count = part_count(table, type);
             if (count > 0)
             {
                 known_t *parts = _parts(served, count);
@@ -525,6 +541,14 @@ namespace pyco_script
                 {
                     parts[at] = row.kind == kind_t::structure ? _default(served, table->fields[table->structures[row.index].first + at]) : row.kind == kind_t::fixed ? _default(served, row.element) : known_t{};
                 }
+                for (uint32_t at = 0; at < count && row.kind == kind_t::matrix; at++)
+                {
+                    known_t *column = _parts(served, count);
+                    column[at].bits = _ONE;
+                    parts[at].count = count;
+                    parts[at].parts = column;
+                }
+                parts[count - 1].bits = row.kind == kind_t::quaternion ? _ONE : parts[count - 1].bits;
                 value.count = count;
                 value.parts = parts;
             }
@@ -631,7 +655,7 @@ namespace pyco_script
             {
                 const known_t one = _value(served, row.parts[0]);
                 const known_t other = _value(served, row.parts[1]);
-                if (type.kind != kind_t::vector)
+                if (!_is_floats(type.kind))
                 {
                     value.bits = _of_floats(row.node, type.kind, one.bits, other.bits);
                     return value;
@@ -866,12 +890,12 @@ namespace pyco_script
                 _tell(served->run, value.text, value.length);
                 _tell(served->run, "\"", 1);
             }
-            else if (row.kind == kind_t::vector || row.kind == kind_t::integer_vector || row.kind == kind_t::structure || row.kind == kind_t::optional || row.kind == kind_t::fixed || row.kind == kind_t::array || row.kind == kind_t::map)
+            else if (_is_floats(row.kind) || row.kind == kind_t::integer_vector || row.kind == kind_t::matrix || row.kind == kind_t::structure || row.kind == kind_t::optional || row.kind == kind_t::fixed || row.kind == kind_t::array || row.kind == kind_t::map)
             {
                 _tell(served->run, "{", 1);
                 for (uint32_t at = 0; at < value.count; at++)
                 {
-                    if (row.kind == kind_t::vector || row.kind == kind_t::integer_vector)
+                    if (_is_floats(row.kind) || row.kind == kind_t::integer_vector)
                     {
                         _tell(served->run, text, static_cast<uint32_t>(snprintf(text, sizeof(text), "%llx", static_cast<unsigned long long>(value.parts[at].bits))));
                     }
@@ -956,17 +980,26 @@ namespace pyco_script
             return stored;
         }
 
-        // Whether a type is numbers alone, a vector or a struct of those, whose elements a function may write where an
-        // array has them.
-        static bool _is_numbers(const table_t *table, uint32_t type)
+        bool is_numbers(const table_t *table, uint32_t type)
         {
             const type_t &row = table->types[type];
-            bool numbers = (static_cast<uint32_t>(row.kind) >= static_cast<uint32_t>(kind_t::int8) && static_cast<uint32_t>(row.kind) <= static_cast<uint32_t>(kind_t::float64)) || row.kind == kind_t::vector || row.kind == kind_t::integer_vector || row.kind == kind_t::structure;
+            bool numbers = (static_cast<uint32_t>(row.kind) >= static_cast<uint32_t>(kind_t::int8) && static_cast<uint32_t>(row.kind) <= static_cast<uint32_t>(kind_t::float64)) || _is_floats(row.kind) || row.kind == kind_t::integer_vector || row.kind == kind_t::matrix || row.kind == kind_t::structure;
             for (uint32_t field = 0; row.kind == kind_t::structure && field < table->structures[row.index].count && numbers; field++)
             {
-                numbers = _is_numbers(table, table->fields[table->structures[row.index].first + field]);
+                numbers = is_numbers(table, table->fields[table->structures[row.index].first + field]);
             }
             return numbers;
+        }
+
+        // Whether no statement wrote a part: it is still the very value that was read, not only an equal one.
+        static bool _is_as_read(const known_t &before, const known_t &after)
+        {
+            return memcmp(static_cast<const void *>(&before), static_cast<const void *>(&after), sizeof(known_t)) == 0;
+        }
+
+        static uint32_t *_wrote(served_t *served, writing_t writing, kind_t kind)
+        {
+            return &served->run->wrote.count[static_cast<uint32_t>(writing)][static_cast<uint32_t>(kind)];
         }
 
         // What a `&mutable` parameter came to, written where the script lent it.
@@ -978,16 +1011,23 @@ namespace pyco_script
             const bool plain = is_plain(table, parameter.type);
             const bool elements = parameter.span || row.kind == kind_t::fixed || row.kind == kind_t::array;
             const uint32_t size = elements ? layout_of_type(table, row.element).size : 0;
+            uint32_t changed = elements ? 0 : 1;
+            for (uint32_t at = 0; at < after.count && elements && before.count == after.count; at++)
+            {
+                changed += _is_as_read(before.parts[at], after.parts[at]) ? 0 : 1;
+            }
             uint32_t count = 0;
             uint8_t *lent = nullptr;
             bool stored = true;
             if (parameter.writing == writing_t::in_place && !parameter.span && plain && !_is_scalar(row.kind)) // a number stands in no bytes
             {
+                *_wrote(served, writing_t::in_place, row.kind) += changed;
                 lent = static_cast<uint8_t *>(lent_bytes(served->call, index, layout.size));
                 return lent != nullptr && _store_over(served, parameter.type, after, lent);
             }
-            if (parameter.writing == writing_t::in_place && elements && _is_numbers(table, row.element) && before.count == after.count)
+            if (parameter.writing == writing_t::in_place && elements && is_numbers(table, row.element) && before.count == after.count)
             {
+                *_wrote(served, writing_t::in_place, row.kind) += changed;
                 if (parameter.span)
                 {
                     const span_t<uint8_t> *span = static_cast<const span_t<uint8_t> *>(argument_bytes(served->call, index, sizeof(span_t<uint8_t>)));
@@ -1006,18 +1046,19 @@ namespace pyco_script
             }
             if (parameter.span || (parameter.writing == writing_t::by_element && elements && before.count == after.count))
             {
+                *_wrote(served, writing_t::by_element, row.kind) += changed;
                 for (uint32_t at = 0; at < after.count && stored; at++)
                 {
                     uint8_t *bytes = _take(served, size);
                     stored = _store(served, row.element, after.parts[at], bytes);
-                    // One no statement wrote is still the very value that was read, not only an equal one.
-                    if (stored && memcmp(static_cast<const void *>(&before.parts[at]), static_cast<const void *>(&after.parts[at]), sizeof(known_t)) != 0)
+                    if (stored && !_is_as_read(before.parts[at], after.parts[at]))
                     {
                         write_element(served->call, index, at, bytes, size);
                     }
                 }
                 return stored;
             }
+            *_wrote(served, writing_t::whole, row.kind) += 1;
             if (_is_scalar(row.kind))
             {
                 write(served->call, index, _scalar(table, parameter.type, after.bits));
@@ -1098,7 +1139,11 @@ namespace pyco_script
                 gives[at] = _value(&served, function.gives[at]);
                 going = !served.ended;
             }
-            if (served.ended)
+            if (served.ended && trap(context_of(call)).kind == trap_kind_t::out_of_memory)
+            {
+                raise_out_of_memory(call); // the script's function had none, and no more has this one (20)
+            }
+            else if (served.ended)
             {
                 raise(call, serving->offered->trap);
             }

@@ -136,14 +136,15 @@ namespace
         {
             pyco_script::source_files_t files = {.user_data = const_cast<pyco_script::differential::hosted_input_t *>(input), .list = _list, .read = _read};
             pyco_script::text_t root = {.data = input->files.data[0].path.data, .length = input->files.data[0].path.length};
-            hosted.compiled = pyco_script::compile(compiler, {.root = root, .files = files, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = pyco_script::compile_time::TEST_STEPS, .host = pyco_script::test_host::shared()}, &compiled);
+            hosted.compiled = pyco_script::compile(compiler, {.root = root, .files = files, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false, .compile_time_steps = pyco_script::compile_time::TEST_STEPS, .host = input->host != nullptr ? input->host : pyco_script::test_host::shared()}, &compiled);
             hosted.listed = hosted.compiled == pyco_script::compiled_t::refused && (pyco_script::diagnostic_count(compiler) != 0 || pyco_script::diagnostics_text(compiler).length != 0);
         }
         hosted.program = compiled != nullptr;
         hosted.compiled_at = pyco_script::core::allocation_count(tracking);
-        pyco_script::test_host::run_t run = {}; // what the test host's functions keep, on the heap whatever is refused
+        pyco_script::test_host::run_t run = {}; // what the host's functions keep, on the heap whatever is refused
+        void *kept = input->hosted != nullptr ? input->hosted->begin(input->hosted->user, 0) : &run;
         // From one register, so the call grows them and allocates, and a refusal can land inside it.
-        pyco_script::context_t *context = compiled && input->calls ? pyco_script::create_context({.allocator = allocator, .recursion_limit = 64, .step_budget = 20000, .register_capacity = 1, .user_data = &run}) : nullptr;
+        pyco_script::context_t *context = compiled && input->calls ? pyco_script::create_context({.allocator = allocator, .recursion_limit = 64, .step_budget = 20000, .register_capacity = 1, .user_data = kept}) : nullptr;
         hosted.context = context != nullptr;
         hosted.context_at = pyco_script::core::allocation_count(tracking);
         if (context)
@@ -212,6 +213,12 @@ bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, co
     if (!clean)
     {
         report->ended = "the whole run leaked";
+        return false;
+    }
+    if (input->compiles && whole.compiled != pyco_script::compiled_t::compiled)
+    {
+        report->ended = "the whole run doesn't compile, and the oracle's did (AQ777)";
+        report->compiled = static_cast<uint32_t>(whole.compiled);
         return false;
     }
     if (input->calls && whole.program && whole.status != pyco_script::call_status_t::returned && whole.status != pyco_script::call_status_t::trapped)

@@ -687,6 +687,7 @@ and what came. The wrong programs stay in the run's directory, `<name>=<answer>.
 | `expected_types` | 288 | a waiting constant where the place expects a type, an optional or a result of it |
 | `divide` | 21 | waiting constants under a division, a conversion and a shift's count |
 | `literals` | 1,038 | a literal at every place that gives one a type, also called for a constant |
+| `left_out` | 36 | a struct's literal by which of its fields it gives, in the order declared and in the other, at every place it is written, its values read from that place too; also called for a constant |
 | `lengths` | 730 | an array literal whose length waits for its place |
 | `distinct_literals` | 77 | a literal converted to a distinct type |
 | `mixed_literals` | 9 | a literal of a constant, a value, `none` and an optional |

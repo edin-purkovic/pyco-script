@@ -73,8 +73,9 @@ calls both with the same values, under an assertion that they gave and wrote the
 - **What a function may be:** a function, a method, a property's getter or setter or an event. It is `pure`, reads,
   writes or may call the script, and may raise the module's trap. Its parameters go by value, `&` or `&mutable`, or as a
   span, and one of them may be a function of the script's.
-- **What a value of the module's may be:** each scalar, a string, a vector, an enum, a handle, a struct with gaps
-  between its fields, an optional, a fixed array, an array and a map of these, and as a result alone `T or E`.
+- **What a value of the module's may be:** each scalar, a string, a vector, `quat`, `mat3`, `mat4`, an enum, a
+  handle, a struct with gaps between its fields, an optional, a fixed array, an array and a map of these, and as a
+  result alone `T or E`.
 - **The forms of a call** (`host_form_t`): its arguments locals, values made where the call stands, fields of a local or
   elements of arrays; in a loop, in a `defer`, on parameters lent on, in an inline function, through a parameter it was
   given to, in a generic's instance, in a method on the fields of `this`, and through an interface.

@@ -90,6 +90,7 @@ void codegen_stack_at_the_nesting_limit(pyco_script::test::context_t *context);
 
 // codegen/allocation_tests.cpp: coalescing, values live through loops, hoisting, and hints past r127.
 void coalescing_leaves_the_moves_a_shape_needs(pyco_script::test::context_t *context);
+void a_literal_writes_its_default_only_for_what_it_leaves_out(pyco_script::test::context_t *context);
 void entry_zeros_stand_in_for_zero_rows(pyco_script::test::context_t *context);
 void constants_are_read_in_place(pyco_script::test::context_t *context);
 void every_operation_has_a_slot_effect(pyco_script::test::context_t *context);

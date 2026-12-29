@@ -5,6 +5,7 @@
 #include "cases.h"
 
 #include "differential/differential.h"
+#include "differential/offered_module.h"
 #include "ir/programs.h"
 
 #include <pyco-script/src/compile_time/compile_time.h>
@@ -830,6 +831,17 @@ void generated_programs_run_alike(test::context_t *context)
         // The whole run held to the oracle's O0 outcome (AQ287), when the oracle passed it with its results whole.
         differential::hosted_input_t hosted = {.files = {.data = hosted_files.data, .count = hosted_files.count}, .calls = true, .results = {}, .result_count = program.main_result_count,
                                                .judged = report.check == oracle_check_t::none && (report.trap != ir::trap_t::none || report.results.count == program.main_result_count), .trap = report.trap, .result_bits = {}};
+        // What the oracle passed compiles whole, but for one that a limit or a constant's trap ends as it should.
+        hosted.compiles = report.check == oracle_check_t::none && !report.pressure_limited && report.constants_trapped + report.constants_limited == 0;
+        differential::offered_module_t offered;
+        if (program.module.count > 0)
+        {
+            core::string_builder_t words = {.bytes = {.allocator = context->allocator}};
+            PYCO_SCRIPT_REQUIRE(context, differential::make_offered_module(context->allocator, program.module.data, false, &offered, &words));
+            core::destroy(&words.bytes);
+            hosted.host = offered.offered.host;
+            hosted.hosted = &offered.hosted;
+        }
         for (uint32_t result = 0; result < program.main_result_count; result++)
         {
             hosted.results[result] = program.main_results[result];
@@ -847,6 +859,10 @@ void generated_programs_run_alike(test::context_t *context)
         for (uint32_t ending = 0; ending < PYCO_SCRIPT_COUNT_OF(ENDINGS) && refusal.ended != nullptr; ending++)
         {
             census.refusals[ending] += strcmp(refusal.ended, ENDINGS[ending]) == 0 ? 1 : 0;
+        }
+        if (program.module.count > 0)
+        {
+            differential::destroy(&offered);
         }
         core::destroy(&hosted_files);
         if (report.work.vm_ratio_most > ratio_most)

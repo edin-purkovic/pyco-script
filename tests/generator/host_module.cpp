@@ -46,6 +46,7 @@ namespace pyco_script
                 const function_t *scope; // whose parameters an expression may read; null for none
                 uint32_t expressions_most; // past which only leaves are drawn
                 bool fits;
+                uint32_t by_elements; // a bit for each parameter of `scope` that is written by its elements alone
             };
 
             // What an expression looks for among a function's parameters and their parts.
@@ -135,11 +136,23 @@ namespace pyco_script
             return _type(draw, {.kind = kind_t::function, .length = 1 + _below(draw, 2), .element = element, .key = key});
         }
 
+        // The type of one part of a value that has a fixed number of them (`part_count`).
+        static uint32_t _part_type(draw_t *draw, const type_t &row, uint32_t part)
+        {
+            const bool holds = row.kind == kind_t::fixed || row.kind == kind_t::matrix;
+            return row.kind == kind_t::structure ? draw->table->fields[draw->table->structures[row.index].first + part] : holds ? row.element : _type(draw, row.kind == kind_t::integer_vector ? kind_t::int32 : kind_t::float32);
+        }
+
         // A type of at most `depth` levels, of what the table has declared so far.
         static uint32_t _draw_type(draw_t *draw, uint32_t depth)
         {
             table_t *table = draw->table;
             const uint32_t drawn = _below(draw, depth > 0 ? 20 : 13);
+            if (drawn == 7 && _below(draw, 3) == 0) // `quat`, `mat3` and `mat4`
+            {
+                const uint32_t length = 2 + _below(draw, 3);
+                return length == 2 ? _type(draw, {.kind = kind_t::quaternion, .length = 4}) : _type(draw, {.kind = kind_t::matrix, .length = length, .element = _type(draw, {.kind = kind_t::vector, .length = length})});
+            }
             if (drawn == 7 || drawn == 8)
             {
                 return _type(draw, {.kind = drawn == 7 ? kind_t::vector : kind_t::integer_vector, .length = 2 + _below(draw, 3)});
@@ -236,12 +249,12 @@ namespace pyco_script
                 kept->seen = seen;
             }
             const type_t row = table->types[here->type];
-            const uint32_t parts = span || here->count == PATH_MOST ? 0 : row.kind == kind_t::structure ? table->structures[row.index].count : row.kind == kind_t::fixed || row.kind == kind_t::vector || row.kind == kind_t::integer_vector ? row.length : 0;
+            const uint32_t parts = span || here->count == PATH_MOST ? 0 : part_count(table, here->type);
             for (uint32_t part = 0; part < parts; part++)
             {
                 found_t inner = *here;
                 inner.path[inner.count++] = part;
-                inner.type = row.kind == kind_t::structure ? table->fields[table->structures[row.index].first + part] : row.kind == kind_t::fixed ? row.element : _type(draw, row.kind == kind_t::vector ? kind_t::float32 : kind_t::int32);
+                inner.type = _part_type(draw, row, part);
                 _seek(draw, want, type, &inner, false, kept);
             }
         }
@@ -267,7 +280,7 @@ namespace pyco_script
             {
                 const type_t row = table->types[type];
                 const uint32_t part = found.path[step];
-                type = row.kind == kind_t::structure ? table->fields[table->structures[row.index].first + part] : row.kind == kind_t::fixed ? row.element : _type(draw, row.kind == kind_t::vector ? kind_t::float32 : kind_t::int32);
+                type = _part_type(draw, row, part);
                 made = _add(draw, row.kind == kind_t::structure ? node_t::field : node_t::part, type, part, &made, 1);
             }
             return made;
@@ -348,13 +361,15 @@ namespace pyco_script
                 return count;
             case kind_t::vector:
             case kind_t::integer_vector:
+            case kind_t::quaternion:
+            case kind_t::matrix:
             case kind_t::fixed:
             case kind_t::optional:
             case kind_t::array:
                 count = row.kind == kind_t::optional ? 1 : row.kind == kind_t::array ? 1 + _below(draw, 3) : row.length;
                 for (uint32_t at = 0; at < count; at++)
                 {
-                    types[at] = row.kind == kind_t::vector ? _type(draw, kind_t::float32) : row.kind == kind_t::integer_vector ? _type(draw, kind_t::int32) : row.element;
+                    types[at] = row.kind == kind_t::optional || row.kind == kind_t::array ? row.element : _part_type(draw, row, at);
                 }
                 return count;
             case kind_t::map:
@@ -460,14 +475,16 @@ namespace pyco_script
         }
 
         // An index near the first few elements: a literal, or an int of the function's masked to 0 to 3. A fixed
-        // array's is always one that it has where it is a literal, since another is an error of the script's.
-        static uint32_t _index(draw_t *draw, const type_t &of)
+        // array's is always one that it has where it is a literal, since another is an error of the script's. `inside`,
+        // for one of 1 to 3 elements, is a literal three times in four, and 0 half of those times.
+        static uint32_t _index(draw_t *draw, const type_t &of, bool inside)
         {
             const uint32_t integer = _type(draw, kind_t::int32);
-            const uint32_t most = of.kind == kind_t::fixed ? of.length : 5;
+            const uint32_t most = of.kind == kind_t::fixed ? of.length : inside ? 3 : 5;
+            const uint32_t literal = inside && _below(draw, 2) == 0 ? 0 : _below(draw, most);
             found_t found;
-            uint32_t index = _add(draw, node_t::literal, integer, _below(draw, most), nullptr, 0);
-            if (_below(draw, 2) == 0 && _find(draw, want_t::itself, integer, &found))
+            uint32_t index = _add(draw, node_t::literal, integer, literal, nullptr, 0);
+            if (_below(draw, inside ? 4 : 2) == 0 && _find(draw, want_t::itself, integer, &found))
             {
                 const uint32_t read = _read(draw, found);
                 const uint32_t mask = _add(draw, node_t::literal, integer, 3, nullptr, 0);
@@ -592,7 +609,7 @@ namespace pyco_script
             if (drawn == 0 && _find(draw, want_t::elements, type, &found))
             {
                 parts[0] = _read(draw, found);
-                parts[1] = _index(draw, draw->table->types[found.type]);
+                parts[1] = _index(draw, draw->table->types[found.type], false);
                 parts[2] = _expression(draw, type, depth - 1);
                 return _add(draw, node_t::element_or, type, 0, parts, 3);
             }
@@ -657,7 +674,10 @@ namespace pyco_script
                 return _add(draw, node_t::handled, type, 0, parts, 1);
             case kind_t::enumeration:
                 return _literal(draw, type);
+            case kind_t::quaternion: // whose product is another (15)
+                return _below(draw, 2) == 0 ? _made(draw, type, depth) : _two(draw, _below(draw, 2) == 0 ? node_t::add : node_t::subtract, type, type, depth - 1);
             case kind_t::integer_vector:
+            case kind_t::matrix:
             case kind_t::structure:
             case kind_t::optional:
             case kind_t::fixed:
@@ -681,21 +701,22 @@ namespace pyco_script
             const type_t row = table->types[of.type];
             statement_t made = {.step = step_t::write, .parameter = parameter};
             const uint32_t drawn = _below(draw, 4);
+            const bool alone = (draw->by_elements >> parameter & 1) != 0;
             if (row.kind == kind_t::map && drawn > 0)
             {
                 made.step = drawn == 1 ? step_t::remove : step_t::insert;
                 made.at = _expression(draw, row.key, 0);
                 made.value = drawn == 1 ? 0 : _expression(draw, row.element, 2);
             }
-            else if (row.kind == kind_t::array && !of.span && drawn < 2)
+            else if (row.kind == kind_t::array && !of.span && !alone && drawn < 2)
             {
                 made.step = step_t::push;
                 made.value = _expression(draw, row.element, 2);
             }
-            else if (of.span || ((row.kind == kind_t::array || row.kind == kind_t::fixed) && drawn == 2))
+            else if (of.span || alone || ((row.kind == kind_t::array || row.kind == kind_t::fixed) && drawn == 2))
             {
                 made.step = step_t::write_element;
-                made.at = _index(draw, of.span ? type_t{.kind = kind_t::array} : row);
+                made.at = _index(draw, of.span ? type_t{.kind = kind_t::array} : row, of.span || alone);
                 made.value = _expression(draw, row.element, 2);
             }
             else
@@ -704,14 +725,14 @@ namespace pyco_script
                 while (made.path_count < PATH_MOST && _below(draw, 3) > 0)
                 {
                     const type_t at = table->types[type];
-                    const uint32_t parts = at.kind == kind_t::structure ? table->structures[at.index].count : at.kind == kind_t::fixed || at.kind == kind_t::vector || at.kind == kind_t::integer_vector ? at.length : 0;
+                    const uint32_t parts = part_count(table, type);
                     if (parts == 0)
                     {
                         break;
                     }
                     const uint32_t part = _below(draw, parts);
                     made.path[made.path_count++] = part;
-                    type = at.kind == kind_t::structure ? table->fields[table->structures[at.index].first + part] : at.kind == kind_t::fixed ? at.element : _type(draw, at.kind == kind_t::vector ? kind_t::float32 : kind_t::int32);
+                    type = _part_type(draw, at, part);
                 }
                 made.value = _expression(draw, type, 2);
             }
@@ -737,7 +758,11 @@ namespace pyco_script
         {
             static constexpr parameter_mode_t MODES[] = {parameter_mode_t::value, parameter_mode_t::value, parameter_mode_t::reference, parameter_mode_t::mutable_reference, parameter_mode_t::mutable_reference};
             parameter_t made = {.type = type, .mode = MODES[_below(draw, PYCO_SCRIPT_COUNT_OF(MODES))], .span = false, .writing = static_cast<writing_t>(_below(draw, 3)), .held = _below(draw, 3) == 0};
-            made.span = draw->table->types[type].kind == kind_t::array && made.mode != parameter_mode_t::value && _below(draw, 2) == 0;
+            if (made.mode == parameter_mode_t::mutable_reference && _below(draw, 3) == 0)
+            {
+                made.type = _type(draw, {.kind = kind_t::array, .element = _draw_type(draw, 1)}); // what a host writes most ways
+            }
+            made.span = draw->table->types[made.type].kind == kind_t::array && made.mode != parameter_mode_t::value && _below(draw, 2) == 0;
             made.held = made.held && !made.span && made.writing != writing_t::in_place;
             return made;
         }
@@ -749,9 +774,20 @@ namespace pyco_script
             draw->scope = function;
             function->first = table->statement_count;
             uint32_t written = 0;
+            draw->by_elements = 0;
             for (uint32_t at = 0; at < function->parameter_count; at++)
             {
-                written += function->parameters[at].mode == parameter_mode_t::mutable_reference ? 1 : 0;
+                parameter_t *parameter = &function->parameters[at];
+                const bool writes = parameter->mode == parameter_mode_t::mutable_reference;
+                written += writes ? 1 : 0;
+                if (writes && !parameter->span && table->types[parameter->type].kind == kind_t::array && _below(draw, 2) == 0)
+                {
+                    // By its elements alone, so the block it stands in is written, which another variable may share
+                    // (AQ775: among pushes and whole writes, hardly one was).
+                    draw->by_elements |= 1u << at;
+                    parameter->writing = is_numbers(table, table->types[parameter->type].element) && _below(draw, 3) > 0 ? writing_t::in_place : writing_t::by_element;
+                    parameter->held = parameter->held && parameter->writing != writing_t::in_place;
+                }
             }
             const uint32_t steps = written == 0 ? 0 : 1 + _below(draw, 4);
             const uint32_t raises_at = function->raises ? _below(draw, steps + 1) : NONE;
@@ -1134,6 +1170,12 @@ namespace pyco_script
             case kind_t::integer_vector:
                 _say(writer, "ivec%u", row.length);
                 return;
+            case kind_t::quaternion:
+                _say(writer, "quat");
+                return;
+            case kind_t::matrix:
+                _say(writer, "mat%u", row.length);
+                return;
             case kind_t::text:
                 _say(writer, "string");
                 return;
@@ -1300,6 +1342,17 @@ namespace pyco_script
             return nullptr;
         }
 
+        // A part of a value of `kind`: an element, a column or a component.
+        static void _write_part(writer_t *writer, kind_t kind, uint32_t part)
+        {
+            if (kind == kind_t::fixed || kind == kind_t::matrix)
+            {
+                _say(writer, kind == kind_t::fixed ? "[%u]" : ".c%u", part);
+                return;
+            }
+            _say(writer, ".%c", "xyzw"[part]);
+        }
+
         // An expression, each operation in parentheses. A literal of an array, a map, a fixed array or an optional is
         // given its type by its type's helper, but where it stands in another literal, which gives it one.
         static void _write_expression(writer_t *writer, uint32_t index, bool inside)
@@ -1344,12 +1397,7 @@ namespace pyco_script
                 return;
             case node_t::part:
                 _write_expression(writer, row.parts[0], false);
-                if (table->types[table->expressions[row.parts[0]].type].kind == kind_t::fixed)
-                {
-                    _say(writer, "[%u]", static_cast<uint32_t>(row.bits));
-                    return;
-                }
-                _say(writer, ".%c", "xyzw"[row.bits]);
+                _write_part(writer, table->types[table->expressions[row.parts[0]].type].kind, static_cast<uint32_t>(row.bits));
                 return;
             case node_t::length:
                 _write_expression(writer, row.parts[0], false);
@@ -1471,7 +1519,7 @@ namespace pyco_script
                 writer->text->needed[row.type] = true;
                 _say(writer, "own_t%u(", row.type);
             }
-            if (type.kind == kind_t::structure || type.kind == kind_t::vector || type.kind == kind_t::integer_vector)
+            if (!list && type.kind != kind_t::optional)
             {
                 _write_type(writer, row.type);
             }
@@ -1549,14 +1597,10 @@ namespace pyco_script
                         _say(writer, ".a_%u", row.path[step]);
                         type = table->fields[table->structures[at.index].first + row.path[step]];
                     }
-                    else if (at.kind == kind_t::fixed)
-                    {
-                        _say(writer, "[%u]", row.path[step]);
-                        type = at.element;
-                    }
                     else
                     {
-                        _say(writer, ".%c", "xyzw"[row.path[step]]);
+                        _write_part(writer, at.kind, row.path[step]);
+                        type = at.element; // read on only in a fixed array and a matrix, whose parts have parts
                     }
                 }
                 _say(writer, " = ");
@@ -1953,6 +1997,21 @@ namespace pyco_script
             }
         }
 
+        // Whether an array or a span is written by its elements alone, so it is worth having some.
+        static bool _is_written_by_elements(const table_t *table, const function_t &function, uint32_t parameter)
+        {
+            uint32_t elements = 0;
+            uint32_t others = 0;
+            for (uint32_t at = function.first; at < function.first + function.count; at++)
+            {
+                const statement_t &row = table->statements[at];
+                const bool writes = row.step != step_t::raise && row.parameter == parameter;
+                elements += writes && row.step == step_t::write_element ? 1 : 0;
+                others += writes && row.step != step_t::write_element ? 1 : 0;
+            }
+            return table->types[function.parameters[parameter].type].kind == kind_t::array && elements > 0 && others == 0;
+        }
+
         bool write_host_pair(core::string_builder_t *out, test::random_t *random, module_text_t *text, table_t *table, uint32_t number, uint32_t index, uint32_t form, bool raises)
         {
             const uint32_t type_count = table->type_count;
@@ -1995,6 +2054,10 @@ namespace pyco_script
                     continue;
                 }
                 values[at] = fuse ? _add(&draw, node_t::literal, parameter.type, raises ? _FUSE : _below(&draw, 9), nullptr, 0) : _expression(&draw, parameter.type, 2);
+                while (draw.fits && _is_written_by_elements(table, function, at) && table->expressions[values[at]].node != node_t::made)
+                {
+                    values[at] = _made(&draw, parameter.type, 2);
+                }
                 const bool receiver = at == 0 && (function.role == role_t::method || function.role == role_t::getter);
                 written[at] = of == host_form_t::temporaries && parameter.mode != parameter_mode_t::mutable_reference && !parameter.span && !receiver ? values[at] : NONE;
             }

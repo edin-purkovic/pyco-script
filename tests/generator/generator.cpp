@@ -10853,8 +10853,9 @@ namespace pyco_script
             state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the reach family is
         }
 
-        // Each of the host family's functions called by `main` with an `int`, 0 its right answer; one that raises,
-        // where `raising`, as `main`'s last call.
+        // Each of the host family's functions called by `main` with an `int`, 0 its right answer, and again with
+        // another, which may take another way through the module's function; one that raises, where `raising`, as
+        // `main`'s last call.
         static void _call_host(_state_t *state, bool raising)
         {
             uint64_t before = state->out.bytes.count;
@@ -10871,13 +10872,16 @@ namespace pyco_script
                 {
                     continue;
                 }
-                _write_indent(state);
-                uint32_t first = _here(state);
-                _write_name(state, "assert(h_", state->host_pairs[index]);
-                _write(state, "(");
-                _expression(state, ir::TYPE_INT32, 0);
-                _write(state, ") == 0)\n");
-                _record(state, first, range_kind_t::statement, {});
+                for (uint32_t call = 0; call < (raising ? 1u : 2u) && state->kept; call++)
+                {
+                    _write_indent(state);
+                    uint32_t first = _here(state);
+                    _write_name(state, "assert(h_", state->host_pairs[index]);
+                    _write(state, "(");
+                    _expression(state, ir::TYPE_INT32, 0);
+                    _write(state, ") == 0)\n");
+                    _record(state, first, range_kind_t::statement, {});
+                }
             }
             state->unbudgeted += state->out.bytes.count - before;
         }

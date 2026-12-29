@@ -105,6 +105,8 @@ void a_host_calls_every_program_alike(pyco_script::test::context_t *context);
 void the_walk_sees_each_difference(pyco_script::test::context_t *context);
 // module_tests.cpp: the module a program's host is drawn with (plans/007-boundary 07-4).
 void the_host_family_draws_every_pair(pyco_script::test::context_t *context);
+void a_lent_value_is_written_in_every_way(pyco_script::test::context_t *context);
+void a_module_refused_memory_ends_its_entry(pyco_script::test::context_t *context);
 void a_module_that_does_otherwise_is_found(pyco_script::test::context_t *context);
 void a_call_that_raises_ends_its_program(pyco_script::test::context_t *context);
 void a_call_let_go_at_one_level_is_found(pyco_script::test::context_t *context);

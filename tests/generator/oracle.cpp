@@ -1382,6 +1382,7 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
     {
         _judge_unnamed(allocator, program, {.data = files.data, .count = files.count}, report);
     }
+    report->wrote = program->module.count > 0 ? module.runs[differential::HOSTED_RUN_VM].wrote : drawn_module::writings_t{};
     _give_back(program, &module);
     interpreter::destroy(&optimized_run);
     interpreter::destroy(&built_run);

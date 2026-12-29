@@ -37,6 +37,8 @@ namespace pyco_script
             float64,
             vector,         // `length` floats, 2 to 4
             integer_vector, // `length` ints
+            quaternion,     // `length` floats, 4, the last 1 in its default
+            matrix,         // `length` columns, 3 or 4, each of `element`, a vector of as many; its default the identity
             text,           // `string`
             structure,      // the table's struct `index`, `game.s_<index>`
             enumeration,    // its enum `index`, `game.e_<index>`
@@ -48,6 +50,7 @@ namespace pyco_script
             function,       // of the script's, given to a host's function: from `length` of `key` to `element`, 1 or 2 of them
             result,         // `element or key`, what a function that can fail gives: its one result
         };
+        constexpr uint32_t KIND_COUNT = static_cast<uint32_t>(kind_t::result) + 1;
 
         struct type_t
         {
@@ -83,7 +86,7 @@ namespace pyco_script
             literal = 0,  // a number, a bool, an enum's case by its place, a handle, or a text of the table's (`bits`)
             parameter,    // the parameter `bits`, whole
             field,        // field `bits` of the struct [0]
-            part,         // part `bits` of the vector or the fixed array [0]
+            part,         // part `bits` of the vector, the quaternion, the matrix or the fixed array [0]
             length,       // of the string, the array, the span, the fixed array or the map [0], an int
             element_or,   // the element [1] of the array, the span or the fixed array [0], or [2] where it has none
             entry_or,     // what the map [0] has for the key [1], or [2]
@@ -91,7 +94,7 @@ namespace pyco_script
             sum,          // each of the ints of the array, the span or the fixed array [0] added to [1], wrapping
             opposite,     // `!`
             inverted,     // `~`
-            add,          // of two floats, or of two float vectors
+            add,          // of two floats, or of two float vectors; of two quaternions, as `subtract` is
             subtract,
             multiply,
             wrapping_add, // of two integers of one type
@@ -167,6 +170,15 @@ namespace pyco_script
             whole = 0,  // `write` or `write_bytes`, all of it once the function has worked it out
             in_place,   // where it stands, for a type that holds no string, array or map; else whole
             by_element, // each element that changed, by `write_element`, for what has elements and as many as before
+        };
+        constexpr uint32_t WRITING_COUNT = static_cast<uint32_t>(writing_t::by_element) + 1;
+
+        // What a run's calls wrote into what they were lent, by the way it was written and by its type's kind, a span
+        // as its array: of an array or a fixed array the elements that came to be others, of anything else one a
+        // write. A number can only be written whole.
+        struct writings_t
+        {
+            uint32_t count[WRITING_COUNT][KIND_COUNT];
         };
 
         struct parameter_t
@@ -295,9 +307,15 @@ namespace pyco_script
         // What a type takes in the host's memory, as a C++ struct of its fields does.
         layout_t layout_of_type(const table_t *table, uint32_t type);
         uint32_t field_offset(const table_t *table, uint32_t structure, uint32_t field);
+        // The parts a value of a type always has: a struct's fields, a fixed array's elements, a vector's and a
+        // quaternion's components and a matrix's columns; 0 for any other.
+        uint32_t part_count(const table_t *table, uint32_t type);
         uint32_t result_offset(const table_t *table, uint32_t type); // where what a `T or E` holds begins
         // Whether nothing in a type is a string, an array or a map, so its bytes are the whole of it.
         bool is_plain(const table_t *table, uint32_t type);
+        // Whether it is numbers alone, a vector or a struct of those, whose elements a function may write where an
+        // array has them.
+        bool is_numbers(const table_t *table, uint32_t type);
         // A type as a script writes it, into `text` of `room` bytes, whole as the host's rows name it.
         constexpr uint32_t SPELLED_MOST = 160;
         void spell(const table_t *table, uint32_t type, char *text, uint32_t room);
@@ -314,6 +332,7 @@ namespace pyco_script
             uint32_t told_length;
             uint32_t told_room;
             bool refused; // the allocator had no room for more
+            writings_t wrote;
         };
 
         void begin(run_t *run, const allocator_t *allocator); // with nothing written or told, whatever it held

@@ -33,7 +33,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .codes = {.allocator = allocator}, .places = {.allocator = allocator}, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .constants_limited = 0, .constant_steps = 0, .made = 0, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .codes = {.allocator = allocator}, .places = {.allocator = allocator}, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .constants_unrun = 0, .constants_limited = 0, .constant_steps = 0, .made = 0, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -917,6 +917,14 @@ static _marked_run_t _marker_run(const allocator_t *allocator, const generator::
             {
                 marked.ended = _marker_t::limited;
             }
+            else if (generated != differential::compared_t::alike)
+            {
+                // A program that calls a host is run beside its bytecode, which a pressure function's E9909 leaves it
+                // without (AQ782): a run its own limit kept from being made places nothing, as one a limit ended.
+                oracle_report_t pressed = empty_report(allocator);
+                marked.ended = _pressure_limited(allocator, program, &built, &pressed) ? _marker_t::limited : _marker_t::unbuilt;
+                destroy(&pressed);
+            }
             interpreter::destroy(&run);
         }
         destroy(&built);
@@ -1060,7 +1068,9 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
 
 // Judges the program whose constants `trapped` met E1802, or E9903 for their work (AQ593), by its twin with them
 // written as their calls, into `report`: the twin's report, a constant run counted each, and `holds` when the twin's O0
-// run does not trap with the kind the first constant's E1802 names, or did too little for its E9903.
+// run does not trap with the kind the first constant's E1802 names, or did too little for its E9903. A twin whose
+// pressure function meets E9909 has no such run (AQ782): its marked runs, on the IR alone where the program calls no
+// host, hold it by themselves.
 static void _judge_constants_trapped(const allocator_t *allocator, const generator::program_t *program, core::array_t<_constant_trap_t> *trapped, oracle_report_t *report, oracle_fault_t fault)
 {
     generator::program_t twin = {};
@@ -1108,12 +1118,13 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
     destroy(report);
     *report = judged;
     report->constants_trapped += errors - limited;
+    report->constants_unrun += named != ir::trap_t::none && report->pressure_limited ? 1 : 0;
     report->constants_limited += limited;
     if (report->check != oracle_check_t::none)
     {
         PYCO_SCRIPT_UNUSED(core::append(&report->detail, core::text(" (Q11: the program with its trapping constants written as their calls)")));
     }
-    else if (named != ir::trap_t::none && report->trap != named && !_limit_trap(report->trap))
+    else if (named != ir::trap_t::none && !report->pressure_limited && report->trap != named && !_limit_trap(report->trap))
     {
         core::string_builder_t difference = {.bytes = {.allocator = allocator}};
         core::string_view_t ran = report->trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(report->trap);

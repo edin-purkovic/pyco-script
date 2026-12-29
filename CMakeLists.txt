@@ -1,7 +1,7 @@
 # Pyco Script: one static library, `pyco_script`, with one public header, <pyco-script/pyco_script.h>, and the same for
-# C and what can call it, <pyco-script/pyco_script_c.h>. When Pyco Script
-# is the top-level project it also builds its test suites; a host that adds it with add_subdirectory gets the library
-# alone.
+# C and what can call it, <pyco-script/pyco_script_c.h>. Where it is asked for (PYCO_SCRIPT_BUILD_C_LIBRARY), a shared
+# library of the C functions too, `pyco_script_c`. When Pyco Script is the top-level project it also builds its test
+# suites; a host that adds it with add_subdirectory gets the library alone.
 #
 #   cmake --preset debug && cmake --build --preset debug && ctest --preset debug
 #
@@ -33,6 +33,7 @@ else()
 endif()
 
 option(PYCO_SCRIPT_BUILD_TESTS "Build Pyco Script's test suites" ${PYCO_SCRIPT_MAIN_PROJECT})
+option(PYCO_SCRIPT_BUILD_C_LIBRARY "Build pyco_script_c, a shared library of pyco_script_c.h's functions alone, for languages that can't link a static one" OFF)
 if(PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION)
     # Never cached here, so every later configure still finds it unset and stays by configuration; a host's
     # -DPYCO_SCRIPT_ASSERTS=ON or OFF caches it, and then it holds in every configuration. ON here says that some
@@ -91,6 +92,10 @@ function(pyco_script_add_module module)
     # machine that built it, and two builds of one source at two places are alike (AQ759).
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(pyco-script-${module} PRIVATE "-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=")
+    endif()
+    # The shared library is made of the same objects, which must then run wherever they are loaded.
+    if(PYCO_SCRIPT_BUILD_C_LIBRARY)
+        set_target_properties(pyco-script-${module} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endif()
     # The library alone is measured (plans/003 10 R5): its modules carry the profile's counters and the coverage
     # mapping, and the tests, built without them, are not counted.
@@ -279,6 +284,11 @@ target_include_directories(pyco_script PUBLIC
 target_compile_features(pyco_script PUBLIC cxx_std_20)
 set_target_properties(pyco_script PROPERTIES LINKER_LANGUAGE CXX)
 pyco_script_configure_target(pyco_script)
+
+# The C functions as a shared library, `pyco_script_c`, only where it is asked for.
+if(PYCO_SCRIPT_BUILD_C_LIBRARY)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_script_c_library.cmake")
+endif()
 
 # The switch's library (plans/003 11 R6): on `release`, a second VM object library compiled with the switch, D8's
 # fallback, which MSVC always builds, and a second archive of it and every other module's objects, so the benchmarks

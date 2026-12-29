@@ -2156,12 +2156,19 @@ namespace pyco_script
                     _write_argument(&writer, function.parameters[0], 0, {.before = "a", .after = "", .written = written}, false);
                     _say(&writer, "\n    set.p_%u = r0\n", index);
                 }
-                // What each gave and wrote, held alike by `==`, and one time in four by their text, which tells `-0.0`
-                // from `0.0` and one order of a map's entries from another.
+                // What each gave and wrote, held alike by `==`, or where that says no by their text, which reads a NaN
+                // as every other (AQ783: a function called over and over grows a float past its type); and one time
+                // in four by their text alone, which tells `-0.0` from `0.0` and one order of a map's entries from
+                // another.
                 for (uint32_t at = 0; at < taken.result_count; at++)
                 {
                     const bool as_text = _below(&draw, 4) == 0;
-                    _say(&writer, as_text ? "    if \"{r%u}\" != \"{s%u}\" {\n        return %u\n    }\n" : "    if r%u != s%u {\n        return %u\n    }\n", at, at, at + 1);
+                    if (!as_text)
+                    {
+                        _say(&writer, "    if r%u != s%u && \"{r%u}\" != \"{s%u}\" {\n        return %u\n    }\n", at, at, at, at, at + 1);
+                        continue;
+                    }
+                    _say(&writer, "    if \"{r%u}\" != \"{s%u}\" {\n        return %u\n    }\n", at, at, at + 1);
                 }
                 for (uint32_t at = 0; at < function.parameter_count && !event; at++)
                 {
@@ -2172,15 +2179,20 @@ namespace pyco_script
                     const bool as_text = _below(&draw, 4) == 0;
                     const char *one = of == host_form_t::fields || of == host_form_t::method ? "held.a" : of == host_form_t::elements ? "x" : "a";
                     const char *other = of == host_form_t::fields || of == host_form_t::method ? "kept.a" : of == host_form_t::elements ? "y" : "b";
-                    _say(&writer, as_text ? "    if \"{%s%u}\" != \"{%s%u}\" {\n        return %u\n    }\n" : "    if %s%u != %s%u {\n        return %u\n    }\n", one, at, other, at, at + 10);
+                    if (!as_text)
+                    {
+                        _say(&writer, "    if %s%u != %s%u && \"{%s%u}\" != \"{%s%u}\" {\n        return %u\n    }\n", one, at, other, at, one, at, other, at, at + 10);
+                        continue;
+                    }
+                    _say(&writer, "    if \"{%s%u}\" != \"{%s%u}\" {\n        return %u\n    }\n", one, at, other, at, at + 10);
                 }
                 for (uint32_t at = 0; at < function.parameter_count; at++)
                 {
                     if (function.parameters[at].mode == parameter_mode_t::mutable_reference && !is_plain(table, function.parameters[at].type))
                     {
-                        _say(&writer, "    if (d%u != ", at);
+                        _say(&writer, "    e%u := ", at);
                         _write_expression(&writer, values[at], false);
-                        _say(&writer, ") {\n        return %u\n    }\n", at + 20);
+                        _say(&writer, "\n    if d%u != e%u && \"{d%u}\" != \"{e%u}\" {\n        return %u\n    }\n", at, at, at, at, at + 20);
                     }
                 }
                 _say(&writer, "    return 0\n}\n\n");

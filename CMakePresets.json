@@ -13,19 +13,19 @@
       "name": "debug",
       "inherits": "base",
       "displayName": "Debug: no optimization, asserts on",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "510", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "510", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_BUILD_C_LIBRARY": "ON" }
     },
     {
       "name": "dev",
       "inherits": "base",
       "displayName": "Dev: optimized (-O2) with debug info, asserts on",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "150", "CMAKE_BUILD_TYPE": "RelWithDebInfo", "PYCO_SCRIPT_ASSERTS": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "150", "CMAKE_BUILD_TYPE": "RelWithDebInfo", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_BUILD_C_LIBRARY": "ON" }
     },
     {
       "name": "release",
       "inherits": "base",
       "displayName": "Release: optimized (-O3), asserts off",
-      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "120", "CMAKE_BUILD_TYPE": "Release", "PYCO_SCRIPT_ASSERTS": "OFF" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "120", "CMAKE_BUILD_TYPE": "Release", "PYCO_SCRIPT_ASSERTS": "OFF", "PYCO_SCRIPT_BUILD_C_LIBRARY": "ON" }
     },
     {
       "name": "sanitize",

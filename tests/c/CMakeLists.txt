@@ -6,6 +6,8 @@
 # - pyco-script-c-names: the header held to pyco_script.h by name, the library's symbols and the host's to the header,
 #   and its version to version.txt (names.py), with a self-test of planted faults.
 # - pyco-script-c-header-alone: the header by itself in each version of C and C++ it is for, with every warning.
+# - pyco-script-c-shared: the shared library, on the presets that build it, by what it shows and needs and by a host in
+#   Python, which links nothing (shared.py).
 # - pyco-script-c-alias and pyco-script-c-alias-cpp: a struct of the C header read by the library's own type, both
 #   optimized as one program (alias.c).
 
@@ -40,6 +42,17 @@ if(Python3_FOUND)
     endif()
     add_test(NAME pyco-script-c-names COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/names.py" ${headers} ${symbols})
     add_test(NAME pyco-script-c-names-self-test COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/names.py" ${headers} --self-test)
+    # A library with an instrument's runtime in it is loaded by no program that hasn't the runtime itself.
+    if(TARGET pyco_script_c AND NOT PYCO_SCRIPT_SANITIZE AND NOT PYCO_SCRIPT_COVERAGE)
+        set(readers)
+        if(CMAKE_NM AND NOT WIN32)
+            find_program(PYCO_SCRIPT_NEEDS NAMES otool readelf)
+            set(readers "--nm=${CMAKE_NM}" "--needs=$<$<BOOL:${PYCO_SCRIPT_NEEDS}>:${PYCO_SCRIPT_NEEDS}>")
+        endif()
+        add_test(NAME pyco-script-c-shared
+            COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/shared.py" "${PROJECT_SOURCE_DIR}/pyco-script/pyco_script_c.h"
+                "$<TARGET_FILE:pyco_script_c>" ${readers} "--lldb=${PYCO_SCRIPT_LLDB}")
+    endif()
 endif()
 
 add_test(NAME pyco-script-c-header-alone

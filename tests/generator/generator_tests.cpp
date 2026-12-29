@@ -309,6 +309,7 @@ struct _census_t
     uint64_t pairs[generator::PLACE_COUNT][generator::USE_COUNT]; // the places family's, by the place and the use
     uint64_t cycles[generator::CYCLE_STEP_COUNT][2][2];
     uint64_t constants_trapped; // Q11's constants met E1802, each held to its call's run
+    uint64_t constants_unrun;   // programs whose call's run E9909 kept from being made (AQ782)
     uint64_t constants_limited; // and those met E9903 for their work, each held to its call's (AQ593)
     uint64_t constant_steps_most; // the most a program's constants ran at compile time (006/05 R4)
     uint64_t made;                // programs held to themselves with no constant held whole (006/05 R16)
@@ -384,6 +385,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
         census->twin_outcomes[index] += report->twin_outcomes[index];
     }
     census->constants_trapped += report->constants_trapped;
+    census->constants_unrun += report->constants_unrun;
     census->constants_limited += report->constants_limited;
     census->made += report->made;
     census->constant_steps_most = report->constant_steps > census->constant_steps_most ? report->constant_steps : census->constant_steps_most;
@@ -507,8 +509,8 @@ static void _print_census(const char *program_name, const _census_t *census)
         core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(index));
         printf("%s %.*s %llu", index > 0 ? "," : "", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->constructs[index]));
     }
-    printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu, and E9903, each held to its call's work (AQ593): %llu; the most steps a program's constants ran, %llu of the tests' %llu; held again with their constants made by code (R16): %llu", program_name,
-           static_cast<unsigned long long>(census->constants_trapped), static_cast<unsigned long long>(census->constants_limited), static_cast<unsigned long long>(census->constant_steps_most), static_cast<unsigned long long>(compile_time::TEST_STEPS),
+    printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu (in %llu programs E9909 kept that run from being made, AQ782), and E9903, each held to its call's work (AQ593): %llu; the most steps a program's constants ran, %llu of the tests' %llu; held again with their constants made by code (R16): %llu", program_name,
+           static_cast<unsigned long long>(census->constants_trapped), static_cast<unsigned long long>(census->constants_unrun), static_cast<unsigned long long>(census->constants_limited), static_cast<unsigned long long>(census->constant_steps_most), static_cast<unsigned long long>(compile_time::TEST_STEPS),
            static_cast<unsigned long long>(census->made));
     printf("\n");
     PYCO_SCRIPT_UNUSED(_print_pairs(program_name, census->pairs, census->cycles)); // a run may draw too few to meet each
@@ -1742,7 +1744,14 @@ void every_production_compiles(test::context_t *context)
         _measure_production_needs(context, options);
         return;
     }
-    _every_production(context, test::seed(context), test::iterations(context, 400));
+    _every_production(context, test::seed(context), test::iterations(context, 200));
+}
+
+void every_production_compiles_from_another_seed(test::context_t *context)
+{
+    // As many programs again, in a case of their own: the two as one had grown past half its limit on sanitize.
+    test::random_t random = {.state = test::seed(context)};
+    _every_production(context, test::next(&random), test::iterations(context, 200));
 }
 
 void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)
@@ -2453,6 +2462,42 @@ void the_oracle_reports_each_fault(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, held);
         destroy(&report);
         generator::destroy(&placed);
+    }
+    // AQ782: the same beside a pressure function past its frame, whose E9909 keeps the twin from running: a constant
+    // that traps as its call does passes, and one after an assertion whose call traps is `holds` still.
+    static const placed_t PRESSED[] = {
+        {"    assert(R_2 == f_1(1))\n    return f_9(3)\n}\n\nR_2 :: f_1(1)\n", oracle_fault_t::none, oracle_check_t::none, ir::trap_t::none},
+        {"    assert(R_2 == f_1(1))\n    return f_9(3)\n}\n\nR_2 :: f_1(1)\n", oracle_fault_t::constant_trap, oracle_check_t::holds, ir::trap_t::none},
+        {"    assert(R_1 == f_1(1))\n    assert(R_2 == f_1(1))\n    return f_9(3)\n}\n\nR_1 :: f_1(0)\nR_2 :: f_1(1)\n", oracle_fault_t::none, oracle_check_t::holds, ir::trap_t::none},
+    };
+    for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(PRESSED); which++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = core::append(&text, core::text("f_9 :: function(x int) int {\n"));
+        for (uint32_t value = 0; value < 300; value++)
+        {
+            written = written && core::append(&text, core::text("    v_")) && core::append_unsigned(&text, value) && core::append(&text, core::text(" := wrapping_add(x, ")) && core::append_unsigned(&text, value) && core::append(&text, core::text(")\n"));
+        }
+        written = written && core::append(&text, core::text("    _ = f_1(0)\n    return 0"));
+        for (uint32_t value = 0; value < 300; value++)
+        {
+            written = written && core::append(&text, core::text(" ^ v_")) && core::append_unsigned(&text, value);
+        }
+        written = written && core::append(&text, core::text("\n}\n\n")) && core::append(&text, core::text(F_1)) && core::append(&text, core::text(PRESSED[which].body)) && core::append(&text, core::text("\n# pressure: f_9\n"));
+        PYCO_SCRIPT_REQUIRE(context, written);
+        generator::program_t beside = {};
+        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::view(&text), &beside));
+        oracle_report_t report = {};
+        judge(context->allocator, &beside, &report, PRESSED[which].fault);
+        const bool held = report.check == PRESSED[which].check && (report.check != oracle_check_t::none || (report.pressure_limited && report.constants_trapped == 1 && report.constants_unrun == 1));
+        if (!held)
+        {
+            printf("AQ782's program %u judged %s: %.*s\n", which, oracle_check_name(report.check), static_cast<int>(report.detail.bytes.count), report.detail.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        destroy(&report);
+        generator::destroy(&beside);
+        core::destroy(&text.bytes);
     }
     generator::program_t other = {};
     PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("f_1 :: function(x int) int {\n    return x + 2147483647\n}\n\nmain :: function() int {\n    return C\n}\n\nC :: f_1(1)\n"), &other));

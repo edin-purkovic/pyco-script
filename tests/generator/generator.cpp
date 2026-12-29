@@ -8717,15 +8717,16 @@ namespace pyco_script
             _record(state, first, range_kind_t::expression, ir::TYPE_INT32);
         }
 
-        // `f_p(v_a int) int`: `count` values live across a call, then read. From 4 values on, the registers past r127
-        // are met as a full frame meets them (AQ25): the first values are folded into one, read last there, so the low
-        // registers they held are free; then a value carried round a loop starts from a value still live after it, and
-        // a value converted for free to int64 is read and dies, each hinted to a register a live value holds. Its
-        // values are named `_v_<n>`, which no unused rule meets, and each statement and each read is a range, so the
-        // reducer takes a read to zero and then its declaration away (R4, AQ26).
+        // `f_p(v_a int) int`: `count` values live across a call of the drawn function at `helper`, then read. From 4
+        // values on, the registers past r127 are met as a full frame meets them (AQ25): the first values are folded
+        // into one, read last there, so the low registers they held are free; then a value carried round a loop starts
+        // from a value still live after it, and a value converted for free to int64 is read and dies, each hinted to a
+        // register a live value holds. Its values are named `_v_<n>`, which no unused rule meets, and each statement
+        // and each read is a range, so the reducer takes a read to zero and then its declaration away (R4, AQ26).
         static void _write_pressure(_state_t *state, uint32_t index, uint32_t helper, uint32_t count)
         {
             const _function_t function = state->functions.data[index];
+            const _function_t called = state->functions.data[helper]; // as it is written, so with what it calls (AQ781)
             uint32_t first = _here(state);
             state->current = index;
             uint32_t marked = state->scope.count;
@@ -8746,7 +8747,7 @@ namespace pyco_script
                 _record(state, statement, range_kind_t::statement, {});
             }
             _write(state, "    _ = ");
-            _write_name(state, "f_", helper);
+            _write_callee(state, called);
             _write(state, "(1)\n");
             uint32_t folded = count >= 4 ? 2 + _below(state, count / 2) : 0;
             uint32_t sum = 0;
@@ -10987,7 +10988,7 @@ namespace pyco_script
                 _function_t pressure = {.number = _name(state), .module = 0, .exported = false, .recursive = false, .parameter_count = 1, .parameters = {ir::TYPE_INT32}, .modes = {}, .result_count = 1, .results = {ir::TYPE_INT32}};
                 _add_function(state, pressure);
                 state->pressure_number = pressure.number;
-                _write_pressure(state, state->functions.count - 1, helper.number, _pressure_count(state));
+                _write_pressure(state, state->functions.count - 1, state->functions.count - 2, _pressure_count(state));
             }
             // `main`, its results one to three, calling what came before.
             state->current = UINT32_MAX;

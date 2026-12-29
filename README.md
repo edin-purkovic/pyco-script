@@ -339,6 +339,16 @@ add_subdirectory(path/to/your/clone)
 target_link_libraries(my_host PRIVATE pyco_script)
 ```
 
+A language that loads a library and can't link one, as C#, Python and Java, takes the C functions as a shared library,
+which is built where it is asked for and shows nothing else:
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DPYCO_SCRIPT_BUILD_TESTS=OFF -DPYCO_SCRIPT_BUILD_C_LIBRARY=ON
+cmake --build build --target pyco_script_c
+```
+
+[`tests/c/shared.py`](tests/c/shared.py) is a host in Python over it, its types made from the header.
+
 Without CMake, compile as C++20 with the repository's root and `pyco-script/config/` on the include path: the header
 includes `pyco_script_config.h`, the library's compile-time constants, which a host may replace with a copy of its own.
 

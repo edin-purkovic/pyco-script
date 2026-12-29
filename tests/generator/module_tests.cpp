@@ -109,6 +109,32 @@ static bool _changed(test::random_t *random, drawn_module::table_t *table)
     return false;
 }
 
+// The arrays a module's functions are lent by `&mutable`, not as a span, and write more than once, into `several`, and
+// those of them written by their elements and no other way, into `alone`.
+static void _count_by_elements(const drawn_module::table_t &table, uint32_t *several, uint32_t *alone)
+{
+    for (uint32_t index = 0; index < table.function_count; index++)
+    {
+        const drawn_module::function_t &function = table.functions[index];
+        for (uint32_t parameter = 0; parameter < function.parameter_count; parameter++)
+        {
+            const drawn_module::parameter_t &lent = function.parameters[parameter];
+            uint32_t elements = 0;
+            uint32_t writes = 0;
+            for (uint32_t at = function.first; at < function.first + function.count; at++)
+            {
+                const drawn_module::statement_t &statement = table.statements[at];
+                const bool into = statement.step != drawn_module::step_t::raise && statement.parameter == parameter;
+                writes += into ? 1 : 0;
+                elements += into && statement.step == drawn_module::step_t::write_element ? 1 : 0;
+            }
+            const bool counted = table.types[lent.type].kind == drawn_module::kind_t::array && !lent.span && writes > 1;
+            *several += counted ? 1 : 0;
+            *alone += counted && elements == writes ? 1 : 0;
+        }
+    }
+}
+
 void a_lent_value_is_written_in_every_way(test::context_t *context)
 {
     // AQ775: that a write into a block another variable shares goes into a copy of it is seen only where one is made,
@@ -155,6 +181,20 @@ void a_lent_value_is_written_in_every_way(test::context_t *context)
         printf(", %u of arrays, in %u programs\n", wrote.count[writing][array], input);
     }
     PYCO_SCRIPT_CHECK(context, wrote.count[in_place][array] >= 20 && wrote.count[by_element][array] >= 20);
+    // A push or a whole write before it gives the array a block of its own, and then nothing is shared when an element
+    // is written: half of the arrays drawn are written by their elements alone, however often, where one in sixteen of
+    // those written twice would be by chance. Over programs that are drawn and not run.
+    uint32_t several = 0;
+    uint32_t alone = 0;
+    for (input = 0; input < 2000 && several < 200; input++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+        _count_by_elements(program.module.data[0], &several, &alone);
+        generator::destroy(&program);
+    }
+    printf("pyco-script-generator-tests: of %u arrays written more than once, %u by their elements alone, in %u programs\n", several, alone, input);
+    PYCO_SCRIPT_CHECK(context, several >= 200 && alone * 4 > several);
 }
 
 void a_module_refused_memory_ends_its_entry(test::context_t *context)
@@ -279,6 +319,38 @@ void a_call_that_raises_ends_its_program(test::context_t *context)
     }
     printf("pyco-script-generator-tests: %u programs whose last call raises the module's trap, %u ended by it\n", raising, raised);
     PYCO_SCRIPT_CHECK(context, raising == 40 && raised > 30);
+}
+
+void no_constant_reaches_the_host(test::context_t *context)
+{
+    // AQ781: a constant is given no function that calls the host's, whatever stands between them, the pressure
+    // function's helper among it: programs of these parts alone, each of which compiles and is judged alike. With the
+    // helper's call not noted, 16 of 300 did not compile.
+    test::random_t random = {.state = test::seed(context)};
+    generator::options_t options = _hosted_alone();
+    options.features |= generator::FEATURE_CALLS | generator::FEATURE_CONSTANTS | generator::FEATURE_PRESSURE;
+    options.byte_budget = generator::HOSTED_OPTIONS.byte_budget;
+    options.pressure_most = 4;
+    uint64_t constants = 0;
+    bool right = true;
+    for (uint32_t input = 0; input < 300 && right; input++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+        oracle_report_t report = {};
+        judge(context->allocator, &program, &report);
+        right = report.check == oracle_check_t::none;
+        if (!right)
+        {
+            printf("input %u: %s: %.*s\n", input, oracle_check_name(report.check), static_cast<int>(report.detail.bytes.count), report.detail.bytes.data);
+            print_program(&program);
+        }
+        constants += program.constructs[static_cast<uint32_t>(generator::construct_t::constant_run)];
+        destroy(&report);
+        generator::destroy(&program);
+    }
+    printf("pyco-script-generator-tests: %llu constants run beside a host, none of which reaches it\n", static_cast<unsigned long long>(constants));
+    PYCO_SCRIPT_CHECK(context, right && constants > 0);
 }
 
 void a_call_let_go_at_one_level_is_found(test::context_t *context)

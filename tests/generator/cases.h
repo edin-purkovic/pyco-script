@@ -69,6 +69,7 @@ void print_program(const pyco_script::generator::program_t *program);
 // the pressure function, the reducer, the corpus, and the oracle against faults injected into it.
 void the_generators_table_is_the_irs(pyco_script::test::context_t *context);
 void every_production_compiles(pyco_script::test::context_t *context);
+void every_production_compiles_from_another_seed(pyco_script::test::context_t *context);
 void calls_keep_their_lent_roots_apart(pyco_script::test::context_t *context);
 void generated_programs_run_alike(pyco_script::test::context_t *context);
 void the_mix_needs_a_sample(pyco_script::test::context_t *context);
@@ -109,5 +110,6 @@ void a_lent_value_is_written_in_every_way(pyco_script::test::context_t *context)
 void a_module_refused_memory_ends_its_entry(pyco_script::test::context_t *context);
 void a_module_that_does_otherwise_is_found(pyco_script::test::context_t *context);
 void a_call_that_raises_ends_its_program(pyco_script::test::context_t *context);
+void no_constant_reaches_the_host(pyco_script::test::context_t *context);
 void a_call_let_go_at_one_level_is_found(pyco_script::test::context_t *context);
 void a_module_is_written_and_read_whole(pyco_script::test::context_t *context);

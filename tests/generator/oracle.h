@@ -79,6 +79,7 @@ struct oracle_report_t
     uint32_t twin_types[pyco_script::ir::TYPE_COUNT];
     uint32_t twin_outcomes[TWIN_OUTCOMES];
     uint32_t constants_trapped;                 // Q11's constants met E1802, each held to its call's run (R11)
+    uint32_t constants_unrun;                   // 1 where E9909 kept that run from being made, its marked runs alone made (AQ782)
     uint32_t constants_limited;                 // and those met E9903 for their work, each held to its call's (AQ593)
     uint64_t constant_steps;                    // its constants' runs' steps at compile time, summed (006/05 R4)
     pyco_script::drawn_module::writings_t wrote; // by its module's functions, in the VM's last run of them (AQ775)

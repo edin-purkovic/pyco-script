@@ -406,8 +406,8 @@ void a_struct_keys_bytes_are_its_parts(test::context_t *context)
     // length. A present key looked up is hashed once and compared once, two keys' bytes, so the lookup counts
     // 3 x (8 + L) bytes into the operation, lent by `_map_entry_of` and `_map_find`, beside the 8 of the value it
     // copies out (`_charge_map_part`), one count settled at the byte's rate: by hand, at L = 5000 against L = 0,
-    // floor(15032 x 46 / 1024) - floor(32 x 46 / 1024) = 675 - 1 steps. Its loop gives the run's VM steps enough for an
-    // edge.
+    // floor(15032 x 94 / 1024) - floor(32 x 94 / 1024) = 1379 - 2 steps. Its loop gives the run's VM steps enough for
+    // an edge.
     const char *const TEXT = "import strings\n\nnamed :: struct { id int, name string }\n\n"
                              "work :: function(on bool, length int) int {\n    total := 0\n    for index in 0 ..< 2 {\n        total += index\n    }\n    held := [named: int]{}\n    held[named{ .id = 7, .name = strings.repeat(\"x\", length) }] = 1\n"
                              "    probe := named{ .id = 7, .name = strings.repeat(\"x\", length) }\n    if on {\n        return (held[probe] ?? 0) + total\n    }\n    return total\n}\n\n"
@@ -415,7 +415,7 @@ void a_struct_keys_bytes_are_its_parts(test::context_t *context)
     const uint64_t LONG[2] = {0, 5000};
     const uint64_t EMPTY[2] = {0, 0};
     uint64_t expected = steps_of(8 + 3 * (8 + 5000), CHARGES.byte) - steps_of(8 + 3 * 8, CHARGES.byte);
-    PYCO_SCRIPT_CHECK(context, expected == 674);
+    PYCO_SCRIPT_CHECK(context, expected == 1377);
     _counted(context, TEXT, LONG, EMPTY, 2, expected, "a struct key of an int and 5,000 bytes looked up");
 }
 
@@ -423,7 +423,7 @@ void a_lone_counted_value_owes_its_count(test::context_t *context)
 {
     // A record that is itself one counted value is counted where it stands, with no walk, and owes a visit for each
     // count (AQ660), an empty one's too. One written over another retains the new and releases the old: 2 visits, by
-    // hand floor(2 x 9603 / 1024) = 18 steps more than the same row pays for a struct of its size that counts nothing.
+    // hand floor(2 x 13430 / 1024) = 26 steps more than the same row pays for a struct of its size that counts nothing.
     // The program's loop gives the run's VM steps enough for an edge.
     const char *const SHAPES = "sized :: interface {\n    size :: function() int,\n}\n\nbox :: struct { side int }\n\nbox.size :: function() int {\n    return this.side\n}\n\n";
     const char *const PLAIN[2] = {"plain :: struct { a int, b int }\n\n", "plain :: struct { a int, b int, c int, d int }\n\n"};
@@ -436,7 +436,7 @@ void a_lone_counted_value_owes_its_count(test::context_t *context)
         {"an interface value written over one", SHAPES, "sized(box { .side = 3 })", 1},
     };
     uint64_t expected = steps_of(2, CHARGES.counted_visit);
-    PYCO_SCRIPT_CHECK(context, expected == 18);
+    PYCO_SCRIPT_CHECK(context, expected == 26);
     for (const _lone_value_t &value : VALUES)
     {
         static char text[2][4096];
@@ -457,17 +457,17 @@ void elements_charged_by_their_number_owe_no_count(test::context_t *context)
 {
     // A copy of strings is charged an element for each before it retains them, so the counts it makes owe nothing more
     // (AQ660). The same operation on structs of a string's size, which count nothing: three strings are by hand
-    // floor(3 x 4797 / 1024) = 14 steps more. A fixed array's place is released before it is written, a walk of a turn
-    // for each element and one that ends it, floor(4 x 9603 / 1024) = 37. `keys` and `values` are charged an element
+    // floor(3 x 8164 / 1024) = 23 steps more. A fixed array's place is released before it is written, a walk of a turn
+    // for each element and one that ends it, floor(4 x 13430 / 1024) = 52. `keys` and `values` are charged an element
     // whatever they hold, so none. A map of three entries made its own is read against one of one entry, a write of the
-    // same key each: 14 - 4 = 10 steps. A string's 16 bytes are what the struct's two ints count as a key. A struct of
+    // same key each: 23 - 7 = 16 steps. A string's 16 bytes are what the struct's two ints count as a key. A struct of
     // an int and a string is walked, a turn for each field and one that ends the walk, which its element's charge does
-    // not cover: nine turns, owed in one sum with the copy's block, floor((66359 + 9 x 9603) / 1024) - 64 = 85 more.
+    // not cover: nine turns, owed together with the copy's block, floor((104056 + 9 x 13430) / 1024) - 101 = 118 more.
     const uint64_t THREE = steps_of(3, CHARGES.element);
     const uint64_t TWO_MORE = THREE - steps_of(1, CHARGES.element);
     const uint64_t WALKED = steps_of(4, CHARGES.counted_visit);
     const uint64_t HELD = (uint64_t{CHARGES.block_made} + 9 * CHARGES.counted_visit) / 1024 - CHARGES.block_made / 1024;
-    PYCO_SCRIPT_CHECK(context, THREE == 14 && TWO_MORE == 10 && WALKED == 37 && HELD == 85);
+    PYCO_SCRIPT_CHECK(context, THREE == 23 && TWO_MORE == 16 && WALKED == 52 && HELD == 118);
     const _copy_form_t FORMS[9] = {
         {false, "a list of strings made its own", "    names := []", "{}\n    for at in 0 ..< 3 {\n        names.push(made(at))\n    }\n    if on {\n        changed := names\n        changed.swap(0, 1)\n        return changed.length() + names.length()\n    }\n", THREE},
         {false, "a slice of a fixed array's strings", "    names := [3]", "{}\n    for at in 0 ..< 3 {\n        names[at] = made(at)\n    }\n    if on {\n        return names[0 ..< 3].length() + 3\n    }\n", THREE},
@@ -617,7 +617,7 @@ void a_block_counts_what_its_layout_says(test::context_t *context)
 void a_lookup_among_keys_of_one_place_is_charged_its_probes(test::context_t *context)
 {
     // `_map_find` by collided keys (R28): 64 keys of one place, the 63rd looked up 63 slots past its home, the first at
-    // it; the keys' bytes, 8 hashed and 16 compared, alike. By hand: floor(63 x 1396 / 1024) = 85 steps.
+    // it; the keys' bytes, 8 hashed and 16 compared, alike. By hand: floor(63 x 2825 / 1024) = 173 steps.
     const char *const SIGNATURE = "work :: function(on bool, at int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< keys.length() {\n        held[keys[index]] = index\n    }\n    if on {\n        return held[keys[at]] ?? 0\n    }\n    return 0\n}\n\n"
                              "main :: function() int {\n    return work(false, 0)\n}\n";
@@ -625,7 +625,7 @@ void a_lookup_among_keys_of_one_place_is_charged_its_probes(test::context_t *con
     PYCO_SCRIPT_REQUIRE(context, _keyed(text, sizeof text, 64, true, SIGNATURE, BODY));
     const uint64_t LAST[2] = {0, 63};
     const uint64_t FIRST[2] = {0, 0};
-    PYCO_SCRIPT_CHECK(context, _probes(63) == 85);
+    PYCO_SCRIPT_CHECK(context, _probes(63) == 173);
     _counted(context, text, LAST, FIRST, 2, _probes(63), "the 63rd of 64 keys of one place looked up");
 }
 
@@ -633,7 +633,7 @@ void a_walk_past_dead_entries_is_charged_them(test::context_t *context)
 {
     // `_map_next` by dead entries (R28, AQ499): 1,024 keys apart, half removed, the first live entry read by a loop
     // that breaks. Removing the first half leaves 512 dead entries before it; removing the last half, none. Dead as
-    // many as live, so no compaction; keys apart, so no probe either way. By hand: floor(512 x 581 / 1024) = 290.
+    // many as live, so no compaction; keys apart, so no probe either way. By hand: floor(512 x 972 / 1024) = 486.
     const char *const SIGNATURE = "work :: function(on bool, offset int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< keys.length() {\n        held[keys[index]] = index\n    }\n    for index in 0 ..< 512 {\n        _ = held.remove(keys[index + offset])\n    }\n"
                              "    total := 0\n    if on {\n        for key, value in held {\n            total += value\n            break\n        }\n    }\n    return total\n}\n\n"
@@ -649,7 +649,7 @@ void a_walk_past_dead_entries_is_charged_them(test::context_t *context)
     const uint64_t FIRST_HALF[2] = {0, 0};
     const uint64_t LAST_HALF[2] = {0, 512};
     uint64_t expected = steps_of(512, CHARGES.dead_entry);
-    PYCO_SCRIPT_CHECK(context, expected == 290);
+    PYCO_SCRIPT_CHECK(context, expected == 486);
     _counted(context, text, FIRST_HALF, LAST_HALF, 2, expected, "a walk's first entry after 512 dead");
 }
 
@@ -659,15 +659,15 @@ void a_compactions_placements_are_charged_their_probes(test::context_t *context)
     // 7 live): it compacts, its 7 live entries placed again in order. Of one place, the removal finds its key 8 slots
     // past its home twice, by its lookup and again once the map is its own, and the placements probe 0 + 1 + ... + 6
     // = 21 slots; apart, none. The bytes, a compaction's included, are the same for both. By hand:
-    // floor(37 x 1396 / 1024) = 50 steps. With 7 removed first, the 8th's removal compacts nothing (8 dead, 8 live),
-    // and only its 2 x 7 probes differ: floor(14 x 1396 / 1024) = 19.
+    // floor(37 x 2825 / 1024) = 102 steps. With 7 removed first, the 8th's removal compacts nothing (8 dead, 8 live),
+    // and only its 2 x 7 probes differ: floor(14 x 2825 / 1024) = 38.
     const char *const SIGNATURE = "work :: function(on bool, removed int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< keys.length() {\n        held[keys[index]] = index\n    }\n    for index in 0 ..< removed {\n        _ = held.remove(keys[index])\n    }\n"
                              "    if on {\n        _ = held.remove(keys[removed])\n    }\n    return held.length()\n}\n\n"
                              "main :: function() int {\n    return work(false, 0)\n}\n";
     const uint64_t COMPACTING[2] = {0, 8};
     const uint64_t KEPT[2] = {0, 7};
-    PYCO_SCRIPT_CHECK(context, _probes(2 * 8 + 21) == 50 && _probes(2 * 7) == 19);
+    PYCO_SCRIPT_CHECK(context, _probes(2 * 8 + 21) == 102 && _probes(2 * 7) == 38);
     _placed(context, 16, SIGNATURE, BODY, COMPACTING, 2, _probes(2 * 8 + 21), "the removal that compacts 16 keys of one place");
     _placed(context, 16, SIGNATURE, BODY, KEPT, 2, _probes(2 * 7), "the removal before it");
 }
@@ -676,14 +676,14 @@ void a_growths_placements_are_charged_their_probes(test::context_t *context)
 {
     // `_own_map`'s placements (R28): a map's first block holds 4 entries; the 5th key's insert grows it to 8, its 4
     // entries placed again from the old index. Of one place: the insert's lookup passes 4 slots, the growth's
-    // placements 0 + 1 + 2 + 3 = 6, and its own placement 4, 14 probes; apart, none. By hand: floor(14 x 1396 / 1024)
-    // = 19 steps. The 6th key's insert grows nothing: 5 and 5 probes, floor(10 x 1396 / 1024) = 13.
+    // placements 0 + 1 + 2 + 3 = 6, and its own placement 4, 14 probes; apart, none. By hand: floor(14 x 2825 / 1024)
+    // = 38 steps. The 6th key's insert grows nothing: 5 and 5 probes, floor(10 x 2825 / 1024) = 27.
     const char *const SIGNATURE = "work :: function(on bool, inserted int) int";
     const char *const BODY = "    held := [int64: int]{}\n    for index in 0 ..< inserted {\n        held[keys[index]] = index\n    }\n    if on {\n        held[keys[inserted]] = inserted\n    }\n    return held.length()\n}\n\n"
                              "main :: function() int {\n    return work(false, 0)\n}\n";
     const uint64_t GROWING[2] = {0, 4};
     const uint64_t ROOMY[2] = {0, 5};
-    PYCO_SCRIPT_CHECK(context, _probes(14) == 19 && _probes(10) == 13);
+    PYCO_SCRIPT_CHECK(context, _probes(14) == 38 && _probes(10) == 27);
     _placed(context, 8, SIGNATURE, BODY, GROWING, 2, _probes(14), "the insert that grows a map of 4 keys of one place");
     _placed(context, 8, SIGNATURE, BODY, ROOMY, 2, _probes(10), "the insert after it");
 }
@@ -730,14 +730,14 @@ void a_reversal_in_place_is_charged_its_swapped_bytes(test::context_t *context)
     // The fixed reversal in place (R28, the auditor's ruling of 04-3): no source reaches it, since codegen reverses
     // into a temporary and copies back, so a hand-built program does, `fixed_reversed` with its place the source's.
     // Half its elements are exchanged with the other half a byte at a time, `swap`'s work, charged at the swapped
-    // byte's rate: by hand, 2,048 x 1 bytes, floor(2048 x 20 / 1024) = 40 steps over `off`, which zeroes the same
-    // array, and 6 more, the reversal's own instruction and its fixed charge of 5 (R30), 46; on the run's VM,
+    // byte's rate: by hand, 2,048 x 1 bytes, floor(2048 x 32 / 1024) = 64 steps over `off`, which zeroes the same
+    // array, and 5 more, the reversal's own instruction and its fixed charge of 4 (R30), 69; on the run's VM,
     // none. At its own steps `on` returns and at one fewer traps by the budget, on both.
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, IN_PLACE_FUNCTIONS, 2, false, &program, &IN_PLACE_MEMORY));
     uint64_t expected = steps_of(uint64_t{IN_PLACE_LENGTH / 2} * 1, CHARGES.swapped_byte);
     expected += 1 + CHARGES.rows[static_cast<uint32_t>(opcode_t::fixed_reversed)];
-    PYCO_SCRIPT_CHECK(context, expected == 46);
+    PYCO_SCRIPT_CHECK(context, expected == 69);
     _ran_t ran[2][2] = {};
     for (uint32_t object = 0; object < 2; object++)
     {
@@ -966,20 +966,20 @@ void a_stretch_is_counted_where_it_is_entered(test::context_t *context)
 {
     // What 18 says of a trap inside a stretch: the operations of a straight stretch are counted together as it is
     // entered, and the count is held to its budget where the stretch says, so a division by zero ends by its own trap
-    // whatever the budget, the whole stretch counted: the entry's step, the division's and its fixed charge of 2, and
-    // the return's, 5 by hand. The same division by 1 returns with 5 and at 4 ends by the budget, at its return.
+    // whatever the budget, the whole stretch counted: the entry's step, the division's and its fixed charge of 3, and
+    // the return's, 6 by hand. The same division by 1 returns with 6 and at 5 ends by the budget, at its return.
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, DIVIDING_FUNCTIONS, 1, false, &program));
     const uint64_t by_zero[2] = {5, 0};
     const uint64_t by_one[2] = {5, 1};
-    PYCO_SCRIPT_CHECK(context, CHARGES.rows[static_cast<uint32_t>(opcode_t::divide_int32)] == 2);
-    for (uint64_t budget = 0; budget <= 6; budget++)
+    PYCO_SCRIPT_CHECK(context, CHARGES.rows[static_cast<uint32_t>(opcode_t::divide_int32)] == 3);
+    for (uint64_t budget = 0; budget <= 7; budget++)
     {
         const _ran_t ran = _run(context, &program, 0, by_zero, 2, true, budget);
-        PYCO_SCRIPT_CHECK(context, ran.made && !ran.returned && ran.trap == bytecode::trap_t::division_by_zero && ran.steps == 5 && ran.offset == 0);
+        PYCO_SCRIPT_CHECK(context, ran.made && !ran.returned && ran.trap == bytecode::trap_t::division_by_zero && ran.steps == 6 && ran.offset == 0);
         const _ran_t other = _run(context, &program, 0, by_one, 2, true, budget);
-        const bool within = budget == 0 || budget >= 5;
-        PYCO_SCRIPT_CHECK(context, other.made && other.returned == within && other.steps == 5 && (within || (other.trap == bytecode::trap_t::budget_exhausted && other.offset == 1)));
+        const bool within = budget == 0 || budget >= 6;
+        PYCO_SCRIPT_CHECK(context, other.made && other.returned == within && other.steps == 6 && (within || (other.trap == bytecode::trap_t::budget_exhausted && other.offset == 1)));
     }
     bytecode::destroy(&program);
 }
@@ -1031,10 +1031,10 @@ void a_block_made_is_charged_where_the_count_is_held(test::context_t *context)
     // R30's block made, 07/06's G5: the blocks that rows allocate are charged where the count is next held to its
     // budget, a step row, a call or the run's end, all since the last such place as one operation's units. Here none
     // stands before the function's return. Three lists each let go of what stood in their slot, a count, and make a
-    // block, floor(3 x (9603 + 66359) / 1024) = 222: so 222 budgets in a row, from the
+    // block, floor(3 x (13430 + 104056) / 1024) = 344: so 344 budgets in a row, from the
     // run's own steps down, end at that return, and one fewer ends at the first row that charges its data, since the
     // whole stretch is counted by then. On the charging VM.
-    constexpr uint32_t BUDGETS = 230;
+    constexpr uint32_t BUDGETS = 352;
     const char *text = "work :: function(on int) int {\n    one := [on]\n    two := [on]\n    three := [on]\n    return one.length() + two.length() + three.length()\n}\n\nmain :: function() int {\n    return work(0)\n}\n";
     built_program_t built = {};
     bytecode::verified_program_t program = {};
@@ -1045,7 +1045,7 @@ void a_block_made_is_charged_where_the_count_is_held(test::context_t *context)
     const _ran_t whole = _run(context, &program, function, arguments, 1, true, 0);
     PYCO_SCRIPT_REQUIRE(context, whole.returned && whole.steps > BUDGETS);
     const uint64_t owed = 3 * (uint64_t{CHARGES.counted_visit} + CHARGES.block_made) / 1024;
-    PYCO_SCRIPT_CHECK(context, owed == 222);
+    PYCO_SCRIPT_CHECK(context, owed == 344);
     const core::view_t<const uint32_t> code = bytecode::function(bytecode::program(&program), function).code;
     uint32_t at_return = 0; // the budgets in a row, from one fewer than the run's steps, that end at its return
     uint32_t next = 0;      // where the one after them ends

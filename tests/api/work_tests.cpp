@@ -1,6 +1,6 @@
 // tests/api/work_tests.cpp - an entry's work budget (plans/007-boundary 06 G1, G2, G8, G9): where it ends an entry,
-// what `spent` says of one, and whose budget holds an entry inside another, a batch's elements, and what a host's
-// function makes.
+// what `spent` says of one, and whose budget holds an entry inside another, a batch's elements, what a host's
+// function makes, and the pieces of a `split`.
 
 #include "cases.h"
 
@@ -78,6 +78,8 @@ export turn :: function(value int) int {
 export told :: function(length int) int {
     return work.text(length).length()
 }
+
+export pieces :: function(text string) int { return text.split(",").length() }
 )";
 }
 
@@ -369,6 +371,42 @@ void what_a_host_makes_is_worked_for(test::context_t *context)
     const uint64_t wanted = bytes * bytecode::CHARGES.byte / 1024;
     printf("pyco-script-api-tests: a host's text of 100 bytes and of a megabyte: work of %llu and %llu\n", static_cast<unsigned long long>(costs[0]), static_cast<unsigned long long>(costs[1]));
     PYCO_SCRIPT_CHECK(context, costs[1] - costs[0] >= wanted && costs[1] - costs[0] <= wanted + 1);
+    destroy(running);
+    destroy(program);
+    destroy(host);
+}
+
+void a_text_of_separators_ends_within_a_piece(test::context_t *context)
+{
+    // Its pieces are all empty, so none makes a block, and how many there are is known only as they are found (AQ787):
+    // each is charged there, so a budget that ends among them ends within one of them.
+    constexpr uint32_t COUNT = 1u << 22;
+    static char separators[COUNT];
+    memset(separators, ',', sizeof(separators));
+    host_t *host = _host(context->allocator);
+    program_t *program = _compiled(context, host, true, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    work_t work = {.program = program};
+    context_t *running = create_context({.allocator = context->allocator, .user_data = &work});
+    const function_t pieces = find(program, "pieces", "function(text string) int");
+    const text_t text = {.data = separators, .length = COUNT};
+    int32_t gave = 0;
+    argument_t values[] = {_of(&text), _of(&gave)};
+    values[0].kind = argument_kind_t::text;
+    PYCO_SCRIPT_CHECK(context, call(running, pieces, values, 2, {.work_budget = _PLENTY}) == call_status_t::returned && gave == static_cast<int32_t>(COUNT + 1));
+    const uint64_t whole = spent(running).work;
+    const uint64_t found = bytecode::steps_of(COUNT + 1, bytecode::CHARGES.piece);
+    const uint64_t piece = bytecode::CHARGES.piece / 1024 + 1;
+    PYCO_SCRIPT_REQUIRE(context, whole > found && whole - found < found);
+    // The rest, before the search and after it, costs less than all the pieces, so each of these ends among them.
+    const uint64_t rest = whole - found;
+    for (uint32_t part = 0; part < 8; part++)
+    {
+        const uint64_t budget = rest + (found - rest) / 8 * part;
+        PYCO_SCRIPT_CHECK(context, call(running, pieces, values, 2, {.work_budget = budget}) == call_status_t::trapped && trap(running).kind == trap_kind_t::budget_exhausted);
+        PYCO_SCRIPT_CHECK(context, spent(running).work > budget && spent(running).work <= budget + piece);
+    }
+    printf("pyco-script-api-tests: %u separators split: work of %llu, their pieces' %llu\n", COUNT, static_cast<unsigned long long>(whole), static_cast<unsigned long long>(found));
     destroy(running);
     destroy(program);
     destroy(host);

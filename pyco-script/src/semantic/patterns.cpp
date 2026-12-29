@@ -983,6 +983,20 @@ namespace pyco_script
             return syntax::child(context.tree, syntax::child(context.tree, syntax::child(context.tree, node, index), 1), 0);
         }
 
+        // Whether a match that takes arm `taken` of its `values` (UINT32_MAX for none) is that arm's constant: where
+        // every arm is constant (18, AQ789), as a ternary by all its parts, so a divisor of 0 beside an arm that reads
+        // a variable is met as it runs. A place that requires a constant has refused such an arm itself, and there an
+        // arm that isn't taken has no value where it calls, or names its bindings.
+        static bool _is_constant_match(const _context_t &context, const core::array_t<_operand_t> &values, uint32_t taken)
+        {
+            bool constant = taken != UINT32_MAX && values.data[taken].value._value != 0;
+            for (uint32_t index = 1; index < values.count && constant && !context.requires_constant; index++)
+            {
+                constant = values.data[index].value._value != 0;
+            }
+            return constant;
+        }
+
         // Every arm's value given the match's type, `type` (TYPE_NONE and TYPE_ERROR give none): false when one is in
         // error, E0708 at one of another type.
         static bool _arms_typed(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *values, type_t type, _giving_t taken)
@@ -1132,7 +1146,7 @@ namespace pyco_script
                 }
             }
             uint32_t taken = failed ? UINT32_MAX : _taken(checker, &match);
-            bool constant = taken != UINT32_MAX && core::at(&values, taken).value._value != 0;
+            bool constant = _is_constant_match(context, values, taken);
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
                 // Arms of untyped constants alone wait for a type (AQ685), and what a constant subject takes is kept
@@ -1148,7 +1162,7 @@ namespace pyco_script
             }
             type_t result_type = same(type, TYPE_NONE) ? waiting : type;
             bool whole = _match_close(checker, context, &match, failed ? TYPE_ERROR : _literal_waits(&checker->model->types, result_type) ? _default_type(checker, result_type) : result_type, false, true);
-            constant = taken != UINT32_MAX && core::at(&values, taken).value._value != 0;
+            constant = _is_constant_match(context, values, taken);
             _operand_t result = failed || !whole ? ERROR_OPERAND : _operand_t{.type = result_type, .value = constant ? core::at(&values, taken).value : value_t{0}};
             core::destroy(&values);
             return result;
@@ -1171,7 +1185,7 @@ namespace pyco_script
             if (kept && _arms_typed(checker, context, node, &values, target, taken))
             {
                 const uint32_t *arm = core::find(&checker->arms_taken, uint64_t{context.file} << 32 | node);
-                result = {.type = target, .value = arm != nullptr && *arm != UINT32_MAX ? core::at(&values, *arm).value : value_t{0}};
+                result = {.type = target, .value = arm != nullptr && _is_constant_match(context, values, *arm) ? core::at(&values, *arm).value : value_t{0}};
             }
             core::destroy(&values);
             return result;

@@ -120,9 +120,23 @@ void pyco_script_trace_added(uint64_t before, uint64_t units, uint64_t per_1024)
 // What is owed at no rate, as a page read far away is until its own is recorded, is nothing.
 void pyco_script_trace_owe(uint64_t units, uint64_t per_1024)
 {
-    if (trace_on && per_1024 != 0)
+    if (!trace_on)
     {
-        (per_1024 == constant_rates::BLOCK_MADE.per_1024 ? trace_blocks : trace_turns) += units;
+        return;
+    }
+    if (per_1024 == constant_rates::BLOCK_MADE.per_1024)
+    {
+        trace_blocks += units;
+    }
+    else if (per_1024 == constant_rates::COUNTED_VISIT.per_1024)
+    {
+        trace_turns += units;
+    }
+    else
+    {
+        // A page far away, a call of the host's: whole steps each (charge_measure.py), so one sum with the others' or
+        // its own, it rounds the same. The bytes that cross a call come to less than a step beside it.
+        trace_keep(per_1024, units, 0);
     }
 }
 
@@ -155,11 +169,10 @@ uint64_t pyco_script_trace_fixed(uint32_t opcode)
     return 0;
 }
 
-// The kind's steps at `steps` iterations, its rows and its charges counted and printed, by the compile that runs its
-// constants: another constant's the program holds are in each count alike, so in no difference of two.
-static uint64_t traced_steps(pyco_script::compiler_t *compiler, const constant_kind_t &kind, uint32_t steps, char *source, size_t room)
+// A run counted: its rows and its charges from none, and at its end printed, as the kind's at `steps` iterations. What
+// else the run holds, another constant's work or an entry's own, is in each count alike, so in no difference of two.
+static void trace_begin()
 {
-    const char *name = kind.name;
     memset(trace_counts, 0, sizeof(trace_counts));
     memset(trace_fixed, 0, sizeof(trace_fixed));
     memset(trace_kept, 0, sizeof(trace_kept));
@@ -167,7 +180,10 @@ static uint64_t traced_steps(pyco_script::compiler_t *compiler, const constant_k
     trace_turns = 0;
     trace_blocks = 0;
     trace_on = true;
-    uint64_t taken = constant_kind_steps(compiler, kind, steps, false, source, room);
+}
+
+static void trace_end(const char *name, uint32_t steps)
+{
     trace_on = false;
     for (uint32_t opcode = 0; opcode < TRACE_OPCODES; opcode++)
     {
@@ -203,5 +219,4 @@ static uint64_t traced_steps(pyco_script::compiler_t *compiler, const constant_k
             }
         }
     }
-    return taken;
 }

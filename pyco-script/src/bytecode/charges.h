@@ -45,6 +45,7 @@ namespace pyco_script
             uint32_t room_byte;     // a byte of room `reserve` takes
             uint32_t searched_byte; // a byte of a search's text or pattern (find_bytes)
             uint32_t written_byte;  // a byte a text form writes
+            uint32_t piece;         // a piece `split` finds, empty or not: its search begun, twice, and its place
             // An element retained or released, a part joined, or a fixed array's element compared in a search.
             uint32_t element;
             uint32_t entry;      // a map's entry copied or rehashed
@@ -73,7 +74,8 @@ namespace pyco_script
             uint32_t key_visit;
             uint32_t counted_visit;
             // A page of a large block read that the run hasn't read lately (plans/007-boundary 06 G7): what a read
-            // costs that the near caches don't hold. 0 until it is recorded.
+            // costs that the near caches don't hold, by one in 2^28 bytes. In a block just past FAR_BLOCK it is about
+            // twice what a read costs there, which errs on the side of the budget.
             uint32_t far_page;
             // A call of a host's function past its row's step (06 G9): what the library does around it, by a function
             // that does nothing; what crosses it is charged by its bytes.

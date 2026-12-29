@@ -40,7 +40,8 @@ constexpr uint32_t TEXT = 1u << 2;
 constexpr uint32_t TABLE = 1u << 3;
 constexpr uint32_t ALL = LIST | NAMES | TEXT | TABLE;
 
-// What each kind's uses call. `sized` is satisfied by every kind.
+// What each kind's uses and shapes call: `$K_more` grows its container, a call then the turn's one row that can tell a
+// holder. `sized` is satisfied by every kind.
 static const char HELPERS[] = R"($K_filled :: function(n int) $T {
 $F}
 
@@ -68,6 +69,10 @@ $K_both :: function(held $T, other $T) ($T, $T) { return held, other }
 $K_read :: function(held $T, &mutable by_way int) int {
     by_way += 1
     return held.length() + by_way
+}
+
+$K_more :: function(&mutable held $T, &mutable length int) {
+    $G
 }
 
 )";
@@ -154,6 +159,8 @@ static const char *const SHAPES[] = {
     "$V := $X\n$V_length := $L\nif i % 7 == 0 {\n    $X = $V\n    $L = $V_length\n} else {\n    $G\n    $U\n}\n",
     "$V := $X\nif i % 2 == 0 {\n    t += $V.length()\n    e += $L\n} else {\n    for $V_j in 0 ..< 2 {\n        $G\n    }\n}\n$U\n",
     "match i % 3 {\n    0 => {\n        $U\n    }\n    1 => { t += 0 }\n    _ => {\n        $U\n        $G\n    }\n}\n$G\n",
+    "$U\n$K_more(&mutable $X, &mutable $L)\n",
+    "$V := $X\nif i % 2 == 0 {\n    t += $V.length()\n    e += $L\n} else {\n    $K_more(&mutable $X, &mutable $L)\n}\n$U\n",
 };
 
 // What stands before the loop, and the container's place in it.
@@ -384,6 +391,7 @@ static uint32_t _write_program(core::string_builder_t *out, uint32_t kind, test:
 {
     _writing_t writing = {.out = out, .kind = &KINDS[kind], .bit = 1u << kind, .place = "", .random = random, .names = 0, .name = 0, .within = 0, .kept = true};
     _put(&writing, SHARED, static_cast<uint32_t>(sizeof(SHARED) - 1));
+    writing.place = "held"; // the parameter `$K_more` grows
     _write(&writing, HELPERS, 0, WITHIN);
     for (uint32_t round = 0; round < rounds; round++)
     {

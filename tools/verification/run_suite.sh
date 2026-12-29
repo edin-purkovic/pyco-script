@@ -43,9 +43,9 @@ ours() {
 echo "$(now) RUN BEGINS: $LABEL: $PRESET $SUITE $*; crash reports (ours) before: $(ours)" >> $LOG
 rm -f $Q/$LABEL.stdout $Q/$LABEL.stderr $Q/$LABEL.lldb
 # The suite's own alarm, on the clock, is for a launch that hangs: a case that works past its limit or waits past four
-# times it is the runner's to end (tests/test/test.cpp). At 1,200 s it stopped a sanitize suite that was passing, at a
-# load of 130.
-perl -e 'setpgrp(0,0); alarm 3600; exec @ARGV' lldb --batch -o "process launch -o $Q/$LABEL.stdout -e $Q/$LABEL.stderr" -k "bt 8" -k "process kill" -k quit -- $B "$@" < /dev/null > $Q/$LABEL.lldb 2>&1
+# times it is the runner's to end (tests/test/test.cpp). At 1,200 s, then at 3,600, it stopped a sanitize suite that was
+# passing, at a load of 130 and of 187.
+perl -e 'setpgrp(0,0); alarm 10800; exec @ARGV' lldb --batch -o "process launch -o $Q/$LABEL.stdout -e $Q/$LABEL.stderr" -k "bt 8" -k "process kill" -k quit -- $B "$@" < /dev/null > $Q/$LABEL.lldb 2>&1
 pkill -f "^$B( |$)" && echo "$(now) $LABEL: left behind, killed" >> $LOG
 cat $Q/$LABEL.stdout $Q/$LABEL.stderr $Q/$LABEL.lldb > $Q/$LABEL.all 2>/dev/null
 VERDICT=$(lldb_verdict $Q/$LABEL.all $SUITE)

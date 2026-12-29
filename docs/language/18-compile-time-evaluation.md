@@ -65,13 +65,24 @@ arguments are ([03](03-scalars-and-operators.md#built-in-functions)), as `min(1,
 that look at constant operands, such as a division by a constant zero ([03](03-scalars-and-operators.md#integers)) or a
 constant index outside a fixed array ([09](09-arrays-and-maps.md#indexing-and-slicing)), follow the same line: they
 look at expressions without such calls, and at constants, which a call may define. A step through an optional that
-calls a method is such a call even when the optional is a constant `none` and the call never runs.
+calls a method is such a call even when the optional is a constant `none` and the call never runs. A ternary and a
+`match` are constant by all their arms, the ones not taken among them.
 
 ```pyco
 EMPTY :: ?string{}
 
 main :: function() int {
     return 10 / (EMPTY?.find("a") ?? 0)   # expect trap division_by_zero
+}
+```
+
+```pyco
+main :: function() int {
+    parts := 3
+    return 10 / (match 1 {   # expect trap division_by_zero
+        2 => parts
+        _ => 0
+    })
 }
 ```
 
@@ -375,7 +386,7 @@ main :: function() string {
         growth past their first state;
       - an operation counts what it needs while it runs: a sort's copy of its elements, and an interpolation's text
         while it is written.
-  - **Steps: 2,147,483,648 (2^31),** each pair of elements a constant comparison compares, as a run counts them, a fixed
+  - **Steps: 4,294,967,296 (2^32),** each pair of elements a constant comparison compares, as a run counts them, a fixed
     array's too (a repeated form's pair once), stopping at the first difference.
     - *Pending user review (plans/006-abstraction 04 R24, R27, R28, R30):* **with calls, a step is an operation
       executed, and the steps count work as well.** Each operation of the compiled computation is a step, and one

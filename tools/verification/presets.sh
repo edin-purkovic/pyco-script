@@ -159,8 +159,8 @@ for preset in debug dev release sanitize debug-switch fuzz; do
             fi
             continue
         fi
-        # An hour on the clock, for a launch that hangs: a case past its limit is the runner's to end (run_suite.sh).
-        perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 3600 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "build/$preset/bin/pyco-script-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
+        # Three hours on the clock, for a launch that hangs: a case past its limit is the runner's to end (run_suite.sh).
+        perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 10800 lldb --batch -o "process launch -X false" -k "bt 6" -k "process kill" -k quit -- "build/$preset/bin/pyco-script-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
         line=$(grep -E "^FAIL|pyco-script-$suite-tests: [0-9]+ cases|pyco-script-$suite-tests: peak memory |pyco-script-$suite-tests: 464|stop reason|PYCO_SCRIPT_ASSERT|past its" "$LOGS/$preset-$suite.log" | head -9 | tr '\n' ' ')
         verdict=$(lldb_verdict "$LOGS/$preset-$suite.log" "pyco-script-$suite-tests")
         echo "  $suite: $verdict: $line"

@@ -17,6 +17,10 @@
 // a kind that makes megabytes may take fresh pages from the system or be given its own back, which moves its time
 // between two runs and leaves the loop's as it was.
 //
+// The kinds of ENTRY_KINDS are run by entries, not by a compile (plans/007-boundary 06): their program is compiled once
+// for budgets of work, with a host of the tool's own, and its `work(k)` is one entry whose time and whose work, as the
+// context gives it, take the place of the compile's. The VM is the one a constant runs on.
+//
 // Two kinds are not linear in their iterations and are given apart:
 // - keys that share one place, inserted: the check that a map's cost grows with its probes alone. The keys here are
 //   chosen through the inverse of the VM's integer key hash (`core::mix64`, seed 0) to share the hash's high 32 bits,
@@ -38,6 +42,7 @@
 // Usage: pyco-script-constant-measure [--runs=N] [--seconds=S] [--kinds=a,b,...] [--depth=N] [--steps] [--arguments]
 
 #include <pyco-script/pyco_script.h>
+#include <pyco-script/pyco_script_c.h>
 #include <pyco-script/src/api/api.h>
 #include <pyco-script/src/bytecode/bytecode.h>
 #include <pyco-script/src/compile_time/compile_time.h>
@@ -179,10 +184,279 @@ namespace
         source->length = strlen(source->data);
     }
 
+    // ---- the kinds run by entries ---------------------------------------------------------------------------------
+
+    constexpr uint32_t CHAIN_PAGES = 1u << 16;
+    constexpr uint32_t PAGE_INTS = static_cast<uint32_t>(vm::charging::FAR_PAGE / sizeof(int32_t));
+    constexpr uint32_t LINE_INTS = 32; // 128 bytes, a line of the processor's caches
+    constexpr uint32_t PAGE_LINES = PAGE_INTS / LINE_INTS;
+
+    // A program whose `work` the measure enters: null in `program` where the kind is a constant's.
+    struct _entries_t
+    {
+        program_t *program;
+        context_t *context;
+        entry_t<int32_t(int32_t)> work;
+    };
+
+    entry_t<int32_t(int32_t)> _started; // what `desk.entered` and `desk.batched` start: the program's `same`
+
+    int32_t _desk_same(int32_t number)
+    {
+        return number;
+    }
+
+    void _desk_same_in_c(pyco_script_host_call_t *call, void *function_data)
+    {
+        (void)function_data;
+        const int32_t number = pyco_script_argument(call, 0, PYCO_SCRIPT_VALUE_TYPE_INT32).int32;
+        pyco_script_give_bytes(call, 0, &number, sizeof(number));
+    }
+
+    int32_t _desk_six(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f)
+    {
+        return a + (b - c) + (d - e) + (f - a);
+    }
+
+    int32_t _desk_entered(host_call_t *call, int32_t number)
+    {
+        int32_t gave = -1;
+        return pyco_script::call(context_of(call), _started, &gave, number) == call_status_t::returned ? gave : -1;
+    }
+
+    int32_t _desk_batched(host_call_t *call, int32_t number)
+    {
+        int32_t gave = -1;
+        return run_batch(context_of(call), _started, each(&gave, 1), each(static_cast<const int32_t *>(&number), 1)) == call_status_t::returned ? gave : -1;
+    }
+
+    // The chain `far-page` follows, made once: a round reads each page once in one drawn order, at the round's line,
+    // and the last of it leads to the next round, the thirty-second to the first.
+    const int32_t *_chain_followed()
+    {
+        static int32_t *chain = nullptr;
+        if (chain == nullptr)
+        {
+            chain = static_cast<int32_t *>(calloc(size_t{CHAIN_PAGES} * PAGE_INTS, sizeof(int32_t)));
+            uint32_t *order = static_cast<uint32_t *>(calloc(CHAIN_PAGES, sizeof(uint32_t)));
+            if (chain == nullptr || order == nullptr)
+            {
+                fprintf(stderr, "constant_measure: out of memory for the chain\n");
+                exit(2);
+            }
+            uint64_t drawn = 0x9E3779B97F4A7C15ull;
+            for (uint32_t page = 0; page < CHAIN_PAGES; page++)
+            {
+                order[page] = page;
+            }
+            // The first stays first, since the chain begins at place 0.
+            for (uint32_t left = CHAIN_PAGES - 1; left > 1; left--)
+            {
+                drawn ^= drawn << 13;
+                drawn ^= drawn >> 7;
+                drawn ^= drawn << 17;
+                const uint32_t other = 1 + static_cast<uint32_t>(drawn % left);
+                const uint32_t page = order[left];
+                order[left] = order[other];
+                order[other] = page;
+            }
+            for (uint32_t round = 0; round < PAGE_LINES; round++)
+            {
+                // The rounds' lines stand apart, 13 on from one to the next, which passes every line of a page.
+                const uint32_t line = round * 13 % PAGE_LINES * LINE_INTS;
+                const uint32_t after = (round + 1) % PAGE_LINES * 13 % PAGE_LINES * LINE_INTS;
+                for (uint32_t index = 0; index < CHAIN_PAGES; index++)
+                {
+                    const bool last = index + 1 == CHAIN_PAGES;
+                    chain[order[index] * PAGE_INTS + line] = static_cast<int32_t>(last ? order[0] * PAGE_INTS + after : order[index + 1] * PAGE_INTS + line);
+                }
+            }
+            free(order);
+        }
+        return chain;
+    }
+
+    // The chain as the script's `[]int`, the tool's own from the time its kind is opened until it is closed: an entry
+    // that made it anew would take longer to make it than to follow it.
+    array_t<int32_t> _chain_kept;
+
+    array_t<int32_t> _desk_chain()
+    {
+        return _chain_kept;
+    }
+
+    bool _follows_chain(const constant_kind_t &kind)
+    {
+        return strcmp(kind.name, "far-page") == 0;
+    }
+
+    // What an entry kind's `work(steps)` gives: the place its chain has come to, or the sum of each step's rest by 7,
+    // which every function of `desk` gives back as it got it.
+    int32_t _answer(const constant_kind_t &kind, uint32_t steps)
+    {
+        const int32_t *chain = _follows_chain(kind) ? _chain_followed() : nullptr;
+        int32_t answer = 0;
+        for (uint32_t step = 0; step < steps; step++)
+        {
+            answer = chain != nullptr ? chain[answer] : answer + static_cast<int32_t>(step % 7);
+        }
+        return answer;
+    }
+
+    // The host of every kind run by an entry, made once.
+    host_t *_desk()
+    {
+        static host_t *host = nullptr;
+        if (host == nullptr)
+        {
+            host = create_host();
+            const module_t desk = add_module(host, "desk");
+            add_function(desk, "same", _desk_same);
+            add_function(desk, "six", _desk_six);
+            add_function(desk, "entered", _desk_entered, {.effect = effect_t::may_call_script});
+            add_function(desk, "batched", _desk_batched, {.effect = effect_t::may_call_script});
+            add_function(desk, "chain", _desk_chain);
+            // The C header's module is this one's value (pyco_script_c.h, "both headers").
+            pyco_script_module_t in_c = {};
+            static_assert(sizeof(in_c) == sizeof(desk));
+            memcpy(&in_c, &desk, sizeof(desk));
+            pyco_script_function_row_t row = {};
+            row.name = "same_in_c";
+            row.signature = "function(number int) int";
+            row.called = _desk_same_in_c;
+            pyco_script_add_function(in_c, &row);
+        }
+        return host;
+    }
+
+    // `kind`'s program compiled for budgets of work, ready to be entered; false, with what refused it printed.
+    bool _opened(_entries_t *entries, compiler_t *compiler, _source_t *source, const constant_kind_t &kind)
+    {
+        *entries = {};
+        _program(source, kind, 0, true);
+        compile_options_t options = {};
+        options.host = _desk();
+        options.work_budgets = true;
+        const compiled_t ended = compile_text(compiler, {.data = source->data, .length = static_cast<uint32_t>(source->length)}, options, &entries->program);
+        if (ended != compiled_t::compiled)
+        {
+            const text_t listing = ended == compiled_t::bad_host ? host_errors(options.host) : diagnostics_text(compiler);
+            printf("%s: not compiled (%u): %.*s\n", kind.name, static_cast<uint32_t>(ended), static_cast<int>(listing.length), listing.data);
+            return false;
+        }
+        entries->context = create_context();
+        entries->work = find_entry<int32_t(int32_t)>(entries->program, "work");
+        if (strstr(kind.before, "same ::") != nullptr)
+        {
+            _started = find_entry<int32_t(int32_t)>(entries->program, "same");
+        }
+        if (_follows_chain(kind))
+        {
+            const host_type_t ints = type_spelled("[]int");
+            array_t<int32_t> made = {};
+            reason_t why = {};
+            const bool kept = make_array(entries->context, entries->program, ints, _chain_followed(), CHAIN_PAGES * PAGE_INTS, sizeof(int32_t), &made, &why) &&
+                              copy(entries->program, ints, &_chain_kept, &made, sizeof(made), &why);
+            if (!kept)
+            {
+                printf("%s: no chain: %.*s\n", kind.name, static_cast<int>(why.length), why.text);
+                return false;
+            }
+        }
+        return entries->context != nullptr;
+    }
+
+    void _closed(_entries_t *entries)
+    {
+        if (entries->program != nullptr)
+        {
+            destroy(entries->context, entries->program, type_spelled("[]int"), &_chain_kept, sizeof(_chain_kept));
+        }
+        destroy(entries->context);
+        destroy(entries->program);
+        *entries = {};
+    }
+
+    // `kind`'s `work(steps)` entered `runs` times: the least time, and its work as the charging VM counts it, or what
+    // ended it. An answer that isn't the kind's is no run of it.
+    _result_t _enter(const _entries_t &entries, const constant_kind_t &kind, uint32_t steps, uint32_t runs)
+    {
+        const int32_t answer = _answer(kind, steps);
+        _result_t result = {.compiled = true, .nanoseconds = UINT64_MAX, .steps = 0, .faults = 0};
+        call_options_t options = {};
+        options.step_budget = uint64_t{1} << 60;
+        options.work_budget = uint64_t{1} << 60;
+        for (uint32_t run = 0; run < runs && result.compiled; run++)
+        {
+            int32_t gave = 0;
+            uint64_t faults = _page_faults();
+            const uint64_t started = _now();
+            const call_status_t ended = call(entries.context, options, entries.work, &gave, static_cast<int32_t>(steps));
+            const uint64_t took = _now() - started;
+            faults = _page_faults() - faults;
+            if (ended != call_status_t::returned)
+            {
+                const text_t trap = render_trap(entries.context);
+                printf("%s: ended at %u iterations: %.*s\n", kind.name, steps, static_cast<int>(trap.length), trap.data);
+                result.compiled = false;
+                break;
+            }
+            if (gave != answer)
+            {
+                printf("%s: gave %d at %u iterations, not %d\n", kind.name, gave, steps, answer);
+                result.compiled = false;
+                break;
+            }
+            if (took < result.nanoseconds)
+            {
+                result.nanoseconds = took;
+                result.faults = faults;
+            }
+            result.steps = spent(entries.context).work;
+        }
+        return result;
+    }
+
+    // `kind` timed at `count` iterations: a compile of its constant, or an entry of its `work`.
+    _result_t _timed(_source_t *source, const _entries_t &entries, const constant_kind_t &kind, uint32_t count, uint32_t runs, const char *what)
+    {
+        if (entries.program != nullptr)
+        {
+            return _enter(entries, kind, count, runs);
+        }
+        _program(source, kind, count, false);
+        return _compile(source->data, runs, what);
+    }
+
+    // `kind`'s steps at `count` iterations as the charging VM counts them: UINT64_MAX when it did not run.
+    uint64_t _steps_at(compiler_t *compiler, const _entries_t &entries, const constant_kind_t &kind, uint32_t count, _source_t *source)
+    {
+        if (entries.program != nullptr)
+        {
+            const _result_t ended = _enter(entries, kind, count, 1);
+            return ended.compiled ? ended.steps : UINT64_MAX;
+        }
+        return constant_kind_steps(compiler, kind, count, false, source->data, source->room);
+    }
+
+    // Every kind there is, the constants' first, the loop first of all.
+    constexpr uint32_t KIND_COUNT = PYCO_SCRIPT_COUNT_OF(CONSTANT_KINDS) + PYCO_SCRIPT_COUNT_OF(ENTRY_KINDS);
+
+    const constant_kind_t &_kind_at(uint32_t index)
+    {
+        const uint32_t constants = PYCO_SCRIPT_COUNT_OF(CONSTANT_KINDS);
+        return index < constants ? CONSTANT_KINDS[index] : ENTRY_KINDS[index - constants];
+    }
+
+    bool _is_entered(uint32_t index)
+    {
+        return index >= PYCO_SCRIPT_COUNT_OF(CONSTANT_KINDS);
+    }
+
     // Each kind's steps an iteration, exact, from its constant run at one more than each of its two counts
     // (`constant_kind_steps`): what a constant pays for an iteration today. The one more is the first, whose owed work
     // is rounded down with its setup's (07/06). 0 when a program did not compile.
-    uint64_t _steps_an_iteration(_source_t *source, const constant_kind_t &kind)
+    uint64_t _steps_an_iteration(_source_t *source, const _entries_t &entries, const constant_kind_t &kind)
     {
         _program(source, kind, 0, true); // its room, which the counts fit
         compiler_t *compiler = create_compiler();
@@ -191,8 +465,8 @@ namespace
             fprintf(stderr, "constant_measure: no compiler\n");
             exit(2);
         }
-        uint64_t first = constant_kind_steps(compiler, kind, kind.first + 1, false, source->data, source->room);
-        uint64_t second = constant_kind_steps(compiler, kind, kind.second + 1, false, source->data, source->room);
+        uint64_t first = _steps_at(compiler, entries, kind, kind.first + 1, source);
+        uint64_t second = _steps_at(compiler, entries, kind, kind.second + 1, source);
         if (second == UINT64_MAX)
         {
             // What refused it, so a kind written wrong says why.
@@ -395,13 +669,13 @@ namespace
         printf("constant_measure: %u rates in charges.cpp, decided by no kind: %s\n", constants, undecided == 0 ? "none" : names);
         uint32_t unseen = 0;
         uint32_t plants = 0;
-        for (const constant_kind_t &kind : CONSTANT_KINDS)
+        for (uint32_t index = 0; index < KIND_COUNT; index++)
         {
-            const constant_rate_t *rate = kind.charges[0].rate;
+            const constant_rate_t *rate = _kind_at(index).charges[0].rate;
             bool first = rate != nullptr && rate->constant[0] != 0;
-            for (const constant_kind_t *before = CONSTANT_KINDS; first && before != &kind; before++)
+            for (uint32_t before = 0; first && before != index; before++)
             {
-                first = before->charges[0].rate != rate;
+                first = _kind_at(before).charges[0].rate != rate;
             }
             if (first)
             {
@@ -752,15 +1026,29 @@ int main(int argc, char **argv)
     }
     runs = runs == 0 ? 1 : runs;
     _source_t source = {};
+    compiler_t *entered_by = create_compiler(); // the entry kinds' programs
+    if (entered_by == nullptr)
+    {
+        fprintf(stderr, "constant_measure: no compiler\n");
+        return 2;
+    }
     printf("constant_measure: the least of %u compiles each, a second count's compile at least %.2f s; the memory limit %llu\n", runs, seconds, static_cast<unsigned long long>(MEMORY_LIMIT));
     if (counting)
     {
         uint32_t uncounted = 0;
-        for (const constant_kind_t &kind : CONSTANT_KINDS)
+        for (uint32_t index = 0; index < KIND_COUNT; index++)
         {
+            const constant_kind_t &kind = _kind_at(index);
             if (_wanted(kinds, kind.name))
             {
-                uint64_t charged = _steps_an_iteration(&source, kind);
+                _entries_t entries = {};
+                if (_is_entered(index) && !_opened(&entries, entered_by, &source, kind))
+                {
+                    uncounted++;
+                    continue;
+                }
+                uint64_t charged = _steps_an_iteration(&source, entries, kind);
+                _closed(&entries);
                 printf("%-17s %llu steps an iteration%s\n", kind.name, static_cast<unsigned long long>(charged), charged == 0 ? ": NOT COUNTED, its program did not compile, or its steps are not linear" : "");
                 uncounted += charged == 0 || !_held(kind, charged) ? 1 : 0;
             }
@@ -776,6 +1064,7 @@ int main(int argc, char **argv)
             uncounted += full.compiled && _collisions_held(&source, count, full.steps, what) ? 0 : 1;
         }
         free(source.data);
+        destroy(entered_by);
         bool decided = _rates_decided();
         printf("constant_measure: %u kinds not counted or not held\n", uncounted);
         return uncounted == 0 && decided ? 0 : 1;
@@ -785,14 +1074,22 @@ int main(int argc, char **argv)
     double loop = 0;        // a loop iteration's seconds
     double instruction = 0; // an instruction's, the loop's over its instructions: R30's unit of the rates
     uint32_t under = 0;     // fixed charges under what their kinds' times ask
-    for (const constant_kind_t &kind : CONSTANT_KINDS)
+    _entries_t opened = {}; // the kind's in hand
+    for (uint32_t place = 0; place < KIND_COUNT; place++)
     {
+        const constant_kind_t &kind = _kind_at(place);
+        _closed(&opened);
         if (!_wanted(kinds, kind.name))
         {
             continue;
         }
-        _program(&source, kind, kind.first, false);
-        _result_t first = _compile(source.data, runs, kind.name);
+        if (_is_entered(place) && !_opened(&opened, entered_by, &source, kind))
+        {
+            printf("%-17s FAILED: its program is not ready\n", kind.name);
+            failed++;
+            continue;
+        }
+        _result_t first = _timed(&source, opened, kind, kind.first, runs, kind.name);
         if (!first.compiled)
         {
             // A kind refused at its own counts failed (the auditor's condition): its data or its work is wrong.
@@ -805,8 +1102,7 @@ int main(int argc, char **argv)
         // differences of 1 to 10 ms moved figures by tens of percent between two runs); the last count that
         // compiled when a larger one is refused.
         uint32_t count = kind.second;
-        _program(&source, kind, count, false);
-        _result_t probe = _compile(source.data, 1, kind.name);
+        _result_t probe = _timed(&source, opened, kind, count, 1, kind.name);
         if (!probe.compiled)
         {
             printf("%-17s FAILED: not compiled at %u iterations\n", kind.name, count);
@@ -819,8 +1115,7 @@ int main(int argc, char **argv)
         {
             char larger_what[96];
             snprintf(larger_what, sizeof(larger_what), "%s, doubled to %u iterations, the doubling's end", kind.name, count * 2);
-            _program(&source, kind, count * 2, false);
-            _result_t larger = _compile(source.data, 1, larger_what);
+            _result_t larger = _timed(&source, opened, kind, count * 2, 1, larger_what);
             if (!larger.compiled)
             {
                 break;
@@ -828,8 +1123,7 @@ int main(int argc, char **argv)
             count *= 2;
             probe = larger;
         }
-        _program(&source, kind, count, false);
-        _result_t second = _compile(source.data, runs, kind.name);
+        _result_t second = _timed(&source, opened, kind, count, runs, kind.name);
         if (!second.compiled)
         {
             printf("%-17s FAILED: not compiled at %u iterations, which compiled once\n", kind.name, count);
@@ -838,7 +1132,7 @@ int main(int argc, char **argv)
         }
         // An iteration's time, and its steps as the charging VM counts them, exact: its time a charged step.
         double iteration = (static_cast<double>(second.nanoseconds) - static_cast<double>(first.nanoseconds)) / (count - kind.first) / 1e9;
-        uint64_t charged = _steps_an_iteration(&source, kind);
+        uint64_t charged = _steps_an_iteration(&source, opened, kind);
         double step = charged == 0 ? 0 : iteration / static_cast<double>(charged);
         printf("%-17s %s: %u iterations %.3f s, %u iterations %.3f s; %.9f s an iteration (%.4f ns), %llu steps an iteration, %.9f s a step\n", kind.name, kind.data, kind.first,
                first.nanoseconds / 1e9, count, second.nanoseconds / 1e9, iteration, iteration * 1e9, static_cast<unsigned long long>(charged), step);
@@ -922,6 +1216,7 @@ int main(int argc, char **argv)
             slowest_name = kind.name;
         }
     }
+    _closed(&opened);
     // Release's figures set the tables (R27, R30); another preset's are given beside them and decide nothing.
     printf("constant_measure: %u fixed charges under what their kinds' times ask\n", under);
     if (slowest > 0)
@@ -982,6 +1277,7 @@ int main(int argc, char **argv)
         printf("depth         %u calls: the largest frame that compiles holds %u ints (%u bytes), in %.3f s\n", depth, last, last * 8, took / 1e9);
     }
     free(source.data);
+    destroy(entered_by);
     bool decided = _rates_decided();
     printf("constant_measure: %u kinds failed\n", failed);
     return failed == 0 && decided ? 0 : 1;

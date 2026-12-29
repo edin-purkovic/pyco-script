@@ -896,8 +896,11 @@ out first traps with `budget_exhausted`.
   steps are counted as it is written, and a later version of Pyco Script may count it otherwise. A host therefore
   measures what its own scripts need, which it can ask after any entry, and leaves room.
 - **An entry costs its call and what it is given,** before its first instruction: a call's time, its frame, and the
-  bytes of what it is given by value; and so does each element of a [batch](#batches). A host that sizes a budget for
-  many small calls counts that in.
+  bytes of what it is given by value. **What the library does around it** is counted there too, and is most of a short
+  entry's work. A [batch](#batches) has that once, for all its elements, and each of them costs its call and what it
+  is given. A host that sizes a budget for many small calls counts that in.
+- **What an entry lets go of as it ends is not in its own count.** Inside another entry whose work is counted, that one
+  pays it.
 - **A call of a host function costs the call, the bytes that cross it, and those of what the host makes for the script
   in it,** a string or an array. **Its own time is never counted:** a host function that may take long bounds itself.
 - **A nested entry's work counts on in the outer entry's, as its steps do,** unless the host passes the nested entry a

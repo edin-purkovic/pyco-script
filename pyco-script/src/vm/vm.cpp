@@ -3809,9 +3809,14 @@ namespace pyco_script
                 return bytecode::trap_t::empty_separator;
             }
             uint64_t pieces = 1;
+            // A piece's own work is about the same whether it is empty or not (AQ787), and it is known only as it is
+            // found, so what they cost is held as the search goes, a text of separators alone being all pieces.
+            PYCO_SCRIPT_VM_OPERATION_UNITS(charged)
+            PYCO_SCRIPT_VM_ROUTINE_COUNT(charged, 1, CHARGES.piece, bytecode::trap_t::budget_exhausted)
             for (uint32_t at = 0, found = 0; core::find_bytes({.data = whole.data + at, .length = whole.length - at}, needle, &found); at += found + needle.length)
             {
                 pieces++;
+                PYCO_SCRIPT_VM_ROUTINE_COUNT(charged, 1, CHARGES.piece, bytecode::trap_t::budget_exhausted)
             }
             // Its pieces' blocks are counted as the allocator makes them (R30's block made), the bytes read here.
             PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(whole.length, CHARGES.byte), bytecode::trap_t::budget_exhausted)
@@ -6194,7 +6199,7 @@ namespace pyco_script
         }
 
         // `split`'s search (_split_text): its text's and its separator's bytes, none for an empty separator, which
-        // traps first. Its pieces and the bytes they copy are charged by the split once it has counted them.
+        // traps first. Its pieces are charged as the split finds them, and the bytes they copy once it has them all.
         static uint64_t _charge_split(uint64_t text, uint64_t separator)
         {
             return _text_length(separator) == 0 ? 0 : _charge_search(text, separator);

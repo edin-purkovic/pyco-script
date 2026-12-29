@@ -117,6 +117,7 @@ void a_budget_says_which_ran_out(pyco_script::test::context_t *context);
 void an_entry_inside_another_spends_its_work(pyco_script::test::context_t *context);
 void a_batch_is_held_to_its_work_at_each_element(pyco_script::test::context_t *context);
 void what_a_host_makes_is_worked_for(pyco_script::test::context_t *context);
+void a_text_of_separators_ends_within_a_piece(pyco_script::test::context_t *context);
 void an_entry_inside_another_is_given_texts(pyco_script::test::context_t *context);
 // entry_tests.cpp: a host's call of a script's function, every value by its address.
 void a_function_is_found_by_its_signature(pyco_script::test::context_t *context);

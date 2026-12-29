@@ -67,8 +67,10 @@
 # - **The sum is judged, never one charge.** A row at 1 or under owes none, so one that crosses 1 between two runs moves
 #   what the solver gives every row beside it, though no kind's cost moved: `zero` read 3.5 past its instruction, then
 #   2.2, while 3 was free, so `fixed_load` went from 0 to 4 and `fixed-mix-f32`'s own row from 13 to 0 (2026-12-25). Their sum stays.
-# - A recording ends with the preflight and the suites that state figures by hand, the semantic and the VM's, before
-#   the final check.
+# - **What no constant does is timed by an entry** (007/06-4): constant_kinds.inc's ENTRY_KINDS, whose rates are recorded
+#   in whole steps (`WHOLE`).
+# - A recording ends with the preflight and the suites that state figures by hand, the semantic and the VM's. The final
+#   check is owed where the VM's code is no longer the measured one's, never right after a recording, which moves none.
 import collections, glob, hashlib, math, os, re, shutil, statistics, subprocess, sys, tempfile, time
 
 sys.dont_write_bytecode = True
@@ -170,14 +172,14 @@ def deciding(kind):
     return tuple(dict.fromkeys(spelled))
 
 
-# The rates that no constant's run gives, so no kind decides: a call of a host's function, an entry of a host's, and a
-# page read far away, recorded by entries with a work budget (plans/007-boundary 06).
-OF_ENTRIES = ("HOST_CALLED", "HOST_ENTERED", "FAR_PAGE")
+# The rates recorded in whole steps: what a call of a host's function, an entry and a page read far away cost, one of
+# which is owed in one sum with a walk's turns and the blocks made, and so rounds as it would alone (plans/007-boundary 06).
+WHOLE = ("HOST_CALLED", "HOST_ENTERED", "FAR_PAGE")
 
 
 def rates_of(figures):
-    """Each rate by its field of charges_t, written as the kinds write it: BYTE. Those of OF_ENTRIES are left out."""
-    return {name.upper(): int(value) for name, value in re.findall(r"^ {16}\.(\w+) = (\d+),$", figures, re.M) if name.upper() not in OF_ENTRIES}
+    """Each rate by its field of charges_t, written as the kinds write it: BYTE."""
+    return {name.upper(): int(value) for name, value in re.findall(r"^ {16}\.(\w+) = (\d+),$", figures, re.M)}
 
 
 def tables_of(text):
@@ -328,7 +330,8 @@ def own_figure(kind, cost, figures):
     left = past(kind, cost, figures, own)
     if is_fixed(own[0]):
         return math.ceil(math.ceil(left) / own_times(kind)) if left > FREE * own_times(kind) else 0
-    return max(1, math.ceil(left / sum(c.times * c.units for c in kind.charges if c.place in own) * 1024))
+    unit = left / sum(c.times * c.units for c in kind.charges if c.place in own)
+    return max(1, math.ceil(unit)) * 1024 if own[0] in WHOLE else max(1, math.ceil(unit * 1024))
 
 
 def cycles(kinds):
@@ -845,12 +848,14 @@ def traced(tree):
         ("PYCO_SCRIPT_VM_ROUTINE_CHARGE(CHARGES.rows[static_cast<uint32_t>(opcode_t::map_find)], ", "PYCO_SCRIPT_VM_ROUTINE_CHARGE(" + paid % ("map_find", "map_find")),
         ("PYCO_SCRIPT_VM_ROUTINE_CHARGE(elements.element < bytecode::TYPE_COUNT ? 0 : CHARGES.rows[static_cast<uint32_t>(opcode_t::equal_records)], ",
          "PYCO_SCRIPT_VM_ROUTINE_CHARGE(elements.element < bytecode::TYPE_COUNT ? 0 : " + paid % ("equal_records", "equal_records")),
+        # An entry's call is no row's, and is charged as `call` is.
+        ("            return 1 + CHARGES.rows[static_cast<uint32_t>(opcode_t::call)] + steps_of(next", "            ::pyco_script_trace_row(static_cast<uint32_t>(opcode_t::call), &CHARGES.rows[static_cast<uint32_t>(opcode_t::call)]);\n            return 1 + CHARGES.rows[static_cast<uint32_t>(opcode_t::call)] + steps_of(next"),
         ("            uint64_t owed = context->counter->owed;\n", "            ::pyco_script_trace_settle();\n            uint64_t owed = context->counter->owed;\n")])
     named = ", ".join(f'{{{value}, "{name}"}}' for name, value in own.items())
     tool = edited(MEASURE, text_of(tree, MEASURE), [
         ('#include "constant_kinds.inc"\n', '#include "constant_kinds.inc"\n\n' + f"struct trace_rate_t\n{{\n    uint64_t rate;\n    const char *name;\n}};\nstatic const trace_rate_t TRACE_RATES[] = {{{named}}};\n" + '#include "charge_trace.inc"\n'),
-        ("constant_kind_steps(compiler, kind, kind.first + 1, false, source->data, source->room);\n", "traced_steps(compiler, kind, 2, source->data, source->room);\n"),
-        ("constant_kind_steps(compiler, kind, kind.second + 1, false, source->data, source->room);\n", "traced_steps(compiler, kind, 3, source->data, source->room);\n"),
+        ("        uint64_t first = _steps_at(compiler, entries, kind, kind.first + 1, source);\n", "        trace_begin();\n        uint64_t first = _steps_at(compiler, entries, kind, 2, source);\n        trace_end(kind.name, 2);\n        trace_begin();\n"),
+        ("        uint64_t second = _steps_at(compiler, entries, kind, kind.second + 1, source);\n", "        uint64_t second = _steps_at(compiler, entries, kind, 3, source);\n        trace_end(kind.name, 3);\n"),
         ("second >= first && (second - first) % (kind.second - kind.first) == 0;\n        return counted ? (second - first) / (kind.second - kind.first) : 0;",
          "second >= first;\n        return counted ? second - first : 0;")])
     return {HEADER: header, VM: vm, MEASURE: tool, **({FIGURES: table} if own != rates else {})}
@@ -1531,7 +1536,7 @@ def main(arguments):
                     raise Refused(f"the runs solved by the table as recorded give other figures: {'; '.join(moved[:12])}")
             write(target, texts)
             print(said)
-            print("owed next: the preflight, the semantic and VM suites (they state figures by hand), then `build` and `check` on the recorded bytes")
+            print("owed next: the preflight, the semantic and VM suites (they state figures by hand), and the charging VM's object held to the measured one's (compare_code.py)")
             return 0
         if mode == "verdict":
             verdict, again, lines = check(kinds, {**rates_of(header), **tables_of(header)}, step_limit_of(text_of(tree, STEPS_HEADER)), runs_of(directory, "check"))

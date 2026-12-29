@@ -415,8 +415,8 @@ Correctness is held by more than unit tests:
   must stop naming the feature it needs.
 - **Independent engines must agree.** An IR interpreter, a bytecode evaluator and the VM run the same programs and
   are compared.
-- **Some answers are known apart from the compiler.** [`tests/answers/`](tests/answers/) holds programs, over eleven
-  thousand, whose results were worked out from the specification with no part of the library, and each must give
+- **Some answers are known apart from the compiler.** [`tests/answers/`](tests/answers/) holds programs, over
+  thirteen thousand, whose results were worked out from the specification with no part of the library, and each must give
   its own at both levels.
 - **Fuzzing.** A program generator and a coverage-guided fuzzer exercise the compiler, the verifier and the VM;
   past failures are kept in `tests/corpus/` and replayed on every run.

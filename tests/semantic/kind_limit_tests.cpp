@@ -210,6 +210,15 @@ namespace
         return found;
     }
 
+    // Every kind there is: a constant's, and those an entry runs (07/06-4), whose rows cost what they cost anywhere.
+    constexpr uint32_t _KIND_COUNT = PYCO_SCRIPT_COUNT_OF(CONSTANT_KINDS) + PYCO_SCRIPT_COUNT_OF(ENTRY_KINDS);
+
+    const constant_kind_t &_kind_at(uint32_t place)
+    {
+        const uint32_t constants = PYCO_SCRIPT_COUNT_OF(CONSTANT_KINDS);
+        return place < constants ? CONSTANT_KINDS[place] : ENTRY_KINDS[place - constants];
+    }
+
     // `table`'s entries checked: each at its value's index, its kinds or its reason and not both, its kinds exactly
     // the kinds whose FIXED charges name it (`entries`, the table's own, or the rows' when null), and a row with a
     // reason charged no fixed steps (`fixed[index]`, its fixed charge). Each fault printed; the count returned.
@@ -229,18 +238,19 @@ namespace
                 const char *end = strstr(at, ", ");
                 size_t length = end != nullptr ? static_cast<size_t>(end - at) : strlen(at);
                 const constant_kind_t *found = nullptr;
-                for (const constant_kind_t &kind : CONSTANT_KINDS)
+                for (uint32_t place = 0; found == nullptr && place < _KIND_COUNT; place++)
                 {
-                    found = found == nullptr && strlen(kind.name) == length && memcmp(kind.name, at, length) == 0 ? &kind : found;
+                    const constant_kind_t &kind = _kind_at(place);
+                    found = strlen(kind.name) == length && memcmp(kind.name, at, length) == 0 ? &kind : nullptr;
                 }
-                fault = found == nullptr ? "a kind CONSTANT_KINDS does not have" : !_charges(*found, entry, index + 1) ? "a kind named whose charges do not name it" : nullptr;
+                fault = found == nullptr ? "a kind neither list has" : !_charges(*found, entry, index + 1) ? "a kind named whose charges do not name it" : nullptr;
                 named++;
                 at = end != nullptr ? end + 2 : at + length;
             }
             uint32_t charging = 0;
-            for (const constant_kind_t &kind : CONSTANT_KINDS)
+            for (uint32_t place = 0; place < _KIND_COUNT; place++)
             {
-                charging += _charges(kind, entry, index + 1) ? 1 : 0;
+                charging += _charges(_kind_at(place), entry, index + 1) ? 1 : 0;
             }
             fault = fault == nullptr && charging != named ? "a kind whose charges name it, not named" : fault;
             if (fault != nullptr)

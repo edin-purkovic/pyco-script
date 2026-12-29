@@ -694,6 +694,8 @@ and what came. The wrong programs stay in the run's directory, `<name>=<answer>.
 | `divide` | 21 | waiting constants under a division, a conversion and a shift's count |
 | `literals` | 1,038 | a literal at every place that gives one a type, also called for a constant |
 | `left_out` | 36 | a struct's literal by which of its fields it gives, in the order declared and in the other, at every place it is written, its values read from that place too; also called for a constant |
+| `values` | 200 | 160 drawn functions over values that share storage, passed by value beside writes of their own variable, over every way a block ends, against a model that copies them whole |
+| `constant_arms` | 2,181 | a value that a `match` or a ternary chooses, at twelve places where a constant that doesn't fit is an error, by which arms are constant and which one is taken, run and never run; and what stays a constant in a constant's own place |
 | `lengths` | 730 | an array literal whose length waits for its place |
 | `distinct_literals` | 77 | a literal converted to a distinct type |
 | `mixed_literals` | 9 | a literal of a constant, a value, `none` and an optional |
@@ -847,8 +849,11 @@ Rows no suite can check, on this machine or alone:
   - **A row that chooses where the program goes on costs most where the choice can't be foreseen,** so a kind named
     `fork-<row>` tests random bits, half of them each way every turn, on values that stand ready (AQ667). Its figure is
     taken out of no other kind's time, whose own branches repeat.
-  - **A recording ends** with the preflight and the suites that state figures by hand, the semantic and the VM's, and
-    then `build` and `check` on the recorded bytes, in a directory of its own.
+  - **What no constant does is timed by an entry** (007/06-4): a call of a host's function, an entry and a page read far
+    away have kinds of their own, `ENTRY_KINDS`, whose program is entered with a budget of work, on the same VM.
+  - **A recording ends** with the preflight and the suites that state figures by hand, the semantic and the VM's. It owes
+    no `check` where `compare_code.py` finds the charging VM's object of the recorded bytes the measured one's, since
+    the check would time the same code a third time (007/06-4 R6).
 - **The worst reductions' generator**, after any change to it: `python3 tools/math_worst_reductions.py --check` must say
   the committed `tools/math_worst_reductions.inc` is what it prints (exact rationals, a few tenths of a second).
 - **The growth cases under load,** after any change to `test::grows_linearly` or to a growth case: the semantic, IR,

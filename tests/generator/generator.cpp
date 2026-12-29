@@ -179,7 +179,7 @@ namespace pyco_script
                                                        "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
                                                        "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing", "constants stepping through optionals", "tables of rows in constants", "tables of wide rows in constants", "tables of several filled rows in constants", "tables of one row repeated in constants",
                                                        "declarations reversed", "declarations shuffled",
-                                                       "uses of a place", "uses of a place run as constants", "texts of a type that holds itself", "operations of a type in constants", "families in constants"};
+                                                       "uses of a place", "uses of a place run as constants", "texts of a type that holds itself", "operations of a type in constants", "families in constants", "calls of a host's function", "calls of one among others", "a host's property", "events emitted"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -191,6 +191,8 @@ namespace pyco_script
 
         constexpr uint32_t _PARAMETERS_MOST = 4;
         constexpr uint32_t _USES_MOST = 6; // the places family's functions in a program
+        constexpr uint32_t _HOST_PAIRS_MOST = 6; // the host family's
+        constexpr uint32_t _HOST_FUNCTIONS_MOST = 5; // drawn for its module, besides the three each has
         constexpr uint32_t _RESULTS_MOST = 3;
         static_assert(_RESULTS_MOST <= MAIN_RESULTS_MOST, "main's results fit the program's record of them");
 
@@ -220,12 +222,20 @@ namespace pyco_script
             // Written as a generic, `f_n[Z](_z Z, ...)`, each call giving `_z` one constant, so its whole body is
             // checked and built as an instance is (AQ682), with FEATURE_GENERICS.
             bool instance;
+            // One of the host's module, `game.f_<host_index>`, over scalars (FEATURE_HOST); and whether a function
+            // calls one, itself or by another, so no constant runs it.
+            bool hosted;
+            bool calls_host;
+            uint32_t host_index;
             uint32_t parameter_count;
             type_t parameters[_PARAMETERS_MOST];
             _mode_t modes[_PARAMETERS_MOST];
             uint32_t result_count;
             type_t results[_RESULTS_MOST];
         };
+
+        // The program's scalar types in the order of the host's table's kinds (drawn_module::kind_t).
+        constexpr type_t _KIND_TYPES[] = {ir::TYPE_BOOL, ir::TYPE_INT8, ir::TYPE_INT16, ir::TYPE_INT32, ir::TYPE_INT64, ir::TYPE_UINT8, ir::TYPE_UINT16, ir::TYPE_UINT32, ir::TYPE_UINT64, ir::TYPE_FLOAT32, ir::TYPE_FLOAT64};
 
         // How an expression is written: in the program, or as one of a folded twin's two copies (R15).
         enum class _twin_mode_t : uint8_t
@@ -376,6 +386,10 @@ namespace pyco_script
             uint32_t pair_number;     // its function returning `(T, T) or E` by `try` on it
             uint32_t uses[_USES_MOST]; // the root's places family, `u_N` each, with FEATURE_PLACES
             uint32_t uses_count;
+            uint32_t host_pairs[_HOST_PAIRS_MOST]; // the root's host family, `h_N` each, with FEATURE_HOST
+            uint32_t host_pair_count;              // the last of them raises where the program's `host_raises`
+            mixed_t mixed;                         // and what its module has for the rest of the program
+            bool mixes;                            // from the root's functions on; not in what a constant runs
             uint32_t fault_number;    // their error enum, `low` and `high(T)`
             type_t result_type;       // their `T`, an integer type, and their parameters'
             type_t payload_structure; // the last root struct an enum's payload holds, or TYPE_NONE (AQ112)
@@ -1006,12 +1020,29 @@ namespace pyco_script
             }
             bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
             bool visible = function.module == state->module || (state->module == 0 && function.exported);
-            return earlier && visible && !function.recursive;
+            return earlier && visible && !function.recursive && (state->mixes || !(function.hosted || function.calls_host));
         }
 
-        // `f_n` or `m_k.f_n`, as the current file calls it.
+        // What the function being written calls: one of the host's, or one that does, is no constant's to run.
+        static void _note_callee(_state_t *state, const _function_t &function)
+        {
+            const bool hosts = function.hosted || function.calls_host;
+            if (hosts && state->current != UINT32_MAX)
+            {
+                state->functions.data[state->current].calls_host = true;
+            }
+        }
+
+        // `f_n` or `m_k.f_n`, as the current file calls it, or the host's `game.f_n`.
         static void _write_callee(_state_t *state, const _function_t &function)
         {
+            _note_callee(state, function);
+            if (function.hosted)
+            {
+                _write_name(state, "game.f_", function.host_index);
+                _count(state, construct_t::host_call);
+                return;
+            }
             if (function.module != state->module)
             {
                 _write_name(state, "m_", function.module);
@@ -1107,6 +1138,7 @@ namespace pyco_script
                     if (function.method)
                     {
                         // A plain method's call: its receiver any value of its struct, a temporary too (02 R2).
+                        _note_callee(state, function);
                         _write(state, "(");
                         _expression(state, function.parameters[0], depth - 1);
                         _write(state, ").");
@@ -2461,6 +2493,7 @@ namespace pyco_script
                 if (method != UINT32_MAX && _below(state, 2) == 0)
                 {
                     const _function_t function = state->functions.data[method];
+                    _note_callee(state, function);
                     _write_name(state, "f_", function.number);
                     _method_arguments(state, function, depth - 1);
                     _count(state, construct_t::method_call);
@@ -5692,7 +5725,7 @@ namespace pyco_script
         {
             bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
             bool visible = function.module == state->module || (state->module == 0 && function.exported);
-            return earlier && visible && !function.recursive;
+            return earlier && visible && !function.recursive && (state->mixes || !(function.hosted || function.calls_host));
         }
 
         // Whether one of `function`'s `&mutable` arguments, its receiver aside, can be a field path in scope.
@@ -5888,6 +5921,7 @@ namespace pyco_script
         // `elements` says the callee was drawn for them.
         static void _write_call(_state_t *state, const _function_t *callee, bool elements)
         {
+            _note_callee(state, *callee);
             // The `&mutable` arguments first, each a distinct assignable variable of its type.
             uint32_t mutable_variables[_PARAMETERS_MOST] = {};
             _path_t paths[_PARAMETERS_MOST] = {};
@@ -6609,6 +6643,7 @@ namespace pyco_script
             {
                 // A statement, or for a result its optional's value taken by `??` into a local.
                 const _function_t function = state->functions.data[method];
+                _note_callee(state, function);
                 _write(state, "\n");
                 _write_indent(state);
                 uint32_t result = function.result_count == 1 ? _name(state) : 0;
@@ -8289,10 +8324,61 @@ namespace pyco_script
             state->scope.count = marked;
         }
 
+        // An event emitted, or a handle's property read, written and changed; each a statement of the host's own.
+        static void _host_statement(_state_t *state)
+        {
+            const drawn_module::table_t *table = state->program->module.data;
+            _note_callee(state, {.hosted = true});
+            if (_below(state, 2) == 0)
+            {
+                const drawn_module::function_t &event = table->functions[state->mixed.event];
+                _write_name(state, "emit game.f_", state->mixed.event);
+                _write(state, "(");
+                for (uint32_t at = 0; at < event.parameter_count; at++)
+                {
+                    _write(state, at > 0 ? ", " : "");
+                    PYCO_SCRIPT_UNUSED(_expression(state, _KIND_TYPES[static_cast<uint32_t>(table->types[event.parameters[at].type].kind)], 2));
+                }
+                _write(state, ")");
+                _count(state, construct_t::host_event);
+                return;
+            }
+            uint32_t maker = 0;
+            while (table->functions[maker].role != drawn_module::role_t::maker)
+            {
+                maker++;
+            }
+            const uint32_t number = _name(state);
+            _write_name(state, "v_", number);
+            _write_name(state, " := game.f_", maker);
+            _write(state, "(");
+            PYCO_SCRIPT_UNUSED(_expression(state, ir::TYPE_INT32, 1));
+            _write(state, ")\n");
+            for (uint32_t time = 0; time < 2; time++)
+            {
+                // Each write sees the read before it, and `^=` is a get and a set with the value between them.
+                _write_indent(state);
+                _write_name(state, "v_", number);
+                _write_name(state, ".p_", state->mixed.property);
+                _write(state, time == 0 && _below(state, 2) == 0 ? " = " : " ^= ");
+                PYCO_SCRIPT_UNUSED(_expression(state, ir::TYPE_INT32, 2));
+                _write(state, time == 0 ? "\n" : "");
+            }
+            _count(state, construct_t::host_property);
+        }
+
         static void _statement(_state_t *state, uint32_t depth)
         {
             _write_indent(state);
             uint32_t first = _here(state);
+            // The host's own one time in twelve, where the program has one; a draw made only then.
+            if (state->mixes && _below(state, 12) == 0)
+            {
+                _host_statement(state);
+                _write(state, "\n");
+                _record(state, first, range_kind_t::statement, {});
+                return;
+            }
             // A string's statement one time in eight (005/11 R3, from twelve), where they may be written (005/05): a
             // draw of its own, made only then, so a program without the feature draws as before.
             bool strings = _strings_here(state) && _below(state, 8) == 0;
@@ -10186,7 +10272,7 @@ namespace pyco_script
         {
             type_t result = function.results[0];
             bool kind = !function.method && (state->pressure_number == 0 || function.number != state->pressure_number);
-            return kind && _callable_in_expression(state, function, result) && (_is_structure(result) || _compares_exactly(state, result) || _is_float(result));
+            return kind && !function.hosted && !function.calls_host && _callable_in_expression(state, function, result) && (_is_structure(result) || _compares_exactly(state, result) || _is_float(result));
         }
 
         // A constant whose struct holds a float, made by a function of its own, `q_<n>`, whose one expression reads the
@@ -10679,6 +10765,123 @@ namespace pyco_script
             state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the reach family is
         }
 
+        // The scalar types the program's features draw, as the module's table names them; and back.
+        static uint32_t _mixed_kinds(_state_t *state, drawn_module::kind_t *kinds)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_KIND_TYPES); index++)
+            {
+                const type_t type = _KIND_TYPES[index];
+                const bool narrow = ir::same(type, ir::TYPE_INT8) || ir::same(type, ir::TYPE_INT16) || ir::same(type, ir::TYPE_UINT8) || ir::same(type, ir::TYPE_UINT16);
+                const bool drawn = ir::same(type, ir::TYPE_INT32) || _has(state, ir::same(type, ir::TYPE_BOOL) ? FEATURE_BOOLS : ir::is_float(type) ? FEATURE_FLOATS : narrow ? FEATURE_NARROW_INTEGERS : FEATURE_WIDE_INTEGERS);
+                kinds[count] = static_cast<drawn_module::kind_t>(index);
+                count += drawn ? 1 : 0;
+            }
+            return count;
+        }
+
+        // The module's functions for the rest of the program, among those that what is written from here on may call,
+        // but for what a constant runs.
+        static void _offer_mixed(_state_t *state)
+        {
+            const drawn_module::table_t *table = _has(state, FEATURE_HOST) && state->kept ? state->program->module.data : nullptr;
+            for (uint32_t index = 0; table != nullptr && index < state->mixed.count; index++)
+            {
+                const drawn_module::function_t &row = table->functions[state->mixed.functions[index]];
+                _function_t function = {.number = _name(state), .module = 0, .hosted = true, .host_index = state->mixed.functions[index], .parameter_count = row.parameter_count, .result_count = 1, .results = {_KIND_TYPES[static_cast<uint32_t>(table->types[row.results[0]].kind)]}};
+                for (uint32_t at = 0; at < row.parameter_count; at++)
+                {
+                    function.parameters[at] = _KIND_TYPES[static_cast<uint32_t>(table->types[row.parameters[at].type].kind)];
+                    function.modes[at] = row.parameters[at].mode == parameter_mode_t::value ? _mode_t::value : row.parameters[at].mode == parameter_mode_t::reference ? _mode_t::reference : _mode_t::mutable_reference;
+                }
+                _add_function(state, function);
+            }
+            state->mixes = table != nullptr;
+        }
+
+        // The host family (generator/host_module.h), with FEATURE_HOST: the module drawn, its functions' twins, and one
+        // to _HOST_PAIRS_MOST functions `h_N`, each a call of one of them in a form beside its twin's, every function
+        // and every form that fits it drawn alike. With FEATURE_TRAPS the last may raise the module's trap.
+        static void _write_host(_state_t *state)
+        {
+            state->host_pair_count = 0;
+            if (!_has(state, FEATURE_HOST) || !state->kept)
+            {
+                return;
+            }
+            core::array_t<drawn_module::table_t> *module = &state->program->module;
+            state->kept = core::resize(module, 1);
+            if (!state->kept)
+            {
+                return;
+            }
+            drawn_module::table_t *table = module->data;
+            const uint32_t functions = 1 + _below(state, _HOST_FUNCTIONS_MOST);
+            drawn_module::kind_t kinds[ir::TYPE_COUNT] = {};
+            const uint32_t kind_count = _mixed_kinds(state, kinds);
+            while (!draw_module(state->random, functions, table) || !add_mixed(state->random, kinds, kind_count, table, &state->mixed))
+            {
+            }
+            uint64_t before = state->out.bytes.count;
+            uint32_t first = _here(state);
+            module_text_t text = {.table = table, .needed = {}, .sums = false};
+            state->kept = write_twins(&state->out, &text);
+            const uint32_t count = 1 + _below(state, _HOST_PAIRS_MOST);
+            for (uint32_t index = 0; index < count && state->kept && !state->program->host_raises; index++)
+            {
+                uint32_t function = _below(state, table->function_count);
+                uint32_t form = _below(state, HOST_FORM_COUNT);
+                for (uint32_t turn = 0; turn < 200 && !form_fits(table, function, form); turn++)
+                {
+                    function = _below(state, table->function_count);
+                    form = _below(state, HOST_FORM_COUNT);
+                }
+                if (!form_fits(table, function, form))
+                {
+                    break; // few are, and a module whose every function is a setter's or an event's has other forms
+                }
+                const bool raises = _has(state, FEATURE_TRAPS) && table->functions[function].raises && _below(state, 2) == 0;
+                const uint32_t number = _name(state);
+                state->kept = write_host_pair(&state->out, state->random, &text, table, number, function, form, raises);
+                state->program->host_raises = raises;
+                state->program->host_pairs[static_cast<uint32_t>(table->functions[function].role)][form]++;
+                _count(state, construct_t::host_pair);
+                state->host_pairs[state->host_pair_count++] = number;
+            }
+            state->kept = state->kept && write_helpers(&state->out, &text);
+            _record_declarations(state, first);
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the reach family is
+        }
+
+        // Each of the host family's functions called by `main` with an `int`, 0 its right answer; one that raises,
+        // where `raising`, as `main`'s last call.
+        static void _call_host(_state_t *state, bool raising)
+        {
+            uint64_t before = state->out.bytes.count;
+            if (!raising && state->host_pair_count > 0)
+            {
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _write(state, "assert(own_constants() == 0)\n");
+                _record(state, first, range_kind_t::statement, {});
+            }
+            for (uint32_t index = 0; index < state->host_pair_count && state->kept; index++)
+            {
+                if (raising != (state->program->host_raises && index + 1 == state->host_pair_count))
+                {
+                    continue;
+                }
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _write_name(state, "assert(h_", state->host_pairs[index]);
+                _write(state, "(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ") == 0)\n");
+                _record(state, first, range_kind_t::statement, {});
+            }
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
         // Each of the family's functions called by `main` with an `int` of its own, 0 its right answer, and one time in
         // four run as a constant too, held to 0 as well.
         static void _call_uses(_state_t *state, core::string_builder_t *held)
@@ -10717,7 +10920,8 @@ namespace pyco_script
             // `main` at least once, so W1701 never.
             _write(state, _has(state, FEATURE_MATH) ? "import math\n" : "");
             _write(state, _has(state, FEATURE_STRINGS) ? "import strings\n" : "");
-            _write(state, modules > 0 || _has(state, FEATURE_MATH) || _has(state, FEATURE_STRINGS) ? "\n" : "");
+            _write(state, _has(state, FEATURE_HOST) ? "import game\n" : "");
+            _write(state, modules > 0 || _has(state, FEATURE_MATH) || _has(state, FEATURE_STRINGS) || _has(state, FEATURE_HOST) ? "\n" : "");
             _write_constants(state, 0);
             _write_type_definitions(state);
             // The structs first, so a payload may hold one.
@@ -10731,6 +10935,7 @@ namespace pyco_script
             _write_vectors(state);
             _write_reach(state);
             _write_uses(state);
+            _write_host(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {
@@ -10744,6 +10949,7 @@ namespace pyco_script
             {
                 _write_result_functions(state);
             }
+            _offer_mixed(state);
             uint32_t count = _has(state, FEATURE_CALLS) ? _below(state, state->options.function_most + 1) : 0;
             for (uint32_t index = 0; index < count && state->kept && !_spent(state); index++)
             {
@@ -10813,8 +11019,11 @@ namespace pyco_script
             }
             // Calls run as constants (04 Q11), before any local.
             core::string_builder_t held = {.bytes = {.allocator = state->out.bytes.allocator}};
+            const bool mixes = state->mixes;
+            state->mixes = false;
             _run_constants(state, &held);
             _run_work(state, &held);
+            state->mixes = mixes;
             // The recursive function, by its guarded call, and the pressure function, whose values are all read.
             for (uint32_t index = 0; index < state->functions.count && state->kept; index++)
             {
@@ -10880,6 +11089,7 @@ namespace pyco_script
                 }
             }
             _call_uses(state, &held);
+            _call_host(state, false);
             if (state->kept)
             {
                 _payload_local(state);
@@ -10889,6 +11099,7 @@ namespace pyco_script
                 _optional_enum_local(state);
             }
             _statements(state, 0, 2 + _below(state, 6));
+            _call_host(state, true);
             _write_indent(state);
             uint32_t statement = _here(state);
             _return_values(state);
@@ -11180,11 +11391,12 @@ namespace pyco_script
         bool generate(test::random_t *random, const options_t &options, program_t *program)
         {
             const allocator_t *allocator = program->allocator;
-            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}, .generic_pairs = {.allocator = allocator}};
+            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}, .generic_pairs = {.allocator = allocator}, .module = {.allocator = allocator}};
             if (program->features == 0)
             {
                 program->features = test::next(random) & FEATURE_ALL;
             }
+            program->features = options.hosted ? program->features : program->features & ~FEATURE_HOST;
             _state_t state = {.random = random,
                               .options = options,
                               .program = program,
@@ -11225,6 +11437,10 @@ namespace pyco_script
                               .pair_number = 0,
                               .uses = {},
                               .uses_count = 0,
+                              .host_pairs = {},
+                              .host_pair_count = 0,
+                              .mixed = {},
+                              .mixes = false,
                               .fault_number = 0,
                               .result_type = {},
                               .payload_structure = ir::TYPE_NONE,
@@ -11289,6 +11505,7 @@ namespace pyco_script
             core::destroy(&program->twins);
             core::destroy(&program->twin_bytes);
             core::destroy(&program->generic_pairs);
+            core::destroy(&program->module);
         }
 
         core::string_view_t path(const program_t *program, uint32_t file)

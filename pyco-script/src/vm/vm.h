@@ -113,6 +113,7 @@ namespace pyco_script
             unused_type, // a type that no function the program calls takes, gives or holds
             two_types,   // one asked for by what the host's own language calls two of them, at its place and the next
             wrong_parts, // one made of parts of another type or size, or as an array where it is a map
+            scalar_value, // a number, a `bool`, an enum's value or a handle asked for to be written in place (AQ766)
         };
 
         // What `host_call_t::raised` is for a function that ran out of memory: the entry ends as a script's own does.

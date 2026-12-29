@@ -1,7 +1,6 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-07-3 (plans/007-boundary 07-3): the traps a property's getter and setter may raise, of the public header's typed
-# forms, which the VM's file includes and never calls
-cut 007-07-3
-add_property
-property_options_t
+# 007-07-4 (plans/007-boundary 07-4): the breach that names a number asked for in place (AQ766), which the public
+# header's functions alone tell
+cut 007-07-4
+breach_t

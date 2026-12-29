@@ -103,8 +103,10 @@ namespace pyco_script
 
         // The type `text` names, as a script writes it, one of the host's own with its module's whole path, read
         // through the script's own lexer and made of the registry's types; UINT32_MAX with the reason appended to
-        // `reason` for one it isn't. `*refused` is set when an allocator refuses.
-        uint32_t read_type(registry_t *registry, core::string_view_t text, core::string_builder_t *reason, bool *refused);
+        // `reason` for one it isn't. `*refused` is set when an allocator refuses. With `in_signature`, where a
+        // parameter or a result of a function's stands, the three that a signature alone has are types too: a span, a
+        // function's type and `T or E`, which of them its place takes being the caller's to say (AQ765).
+        uint32_t read_type(registry_t *registry, core::string_view_t text, bool in_signature, core::string_builder_t *reason, bool *refused);
 
         // A function's signature as text, `function(target scene.node, &mutable near span[scene.node]) (int, bool)`:
         // its parameters, each with its name, and its results' types, added to the lists. False with the reason for a

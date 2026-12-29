@@ -227,14 +227,19 @@ namespace pyco_script
         // The runs a program is compared over: the interpreter's, the evaluator's and the VM's two.
         constexpr uint32_t HOSTED_RUNS = 4;
 
-        // The host of a comparison. `give` gives a program the functions it calls, false when it could not. `begin`,
-        // or null, gives run `run` what its context's `user_data` is, made anew; `alike`, or null, whether the runs
-        // begun since the interpreter's left the same behind them, else how they differ.
+        // The host of a comparison. `give` gives a program the functions it calls, false when it could not. `begin`, or
+        // null, gives run `run` what its context's `user_data` is, made anew; `alike`, or null, whether the runs begun
+        // since the interpreter's left the same behind them, else how they differ. `keep`, or null, keeps aside what
+        // the interpreter's run left, one level's, and `as_kept` says whether the last interpreter's run left the same:
+        // a call that writes the host, or an event, is made at each level, and one the optimizer lets go shows in no
+        // result (AQ768). They are asked by who runs one program at two levels, after `run_alike`.
         struct compared_host_t
         {
             bool (*give)(bytecode::verified_program_t *program, void *user);
             void *(*begin)(void *user, uint32_t run);
             bool (*alike)(void *user, core::string_builder_t *difference);
+            void (*keep)(void *user);
+            bool (*as_kept)(void *user, core::string_builder_t *difference);
             void *user;
             hosted_end_t ends[2]; // the interpreter's and the evaluator's, once they have run
         };

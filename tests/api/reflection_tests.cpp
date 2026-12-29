@@ -1248,6 +1248,68 @@ void a_program_may_leave_its_declarations_out(test::context_t *context)
 
 namespace
 {
+    enum class gait_t : int32_t
+    {
+        walking = 3,
+        running = 5,
+    };
+    struct stride_t
+    {
+        gait_t gait = gait_t::walking;
+        int32_t steps;
+        float length;
+        float height;
+    };
+    struct journey_t
+    {
+        stride_t first;
+        int32_t days;
+    };
+} // namespace
+
+void a_program_is_the_same_over_what_it_does_not_name(test::context_t *context)
+{
+    // A host that offers more than the program names gives it the same block, here a struct that holds the one it uses
+    // (AQ773: a literal of it was written from its default only over the host that had the other struct).
+    static const char TEXT[] = "import test\n\nstarted :: function(steps int, length float) test.stride {\n    return test.stride { .steps = steps, .gait = test.gait.running, .length = length, .height = length * 2 }\n}\n\n"
+                               "half :: function(steps int) test.stride {\n    return test.stride { .steps = steps }\n}\n";
+    core::array_t<uint8_t> blocks[2] = {{.allocator = context->allocator}, {.allocator = context->allocator}};
+    for (uint32_t more = 0; more < 2; more++)
+    {
+        host_t *host = create_host(context->allocator);
+        module_t offered = add_module(host, "test");
+        bool taken = add_enum<gait_t>(offered, "gait", {{"walking", gait_t::walking}, {"running", gait_t::running}}) &&
+                     add_type<stride_t>(offered, "stride", {field("gait", &stride_t::gait), field("steps", &stride_t::steps), field("length", &stride_t::length), field("height", &stride_t::height)});
+        taken = taken && (more == 0 || add_type<journey_t>(offered, "journey", {field("first", &journey_t::first), field("days", &journey_t::days)}));
+        PYCO_SCRIPT_REQUIRE(context, taken && is_valid(host));
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        program_t *program = nullptr;
+        if (compile_text(compiler, {.data = TEXT, .length = sizeof(TEXT) - 1}, {.host = host}, &program) != compiled_t::compiled)
+        {
+            const text_t said = diagnostics_text(compiler);
+            printf("%.*s\n", static_cast<int>(said.length), said.data);
+        }
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        const bytecode::program_t *block = bytecode::program(&program->verified);
+        PYCO_SCRIPT_CHECK(context, core::resize(&blocks[more], static_cast<uint32_t>(block->size)));
+        memcpy(blocks[more].data, block->block, block->size);
+        context_t *running = create_context({.allocator = context->allocator});
+        stride_t whole = {};
+        stride_t part = {};
+        PYCO_SCRIPT_CHECK(context, call(running, find_entry<stride_t(int32_t, float)>(program, "started"), &whole, 7, 1.5f) == call_status_t::returned && whole.gait == gait_t::running && whole.steps == 7 && whole.length == 1.5f && whole.height == 3.0f);
+        PYCO_SCRIPT_CHECK(context, call(running, find_entry<stride_t(int32_t)>(program, "half"), &part, 4) == call_status_t::returned && part.gait == gait_t::walking && part.steps == 4 && part.length == 0.0f && part.height == 0.0f);
+        destroy(running);
+        destroy(program);
+        destroy(compiler);
+        destroy(host);
+    }
+    PYCO_SCRIPT_CHECK(context, blocks[0].count == blocks[1].count && memcmp(blocks[0].data, blocks[1].data, blocks[0].count) == 0);
+    core::destroy(&blocks[0]);
+    core::destroy(&blocks[1]);
+}
+
+namespace
+{
     struct growing_t
     {
         compiler_t *compiler;

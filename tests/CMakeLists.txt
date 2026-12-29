@@ -45,18 +45,31 @@ target_include_directories(pyco-script-test-host PUBLIC "${CMAKE_CURRENT_SOURCE_
 target_link_libraries(pyco-script-test-host PUBLIC pyco_script)
 pyco_script_configure_target(pyco-script-test-host)
 
+# pyco-script-drawn-module: a host's module drawn with a program (plans/007-boundary 07-4), offered and served as a game
+# does its own: over pyco_script.h alone, which its ctest entry below holds its objects to as the benchmark runner's
+# are; refused in libpyco_script.a as the oracles are.
+add_library(pyco-script-drawn-module STATIC drawn_module/offer.cpp drawn_module/serve.cpp)
+target_include_directories(pyco-script-drawn-module PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pyco-script-drawn-module PUBLIC pyco_script)
+pyco_script_configure_target(pyco-script-drawn-module)
+if(CMAKE_NM)
+    add_test(NAME pyco-script-drawn-module-is-a-host
+        COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DMODULES=${PYCO_SCRIPT_MODULES}" "-DOBJECTS=$<TARGET_OBJECTS:pyco-script-drawn-module>"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_benchmark_check.cmake")
+endif()
+
 # pyco-script-differential: bytecode held to the IR (plans/003 07 R7, R8, R10), codegen's output run by the evaluator
 # against the interpreter, which the spec and codegen suites share; refused in libpyco_script.a as the oracles are.
-add_library(pyco-script-differential STATIC differential/differential.cpp differential/drawn_layouts.cpp differential/refusals.cpp differential/host_bridge.cpp differential/drawn_host.cpp differential/tested_host.cpp differential/each_row.cpp differential/host_walk.cpp)
+add_library(pyco-script-differential STATIC differential/differential.cpp differential/drawn_layouts.cpp differential/refusals.cpp differential/host_bridge.cpp differential/drawn_host.cpp differential/tested_host.cpp differential/offered_module.cpp differential/each_row.cpp differential/host_walk.cpp)
 target_include_directories(pyco-script-differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(pyco-script-differential PUBLIC pyco-script-interpreter pyco-script-evaluator pyco-script-test-host)
+target_link_libraries(pyco-script-differential PUBLIC pyco-script-interpreter pyco-script-evaluator pyco-script-test-host pyco-script-drawn-module)
 pyco_script_configure_target(pyco-script-differential)
 
 # pyco-script-generator: the program generator (plans/003 10 R1) and its reducer (R4), random programs of M3's subset as
 # source text for the generator's suite and the spec suite's mutators; refused in libpyco_script.a as the oracles are.
-add_library(pyco-script-generator STATIC generator/generator.cpp generator/instances.cpp generator/places.cpp generator/reducer.cpp)
+add_library(pyco-script-generator STATIC generator/generator.cpp generator/instances.cpp generator/places.cpp generator/host_module.cpp generator/reducer.cpp)
 target_include_directories(pyco-script-generator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(pyco-script-generator PUBLIC pyco-script-test pyco_script)
+target_link_libraries(pyco-script-generator PUBLIC pyco-script-test pyco-script-drawn-module pyco_script)
 pyco_script_configure_target(pyco-script-generator)
 
 # pyco-script-fuzzer-callbacks: the coverage instrumentation's callbacks (fuzzer/callbacks.cpp, plans/003 10 R16). On
@@ -143,7 +156,7 @@ pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp host_tes
 # The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.
-pyco_script_add_suite(generator oracle.cpp generator_tests.cpp twin_tests.cpp walk_tests.cpp ../ir/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(generator oracle.cpp generator_tests.cpp twin_tests.cpp walk_tests.cpp module_tests.cpp ../ir/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The fuzzer's suite (plans/003 10-3): its engine held to the planted targets, the dictionary, the merge and the
 # reducer. The mapped file's case is a ctest entry (pyco-script-fuzzer-crash-leaves-its-input, below, beside the other
 # entries that trap), since its target ends the process.
@@ -290,6 +303,9 @@ endif()
 add_executable(pyco-script-readme-check readme/readme.cpp)
 target_link_libraries(pyco-script-readme-check PRIVATE pyco_script)
 pyco_script_configure_target(pyco-script-readme-check)
+add_test(NAME pyco-script-readme-modules
+    COMMAND "${CMAKE_COMMAND}" "-DREADME=${PROJECT_SOURCE_DIR}/README.md" "-DMODULES=${PYCO_SCRIPT_MODULES}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_readme_modules.cmake")
 add_test(NAME pyco-script-readme-programs
     COMMAND pyco-script-readme-check "${PROJECT_SOURCE_DIR}/README.md" "${CMAKE_CURRENT_SOURCE_DIR}/readme/type_error.pyco" "${CMAKE_CURRENT_SOURCE_DIR}/readme/division.pyco")
 set(readme_host "${CMAKE_CURRENT_BINARY_DIR}/readme/readme_host.cpp")

@@ -3,6 +3,9 @@
 
 #include "oracle.h"
 
+#include "differential/host_bridge.h"
+#include "differential/offered_module.h"
+
 #include "differential/differential.h"
 
 #include <pyco-script/src/codegen/codegen.h>
@@ -12,8 +15,8 @@
 
 using namespace pyco_script;
 
-static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds", "generics", "faulted", "made"};
-static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::made) + 1, "a name for each check");
+static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds", "generics", "faulted", "made", "host"};
+static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::host) + 1, "a name for each check");
 
 static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
@@ -89,13 +92,36 @@ static void _tamper(interpreter::outcome_t *outcome)
     }
 }
 
-static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, const interpreter::limits_t &ladder, oracle_report_t *report, oracle_fault_t fault)
+// How a run ends whose host broke its promise, or that has none: neither is ever a drawn module's.
+static bool _broke_promise(ir::trap_t trap)
+{
+    return trap == ir::trap_t::host_breach || trap == ir::trap_t::no_host;
+}
+
+static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, const interpreter::limits_t &ladder, oracle_report_t *report, oracle_fault_t fault, differential::compared_host_t *hosted)
 {
     // Each side's runs on the program's work (AQ200).
     differential::work_allocator_t interpreter_work = {.parent = allocator, .work = &report->work.interpreter, .view = {}};
     differential::work_allocator_t evaluator_work = {.parent = allocator, .work = &report->work.evaluator, .view = {}};
+    // With a host of its own, the interpreter's and the evaluator's calls of it, each by a bridge.
+    differential::host_bridge_t bridges[2] = {};
+    uint32_t bridged = 0;
+    const uint32_t bridges_most = hosted != nullptr && ir->host_functions.count > 0 ? 2 : 0;
+    while (bridged < bridges_most && differential::make_bridge(allocator, program, &bridges[bridged], hosted->begin(hosted->user, bridged)))
+    {
+        bridged++;
+    }
+    if (bridged < bridges_most)
+    {
+        for (uint32_t which = 0; which < bridged; which++)
+        {
+            differential::destroy(&bridges[which]);
+        }
+        _fail(report, oracle_check_t::refused, core::text("the oracle's bridge to the host"));
+        return true;
+    }
     const interpreter::limits_t limits = {.recursion_limit = ladder.recursion_limit, .step_budget = ladder.step_budget, .run_parent = differential::working(&interpreter_work), .unpaid = &report->work.interpreter_unpaid.made,
-                                          .unpaid_limit = report->work.interpreter_unpaid.limit};
+                                          .unpaid_limit = report->work.interpreter_unpaid.limit, .host = bridged > 0 ? &bridges[0].caller : nullptr};
     interpreter::outcome_t expected = {.allocator = allocator};
     core::tracking_allocator_t evaluated = {.parent = differential::working(&evaluator_work), .limit_bytes = differential::RUN_BYTES_MOST};
     evaluator::outcome_t outcome = {.allocator = allocator};
@@ -113,16 +139,27 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
     alike = alike && differential::entry_arguments(bytecode::program(program), entry, &arguments);
     uint64_t evaluator_before = report->work.evaluator.made;
     evaluator::ran_t evaluated_ran = alike ? differential::run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count},
-                                                                          {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = &report->work.evaluator_unpaid.made, .unpaid_limit = report->work.evaluator_unpaid.limit}, &outcome,
+                                                                          {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = &report->work.evaluator_unpaid.made, .unpaid_limit = report->work.evaluator_unpaid.limit, .host = bridged > 0 ? &bridges[1].caller : nullptr}, &outcome,
                                                                           evaluator::mode_t::trusting)
                                            : evaluator::ran_t::ran;
     alike = alike && evaluated_ran == evaluator::ran_t::ran;
     alike = alike && differential::same(&expected, &outcome, &difference);
     uint64_t evaluator_made = report->work.evaluator.made - evaluator_before; // the run's own, for AQ293's judgement
+    for (uint32_t which = 0; which < bridged; which++)
+    {
+        hosted->ends[which] = differential::end_of(&bridges[which]);
+        differential::destroy(&bridges[which]);
+    }
     differential::compared_t compared = alike ? differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), &difference, &report->work,
-                                                                       evaluator_made)
+                                                                       evaluator_made, bridged > 0 ? hosted : nullptr)
                                               : differential::compared_t::alike;
     alike = alike && compared == differential::compared_t::alike;
+    alike = alike && (bridged == 0 || hosted->alike(hosted->user, &difference));
+    if (alike && bridged > 0 && _broke_promise(expected.trap))
+    {
+        alike = false; // AQ769
+        PYCO_SCRIPT_UNUSED(core::append(&difference, core::text("the drawn module is told to have broken its promise, or not to be there")));
+    }
     core::destroy(&arguments);
     report->runs += 4;
     bool unpaid = ran == interpreter::ran_t::unpaid || evaluated_ran == evaluator::ran_t::unpaid;
@@ -159,7 +196,7 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
 // the run gave. It takes instead one budget in the lower half of its steps, drawn from `drawn` (the program's own
 // bytes, so `--input=K` repeats it); its recursion rungs stand.
 static bool _ladder(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, uint64_t steps, uint32_t deepest, bool budget_ended, uint64_t drawn, oracle_report_t *report,
-                    oracle_fault_t fault)
+                    oracle_fault_t fault, differential::compared_host_t *hosted)
 {
     bool alike = true;
     uint64_t half = steps / 2 > 0 ? steps / 2 : 1;
@@ -167,11 +204,11 @@ static bool _ladder(const allocator_t *allocator, const ir::program_t *ir, uint3
     uint64_t highest = budget_ended ? lowest : steps + 1;
     for (uint64_t budget = lowest; budget <= highest && alike; budget++)
     {
-        alike = _runs_alike(allocator, ir, entry, program, {.recursion_limit = LIMITS.recursion_limit, .step_budget = budget}, report, fault);
+        alike = _runs_alike(allocator, ir, entry, program, {.recursion_limit = LIMITS.recursion_limit, .step_budget = budget}, report, fault, hosted);
     }
     for (uint32_t limit = deepest > 1 ? deepest - 1 : 1; limit <= deepest + 1 && alike; limit++)
     {
-        alike = _runs_alike(allocator, ir, entry, program, {.recursion_limit = limit, .step_budget = LIMITS.step_budget}, report, fault);
+        alike = _runs_alike(allocator, ir, entry, program, {.recursion_limit = limit, .step_budget = LIMITS.step_budget}, report, fault, hosted);
     }
     return alike;
 }
@@ -268,13 +305,20 @@ static bool _generics_alike(const allocator_t *allocator, const generator::progr
     return kept && alike;
 }
 
-static bool _level(const allocator_t *allocator, const generator::program_t *program, built_program_t *built, const char *level, interpreter::outcome_t *expected, oracle_report_t *report, oracle_fault_t fault)
+static bool _level(const allocator_t *allocator, const generator::program_t *program, built_program_t *built, const char *level, interpreter::outcome_t *expected, oracle_report_t *report, oracle_fault_t fault, differential::compared_host_t *hosted, bool first)
 {
     uint32_t entry = static_cast<uint32_t>(built->ir.entry);
     differential::work_allocator_t interpreter_work = {.parent = allocator, .work = &report->work.interpreter, .view = {}};
     const interpreter::limits_t limits = {.recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .run_parent = differential::working(&interpreter_work), .unpaid = &report->work.interpreter_unpaid.made,
                                           .unpaid_limit = report->work.interpreter_unpaid.limit};
-    interpreter::ran_t ran = interpreter::run(&built->ir, entry, {.data = nullptr, .count = 0}, limits, expected);
+    core::string_builder_t difference = {.bytes = {.allocator = allocator}};
+    interpreter::ran_t ran = interpreter::ran_t::ran;
+    // Anything but `alike` is the word of codegen, which a program with a host has to come to first: said below.
+    differential::compared_t compared = differential::interpret(allocator, &built->ir, &built->registry, entry, limits, hosted, expected, &ran, &difference, plain_forms(built));
+    if (ran != interpreter::ran_t::ran)
+    {
+        core::destroy(&difference.bytes);
+    }
     if (ran == interpreter::ran_t::capped)
     {
         // AQ198: the interpreter's cap ended the run, which holds no comparison: passed over as a refusal is, counted.
@@ -296,9 +340,38 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
         return false;
     }
     bytecode::verified_program_t generated = {};
-    core::string_builder_t difference = {.bytes = {.allocator = allocator}};
-    differential::compared_t compared = differential::run_alike(allocator, &built->ir, &built->registry, entry, LIMITS, expected, &generated, &difference, &report->work, plain_forms(built));
+    if (compared == differential::compared_t::alike)
+    {
+        compared = differential::run_alike(allocator, &built->ir, &built->registry, entry, LIMITS, expected, &generated, &difference, &report->work, plain_forms(built), hosted);
+    }
     report->runs += 3;
+    if (hosted != nullptr && _broke_promise(expected->trap))
+    {
+        // AQ769: the drawn module keeps every promise its rows make, so what says otherwise is wrong.
+        _fail(report, oracle_check_t::host, core::text("the drawn module is told to have broken its promise, or not to be there"));
+        bytecode::destroy(&generated);
+        core::destroy(&difference.bytes);
+        return false;
+    }
+    if (compared == differential::compared_t::alike && hosted != nullptr && first)
+    {
+        hosted->keep(hosted->user);
+    }
+    else if (compared == differential::compared_t::alike && hosted != nullptr)
+    {
+        if (fault == oracle_fault_t::host_told)
+        {
+            PYCO_SCRIPT_UNUSED(hosted->begin(hosted->user, 0)); // what the host was told forgotten
+        }
+        // AQ768: a call or an event that one level makes and the other doesn't.
+        if (!hosted->as_kept(hosted->user, &difference))
+        {
+            _fail(report, oracle_check_t::optimized, core::view(&difference));
+            bytecode::destroy(&generated);
+            core::destroy(&difference.bytes);
+            return false;
+        }
+    }
     bool going = false;
     if (compared == differential::compared_t::limited)
     {
@@ -343,7 +416,7 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
         {
             drawn = (drawn ^ static_cast<uint8_t>(program->bytes.data[at])) * 0x100000001B3ull;
         }
-        going = _within_bounds(allocator, built, &generated, level, report) && _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, expected->trap == ir::trap_t::budget_exhausted, drawn, report, fault) &&
+        going = _within_bounds(allocator, built, &generated, level, report) && _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, expected->trap == ir::trap_t::budget_exhausted, drawn, report, fault, hosted) &&
                 _generics_alike(allocator, program, &generated, level, report);
     }
     bytecode::destroy(&generated);
@@ -776,6 +849,37 @@ static bool _limit_trap(ir::trap_t trap)
     return trap == ir::trap_t::budget_exhausted || trap == ir::trap_t::stack_overflow || trap == ir::trap_t::out_of_memory;
 }
 
+// The host a program is compiled and run with: its own, where it was drawn with one, on the heap's allocator, so a
+// refusal of the oracle's is never the host's; else none, and then the runner's test host is its compiler's.
+struct _offered_t
+{
+    const host::declarations_t *declared;
+    differential::compared_host_t *hosted;
+};
+
+static _offered_t _offer(const generator::program_t *program, differential::offered_module_t *module, oracle_report_t *report, bool named_alone = false)
+{
+    if (program->module.count == 0)
+    {
+        return {.declared = nullptr, .hosted = nullptr};
+    }
+    core::string_builder_t refused = {.bytes = {.allocator = heap_allocator()}};
+    if (!differential::make_offered_module(heap_allocator(), program->module.data, named_alone, module, &refused) && report != nullptr)
+    {
+        _fail(report, oracle_check_t::host, core::view(&refused));
+    }
+    core::destroy(&refused.bytes);
+    return {.declared = &module->declared, .hosted = &module->hosted};
+}
+
+static void _give_back(const generator::program_t *program, differential::offered_module_t *module)
+{
+    if (program->module.count > 0)
+    {
+        differential::destroy(module);
+    }
+}
+
 static _marked_run_t _marker_run(const allocator_t *allocator, const generator::program_t *program)
 {
     core::array_t<char> texts = {.allocator = allocator};
@@ -784,7 +888,9 @@ static _marked_run_t _marker_run(const allocator_t *allocator, const generator::
     if (_files_of(program, &texts, &files))
     {
         built_program_t built = {};
-        build_program(allocator, files.data, files.count, true, &built);
+        differential::offered_module_t module;
+        const _offered_t offered = _offer(program, &module, nullptr);
+        build_program(allocator, files.data, files.count, true, &built, {}, offered.declared);
         marked.why = "it did not compile";
         if (built.compiled && built.built)
         {
@@ -792,8 +898,12 @@ static _marked_run_t _marker_run(const allocator_t *allocator, const generator::
             differential::work_t made = {.limit = differential::WORK_BYTES_MOST * differential::WORK_INTERPRETER_TIMES, .made = 0, .refused = false};
             differential::work_allocator_t working = {.parent = allocator, .work = &made, .view = {}};
             uint64_t unpaid = 0;
-            interpreter::ran_t ran = interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0},
-                                                      {.recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .run_parent = differential::working(&working), .unpaid = &unpaid, .unpaid_limit = differential::UNPAID_BYTES_MOST * differential::WORK_INTERPRETER_TIMES}, &run);
+            interpreter::ran_t ran = interpreter::ran_t::refused;
+            core::string_builder_t difference = {.bytes = {.allocator = allocator}};
+            const differential::compared_t generated = differential::interpret(allocator, &built.ir, &built.registry, static_cast<uint32_t>(built.ir.entry),
+                                                      {.recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .run_parent = differential::working(&working), .unpaid = &unpaid, .unpaid_limit = differential::UNPAID_BYTES_MOST * differential::WORK_INTERPRETER_TIMES}, offered.hosted, &run, &ran, &difference);
+            core::destroy(&difference.bytes);
+            ran = generated == differential::compared_t::alike ? ran : interpreter::ran_t::refused;
             marked.why = "its run did not end";
             marked.steps = run.steps;
             marked.bytes = made.made + unpaid;
@@ -810,6 +920,7 @@ static _marked_run_t _marker_run(const allocator_t *allocator, const generator::
             interpreter::destroy(&run);
         }
         destroy(&built);
+        _give_back(program, &module);
     }
     core::destroy(&files);
     core::destroy(&texts);
@@ -1021,11 +1132,11 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
 // makes each before the outermost loop that reads it: it ends as `held` did, at O0 and optimized. No generated
 // constant comes near the library's own limits, so nothing else that is drawn takes that path. One that a limit or its
 // work ends then is passed over, and `made` says that it was held.
-static void _judge_made(const allocator_t *allocator, const generator::program_t *program, core::view_t<const ir_file_t> files, const interpreter::outcome_t *held, oracle_report_t *report, oracle_fault_t fault)
+static void _judge_made(const allocator_t *allocator, const generator::program_t *program, core::view_t<const ir_file_t> files, const interpreter::outcome_t *held, oracle_report_t *report, oracle_fault_t fault, const _offered_t &offered)
 {
     oracle_report_t made = empty_report(allocator);
     built_program_t built = {};
-    build_program(allocator, files.data, files.count, true, &built, {.alone = 0, .base = 0, .total = 1, .walk = 0});
+    build_program(allocator, files.data, files.count, true, &built, {.alone = 0, .base = 0, .total = 1, .walk = 0}, offered.declared);
     interpreter::outcome_t first = {.allocator = allocator};
     interpreter::outcome_t optimized = {.allocator = allocator};
     core::string_builder_t difference = {.bytes = {.allocator = allocator}};
@@ -1034,7 +1145,7 @@ static void _judge_made(const allocator_t *allocator, const generator::program_t
     {
         _fail(&made, built.violation.bytes.count > 0 ? oracle_check_t::verifier : oracle_check_t::refused, core::view(&built.violation));
     }
-    else if (_level(allocator, program, &built, "at O0, no constant held whole", &first, &made, oracle_fault_t::none) && !_limit_trap(first.trap))
+    else if (_level(allocator, program, &built, "at O0, no constant held whole", &first, &made, oracle_fault_t::none, offered.hosted, false) && !_limit_trap(first.trap))
     {
         if (fault == oracle_fault_t::made_results)
         {
@@ -1048,7 +1159,7 @@ static void _judge_made(const allocator_t *allocator, const generator::program_t
         {
             _fail(&made, oracle_check_t::passes, core::view(&built.violation));
         }
-        else if (_level(allocator, program, &built, "optimized, no constant held whole", &optimized, &made, oracle_fault_t::none))
+        else if (_level(allocator, program, &built, "optimized, no constant held whole", &optimized, &made, oracle_fault_t::none, offered.hosted, false))
         {
             compared = interpreter::same(&first, &optimized, &difference);
             if (!compared)
@@ -1069,6 +1180,75 @@ static void _judge_made(const allocator_t *allocator, const generator::program_t
     destroy(&made);
 }
 
+// The first line at which two listings differ, as each has it.
+static void _append_first_difference(const core::string_builder_t (&listings)[2], core::string_builder_t *out)
+{
+    const core::string_view_t one = core::view(&listings[0]);
+    const core::string_view_t other = core::view(&listings[1]);
+    uint32_t start = 0;
+    for (uint32_t at = 0; at < one.length && at < other.length && one.data[at] == other.data[at]; at++)
+    {
+        start = one.data[at] == '\n' ? at + 1 : start;
+    }
+    for (const core::string_builder_t &listing : listings)
+    {
+        const core::string_view_t text = core::view(&listing);
+        uint32_t end = start;
+        while (end < text.length && text.data[end] != '\n')
+        {
+            end++;
+        }
+        PYCO_SCRIPT_UNUSED(core::append(out, core::text("\n    ")) && core::append(out, {.data = text.data + start, .length = end - start}));
+    }
+}
+
+// A program records what it uses of its host and nothing else (20, "Host modules"): its block over the module is the
+// one it has over a host that never offered what the program doesn't name, whatever the order of the rows.
+static void _judge_unnamed(const allocator_t *allocator, const generator::program_t *program, core::view_t<const ir_file_t> files, oracle_report_t *report)
+{
+    bytecode::verified_program_t blocks[2] = {};
+    uint32_t made = 0;
+    bool failed = false;
+    for (uint32_t which = 0; which < 2 && report->check == oracle_check_t::none; which++)
+    {
+        differential::offered_module_t module;
+        const _offered_t offered = _offer(program, &module, report, which == 1);
+        built_program_t built = {};
+        diagnostics::list_t list = {.allocator = allocator};
+        core::string_builder_t message = {.bytes = {.allocator = allocator}};
+        build_program(allocator, files.data, files.count, true, &built, {}, offered.declared);
+        const bool optimized = built.built && optimize_program(&built);
+        const codegen::generated_t ended = optimized ? codegen::generate(allocator, &built.ir, &built.registry, &list, &blocks[which], &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain_forms(&built)})
+                                                     : codegen::generated_t::refused;
+        made += ended == codegen::generated_t::generated ? 1 : 0;
+        // No block is a failure but where the allocator refused: the program has one over its own host.
+        failed = failed || diagnostics::has_errors(&built.diagnostics) || built.violation.bytes.count > 0 || (optimized && ended != codegen::generated_t::generated && ended != codegen::generated_t::refused);
+        core::destroy(&message.bytes);
+        diagnostics::destroy(&list);
+        destroy(&built);
+        _give_back(program, &module);
+    }
+    if (failed && report->check == oracle_check_t::none)
+    {
+        _fail(report, oracle_check_t::host, core::text("it gives no block over a host without what it never names")); // AQ771
+    }
+    const bytecode::program_t *one = bytecode::program(&blocks[0]);
+    const bytecode::program_t *other = bytecode::program(&blocks[1]);
+    if (made == 2 && (one->size != other->size || memcmp(one->block, other->block, one->size) != 0))
+    {
+        core::string_builder_t shown[2] = {{.bytes = {.allocator = allocator}}, {.bytes = {.allocator = allocator}}};
+        _fail(report, oracle_check_t::host, core::text("the block is another over a host without what the program never names"));
+        if (bytecode::disassemble(one, nullptr, &shown[0]) && bytecode::disassemble(other, nullptr, &shown[1]))
+        {
+            _append_first_difference(shown, &report->detail);
+        }
+        core::destroy(&shown[0].bytes);
+        core::destroy(&shown[1].bytes);
+    }
+    bytecode::destroy(&blocks[0]);
+    bytecode::destroy(&blocks[1]);
+}
+
 void judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool made)
 {
     _judge(allocator, program, report, fault, false, made);
@@ -1086,8 +1266,10 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
         core::destroy(&texts);
         return;
     }
+    differential::offered_module_t module;
+    const _offered_t offered = _offer(program, &module, report);
     built_program_t built = {};
-    build_program(allocator, files.data, files.count, true, &built);
+    build_program(allocator, files.data, files.count, true, &built, {}, offered.declared);
     report->constant_steps = built.constant_steps;
     interpreter::outcome_t built_run = {.allocator = allocator};
     interpreter::outcome_t optimized_run = {.allocator = allocator};
@@ -1138,10 +1320,18 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
         }
         _fail(report, violated ? oracle_check_t::verifier : oracle_check_t::diagnostic, core::view(&built.violation));
     }
-    else if (_level(allocator, program, &built, "at O0", &built_run, report, fault))
+    else if (_level(allocator, program, &built, "at O0", &built_run, report, fault, offered.hosted, true))
     {
         report->trap = built_run.trap;
-        returned_trapped = built_run.trap != ir::trap_t::none && built_run.trap != ir::trap_t::assertion_failed && !_limit_trap(built_run.trap);
+        const bool raised = built_run.trap == ir::trap_t::host_trap;
+        // One that a limit ended inside a function its host had called ends by the module's trap too, which is how the
+        // module gives back a function of the script's that trapped.
+        const bool limited = built_run.steps >= LIMITS.step_budget || built_run.deepest >= LIMITS.recursion_limit;
+        if (raised && !program->host_raises && !limited)
+        {
+            _fail(report, oracle_check_t::holds, core::text("the module's trap was raised, and no call of the program's raises it"));
+        }
+        returned_trapped = !raised && built_run.trap != ir::trap_t::none && built_run.trap != ir::trap_t::assertion_failed && !_limit_trap(built_run.trap);
         report->steps = built_run.steps;
         report->deepest = built_run.deepest;
         bool copied = true;
@@ -1164,7 +1354,7 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
         {
             _fail(report, oracle_check_t::passes, core::view(&built.violation));
         }
-        else if (_level(allocator, program, &built, "optimized", &optimized_run, report, fault))
+        else if (_level(allocator, program, &built, "optimized", &optimized_run, report, fault, offered.hosted, false))
         {
             if (fault == oracle_fault_t::optimized_results)
             {
@@ -1185,8 +1375,14 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
     destroy(&built);
     if (whole && report->check == oracle_check_t::none && !report->pressure_limited && !_limit_trap(built_run.trap))
     {
-        _judge_made(allocator, program, {.data = files.data, .count = files.count}, &built_run, report, fault);
+        _judge_made(allocator, program, {.data = files.data, .count = files.count}, &built_run, report, fault, offered);
     }
+    // One in four, by its bytes, since it is compiled twice more for it.
+    if (program->module.count > 0 && !of_constants && report->check == oracle_check_t::none && !report->pressure_limited && program->bytes.count % 4 == 0)
+    {
+        _judge_unnamed(allocator, program, {.data = files.data, .count = files.count}, report);
+    }
+    _give_back(program, &module);
     interpreter::destroy(&optimized_run);
     interpreter::destroy(&built_run);
     core::destroy(&files);
@@ -1516,7 +1712,7 @@ bool fuzz_one(const allocator_t *allocator, const uint8_t *data, size_t size, ge
     test::random_t random = {.state = seed};
     *program = {.allocator = allocator};
     *report = empty_report(allocator);
-    if (!generator::generate(&random, generator::DEFAULT_OPTIONS, program))
+    if (!generator::generate(&random, generator::HOSTED_OPTIONS, program))
     {
         return false;
     }

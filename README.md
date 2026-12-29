@@ -56,9 +56,9 @@ main :: function() string {
 - **Your allocator, your files.** Every byte goes through an `allocator_t`: pass your own, or none for the C
   library's heap. Source is read through your callbacks, so the library needs no file system.
 - **A script's failure is a trap, not a crash.** The VM runs only bytecode its verifier has accepted, and every
-  failure is a trap the host reads back. Calls nest only to a recursion limit (1,024 unless the host sets another);
-  to bound a script's time and memory, give its context a step budget and its calls an allocator with a cap, such
-  as the arena, or interrupt it from another thread.
+  failure is a trap the host reads back. Calls nest only to a recursion limit (1,024 unless the host sets another).
+  A context's step budget stops a loop or a recursion that never ends, an allocator with a cap, such as the arena,
+  bounds what a call's values take, and an interrupt from another thread bounds its time.
 - **Threads are simple.** A compiled program is immutable and shared freely; each thread runs it in its own
   execution context.
 
@@ -324,6 +324,9 @@ Correctness is held by more than unit tests:
   must stop naming the feature it needs.
 - **Independent engines must agree.** An IR interpreter, a bytecode evaluator and the VM run the same programs and
   are compared.
+- **Some answers are known apart from the compiler.** [`tests/answers/`](tests/answers/) holds programs, over eleven
+  thousand, whose results were worked out from the specification with no part of the library, and each must give
+  its own at both levels.
 - **Fuzzing.** A program generator and a coverage-guided fuzzer exercise the compiler, the verifier and the VM;
   past failures are kept in `tests/corpus/` and replayed on every run.
 - **Build checks.** The build fails if the library gains a dependency outside its allowlist or a module reaches
@@ -343,7 +346,7 @@ runs are kept beside them as baselines.
 | Path | Contents |
 |---|---|
 | `pyco-script/pyco_script.h` | The public header |
-| `pyco-script/src/` | The library, one directory per module: `core`, `source`, `diagnostics`, `bytecode`, `vm`, `syntax`, `semantic`, `ir`, `codegen`, `compile_time`, `api` |
+| `pyco-script/src/` | The library, one directory per module: `core`, `source`, `diagnostics`, `syntax`, `bytecode`, `host`, `vm`, `semantic`, `ir`, `codegen`, `compile_time`, `api` |
 | `docs/language/` | The language specification |
 | `tests/` | The test suites, the oracles they compare against, the fuzzer and its corpora |
 | `examples/` | Programs that embed Pyco Script, written to be read |

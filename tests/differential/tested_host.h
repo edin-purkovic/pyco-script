@@ -15,6 +15,8 @@ namespace pyco_script
             compared_host_t hosted; // what `interpret` and `run_alike` are given
             test_host::run_t runs[HOSTED_RUNS];
             uint32_t begun; // a bit for each run begun since the interpreter's
+            test_host::run_t kept; // what one level's left, where `keeps`
+            bool keeps;
         };
 
         // Ready for a program's runs, and for the next's after them. It stays where it is until it is destroyed.

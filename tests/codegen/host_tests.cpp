@@ -173,7 +173,7 @@ void a_hosts_calls_lower_from_the_ir_as_they_run_there(test::context_t *context)
         {
             differential::drawn_host_t host = {.seed = test::next(&random), .wrong_values = run % 2 == 0 ? 0u : 4u, .broken_calls = run % 2 == 0 ? 0u : 16u};
             bytecode::trap_t trap = bytecode::trap_t::none;
-            differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = &host, .ends = {}};
+            differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .keep = nullptr, .as_kept = nullptr, .user = &host, .ends = {}};
             core::clear(&message);
             held = differential::hosted_alike(context->allocator, &built.ir, &built.registry, static_cast<uint32_t>(built.ir.entry), limits, &hosted, &message, &trap,
                                               {.data = built.plain.data, .count = built.plain_count}) == differential::compared_t::alike &&
@@ -214,7 +214,7 @@ void entries_inside_a_hosts_calls_run_there_alike(test::context_t *context)
             const interpreter::limits_t limits = {.recursion_limit = run % 3 == 0 ? 6u : 64u, .step_budget = run % 5 == 0 ? 60u : 4000u};
             differential::drawn_host_t host = {.seed = test::next(&random), .wrong_values = 0, .broken_calls = run % 2 == 0 ? 0u : 4u};
             bytecode::trap_t trap = bytecode::trap_t::none;
-            differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = &host, .ends = {}};
+            differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .keep = nullptr, .as_kept = nullptr, .user = &host, .ends = {}};
             core::clear(&message);
             held = differential::hosted_alike(context->allocator, &built.ir, &built.registry, static_cast<uint32_t>(built.ir.entry), limits, &hosted, &message, &trap,
                                               {.data = built.plain.data, .count = built.plain_count}) == differential::compared_t::alike;

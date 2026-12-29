@@ -103,3 +103,9 @@ void a_pairs_difference_is_seen(pyco_script::test::context_t *context);
 // walk_tests.cpp: a host that calls what each program declares.
 void a_host_calls_every_program_alike(pyco_script::test::context_t *context);
 void the_walk_sees_each_difference(pyco_script::test::context_t *context);
+// module_tests.cpp: the module a program's host is drawn with (plans/007-boundary 07-4).
+void the_host_family_draws_every_pair(pyco_script::test::context_t *context);
+void a_module_that_does_otherwise_is_found(pyco_script::test::context_t *context);
+void a_call_that_raises_ends_its_program(pyco_script::test::context_t *context);
+void a_call_let_go_at_one_level_is_found(pyco_script::test::context_t *context);
+void a_module_is_written_and_read_whole(pyco_script::test::context_t *context);

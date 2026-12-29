@@ -188,6 +188,18 @@ namespace pyco_script
             return _made(reading, type_kind_t::span, element, 0, 0);
         }
 
+        // The type of a parameter's row or of a result's: with its `or`, which a signature has after a result alone.
+        static uint32_t _row_type(_reading_t *reading)
+        {
+            const uint32_t type = _parameter_type(reading, 0);
+            if (type == UINT32_MAX || _kind(reading, reading->at) != syntax::token_kind_t::keyword_or)
+            {
+                return type;
+            }
+            reading->at++;
+            return _made(reading, type_kind_t::result, type, _type(reading, 0), 0);
+        }
+
         // A function's parameters and results, from its `(` on, each parameter's name before its type where `named`.
         static bool _function(_reading_t *reading, uint32_t level, bool named, core::array_t<parameter_t> *parameters, core::array_t<uint32_t> *results)
         {
@@ -278,6 +290,8 @@ namespace pyco_script
 
         // ---- a text ----
 
+        constexpr const char *_SECOND_FAILURE = "fails with one error and succeeds with one value: several of either are a struct's or an enum's";
+
         // A text's tokens, by the script's own lexer.
         struct _lexed_t
         {
@@ -317,10 +331,10 @@ namespace pyco_script
             return kept;
         }
 
-        uint32_t read_type(registry_t *registry, core::string_view_t text, core::string_builder_t *reason, bool *refused)
+        uint32_t read_type(registry_t *registry, core::string_view_t text, bool in_signature, core::string_builder_t *reason, bool *refused)
         {
             const uint32_t *known = core::find(&registry->type_names, text);
-            if (known != nullptr && !in_signatures_alone(registry->types.data[*known].kind))
+            if (known != nullptr && (in_signature || !in_signatures_alone(registry->types.data[*known].kind)))
             {
                 return *known;
             }
@@ -329,10 +343,11 @@ namespace pyco_script
             if (_lex(registry->allocator, text, "type", &lexed, reason, refused))
             {
                 _reading_t reading = {.host = registry, .registry = &lexed.files, .tokens = &lexed.tokens, .text = text, .at = 0, .reason = reason, .refused = refused};
-                type = _type(&reading, 0);
+                type = in_signature ? _row_type(&reading) : _type(&reading, 0);
                 if (type != UINT32_MAX && _kind(&reading, reading.at) != syntax::token_kind_t::end)
                 {
-                    type = _kind(&reading, reading.at) == syntax::token_kind_t::keyword_or ? _not_shared(&reading) : _no_type(&reading, text, "is more than one type");
+                    const bool fails = _kind(&reading, reading.at) == syntax::token_kind_t::keyword_or;
+                    type = fails && !in_signature ? _not_shared(&reading) : _no_type(&reading, text, fails ? _SECOND_FAILURE : "is more than one type");
                 }
             }
             _destroy(&lexed);
@@ -349,7 +364,7 @@ namespace pyco_script
                 read = _kind(&reading, 0) == syntax::token_kind_t::keyword_function ? _function(&reading, 0, true, parameters, results) : _no_signature(&reading);
                 if (read && _kind(&reading, reading.at) != syntax::token_kind_t::end)
                 {
-                    read = _kind(&reading, reading.at) == syntax::token_kind_t::keyword_or ? (_no_type(&reading, text, "fails with one error and succeeds with one value: several of either are a struct's or an enum's"), false) : _no_signature(&reading);
+                    read = _kind(&reading, reading.at) == syntax::token_kind_t::keyword_or ? (_no_type(&reading, text, _SECOND_FAILURE), false) : _no_signature(&reading);
                 }
             }
             _destroy(&lexed);

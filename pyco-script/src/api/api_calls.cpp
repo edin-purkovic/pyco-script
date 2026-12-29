@@ -226,6 +226,12 @@ namespace pyco_script
 
     void *lent_bytes(host_call_t *call, uint32_t index, uint32_t size)
     {
+        const bytecode::host_place_t *scalar = _argument_place(call, index, false);
+        if (scalar != nullptr && scalar->writes)
+        {
+            vm::breach(call->context, vm::breach_t::scalar_value, index);
+            return nullptr;
+        }
         const bytecode::host_place_t *place = _argument_place(call, index, true);
         if (place != nullptr && place->writes && bytecode::record_counted(call->context->program, place->record))
         {
@@ -757,7 +763,7 @@ namespace pyco_script
     // An argument's name after its number, where its declaration gives one, before what follows it.
     static bool _say_named(core::string_builder_t *said, const bytecode::verified_program_t *program, const vm::context_t &machine, const char *after)
     {
-        bool argument = machine.breach == vm::breach_t::argument || machine.breach == vm::breach_t::wrong_value || machine.breach == vm::breach_t::anothers_value || machine.breach == vm::breach_t::counted_value || machine.breach == vm::breach_t::past_the_last;
+        bool argument = machine.breach == vm::breach_t::argument || machine.breach == vm::breach_t::wrong_value || machine.breach == vm::breach_t::anothers_value || machine.breach == vm::breach_t::counted_value || machine.breach == vm::breach_t::past_the_last || machine.breach == vm::breach_t::scalar_value;
         bool given = argument && machine.breach_value < bytecode::host_callee(program, machine.breach_function).parameter_count;
         core::string_view_t name = given ? bytecode::host_value_name(program, machine.breach_function, machine.breach_value) : core::string_view_t{};
         return name.length == 0 || (core::append(said, core::text(", `")) && core::append(said, name) && core::append(said, core::text(*after == 0 ? "`" : "`,")));
@@ -818,6 +824,10 @@ namespace pyco_script
         case vm::breach_t::counted_value:
             before = " asked to write in place argument ";
             after = " which is written whole, by `write_bytes`";
+            break;
+        case vm::breach_t::scalar_value:
+            before = " asked to write in place argument ";
+            after = " which is written by `write`";
             break;
         case vm::breach_t::unused_type:
             typed = " a type that no function this program calls takes, gives or holds";

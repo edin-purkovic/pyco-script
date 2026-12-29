@@ -357,7 +357,9 @@ namespace pyco_script
     // `{.text = "?scene.level"}`, `{.text = "[4]scene.node"}`, with every other member zero. **One of the host's own is
     // named by its module's whole path:** `physics.shapes.layer`, where a script that imported `physics.shapes` writes
     // `shapes.layer`. Or by its parts, as the typed forms below give it: `form` with its element, or the identity its
-    // own `add_*` was given.
+    // own `add_*` was given. **A text is read as a signature reads what stands at its place:** `span[int]`,
+    // `function(int) bool` and `int or scene.fault` are a parameter's or a result's row alone, as they are a
+    // signature's.
     enum class shared_form_t : uint32_t
     {
         written = 0, // `text`
@@ -1614,8 +1616,9 @@ namespace pyco_script
     // no UTF-8 is a value its type doesn't have.
     void give_text(host_call_t *call, uint32_t index, text_t text);
     // What a script lent by `&mutable`, written over: a scalar, any value by its bytes, or in place, where nothing in
-    // its type holds a string, an array or a map, whose counts the script keeps. Once a function has raised a trap, the
-    // first two and `write_element` write nothing.
+    // its type holds a string, an array or a map, whose counts the script keeps. A number, a `bool`, an enum's value
+    // and a handle stand in no bytes of the script's: `write` or `write_bytes` writes them, and `lent_bytes` breaks the
+    // function's promise. Once a function has raised a trap, the first two and `write_element` write nothing.
     void write(host_call_t *call, uint32_t index, const value_t &value);
     void write_bytes(host_call_t *call, uint32_t index, const void *value, uint32_t size);
     void *lent_bytes(host_call_t *call, uint32_t index, uint32_t size);

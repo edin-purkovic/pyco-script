@@ -57,6 +57,7 @@
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
 
+#include "generator/host_module.h"
 #include "generator/places.h"
 #include "test/test.h"
 
@@ -117,7 +118,10 @@ namespace pyco_script
         // The places family (plans/006-abstraction 05): functions that each take one use of one place or value, and the
         // text of a type that holds itself (generator/places.h), each called by `main` under an assertion of its own.
         constexpr uint64_t FEATURE_PLACES = uint64_t{1} << 35;
-        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 36) - 1; // every bit a feature, FEATURE_PLACES the 36th
+        // A host's module drawn with the program (generator/host_module.h, plans/007-boundary 07-4), its functions
+        // called beside the root's twins of them: only for a caller that gives the program that host (`hosted`).
+        constexpr uint64_t FEATURE_HOST = uint64_t{1} << 36;
+        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 37) - 1; // every bit a feature, FEATURE_HOST the 37th
 
         struct options_t
         {
@@ -132,12 +136,21 @@ namespace pyco_script
             uint32_t trap_per_thousand;         // a planted trap's chance at each guard, with FEATURE_TRAPS
             bool literal_leaves;                // every leaf a literal, each expression over constants (AQ52's case)
             uint32_t constant_families;         // the families whose statements a constant runs, a bit each, where the root has them; 0 draws each (AQ670)
+            bool hosted;                        // the caller compiles and runs it with a host of its own (`module`), so FEATURE_HOST may be drawn
         };
 
         // A pressure function keeps more values live than its frame holds 5 times in 100, so in about 2.5% of
         // programs, the feature being drawn half the time; 70 times in 100 it keeps 129 to 254, past r127 (AQ25), and
         // else 1 to 128.
-        constexpr options_t DEFAULT_OPTIONS = {.features = 0, .byte_budget = 6000, .expression_depth = 4, .statement_depth = 3, .function_most = 6, .module_most = 2, .pressure_most = 300, .pressure_past_per_hundred = 5, .trap_per_thousand = 5, .literal_leaves = false, .constant_families = 0};
+        constexpr options_t DEFAULT_OPTIONS = {.features = 0, .byte_budget = 6000, .expression_depth = 4, .statement_depth = 3, .function_most = 6, .module_most = 2, .pressure_most = 300, .pressure_past_per_hundred = 5, .trap_per_thousand = 5, .literal_leaves = false, .constant_families = 0, .hosted = false};
+
+        // The same for a caller that hosts what it draws, as the oracle does.
+        constexpr options_t with_host(options_t options)
+        {
+            options.hosted = true;
+            return options;
+        }
+        constexpr options_t HOSTED_OPTIONS = with_host(DEFAULT_OPTIONS);
 
         // ---- the productions ----------------------------------------------------------------------------------------
 
@@ -462,6 +475,10 @@ namespace pyco_script
             cycle_text,             // the text of a type that holds itself, `cycles` counting which (AQ625)
             constant_operations,    // a constant that does every operation of one scalar type (006/05 R1, AQ670)
             constant_families,      // one that does the work of the root's own families
+            host_pair,              // a function of the host's called beside its twin, `host_pairs` counting which (007/07-4)
+            host_call,              // one with an effect of its own called where any function is
+            host_property,          // a property of the host's read and written
+            host_event,             // an event emitted
             count,
         };
 
@@ -509,6 +526,10 @@ namespace pyco_script
             // With FEATURE_GENERICS: each instance's name and its twin's, as the disassembly names them, NUL after each
             // (plans/006-abstraction 03 R10).
             core::array_t<char> generic_pairs;
+            // With FEATURE_HOST: the module of its host's, one, which who runs the program offers it; else none.
+            core::array_t<drawn_module::table_t> module;
+            uint32_t host_pairs[HOST_ROLE_COUNT][HOST_FORM_COUNT]; // the functions `h_N`, by what each calls and how
+            bool host_raises;                                      // its last call before `main` returns raises the module's trap
         };
 
         // Draws a program into `program`, which the caller destroys; false when its allocator refused.

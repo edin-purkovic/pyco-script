@@ -4118,9 +4118,7 @@ namespace pyco_script
                 }
                 return kept;
             }
-            case ir::structure_kind_t::enumeration:
-                *to++ = host_caller::next(from); // the tag, then every case's leaves, all but its own zero
-                [[fallthrough]];
+            case ir::structure_kind_t::enumeration: // its tag first, then every case's, all but its own zero
             case ir::structure_kind_t::structure:
             case ir::structure_kind_t::payload:
             case ir::structure_kind_t::optional:

@@ -27,8 +27,13 @@ namespace pyco_script
             copied->twins = {.allocator = allocator};
             copied->twin_bytes = {.allocator = allocator};
             copied->generic_pairs = {.allocator = allocator};
+            copied->module = {.allocator = allocator};
             bool kept = core::resize(&copied->bytes, program->bytes.count) && core::resize(&copied->files, program->files.count) && core::resize(&copied->ranges, program->ranges.count) && core::resize(&copied->pressure, program->pressure.count) && core::resize(&copied->twins, program->twins.count) &&
-                        core::resize(&copied->twin_bytes, program->twin_bytes.count) && core::resize(&copied->generic_pairs, program->generic_pairs.count);
+                        core::resize(&copied->twin_bytes, program->twin_bytes.count) && core::resize(&copied->generic_pairs, program->generic_pairs.count) && core::resize(&copied->module, program->module.count);
+            for (uint32_t at = 0; kept && at < program->module.count; at++)
+            {
+                copied->module.data[at] = program->module.data[at];
+            }
             for (uint32_t at = 0; kept && at < program->bytes.count; at++)
             {
                 copied->bytes.data[at] = program->bytes.data[at];
@@ -94,7 +99,12 @@ namespace pyco_script
             candidate->twins = {.allocator = allocator};
             candidate->twin_bytes = {.allocator = allocator};
             candidate->generic_pairs = {.allocator = allocator};
-            bool kept = true;
+            candidate->module = {.allocator = allocator};
+            bool kept = core::resize(&candidate->module, program->module.count);
+            for (uint32_t at = 0; kept && at < program->module.count; at++)
+            {
+                candidate->module.data[at] = program->module.data[at];
+            }
             int64_t delta = static_cast<int64_t>(replacement.length) - static_cast<int64_t>(range.end - range.first);
             // Every file's path and text again, the chosen one's with the range replaced.
             for (uint32_t index = 0; index < program->files.count && kept; index++)

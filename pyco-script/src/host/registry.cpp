@@ -539,7 +539,7 @@ namespace pyco_script
             return kept ? type : UINT32_MAX;
         }
 
-        static uint32_t _given_type(registry_t *registry, const shared_type_t &given, uint32_t level, core::string_builder_t *reason, bool *refused);
+        static uint32_t _given_type(registry_t *registry, const shared_type_t &given, uint32_t level, bool in_signature, core::string_builder_t *reason, bool *refused);
 
         // A function's type by its rows (function_type_t).
         static uint32_t _given_function(registry_t *registry, const function_type_t *given, uint32_t level, core::string_builder_t *reason, bool *refused)
@@ -554,13 +554,13 @@ namespace pyco_script
             {
                 const parameter_row_t &row = given->parameters[at];
                 why = static_cast<uint32_t>(row.mode) < bytecode::PARAMETER_MODE_COUNT ? nullptr : "a parameter of its type is passed in no way a parameter is";
-                const uint32_t type = why == nullptr ? _given_type(registry, row.type, level + 1, reason, refused) : UINT32_MAX;
+                const uint32_t type = why == nullptr ? _given_type(registry, row.type, level + 1, true, reason, refused) : UINT32_MAX;
                 read = type != UINT32_MAX && core::push(&parameters, {.name = {}, .type = type, .mode = static_cast<bytecode::parameter_mode_t>(row.mode)});
                 *refused = *refused || (type != UINT32_MAX && !read);
             }
             for (uint32_t at = 0; read && at < given->result_count; at++)
             {
-                const uint32_t type = _given_type(registry, given->results[at], level + 1, reason, refused);
+                const uint32_t type = _given_type(registry, given->results[at], level + 1, true, reason, refused);
                 read = type != UINT32_MAX && core::push(&results, type);
                 *refused = *refused || (type != UINT32_MAX && !read);
             }
@@ -571,8 +571,9 @@ namespace pyco_script
             return made;
         }
 
-        // The type a row gives (shared_type_t); UINT32_MAX with the reason.
-        static uint32_t _given_type(registry_t *registry, const shared_type_t &given, uint32_t level, core::string_builder_t *reason, bool *refused)
+        // The type a row gives (shared_type_t); UINT32_MAX with the reason. Its text is read as a signature's part
+        // where it stands for one, a parameter's or a result's row (`in_signature`), and nowhere inside another type.
+        static uint32_t _given_type(registry_t *registry, const shared_type_t &given, uint32_t level, bool in_signature, core::string_builder_t *reason, bool *refused)
         {
             uint32_t form = static_cast<uint32_t>(given.form);
             if (form > static_cast<uint32_t>(shared_form_t::function))
@@ -587,7 +588,7 @@ namespace pyco_script
                     *refused = *refused || !core::append(reason, core::text("its type has no text"));
                     return UINT32_MAX;
                 }
-                return read_type(registry, core::text(given.text), reason, refused);
+                return read_type(registry, core::text(given.text), in_signature, reason, refused);
             }
             core::string_view_t written = given.text == nullptr ? core::text("its type") : core::text(given.text);
             if (given.form == shared_form_t::declared)
@@ -628,8 +629,8 @@ namespace pyco_script
                 *refused = *refused || !(core::append(reason, core::text("its type nests past ")) && core::append_unsigned(reason, _PARTS_DEPTH_MAXIMUM) && core::append(reason, core::text(" deep")));
                 return UINT32_MAX;
             }
-            uint32_t element = _given_type(registry, *given.element, level + 1, reason, refused);
-            uint32_t value = pair && element != UINT32_MAX ? _given_type(registry, *given.value, level + 1, reason, refused) : 0;
+            uint32_t element = _given_type(registry, *given.element, level + 1, false, reason, refused);
+            uint32_t value = pair && element != UINT32_MAX ? _given_type(registry, *given.value, level + 1, false, reason, refused) : 0;
             if (element == UINT32_MAX || value == UINT32_MAX)
             {
                 return UINT32_MAX;
@@ -648,7 +649,7 @@ namespace pyco_script
         // The same of a type that lies in memory, a field's or a constant's: not one a function's signature has alone.
         static uint32_t _shared_type(registry_t *registry, const shared_type_t &given, core::string_builder_t *reason, bool *refused)
         {
-            uint32_t type = _given_type(registry, given, 0, reason, refused);
+            uint32_t type = _given_type(registry, given, 0, false, reason, refused);
             if (type == UINT32_MAX || !in_signatures_alone(registry->types.data[type].kind))
             {
                 return type;
@@ -1325,7 +1326,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < row.parameter_count && read; index++)
             {
                 const parameter_row_t &given = row.parameters[index];
-                parameter_t parameter = {.name = {}, .type = _given_type(registry, given.type, 0, &reason, &refused), .mode = static_cast<bytecode::parameter_mode_t>(given.mode)};
+                parameter_t parameter = {.name = {}, .type = _given_type(registry, given.type, 0, true, &reason, &refused), .mode = static_cast<bytecode::parameter_mode_t>(given.mode)};
                 bool moded = static_cast<uint32_t>(given.mode) < bytecode::PARAMETER_MODE_COUNT;
                 refused = refused || (moded && parameter.type != UINT32_MAX && given.name != nullptr && !_keep(registry, core::text(given.name), &parameter.name));
                 refused = refused || (!moded && !core::append(&reason, core::text("it is passed in no way a parameter is")));
@@ -1347,7 +1348,7 @@ namespace pyco_script
             }
             for (uint32_t index = 0; index < row.result_count && read; index++)
             {
-                uint32_t type = _given_type(registry, row.results[index], 0, &reason, &refused);
+                uint32_t type = _given_type(registry, row.results[index], 0, true, &reason, &refused);
                 read = type != UINT32_MAX && core::push(&registry->results, type);
                 refused = refused || (type != UINT32_MAX && !read);
             }

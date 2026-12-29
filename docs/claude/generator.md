@@ -62,6 +62,29 @@ each holder a struct or an enum.
 
 A place or a use the language gains is a row here, not a program of its own.
 
+## A host's module, drawn with its program (plans/007-boundary 07-4)
+
+With `FEATURE_HOST` half of the programs of a caller that hosts what it draws (`options_t::hosted`) import a module that
+was drawn with them, a table (`tests/drawn_module/drawn_module.h`). The table says what the module declares and, step by
+step, what each of its functions does. Two write it out, each apart from the other: `serve.cpp` does it as a host, over
+the public header alone, and `host_module.cpp` writes it as a function of the script's, its twin. A function `h_<n>`
+calls both with the same values, under an assertion that they gave and wrote the same.
+
+- **What a function may be:** a function, a method, a property's getter or setter or an event. It is `pure`, reads,
+  writes or may call the script, and may raise the module's trap. Its parameters go by value, `&` or `&mutable`, or as a
+  span, and one of them may be a function of the script's.
+- **What a value of the module's may be:** each scalar, a string, a vector, an enum, a handle, a struct with gaps
+  between its fields, an optional, a fixed array, an array and a map of these, and as a result alone `T or E`.
+- **The forms of a call** (`host_form_t`): its arguments locals, values made where the call stands, fields of a local or
+  elements of arrays; in a loop, in a `defer`, on parameters lent on, in an inline function, through a parameter it was
+  given to, in a generic's instance, in a method on the fields of `this`, and through an interface.
+  `the_host_family_draws_every_pair` holds that each kind of function meets each form that fits it.
+- **With no twin,** among everything else a program does: functions whose result says how often the module was written,
+  a property and an event. The runs are held to each other by what they give and by what the module was told, so a call
+  that one level lets go is seen.
+
+What a host's module can offer that none of these has is a row of the table, with its step in both writers.
+
 ## Forms held by the specification's examples and the checker's cases (R2)
 
 These compile to rows and layouts the generated programs already hold, so no construct writes them; each is held by

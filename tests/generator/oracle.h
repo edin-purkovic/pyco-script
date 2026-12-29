@@ -30,6 +30,7 @@ enum class oracle_check_t : uint32_t
     generics,    // an instance's bytecode is not its twin's written by hand (plans/006-abstraction 03 X7, R10)
     faulted,     // a constant's run broke on a fault of ours, whatever the compile reported beside it (AQ577)
     made,        // the program ran unlike itself with no constant held whole, each made by code (006/05 R16)
+    host,        // its host's module was refused, or its block depends on what of the module it never names (007/07-4)
 };
 
 // How a twin's side programs ended (R15), for the census: its folded copies alike with its run, or an error of the
@@ -95,6 +96,7 @@ enum class oracle_fault_t : uint32_t
     constant_place,    // a trapped Q11 constant's own marker written before its assertion, not after it (AQ498)
     constant_limit,    // the run of a Q11 constant's call that met E9903 read as having done nothing (AQ593)
     made_results,      // the interpreter's run with no constant held whole, a result bit flipped
+    host_told,         // what its host was told by the optimized program's run forgotten (AQ768)
 };
 
 const char *oracle_check_name(oracle_check_t check);

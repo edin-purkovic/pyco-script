@@ -170,6 +170,150 @@ static void _refuses(refusing_t *refusing, bool taken, const char *expected, int
 
 #define NO_SIGNATURE " is no signature a host's function has: one is written `function(count int, &near scene.node) int`, each parameter's name before its type"
 
+namespace
+{
+    // A function by its whole signature, by a row for each part as text, and by the parts of each.
+    struct thrice_t
+    {
+        const char *signature;
+        effect_t effect;
+        parameter_row_t texts[3];
+        parameter_row_t parts[3];
+        uint32_t parameter_count;
+        shared_type_t result_texts[2];
+        shared_type_t result_parts[2];
+        uint32_t result_count;
+    };
+} // namespace
+
+// Whether two hosts' functions of one place are of one type: each parameter's and result's, and how each is passed.
+static bool _is_same_function(const host_t *one, const host_t *other, uint32_t index)
+{
+    const host_t *hosts[2] = {one, other};
+    const host::function_t functions[2] = {one->registry.functions.data[index], other->registry.functions.data[index]};
+    bool same = functions[0].parameter_count == functions[1].parameter_count && functions[0].result_count == functions[1].result_count;
+    for (uint32_t at = 0; at < functions[0].parameter_count + functions[0].result_count && same; at++)
+    {
+        core::string_view_t names[2] = {};
+        bytecode::parameter_mode_t modes[2] = {};
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            const host::registry_t &registry = hosts[which]->registry;
+            const bool result = at >= functions[which].parameter_count;
+            const uint32_t place = result ? functions[which].first_result + at - functions[which].parameter_count : functions[which].first_parameter + at;
+            names[which] = registry.types.data[result ? registry.results.data[place] : registry.parameters.data[place].type].name;
+            modes[which] = result ? bytecode::parameter_mode_t::value : registry.parameters.data[place].mode;
+        }
+        same = names[0].length > 0 && core::equal(names[0], names[1]) && modes[0] == modes[1];
+        if (!same)
+        {
+            printf("function %u, part %u: `%.*s` and `%.*s`\n", index, at, static_cast<int>(names[0].length), names[0].data, static_cast<int>(names[1].length), names[1].data);
+        }
+    }
+    return same;
+}
+
+// AQ765: a text in a row is read as a signature reads what stands at its place, so the three ways of declaring a
+// function give one, spans, function types and `T or E` with the rest.
+void a_rows_text_is_read_as_a_signatures(test::context_t *context)
+{
+    const shared_type_t number = _written("int");
+    const shared_type_t text = _written("string");
+    const shared_type_t level = _written("scene.level");
+    const shared_type_t numbers = {.text = nullptr, .form = shared_form_t::span, .length = 0, .identity = nullptr, .element = &number, .value = nullptr};
+    const shared_type_t texts = {.text = nullptr, .form = shared_form_t::span, .length = 0, .identity = nullptr, .element = &text, .value = nullptr};
+    const shared_type_t either = {.text = nullptr, .form = shared_form_t::result, .length = 0, .identity = nullptr, .element = &number, .value = &level};
+    const parameter_row_t inner_parts[] = {{.name = nullptr, .type = number, .mode = parameter_mode_t::mutable_reference}, {.name = nullptr, .type = numbers, .mode = parameter_mode_t::reference}};
+    const parameter_row_t inner_texts[] = {{.name = nullptr, .type = number, .mode = parameter_mode_t::mutable_reference}, {.name = nullptr, .type = _written("span[int]"), .mode = parameter_mode_t::reference}};
+    const shared_type_t either_text = _written("int or scene.level");
+    const function_type_t called_parts = {.parameters = inner_parts, .parameter_count = 2, .results = &either, .result_count = 1};
+    const function_type_t called_texts = {.parameters = inner_texts, .parameter_count = 2, .results = &either_text, .result_count = 1};
+    const shared_type_t by_parts = {.text = nullptr, .form = shared_form_t::function, .length = 0, .identity = &called_parts, .element = nullptr, .value = nullptr};
+    const shared_type_t by_texts = {.text = nullptr, .form = shared_form_t::function, .length = 0, .identity = &called_texts, .element = nullptr, .value = nullptr};
+    const char *const CALLED = "function(&mutable int, &span[int]) int or scene.level";
+    const thrice_t THRICE[] = {
+        {"function(&values span[int], &mutable into span[string], count int) int", effect_t::writes,
+         {{"values", _written("span[int]"), parameter_mode_t::reference, false}, {"into", _written("span[string]"), parameter_mode_t::mutable_reference, false}, {"count", number, parameter_mode_t::value, false}},
+         {{"values", numbers, parameter_mode_t::reference, false}, {"into", texts, parameter_mode_t::mutable_reference, false}, {"count", number, parameter_mode_t::value, false}}, 3, {number}, {number}, 1},
+        {"function(go function(&mutable int, &span[int]) int or scene.level, count int) (int, string)", effect_t::may_call_script,
+         {{"go", _written(CALLED), parameter_mode_t::value, false}, {"count", number, parameter_mode_t::value, false}}, {{"go", by_parts, parameter_mode_t::value, false}, {"count", number, parameter_mode_t::value, false}}, 2, {number, text}, {number, text}, 2},
+        // A function's type by its parts, whose own rows are texts.
+        {"function(go function(&mutable int, &span[int]) int or scene.level)", effect_t::may_call_script, {{"go", by_texts, parameter_mode_t::value, false}}, {{"go", by_parts, parameter_mode_t::value, false}}, 1, {}, {}, 0},
+        {"function(count int) int or scene.level", effect_t::reads, {{"count", number, parameter_mode_t::value, false}}, {{"count", number, parameter_mode_t::value, false}}, 1, {either_text}, {either}, 1},
+        {"function() ?scene.thing or scene.level", effect_t::reads, {}, {}, 0, {_written(" ?scene.thing  or scene.level # a comment")}, {_written("?scene.thing or scene.level")}, 1},
+    };
+    module_t scenes[3] = {};
+    host_t *hosts[3] = {_made(context, &scenes[0]), _made(context, &scenes[1]), _made(context, &scenes[2])};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(THRICE); index++)
+    {
+        const thrice_t &thrice = THRICE[index];
+        char name[16];
+        snprintf(name, sizeof(name), "one_%u", index);
+        bool taken = _function(scenes[0], name, thrice.signature, thrice.effect);
+        for (uint32_t way = 1; way < 3; way++)
+        {
+            function_row_t row = _row(name, nullptr, thrice.effect);
+            row.parameters = way == 1 ? thrice.texts : thrice.parts;
+            row.parameter_count = thrice.parameter_count;
+            row.results = way == 1 ? thrice.result_texts : thrice.result_parts;
+            row.result_count = thrice.result_count;
+            taken = add_function(scenes[way], &row) && taken;
+        }
+        for (const host_t *host : hosts)
+        {
+            const text_t errors = host_errors(host);
+            printf("%.*s", static_cast<int>(errors.length), errors.data);
+        }
+        PYCO_SCRIPT_REQUIRE(context, taken);
+        PYCO_SCRIPT_CHECK(context, _is_same_function(hosts[0], hosts[1], index) && _is_same_function(hosts[0], hosts[2], index));
+    }
+    // An entry point's rows are written into its signature, and take the same.
+    const parameter_row_t update_takes[] = {{"values", _written("span[int]"), parameter_mode_t::reference, false}};
+    const entry_row_t update = {.name = "update", .signature = nullptr, .parameters = update_takes, .parameter_count = 1, .results = &either_text, .result_count = 1, .any_results = false, .optional = false};
+    PYCO_SCRIPT_CHECK(context, expect_entry(hosts[1], &update) && is_valid(hosts[1]));
+
+    // What its place doesn't allow is refused in the words a signature has for it, and inside another type nothing new
+    // is.
+    refusing_t refusing = {.context = context, .host = hosts[2], .read = 0};
+    struct wrong_t
+    {
+        parameter_row_t takes;
+        shared_type_t gives[2];
+        uint32_t give_count;
+        const char *said;
+    };
+    const shared_type_t span_text = _written("span[int]");
+    const shared_type_t held = {.text = nullptr, .form = shared_form_t::optional, .length = 0, .identity = nullptr, .element = &span_text, .value = nullptr};
+#define NOT_SHARED " is no type a host shares: those are numbers, `bool`, `string`, vectors, the host's own types, and `?T`, `[N]T`, `[]T` and `[K: V]` of them"
+    const wrong_t WRONG[] = {
+        {{"values", span_text, parameter_mode_t::value, false}, {number}, 1, "scene.one: the parameter `values`: a span is passed by `&` or by `&mutable`"},
+        {{"value", either_text, parameter_mode_t::value, false}, {number}, 1, "scene.one: the parameter `value`: `T or E` is what a function gives back, and nothing it takes"},
+        {{"go", _written("function(int)"), parameter_mode_t::reference, false}, {number}, 1, "scene.one: the parameter `go`: a function is passed by value"},
+        {{"value", _written("int or bool or bool"), parameter_mode_t::value, false}, {number}, 1, "scene.one: the parameter `value`: `int or bool or bool` fails with one error and succeeds with one value: several of either are a struct's or an enum's"},
+        {{"value", held, parameter_mode_t::value, false}, {number}, 1, "scene.one: the parameter `value`: `span[int]`" NOT_SHARED},
+        {{"value", _written("?span[int]"), parameter_mode_t::value, false}, {number}, 1, "scene.one: the parameter `value`: `?span[int]`" NOT_SHARED},
+        {{"value", number, parameter_mode_t::value, false}, {either_text, number}, 2, "scene.one: a function that may fail gives one value, `T or E`"},
+        {{"value", number, parameter_mode_t::value, false}, {span_text}, 1, "scene.one: it gives back a span or a function, which outlives no call"},
+    };
+    for (const wrong_t &wrong : WRONG)
+    {
+        function_row_t row = _row("one", nullptr, effect_t::may_call_script);
+        row.parameters = &wrong.takes;
+        row.parameter_count = 1;
+        row.results = wrong.gives;
+        row.result_count = wrong.give_count;
+        REFUSES(add_function(scenes[2], &row), wrong.said);
+    }
+    const parameter_row_t emitted = {"values", span_text, parameter_mode_t::reference, false};
+    const event_row_t event = {.name = "one", .signature = nullptr, .parameters = &emitted, .parameter_count = 1, .received = _nothing, .function_data = nullptr};
+    REFUSES(add_event(scenes[2], &event), "scene.one: the parameter `values`: an event takes each of its parameters by value, and none that is a span or a function");
+#undef NOT_SHARED
+    for (host_t *host : hosts)
+    {
+        destroy(host);
+    }
+}
+
 void a_host_refuses_what_no_function_is(test::context_t *context)
 {
     module_t scene = {};
@@ -618,6 +762,9 @@ static void _broken(host_call_t *call, void *)
     case 8:
         PYCO_SCRIPT_UNUSED(argument(call, 9, value_type_t::int32));
         break;
+    case 15:
+        PYCO_SCRIPT_UNUSED(lent_bytes(call, 2, 1));
+        break;
     case 9:
     case 10:
     case 11:
@@ -805,6 +952,7 @@ export told :: function(which int) int {
         "scene.broken made a value of `[]int` from parts of another type",
         "scene.broken made a value of `[]int` from parts of another type",
         "scene.broken made a value of `[string: int]` from parts of another type",
+        "scene.broken asked to write in place argument 2, `flag`, which is written by `write`",
         "scene.broken returned without giving result 0",
     };
     const parameter_t which_type = {.type = value_type_t::int32, .mode = parameter_mode_t::value};

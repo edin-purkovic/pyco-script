@@ -585,7 +585,7 @@ static bool _runs_with(test::context_t *context, const char *text, const host::d
 
 static bool _runs(test::context_t *context, const char *text, const host::declarations_t *host, uint32_t level, core::string_builder_t *out)
 {
-    differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = const_cast<host::declarations_t *>(host), .ends = {}};
+    differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .keep = nullptr, .as_kept = nullptr, .user = const_cast<host::declarations_t *>(host), .ends = {}};
     return _runs_with(context, text, host, level, &hosted, out);
 }
 
@@ -957,7 +957,7 @@ void an_event_is_told_as_a_functions_call_is(test::context_t *context)
             {
                 run.bytes.allocator = context->allocator;
             }
-            differential::compared_host_t hosted = {.give = _give_heard, .begin = _begin_heard, .alike = _heard_alike, .user = &heard, .ends = {}};
+            differential::compared_host_t hosted = {.give = _give_heard, .begin = _begin_heard, .alike = _heard_alike, .keep = nullptr, .as_kept = nullptr, .user = &heard, .ends = {}};
             const bool ends = way >= 2;
             char whole[4096];
             const char *place = strstr(EVENT_TEXT, "$Z");
@@ -1338,7 +1338,7 @@ void a_property_is_written_as_a_field_is(test::context_t *context)
                    core::append(&text, core::view(&bodies[0])) && core::append(&text, core::text("    return out\n}\n\nmain :: function() string { return steps(7) }\n")) && core::append_byte(&text, '\0');
             for (uint32_t level = 0; level < 2 && held; level++)
             {
-                differential::compared_host_t hosted = {.give = _give_worlds, .begin = _begin_world, .alike = _worlds_alike, .user = &worlds, .ends = {}};
+                differential::compared_host_t hosted = {.give = _give_worlds, .begin = _begin_world, .alike = _worlds_alike, .keep = nullptr, .as_kept = nullptr, .user = &worlds, .ends = {}};
                 held = _runs_with(context, text.bytes.data, &declared, level, &hosted, &gives[2 * twin + level]);
                 if (held && twin == 0 && (worlds.runs[2].gets != gets || worlds.runs[2].sets != sets))
                 {
@@ -2037,7 +2037,7 @@ speaker.said :: function() string {
             written = written && core::append(&text, core::text(way.constant ? CONSTANTS : LIVE)) && core::append_byte(&text, '\0');
             for (uint32_t level = 0; level < 2 && written; level++)
             {
-                differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .user = const_cast<host::declarations_t *>(&declared), .ends = {}};
+                differential::compared_host_t hosted = {.give = _give, .begin = nullptr, .alike = nullptr, .keep = nullptr, .as_kept = nullptr, .user = const_cast<host::declarations_t *>(&declared), .ends = {}};
                 core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
                 bool ran = _runs_with(context, text.bytes.data, &declared, level, &hosted, &gives, way.imports[0] != 0 ? LIBRARY : nullptr);
                 if (ran && !core::equal(core::view(&gives), core::text(WANTED[way.rising ? 1 : 0])))
@@ -2326,7 +2326,7 @@ main :: function() string {
         for (uint32_t level = 0; level < 2; level++)
         {
             called_t called = {.host = &declared, .calls = {}, .counts = {}, .begun = 0, .run = 0};
-            differential::compared_host_t hosted = {.give = _give_called, .begin = _begin_called, .alike = _called_alike, .user = &called, .ends = {}};
+            differential::compared_host_t hosted = {.give = _give_called, .begin = _begin_called, .alike = _called_alike, .keep = nullptr, .as_kept = nullptr, .user = &called, .ends = {}};
             core::string_builder_t gives = {.bytes = {.allocator = context->allocator}};
             bool held = _runs_with(context, PROGRAMS[which], &declared, level, &hosted, &gives, nullptr, which == 1 ? ir::trap_t::host_trap : ir::trap_t::none) && core::equal(core::view(&gives), core::text(GIVEN[which]));
             uint32_t made = 0;

@@ -42,8 +42,9 @@ void compile_program(const pyco_script::allocator_t *allocator, const pyco_scrip
 // Builds a compiled program's IR, then finishes its diagnostics, E9908's included. False when an allocator refused.
 bool build_ir(built_program_t *built);
 // Compiles and builds `files`, `main` the required entry when `entry`, every function verified. Each step runs only if
-// the one before it held. Their constants are held whole within `limits`, when given.
-void build_program(const pyco_script::allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const pyco_script::ir::whole_limits_t &limits = {});
+// the one before it held. Their constants are held whole within `limits`, when given, and `host` is
+// the runner's test host when not given.
+void build_program(const pyco_script::allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const pyco_script::ir::whole_limits_t &limits = {}, const pyco_script::host::declarations_t *host = nullptr);
 // One file, main.pyco, with `main` required; its constants held whole within `limits`, when given.
 void build_text(const pyco_script::allocator_t *allocator, const char *text, built_program_t *built, const pyco_script::ir::whole_limits_t &limits = {});
 // The same of a program compiled with a host of the case's own, in place of the runner's.

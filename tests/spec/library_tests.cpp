@@ -566,6 +566,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     bytecode::verified_program_t built_bytecode = {};
     bytecode::verified_program_t optimized_bytecode = {};
     sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &work, &built_bytecode, what, &tested.hosted);
+    tested.hosted.keep(tested.hosted.user);
     // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5). Each
     // function is copied first, as built, and the optimized bytecode generated with the copies, as the compiler gives
     // them, so it is the bytecode a host gets (AQ286).
@@ -621,6 +622,13 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         *what = "optimized IR that ran unlike the built IR";
     }
     sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &work, &optimized_bytecode, what, &tested.hosted, plain_forms);
+    core::clear(&out.bytes);
+    if (sound && runs && !tested.hosted.as_kept(tested.hosted.user, &out)) // AQ768
+    {
+        printf("the optimized run: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+        sound = false;
+        *what = "optimized IR that told its host otherwise";
+    }
     core::clear(&out.bytes);
     // A program not generated at both levels (a function left unbuilt, a limit met, a refusal) has no two to compare.
     if (sound && bytecode::program(&built_bytecode)->block != nullptr && bytecode::program(&optimized_bytecode)->block != nullptr && !differential::named_alike(bytecode::program(&built_bytecode), bytecode::program(&optimized_bytecode), &out))

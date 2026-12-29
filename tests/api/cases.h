@@ -95,6 +95,7 @@ void a_program_records_what_it_uses_of_its_host(pyco_script::test::context_t *co
 void a_host_refuses_what_the_specification_does(pyco_script::test::context_t *context);
 // function_tests.cpp (plans/007-boundary 02)
 void a_host_offers_functions_by_plain_rows(pyco_script::test::context_t *context);
+void a_rows_text_is_read_as_a_signatures(pyco_script::test::context_t *context);
 void a_host_refuses_what_no_function_is(pyco_script::test::context_t *context);
 void a_refusal_while_functions_are_offered_ends_clean(pyco_script::test::context_t *context);
 void a_hosts_function_makes_and_reads_values(pyco_script::test::context_t *context);
@@ -172,6 +173,7 @@ void a_type_named_once_is_told(pyco_script::test::context_t *context);
 void a_default_no_program_holds_is_said(pyco_script::test::context_t *context);
 void what_no_program_holds_whole_is_listed_small(pyco_script::test::context_t *context);
 void a_large_constant_of_a_hosts_is_read_by_its_parts(pyco_script::test::context_t *context);
+void a_program_is_the_same_over_what_it_does_not_name(pyco_script::test::context_t *context);
 void a_program_may_leave_its_declarations_out(pyco_script::test::context_t *context);
 void questions_about_nothing_have_no_answer(pyco_script::test::context_t *context);
 void a_listing_broken_is_refused(pyco_script::test::context_t *context);

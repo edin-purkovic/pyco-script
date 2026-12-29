@@ -37,9 +37,30 @@ namespace pyco_script
             return true;
         }
 
+        static void _keep(void *user)
+        {
+            tested_host_t *tested = static_cast<tested_host_t *>(user);
+            test_host::destroy(&tested->kept);
+            tested->keeps = (tested->begun & 1u) != 0;
+            tested->kept = tested->keeps ? tested->runs[0] : test_host::run_t{};
+            tested->runs[0] = tested->keeps ? test_host::run_t{} : tested->runs[0];
+            tested->begun = 0;
+        }
+
+        static bool _as_kept(void *user, core::string_builder_t *difference)
+        {
+            const tested_host_t *tested = static_cast<const tested_host_t *>(user);
+            const bool begun = (tested->begun & 1u) != 0;
+            const bool same = begun == tested->keeps && (!begun || test_host::same(&tested->kept, &tested->runs[0]));
+            PYCO_SCRIPT_UNUSED(same || (core::append(difference, core::text("the test host was told another log or other events at one level than at the other: `")) && core::append(difference, core::view(&tested->runs[0].log)) && core::append(difference, core::text("` and `")) &&
+                                        core::append(difference, core::view(&tested->runs[0].emitted)) && core::append(difference, core::text("`, against `")) && core::append(difference, core::view(&tested->kept.log)) && core::append(difference, core::text("` and `")) &&
+                                        core::append(difference, core::view(&tested->kept.emitted)) && core::append(difference, core::text("`"))));
+            return same;
+        }
+
         void make_tested_host(tested_host_t *tested)
         {
-            *tested = {.hosted = {.give = give_tested, .begin = _begin, .alike = _alike, .user = tested, .ends = {}}, .runs = {}, .begun = 0};
+            *tested = {.hosted = {.give = give_tested, .begin = _begin, .alike = _alike, .keep = _keep, .as_kept = _as_kept, .user = tested, .ends = {}}, .runs = {}, .begun = 0, .kept = {}, .keeps = false};
         }
 
         void destroy(tested_host_t *tested)
@@ -48,6 +69,7 @@ namespace pyco_script
             {
                 test_host::destroy(&run);
             }
+            test_host::destroy(&tested->kept);
         }
     } // namespace differential
 } // namespace pyco_script

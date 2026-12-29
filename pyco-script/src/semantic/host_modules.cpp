@@ -177,8 +177,12 @@ namespace pyco_script
             }
             if (kept)
             {
+                // Its default at once, as each struct of the program's own has it (`_check_phases`), and never
+                // only where another type of the host's holds it: a literal of it starts from that, so a program would
+                // be compiled another way over a type it doesn't name (AQ773).
                 _row(checker, made).type = type;
                 core::at(&build->types, index) = type;
+                kept = _default_value(checker, type)._value != 0;
             }
             return kept;
         }

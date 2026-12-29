@@ -374,6 +374,7 @@ namespace pyco_script
         // refusal is never `internal`.
         static bool _run_optimized(compiled_t *compiled)
         {
+            compiled->host.hosted.keep(compiled->host.hosted.user); // what the example told the test host at O0 (AQ768)
             ir::capabilities_t built = {};
             ir::capabilities_t optimized = {};
             if (!ir::check_capabilities(&compiled->ir, ir::CAPABILITIES_BYTECODE, &built))
@@ -447,6 +448,11 @@ namespace pyco_script
             bytecode::verified_program_t program = {};
             kept = _run_bytecode(compiled, &compiled->optimized, "the optimized program's bytecode: ", &program, plain);
             core::string_builder_t named = {.bytes = {.allocator = compiled->allocator}};
+            if (kept && compiled->internal.bytes.count == 0 && !compiled->host.hosted.as_kept(compiled->host.hosted.user, &named))
+            {
+                kept = core::append(&compiled->internal, core::text("the optimized program: ")) && core::append(&compiled->internal, core::view(&named));
+                core::clear(&named.bytes);
+            }
             if (kept && compiled->internal.bytes.count == 0 && !differential::named_alike(bytecode::program(&compiled->bytecode), bytecode::program(&program), &named))
             {
                 kept = core::append(&compiled->internal, core::text("the optimized program's bytecode: ")) && core::append(&compiled->internal, core::view(&named));

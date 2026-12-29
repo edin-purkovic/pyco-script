@@ -47,6 +47,8 @@ static const char _FILE_MARK[] = "# file: ";
 // A pressure function's name (AQ363), after the last file: the oracle passes E9909 at a pressure function alone, so a
 // program read back without its pressure functions' names is judged otherwise than it was.
 static const char _PRESSURE_MARK[] = "# pressure: ";
+// And the table of the module its host offers it, in numbers, on a line after its files (007/07-4).
+static const char _HOST_MARK[] = "# host: ";
 
 // Whether `text` holds `mark` at `at`, at a line's start.
 static bool _marked_at(core::string_view_t text, uint32_t at, const char *mark)
@@ -82,7 +84,7 @@ static bool _pressure_marks(core::string_view_t text, uint32_t at, generator::pr
 
 bool program_of_text(const allocator_t *allocator, core::string_view_t text, generator::program_t *program)
 {
-    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}, .generic_pairs = {.allocator = allocator}};
+    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}, .generic_pairs = {.allocator = allocator}, .module = {.allocator = allocator}};
     const uint32_t mark_length = static_cast<uint32_t>(strlen(_FILE_MARK));
     core::string_view_t path = core::text("main.pyco");
     uint32_t first = 0;
@@ -92,11 +94,22 @@ bool program_of_text(const allocator_t *allocator, core::string_view_t text, gen
     {
         bool marked = _marked_at(text, at, _FILE_MARK);
         bool pressure = _marked_at(text, at, _PRESSURE_MARK);
-        if (!marked && !pressure && at < text.length)
+        bool hosted = _marked_at(text, at, _HOST_MARK);
+        if (!marked && !pressure && !hosted && at < text.length)
         {
             continue;
         }
         kept = _add_file(program, path, {.data = text.data + first, .length = at - first});
+        if (hosted)
+        {
+            uint32_t end = at;
+            while (end < text.length && text.data[end] != '\n')
+            {
+                end++;
+            }
+            kept = kept && core::resize(&program->module, 1) && generator::read_module(core::slice(text, at + static_cast<uint32_t>(strlen(_HOST_MARK)), end), program->module.data, &program->host_raises) && _pressure_marks(text, end + 1, program);
+            break;
+        }
         if (pressure)
         {
             kept = kept && _pressure_marks(text, at, program);
@@ -151,6 +164,18 @@ bool text_of_program(const generator::program_t *program, core::array_t<char> *t
         {
             kept = core::push(text, written.data[at]);
         }
+    }
+    // Its host's module on a line of its own after the last file, that file's last line ended first.
+    if (program->module.count > 0)
+    {
+        core::string_builder_t table = {.bytes = {.allocator = program->allocator}};
+        kept = kept && (text->count == 0 || text->data[text->count - 1] == '\n' || core::push(text, '\n'));
+        kept = kept && core::append(&table, core::text(_HOST_MARK)) && generator::write_module(&table, program->module.data, program->host_raises) && core::append_byte(&table, '\n');
+        for (uint32_t at = 0; kept && at < table.bytes.count; at++)
+        {
+            kept = core::push(text, table.bytes.data[at]);
+        }
+        core::destroy(&table.bytes);
     }
     // Each pressure function's name on a mark's line after the last file (AQ363), the file's last line ended first.
     const uint32_t pressure_length = static_cast<uint32_t>(strlen(_PRESSURE_MARK));
@@ -1143,7 +1168,7 @@ static _production_t _take_production(_census_t *census, _passed_over_t *passed,
 static void _every_production(test::context_t *context, uint64_t seed, uint32_t count)
 {
     test::random_t random = {.state = seed};
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     _census_t census = {};
     _passed_over_t passed = {};
@@ -1210,7 +1235,7 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
 // count of 0 never draws.
 void the_drawn_seeds_write_every_production(test::context_t *context)
 {
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     uint32_t items = generator::productions().count + generator::CONSTRUCT_COUNT;
     core::array_t<uint8_t> before = {.allocator = context->allocator};
@@ -1330,7 +1355,8 @@ void a_drawn_constant_is_compared_bit_for_bit(test::context_t *context)
     // map is not the map of its entries turned about, which 09 lets a program tell. Each program is one drawn, its
     // `main` exported under another name and one of the case's own in its place.
     generator::options_t options = generator::DEFAULT_OPTIONS;
-    // No constant is drawn beside a planted trap, and the case's program is one file.
+    // No constant is drawn beside a planted trap, and the case's program is one file, read from its text alone, so
+    // with no module of a host's.
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_PRESSURE | generator::FEATURE_TRAPS | generator::FEATURE_MODULES);
     test::random_t random = {.state = test::seed(context)};
     uint32_t floats = 0;
@@ -1460,7 +1486,7 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
     printf("pyco-script-generator-tests: every operation of a type, at the types' edges: at most %llu constant steps\n", static_cast<unsigned long long>(most));
     // And each family's statement as drawn programs hold it, in programs whose other constants are the operations'
     // alone.
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE | generator::FEATURE_CALLS | generator::FEATURE_PLACES);
     test::random_t random = {.state = test::seed(context)};
     for (uint32_t family = 0; family < generator::CONSTANT_FAMILIES; family++)
@@ -1513,7 +1539,7 @@ void the_census_holds_over_drawn_seeds(test::context_t *context)
             }
             test::random_t program_random = {.state = drawn};
             generator::program_t program = {.allocator = context->allocator};
-            PYCO_SCRIPT_REQUIRE(context, generator::generate(&program_random, generator::DEFAULT_OPTIONS, &program));
+            PYCO_SCRIPT_REQUIRE(context, generator::generate(&program_random, generator::HOSTED_OPTIONS, &program));
             for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
             {
                 counts[index] += program.constructs[index];
@@ -1555,7 +1581,7 @@ void every_place_meets_every_use_of_it(test::context_t *context)
     // itself. A pair is left out by chance less than once in a million runs. Generation alone; the programs run in
     // generated_programs_run_alike, as part of its own.
     constexpr uint32_t DUE = 21;
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_PLACES;
     test::random_t random = {.state = test::seed(context)};
     uint64_t pairs[generator::PLACE_COUNT][generator::USE_COUNT] = {};
@@ -1645,7 +1671,7 @@ void an_identity_assertion_reads_its_value_once(test::context_t *context)
     // false (l0620: sanitize's generator fuzz, seed 2751480363, input 12244). Over 200 programs drawn from the run's
     // seed, traps planted too: every assertion is the planted one or reads `v_N ^ v_N`.
     test::random_t random = {.state = test::seed(context)};
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     uint32_t identities = 0;
     bool held = true;
     for (uint32_t input = 0; input < 200 && held; input++)
@@ -1688,7 +1714,7 @@ void an_identity_assertion_reads_its_value_once(test::context_t *context)
 
 void every_production_compiles(test::context_t *context)
 {
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     if (production_needs_seeds > 0)
     {
@@ -1704,7 +1730,7 @@ void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)
     // E9909 at its own name, which the oracle allows there alone; across these programs, half of them past the frame,
     // both happen.
     test::random_t random = {.state = 20261027};
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_PRESSURE | generator::FEATURE_CALLS;
     options.pressure_past_per_hundred = 50;
     uint32_t limited = 0;
@@ -1826,7 +1852,7 @@ void a_float_production_over_constants_is_taken_back(test::context_t *context)
     // and conversions and bit_casts to a float are among the productions taken back. Calls are in the mask so that a
     // call left as a leaf would show.
     test::random_t random = {.state = 20261029};
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_FLOATS | generator::FEATURE_WIDE_INTEGERS | generator::FEATURE_CONVERSIONS | generator::FEATURE_BITS | generator::FEATURE_BUILT_INS | generator::FEATURE_CALLS;
     options.literal_leaves = true;
     uint64_t taken_back[generator::OPCODE_SLOTS] = {};
@@ -1907,7 +1933,7 @@ void the_reducer_keeps_the_failure(test::context_t *context)
     // R4: a generated program whose run traps, reduced while it still compiles, runs alike and traps the same way:
     // smaller, and still trapping so.
     test::random_t random = {.state = 20261027};
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~generator::FEATURE_PRESSURE;
     options.trap_per_thousand = 300;
     for (uint32_t input = 0; input < 200; input++)
@@ -1985,7 +2011,7 @@ void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(test::conte
     // than its frame holds, reduced while it still meets E9909 there: each value the frame does not need goes, its read
     // taken to zero and then its declaration, so fewer values are left, and the rest of the program goes too.
     test::random_t random = {.state = 20261027};
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_PRESSURE;
     options.pressure_most = 262;
     options.pressure_past_per_hundred = 100;
@@ -2176,7 +2202,7 @@ void a_corpus_file_holds_every_file_of_its_program(test::context_t *context)
     // mark gives twice, or main.pyco's, is refused.
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     uint32_t count = test::iterations(context, 40);
     uint32_t modules = 0;
@@ -2261,7 +2287,7 @@ void the_oracle_reports_each_fault(test::context_t *context)
     // Each of the oracle's checks against what it is there to find, so a check removed is a failing case: a run of the
     // ladder unlike the interpreter's, the optimized run unlike the built one, E9909 at a function no one marked, a
     // diagnostic, a construct beyond M3's subset, and Q11's constant whose trap is not its call's.
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     generator::program_t returning = {};
     PYCO_SCRIPT_REQUIRE(context, _first_passing(context, options, false, &returning));
@@ -2439,7 +2465,7 @@ void the_oracle_reports_each_fault(test::context_t *context)
 // draw on to their time limit.
 void the_generics_part_draws_every_kind(test::context_t *context)
 {
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     test::random_t random = {.state = test::seed(context)};
     static const generator::construct_t KINDS[] = {generator::construct_t::generic_ordered,    generator::construct_t::generic_numeric,   generator::construct_t::generic_integer,
@@ -2561,7 +2587,7 @@ void a_capped_production_is_passed_over(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, report.check == oracle_check_t::refused && report.capped);
     test::random_t random = {.state = test::seed(context)};
     generator::program_t program = {.allocator = context->allocator};
-    PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, generator::DEFAULT_OPTIONS, &program));
+    PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, generator::HOSTED_OPTIONS, &program));
     _census_t census = {};
     _passed_over_t passed = {};
     PYCO_SCRIPT_CHECK(context, _take_production(&census, &passed, &program, &report, 0, 1) == _production_t::passed_over);
@@ -2656,7 +2682,7 @@ void a_failure_is_written_as_a_corpus_entry(test::context_t *context)
 {
     test::random_t random = {.state = test::seed(context)};
     generator::program_t drawn = {.allocator = context->allocator};
-    PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, generator::DEFAULT_OPTIONS, &drawn));
+    PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, generator::HOSTED_OPTIONS, &drawn));
     oracle_report_t direct = {};
     judge(context->allocator, &drawn, &direct);
     printf("pyco-script-generator-tests: the drawn program judged directly: %s, pressure limited %u, capped %u, work capped %u, unpaid %u\n", oracle_check_name(direct.check), direct.pressure_limited ? 1u : 0u, direct.capped ? 1u : 0u,
@@ -2686,7 +2712,7 @@ void a_failure_is_written_as_a_corpus_entry(test::context_t *context)
     generator::destroy(&refused);
     // A program whose pressure function meets E9909, which the oracle passes at that function alone (AQ363): its entry
     // names the function after its files, and its replay passes as the program does.
-    generator::options_t options = generator::DEFAULT_OPTIONS;
+    generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_PRESSURE | generator::FEATURE_CALLS;
     generator::program_t pressed = {};
     PYCO_SCRIPT_REQUIRE(context, _first_passing(context, options, true, &pressed));

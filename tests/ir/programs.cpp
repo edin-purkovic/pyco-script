@@ -94,9 +94,9 @@ static void _build(const allocator_t *allocator, const ir_file_t *files, uint32_
     }
 }
 
-void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const ir::whole_limits_t &limits)
+void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const ir::whole_limits_t &limits, const host::declarations_t *host)
 {
-    _build(allocator, files, count, entry, limits, built);
+    _build(allocator, files, count, entry, limits, built, host);
 }
 
 void build_text(const allocator_t *allocator, const char *text, built_program_t *built, const ir::whole_limits_t &limits)

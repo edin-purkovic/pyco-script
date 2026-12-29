@@ -419,22 +419,28 @@ namespace pyco_script
         {
             if (!state->machine_made)
             {
-                if (!vm::charging::create({.allocator = &state->recording._view, .recursion_limit = _DEPTH, .step_budget = state->steps, .register_capacity = _REGISTERS, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = _CHUNK, .first_chunk = true}, &state->machine))
+                if (!vm::charging::create({.allocator = &state->recording._view, .recursion_limit = _DEPTH, .step_budget = 0, .register_capacity = _REGISTERS, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = _CHUNK, .first_chunk = true}, &state->machine))
                 {
                     return semantic::run_end_t::refused;
                 }
                 state->machine_made = true;
                 // Its count (R6): the first state counts nothing, so 18's memory limit is what the program's own makes
                 // are held to; `kept` is what a run grows past it, given back after each run (AQ476).
-                state->counter = {.base = 0, .used = 0, .kept = 0, .limit = vm::charging::MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+                // Its limit in time is one on work (plans/007-boundary 06 B1); its steps, among them, have none.
+                state->counter = vm::run_counter(vm::charging::MEMORY, state->steps, &state->far);
                 state->machine.counter = &state->counter;
             }
-            vm::charging::set_limits(&state->machine, _DEPTH, state->steps);
             // The compile's constants so far are alive while it runs (U1); the run holds nothing yet, nor has it grown
             // the context (AQ476).
             PYCO_SCRIPT_ASSERT(state->counter.used == 0 && state->counter.kept == 0, "a run starts holding nothing (R6)");
             state->counter.base = memory;
             state->counter.past = false;
+            state->counter.work = 0;
+            state->counter.near_bytes = 0;
+            if (state->far != nullptr)
+            {
+                state->far->fresh = true;
+            }
             bytecode::function_t made = bytecode::function(bytecode::program(verified), index);
             // A struct result's area, the one slot not in the frame's memory: the made function takes no parameter.
             _area_t area = {.record = 0, .bytes = nullptr, .size = 0};
@@ -461,7 +467,7 @@ namespace pyco_script
             uint64_t results[bytecode::RESULTS_MAXIMUM] = {};
             state->recording.refused = false;
             vm::ran_t ran = vm::charging::run(&state->machine, verified, index, {.data = &argument, .count = area.bytes != nullptr ? 1u : 0u}, results, &state->recording._view);
-            state->steps_run = bytecode::saturated_sum(state->steps_run, state->machine.steps);
+            state->steps_run = bytecode::saturated_sum(state->steps_run, state->counter.work);
             semantic::run_end_t end = semantic::run_end_t::ran;
             if (ran == vm::ran_t::trapped)
             {
@@ -622,6 +628,7 @@ namespace pyco_script
                     .program_made = false,
                     .spent = false,
                     .recording = {.parent = allocator, .refused = false, ._view = {}},
+                    .far = nullptr,
                     .counter = {},
                     .machine = {},
                     .machine_made = false,
@@ -650,6 +657,7 @@ namespace pyco_script
             if (state->machine_made)
             {
                 vm::charging::destroy(&state->machine);
+                core::free(&state->recording._view, state->far, sizeof(vm::far_pages_t), alignof(vm::far_pages_t));
                 state->machine_made = false;
             }
             codegen::close_generation(state->generation);

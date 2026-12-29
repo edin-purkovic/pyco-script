@@ -9009,7 +9009,8 @@ namespace pyco_script
         }
 
         // The debug entries, with the block's flag: strictly increasing, each at an instruction's first word, one for
-        // each instruction that can trap and none for another (R7, R12), each range in order.
+        // each instruction that can trap and none for another (R7, R12) but those a work budget can end a run at, which
+        // a program compiled for one has and no other (007/06); each range in order.
         static bool _check_debug(_verifier_t *verifier, uint32_t index)
         {
             // A function's mark (006/01 R24): no bit but FUNCTION_FLAGS'.
@@ -9049,7 +9050,10 @@ namespace pyco_script
                 next += noted ? 1 : 0;
                 if (noted != ((verifier->marks.data[at] & _TRAPS) != 0))
                 {
-                    return _rejected(verifier, rule_t::debug_missing, index, at);
+                    if (!noted || !ends_by_work_at(verifier->code + record.code_first + at))
+                    {
+                        return _rejected(verifier, rule_t::debug_missing, index, at);
+                    }
                 }
             }
             for (uint32_t entry = 0; entry < record.debug_count; entry++)

@@ -851,13 +851,15 @@ program, so they trap at the same place at every optimization level:
 - **the budget bounds iterations, calls and compared pairs, never time or the bytes a program moves:** a copy of a
   string, an array or a map, an append, a map's lookup, insert, removal and `contains`, the growth of its storage, its
   `keys()` and `values()`, and a fixed array's walk or comparison count no step, so their cost grows with the data
-  they touch under any budget. A host that must bound time interrupts the entry, as the last item says;
+  they touch under any budget. A host that must bound time gives the entry a budget of [work](#work) beside it, or
+  interrupts it, as the last item says;
 - *Pending user review (plans/007-boundary 06 G10):* **a map places its keys by a hash under a seed the host gives its
   context, 0 unless it gives one**, so a program that knows the seed can choose keys that share one place, and then each
-  lookup among them compares every one, at no step: the worst case of a map's work, which only the interrupt bounds. So
-  a host that runs scripts it doesn't trust gives a random one. What a program observes never depends on the seed: a
-  map's order is its keys' order of insertion, and its equality and text are the same under any seed. A map keeps the
-  seed it was made under, wherever it is used, a constant's 0; a copy that a write makes is the writing context's;
+  lookup among them compares every one, at no step: the worst case of a map's work, which a budget of work bounds, or
+  the interrupt. So a host that runs scripts it doesn't trust gives a random one. What a program observes never depends
+  on the seed: a map's order is its keys' order of insertion, and its equality and text are the same under any seed. A
+  map keeps the seed it was made under, wherever it is used, a constant's 0; a copy that a write makes is the writing
+  context's;
 - **a `sort` is charged `length() × ⌈log2(length())⌉` steps before it starts**, none under two elements, a fixed
   array's as a dynamic array's, since a sort's work passes its data's size: the budget and the interrupt are read
   then, before an element moves, so a sort that traps leaves its array as it was;
@@ -874,6 +876,36 @@ program, so they trap at the same place at every optimization level:
 - **without a budget, an entry runs until the host interrupts it** from another thread, which traps it with
   `budget_exhausted` at its next step, call or compared pair. The trap consumes the interrupt, so none is lost, and
   one sent between entries stops the next at its first step.
+
+### Work
+
+*Pending user review (plans/007-boundary 06).* Steps stop a loop or a recursion that never ends. **Work bounds time:** a
+host may give an entry a budget of it beside its steps, where it compiled the program to be counted, and whichever runs
+out first traps with `budget_exhausted`.
+
+- **A unit of work is about the time of one plain instruction.** Each instruction the program runs is one, a longer
+  operation as many more as it takes longer, and an operation that follows its data (a copy, an append, a lookup, a
+  comparison, a sort, a text) as many as its data costs, counted before it is done.
+- **The entry ends at a loop's iteration, at a call, at an operation that follows its data, or at its own end**: the
+  `return` that ended it, or the function's end. The straight code between two such places is counted as it is entered,
+  so an entry may do that much past its budget, and one that another trap ended may have counted a little more than it
+  did.
+- **One compiled program ends at the same place on every machine and in every run,** given the same values under the
+  same seed for its maps, as long as no other thread holds a part of them: whether a write copies an array turns on who
+  else holds it. That is not so of a program compiled another way: work is counted as the program was compiled, where
+  steps are counted as it is written, and a later version of Pyco Script may count it otherwise. A host therefore
+  measures what its own scripts need, which it can ask after any entry, and leaves room.
+- **An entry costs its call and what it is given,** before its first instruction: a call's time, its frame, and the
+  bytes of what it is given by value; and so does each element of a [batch](#batches). A host that sizes a budget for
+  many small calls counts that in.
+- **A call of a host function costs the call, the bytes that cross it, and those of what the host makes for the script
+  in it,** a string or an array. **Its own time is never counted:** a host function that may take long bounds itself.
+- **A nested entry's work counts on in the outer entry's, as its steps do,** unless the host passes the nested entry a
+  budget of work of its own: then that alone bounds it, and the outer entry's count goes on from where it was. An entry
+  inside one whose work is counted is counted too.
+- **Work is not memory:** a host bounds that by its allocator.
+- An entry given no budget of work, and in no entry that has one, runs as if there were none, at no cost, and its work
+  is not known.
 
 ### Nested entries
 

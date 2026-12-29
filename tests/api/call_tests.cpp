@@ -746,12 +746,12 @@ void limits_change_between_entries(test::context_t *context)
     const value_t hundred[] = {_int32(100)};
     const value_t one[] = {_int32(1)};
     value_t result = {};
-    set_limits(calls.machine, 0, 10);
+    set_limits(calls.machine, 0, 10, 0);
     PYCO_SCRIPT_CHECK(context, call(calls.machine, spin, hundred, 1, &result, 1) == call_status_t::trapped && trap(calls.machine).kind == trap_kind_t::budget_exhausted);
-    set_limits(calls.machine, 2, 0);
+    set_limits(calls.machine, 2, 0, 0);
     PYCO_SCRIPT_CHECK(context, call(calls.machine, spin, hundred, 1, &result, 1) == call_status_t::returned && result.as.int32 == 100);
     PYCO_SCRIPT_CHECK(context, call(calls.machine, outer, one, 1, &result, 1) == call_status_t::trapped && trap(calls.machine).kind == trap_kind_t::stack_overflow);
-    set_limits(calls.machine, 0, 0);
+    set_limits(calls.machine, 0, 0, 0);
     PYCO_SCRIPT_CHECK(context, call(calls.machine, outer, one, 1, &result, 1) == call_status_t::returned && result.as.int32 == 12);
     _close(&calls);
 }

@@ -72,6 +72,15 @@ namespace pyco_script
             uint32_t visit;
             uint32_t key_visit;
             uint32_t counted_visit;
+            // A page of a large block read that the run hasn't read lately (plans/007-boundary 06 G7): what a read
+            // costs that the near caches don't hold. 0 until it is recorded.
+            uint32_t far_page;
+            // A call of a host's function past its row's step (06 G9): what the library does around it, by a function
+            // that does nothing; what crosses it is charged by its bytes.
+            uint32_t host_called;
+            // An entry of a host's past the call it is charged (06 B5, AQ786): what the library does around it, by a
+            // function that does nothing. A batch has one for all its elements.
+            uint32_t host_entered;
         };
 
         extern const charges_t CHARGES;
@@ -80,6 +89,12 @@ namespace pyco_script
         // by the operand that selects its work, which the verifier holds in its table's range by the row's format.
         // Null for `extended`, the first word of an instruction whose own opcode is the page's.
         const uint32_t *fixed_charge(opcode_t opcode, const uint32_t *code);
+        // Whether a run held to a work budget can end at a row that has no trap of its own (plans/007-boundary 06 B6):
+        // one whose work follows its data, and an entry's return. Such a row has a place in the debug info of a program
+        // compiled for it; every row that traps has one anyway.
+        bool ends_by_work(opcode_t opcode);
+        // The same of the instruction whose first word is at `code`, one of two words at most (R5).
+        bool ends_by_work_at(const uint32_t *code);
         // What that instruction costs before its data's units: the one step an instruction is, and its fixed charge.
         inline uint32_t instruction_steps(opcode_t opcode, const uint32_t *code)
         {

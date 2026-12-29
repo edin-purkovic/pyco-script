@@ -483,11 +483,14 @@ the call stack ([README](README.md#normative-terms)). The position is where the 
   parenthesis: `int8(x)`, `abs(x)`, `count_down(&mutable exits)`;
 - **an `assert`'s**, its call;
 - **`budget_exhausted` at a loop's iteration**, the loop's keyword, `while` or `for`, after its label when it has one;
-  at a call, as **`stack_overflow`** and a call's **`out_of_memory`** are, the call.
+  at a call, as **`stack_overflow`** and a call's **`out_of_memory`** are, the call. *Pending user review
+  (plans/007-boundary 06):* where a budget of [work](20-the-host.md#work) ran out, also at an operation that follows its
+  data, the operation, and at the entry's own end, the `return` that ended it or the function's closing brace.
 
-Three traps carry a message too, which the report gives after the trap's name: `assertion_failed` the `assert`'s, when
-it has one, `none_unwrapped` the `must`'s, and `failure_unwrapped` the `must`'s with the error's text form after it
-([08](08-optionals-and-results.md#getting-the-value-out)).
+Four traps carry a message too, which the report gives after the trap's name: `assertion_failed` the `assert`'s, when
+it has one, `none_unwrapped` the `must`'s, `failure_unwrapped` the `must`'s with the error's text form after it
+([08](08-optionals-and-results.md#getting-the-value-out)), and `budget_exhausted` which of its budgets ran out, or that
+the entry was interrupted.
 
 | Trap | Raised by | Defined in |
 |---|---|---|
@@ -507,7 +510,7 @@ it has one, `none_unwrapped` the `must`'s, and `failure_unwrapped` the `must`'s 
 | `deadlock` | An entry of a coroutine root that ends with the root unfinished and no wait on a host awaitable pending under it, reported at the root task's `await` | [A root nothing can wake](23-coroutines.md#a-root-nothing-can-wake) |
 | `task_gone` | An `await` of a task that was cancelled, or whose results an earlier `await` took; a `race()` with such a task, or whose tasks all became gone while it waited | [Awaiting a task](23-coroutines.md#awaiting-a-task), [race](23-coroutines.md#race) |
 | `stack_overflow` | A call deeper than the host's recursion limit | [Limits the host sets](05-functions.md#limits-the-host-sets) |
-| `budget_exhausted` | An entry that runs out of the step budget the host gave it | [Limits the host sets](05-functions.md#limits-the-host-sets) |
+| `budget_exhausted` | An entry that runs out of the budget of steps or of work the host gave it, or that the host interrupts | [Limits the host sets](05-functions.md#limits-the-host-sets), [Work](20-the-host.md#work) |
 | `out_of_memory` | A value, or a call's frame, that needs memory the host's allocator does not give | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 
 `stack_overflow`, `budget_exhausted` and `out_of_memory` depend on the host's configuration, and a host function may

@@ -157,16 +157,21 @@ static void _run(_rows_t *rows, const char *row, const type_t *parameters, uint3
                     printf("  %.*s\n", static_cast<int>(difference.bytes.count), difference.bytes.data);
                 }
                 uint64_t compile_time_results[1] = {};
+                rows->counter.work = 0;
                 vm::ran_t compile_time_ran = vm::charging::run(&rows->compile_time, &program, 0, {arguments, parameter_count}, compile_time_results);
                 core::clear(&difference);
-                // The charging VM's steps are the evaluator's and each instruction executed, the row's fixed
-                // charge with it (R30): the row and the return, one stretch counted as it is entered, so a row that
-                // traps counts it whole (007/06 G5); or with a branch the row, a load and the return.
-                uint64_t evaluated = outcome.steps;
+                // The charging VM's steps are the evaluator's, and its work is as many and each instruction executed,
+                // the row's fixed charge with it (R30): the row and the return, one stretch counted as it is entered,
+                // so a row that traps counts it whole (007/06 G5); or with a branch the row, a load and the return.
                 uint64_t executed = code.count == 2 ? 2 : 3;
-                outcome.steps = evaluated + executed + _row_fixed(code.data[0]);
+                uint64_t work = outcome.steps + executed + _row_fixed(code.data[0]);
                 bool compile_time_alike = differential::same(&outcome, compile_time_ran, &rows->compile_time, compile_time_results, &difference);
-                outcome.steps = evaluated;
+                if (compile_time_alike && rows->counter.work != work)
+                {
+                    compile_time_alike = false;
+                    PYCO_SCRIPT_UNUSED(core::append(&difference, core::text("its work is ")) && core::append_unsigned(&difference, rows->counter.work) && core::append(&difference, core::text(", not ")) &&
+                                       core::append_unsigned(&difference, work));
+                }
                 if (ran == evaluator::ran_t::ran && rows->alike && !compile_time_alike)
                 {
                     _fail(rows, row, "runs otherwise on the charging VM", arguments, parameter_count);
@@ -392,10 +397,11 @@ static void _load_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode
 
 void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
 {
-    _rows_t rows = {.context = context, .random = {.state = test::seed(context)}, .vm = {}, .compile_time = {}, .counter = {.base = 0, .used = 0, .kept = 0, .limit = UINT64_MAX, .past = false, .owed = 0, .inner = nullptr, .counting = {}}, .programs = 0, .runs = 0, .failures = 0, .alike = true};
+    _rows_t rows = {.context = context, .random = {.state = test::seed(context)}, .vm = {}, .compile_time = {}, .counter = vm::run_counter(UINT64_MAX, compile_time::TEST_STEPS), .programs = 0, .runs = 0, .failures = 0, .alike = true};
     PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .register_capacity = 0, .relocate_at_every_call = false}, &rows.vm));
-    // The tests' step limit, since a row's fixed charge alone may pass the evaluator's budget (remainder_float64's).
-    PYCO_SCRIPT_REQUIRE(context, vm::charging::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = compile_time::TEST_STEPS, .register_capacity = 0, .relocate_at_every_call = false}, &rows.compile_time));
+    // Its work is held to the tests' step limit, since a row's fixed charge alone may pass the evaluator's budget
+    // (remainder_float64's).
+    PYCO_SCRIPT_REQUIRE(context, vm::charging::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .register_capacity = 0, .relocate_at_every_call = false}, &rows.compile_time));
     rows.compile_time.counter = &rows.counter;
     uint32_t value_rows = 0;
     for (uint32_t index = 0; index < bytecode::opcode_count() && rows.alike; index++)

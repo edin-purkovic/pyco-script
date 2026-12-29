@@ -14,11 +14,13 @@
 #   - a helper's parameters each a scalar by value or a pointer or a reference to const; a helper named only inside a
 #     form's argument or another helper (R26 (a));
 #   - each form where it may stand (FORMS' places): a handler's CHARGE in a row's body or `_execute`, a routine's
-#     charge in a routine given the steps and the budget, VALUE_CHARGE in a call's entry, ENTRY_HOLD in a row's
+#     charge in a routine whose result can say that a budget ran out or in a call's entry, ENTRY_HOLD in a row's
 #     out-of-line entry, ORDER_COUNT in a comparator, the order's members and fields in the sort's order alone,
-#     STRETCHES, ARRIVED, HELD and END_HELD in a handler or `_execute`, VALUE_HELD in a call's entry, STEP_GIVEN_BACK in
-#     either (R30, plans/007-boundary 06 G5), OWED_UNITS and OWE in a routine given no steps (AQ517), OWED_BEFORE and OWED_CHARGED around
-#     the counts of elements a routine or its caller has charged by their number (AQ660);
+#     STRETCHES, ARRIVED, HELD and END_HELD in a handler or `_execute`, ROUTINE_HELD in a call's entry (R30,
+#     plans/007-boundary 06 G5), OWED_UNITS in a routine whose result can't and OWE in either (AQ517), OWED_BEFORE and
+#     OWED_CHARGED around the counts of elements a routine or its caller has charged by their number (AQ660), ENTERED
+#     and TURN where an entry or a batch's element starts, and HOST_CALLED and HOST_RETURNED around a host's function
+#     (06 B5, B8);
 #   - AQ664's counts and the allocator of a counted block in a routine, each the run's own expression in the run's VM;
 #   - the forms' own locals (`pyco_script_charged_steps`, `pyco_script_settled_<name>`) named outside the forms'
 #     definitions (R28 item 1);
@@ -57,10 +59,7 @@ MACRO = 'PYCO_SCRIPT_VM_CHARGING'
 # Each form, and where it may stand: the kinds of place `_place` gives a line.
 FORMS = {
     'PYCO_SCRIPT_VM_CHARGE': {'handler'},
-    'PYCO_SCRIPT_VM_STEPS_PARAMETERS': {'signature'},
-    'PYCO_SCRIPT_VM_STEPS_ARGUMENTS': {'handler', 'routine', 'counted-entry'},
-    'PYCO_SCRIPT_VM_STEPS_PASSED': {'routine'},
-    'PYCO_SCRIPT_VM_ROUTINE_CHARGE': {'routine'},
+    'PYCO_SCRIPT_VM_ROUTINE_CHARGE': {'routine', 'call-entry'},
     'PYCO_SCRIPT_VM_OPERATION_UNITS': {'routine', 'unstepped'},
     'PYCO_SCRIPT_VM_UNITS_PARAMETER': {'signature'},
     'PYCO_SCRIPT_VM_UNITS_ARGUMENT': {'routine', 'unstepped'},
@@ -70,17 +69,23 @@ FORMS = {
     'PYCO_SCRIPT_VM_ORDER_MEMBERS': {'order'},
     'PYCO_SCRIPT_VM_ORDER_FIELDS': {'unstepped'},
     'PYCO_SCRIPT_VM_ORDER_COUNT': {'comparator'},
-    'PYCO_SCRIPT_VM_VALUE_CHARGE': {'call-entry'},
     'PYCO_SCRIPT_VM_ENTRY_HOLD': {'counted-entry'},
-    # R30, 007/06 G5: a stretch's steps where a run arrives, the count held to its budget, and a step row's or a call's
-    # own step given back.
+    # R30, 007/06 G5: a stretch's work where a run arrives, and the count held to its budget.
     'PYCO_SCRIPT_VM_STRETCHES': {'handler'},
     'PYCO_SCRIPT_VM_ARRIVED': {'handler'},
     'PYCO_SCRIPT_VM_HELD': {'handler'},
-    'PYCO_SCRIPT_VM_VALUE_HELD': {'call-entry'},
+    'PYCO_SCRIPT_VM_ROUTINE_HELD': {'call-entry'},
     'PYCO_SCRIPT_VM_END_HELD': {'handler'},
-    'PYCO_SCRIPT_VM_STEP_GIVEN_BACK': {'handler', 'call-entry'},
-    # AQ517: what a routine with no steps owes where the count is next held.
+    # 007/06 B5, B8: a host's entry, or a batch's next element, and a call of a function of the host's.
+    'PYCO_SCRIPT_VM_ENTERED': {'unstepped'},
+    'PYCO_SCRIPT_VM_TURN': {'unstepped'},
+    'PYCO_SCRIPT_VM_HOST_CALLED': {'routine'},
+    'PYCO_SCRIPT_VM_HOST_RETURNED': {'routine'},
+    # 007/06 G7: a read or a write of a large block's element, and a block the counting allocators don't see go.
+    'PYCO_SCRIPT_VM_FAR': {'handler', 'routine', 'unstepped'},
+    'PYCO_SCRIPT_VM_FAR_ELEMENT': {'handler', 'routine', 'unstepped'},
+    'PYCO_SCRIPT_VM_FREED': {'unstepped'},
+    # AQ517: what a routine that can't trap owes where the count is next held.
     'PYCO_SCRIPT_VM_OWED_UNITS': {'unstepped'},
     'PYCO_SCRIPT_VM_OWE': {'unstepped'},
     # AQ660: the counts of elements charged by their number, owed no second time.
@@ -91,11 +96,16 @@ FORMS = {
     'PYCO_SCRIPT_VM_ARRAY_COUNT': {'routine', 'unstepped'},
     'PYCO_SCRIPT_VM_MAP_COUNT': {'routine', 'unstepped'},
     'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR': {'routine', 'unstepped'},
+    # 007/06 B4: the allocator behind the count, for what stands past the entry, and around the release of another's.
+    'PYCO_SCRIPT_VM_RUN_ALLOCATOR': {'unstepped'},
+    'PYCO_SCRIPT_VM_BLOCKS_OF': {'unstepped'},
+    'PYCO_SCRIPT_VM_BLOCKS_AGAIN': {'unstepped'},
+    'PYCO_SCRIPT_VM_UNPLACED': {'handler'},
 }
 # The forms that declare and do not run (`--coverage`), and those that stand among a call's arguments.
-DECLARING = ('PYCO_SCRIPT_VM_STEPS_PARAMETERS', 'PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS', 'PYCO_SCRIPT_VM_STRETCHES')
-AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_STEPS_ARGUMENTS', 'PYCO_SCRIPT_VM_STEPS_PASSED', 'PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS',
-                   'PYCO_SCRIPT_VM_STRING_COUNT', 'PYCO_SCRIPT_VM_ARRAY_COUNT', 'PYCO_SCRIPT_VM_MAP_COUNT', 'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR')
+DECLARING = ('PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS', 'PYCO_SCRIPT_VM_STRETCHES')
+AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS', 'PYCO_SCRIPT_VM_STRING_COUNT', 'PYCO_SCRIPT_VM_ARRAY_COUNT', 'PYCO_SCRIPT_VM_MAP_COUNT',
+                   'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR', 'PYCO_SCRIPT_VM_RUN_ALLOCATOR', 'PYCO_SCRIPT_VM_TURN', 'PYCO_SCRIPT_VM_UNPLACED')
 # The charging object's namespace in a mangled name.
 CHARGING_RECORD = 'N11pyco_script2vm8charging'
 # llvm-cov's region: its start's line and column, its end's, its count, its file's index in the record's files, the
@@ -105,23 +115,25 @@ CODE_REGION, EXPANSION_REGION = 0, 1
 # handlers, a body their five formats share (a macro named PYCO_SCRIPT_VM_BODY_<format> is a handler by its name).
 MACRO_PLACES = {('PYCO_SCRIPT_VM_BRANCH', None): ('handler', 'PYCO_SCRIPT_VM_BRANCH')}
 # The forms whose arguments may name a helper.
-CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_COUNT', 'PYCO_SCRIPT_VM_VALUE_CHARGE', 'PYCO_SCRIPT_VM_UNITS_ADD',
-            'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE')
+CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_COUNT', 'PYCO_SCRIPT_VM_UNITS_ADD',
+            'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE', 'PYCO_SCRIPT_VM_FAR')
 # R25's statement blocks under `#if PYCO_SCRIPT_VM_CHARGING`, by the routine each stands in.
-KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)", '_map_row_counted': "the map row's budget (R25)",
+KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)",
                 '_open_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
-# R30's counting allocator, a charging block of these functions alone.
-COUNTING = {'_owe', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
+# R30's counting allocator and the count itself, a charging block of these functions alone.
+COUNTING = {'_owe', '_worked', '_work_left', '_blocks_of', '_far_forgotten', '_far_freed', '_far_read', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
 # The one directive its block may hold, and its end (AQ596): moving storage (core/containers.h) asks again for the size a
 # block has, and that move is none of the run's.
 COUNTING_DIRECTIVES = ['#if PYCO_SCRIPT_MOVED_BELOW', '#endif']
 # The writes to the count's members R30 allows, each (member, routine) once.
-MEMBER_WRITES = {('owed', '_owe'), ('owed', '_owed_charged'), ('owed', '_charge_owed'), ('owed', '_open_entry'), ('inner', '_open_entry'), ('counting', '_open_entry'), ('storing', '_open_entry')}
+MEMBER_WRITES = {('owed', '_owe'), ('owed', '_owed_charged'), ('owed', '_charge_owed'), ('owed', '_open_entry'), ('inner', '_open_entry'), ('inner', '_blocks_of'), ('counting', '_open_entry'), ('storing', '_open_entry'),
+                 # vm.h's one maker of a count, from none.
+                 ('owed', 'run_counter'), ('inner', 'run_counter'), ('counting', 'run_counter'), ('storing', 'run_counter')}
 MEMBER_WRITE = re.compile(r'(?:->|\.)\s*(owed|inner|counting|storing)\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?:\+\+|--)\s*[\w>.\-]*?(?:->|\.)(owed|inner|counting|storing)\b')
 # The routines that allocate the context's own storage, its stacks, its frames' memory and a trap's message, which no
 # constant's value lives in (frames' words are charged as R24's frame word); every other allocation in vm.cpp goes
 # through the run's allocator.
-KEPT_ROUTINES = {'_take_message': "a trap's message", '_next_chunk': "the frames' memory", '_grow_registers': 'the register stack', '_grow_frames': 'the frame stack',
+KEPT_ROUTINES = {'_far_read': 'the table of the last pages read', '_take_message': "a trap's message", '_next_chunk': "the frames' memory", '_grow_registers': 'the register stack', '_grow_frames': 'the frame stack',
                  'create': "the context's stacks and first chunk", 'shrink': "the context's stacks", '_room_for_made': "the list of what stands on a context", '_kept_bytes': "what an entry leaves its host", 'set_message': "a breach's message"}
 # What vm.cpp may hand the run's allocator, or a builder made on it, to without its being an allocator's user: core's
 # free and destroy, which only give back, and the C library's copies.
@@ -210,6 +222,7 @@ class _Reader:
         self.listed = []
         self.sites = []  # each use of a form: (line, column, routine, form)
         self.writes = []
+        self.defining = set()  # the lines of the forms' own definitions, which may name a helper
 
     def fail(self, number, why):
         self.failures.append(f'{self.path}:{number}: {why}')
@@ -237,6 +250,8 @@ class _Reader:
                     in_define = defining
             else:
                 defining = None
+            if defining in FORMS:
+                self.defining.add(number)
             # where the line stands
             if defining and defining.startswith('PYCO_SCRIPT_VM_BODY_'):
                 place, routine, in_signature = 'handler', defining, False
@@ -328,7 +343,7 @@ class _Reader:
         for name, defined in helpers.items():
             for number, raw in enumerate(self.lines, 1):
                 code = _code(raw)
-                if number == defined or not re.search(r'\b' + name + r'\b', code):
+                if number == defined or not re.search(r'\b' + name + r'\b', code) or number in self.defining:
                     continue
                 if not self._in_charge(number, name):
                     self.fail(number, f'helper {name} named outside a charge\'s argument or another helper')
@@ -421,7 +436,7 @@ class _Reader:
             return 'counted-entry'
         if 'void *user_data' in code:
             return 'comparator'
-        if 'PYCO_SCRIPT_VM_STEPS_PARAMETERS' in code or ('uint64_t *steps' in code and 'uint64_t budget' in code):
+        if re.search(r'\b(?:trap_t|_equality_t) \w+\(', code) or routine == '_sort_charged':
             return 'routine'
         return 'unstepped'
 
@@ -781,13 +796,11 @@ def self_test(tree=None):
             ('PYCO_SCRIPT_VM_ROUTINE_CHARGE(1, 0)', 'ROUTINE_CHARGE in an unstepped function'),
             ('PYCO_SCRIPT_VM_ROUTINE_SETTLE(a, 1, 0)', 'ROUTINE_SETTLE in an unstepped function'),
             ('PYCO_SCRIPT_VM_ROUTINE_COUNT(a, 1, 1, 0)', 'ROUTINE_COUNT in an unstepped function'),
-            ('PYCO_SCRIPT_VM_VALUE_CHARGE(1, 0)', 'VALUE_CHARGE outside a call\'s entry'),
-            ('PYCO_SCRIPT_VM_ENTRY_HOLD(a, b)', 'ENTRY_HOLD outside a row\'s entry'),
+            ('PYCO_SCRIPT_VM_ROUTINE_HELD(0)', 'ROUTINE_HELD outside a call\'s entry'),
+            ('PYCO_SCRIPT_VM_ENTRY_HOLD(a)', 'ENTRY_HOLD outside a row\'s entry'),
             ('PYCO_SCRIPT_VM_ORDER_COUNT(a, 1, 1)', 'ORDER_COUNT outside a comparator'),
             ('PYCO_SCRIPT_VM_ORDER_MEMBERS', 'ORDER_MEMBERS outside the order'),
-            ('PYCO_SCRIPT_VM_STEPS_PASSED', 'STEPS_PASSED in an unstepped function'),
-            ('PYCO_SCRIPT_VM_STEPS_ARGUMENTS', 'STEPS_ARGUMENTS in an unstepped function'),
-            ('PYCO_SCRIPT_VM_STEPS_PARAMETERS', 'STEPS_PARAMETERS in a body'),
+            ('PYCO_SCRIPT_VM_HOST_CALLED', 'HOST_CALLED outside a call of the host\'s'),
             ('PYCO_SCRIPT_VM_UNITS_PARAMETER(a)', 'UNITS_PARAMETER in a body'),
         ]
         unstepped = '        static void _hold_storage('
@@ -801,17 +814,17 @@ def self_test(tree=None):
         stepped = '        static uint32_t _map_entry_of('
         at = source.index('{', source.index('static bytecode::trap_t _map_insert(')) + 1
         run(source[:at] + '\n            PYCO_SCRIPT_VM_UNITS_ADD(*a, 1)\n' + source[at:], 'UNITS_ADD in a stepped routine', 'where it may not stand')
-        run(source[:at] + '\n            PYCO_SCRIPT_VM_ORDER_FIELDS(steps)\n' + source[at:], 'ORDER_FIELDS in a stepped routine', 'where it may not stand')
+        run(source[:at] + '\n            PYCO_SCRIPT_VM_ORDER_FIELDS(context)\n' + source[at:], 'ORDER_FIELDS in a stepped routine', 'where it may not stand')
         run(source[:at] + '\n            PYCO_SCRIPT_VM_CHARGE(1)\n' + source[at:], 'CHARGE in a stepped routine', 'where it may not stand')
         run(source[:at] + '\n            PYCO_SCRIPT_VM_ARRIVED\n' + source[at:], 'ARRIVED in a stepped routine', 'where it may not stand')
-        run(source[:at] + '\n            PYCO_SCRIPT_VM_STEP_GIVEN_BACK\n' + source[at:], 'STEP_GIVEN_BACK in a stepped routine', 'where it may not stand')
+        run(source[:at] + '\n            PYCO_SCRIPT_VM_ENTERED(stopped, 0)\n' + source[at:], 'ENTERED in a stepped routine', 'where it may not stand')
         plant('#if !PYCO_SCRIPT_VM_CHARGING\n        core::string_view_t dispatch_name()', '#if !PYCO_SCRIPT_VM_CHARGING\n        static uint32_t _run_only_extra = 0;\n        core::string_view_t dispatch_name()', 'a run-only block with another definition', 'run-only block')
         plant('#if PYCO_SCRIPT_VM_CHARGING\n                // The text form\'s room', '                // The text form\'s room', 'an unbalanced block (control of the next plant)', None)
         reserve = '            uint32_t length = _array_length(_word_at(slot));\n            uint64_t room = count > length ? count : length;'
-        plant(reserve, reserve + '\n#if PYCO_SCRIPT_VM_CHARGING\n            *steps += 1;\n#endif', 'a statement block in a routine R25 does not name', 'which R25 does not name')
+        plant(reserve, reserve + '\n#if PYCO_SCRIPT_VM_CHARGING\n            context->counter->work += 1;\n#endif', 'a statement block in a routine R25 does not name', 'which R25 does not name')
         compare = '        int32_t order = _text_order('
         for text, label in (('PYCO_SCRIPT_VM_OPERATION_UNITS(x)', 'OPERATION_UNITS in a handler'), ('PYCO_SCRIPT_VM_UNITS_ARGUMENT(&x)', 'UNITS_ARGUMENT in a handler'),
-                            ('PYCO_SCRIPT_VM_ROUTINE_SETTLE(x, 1, 0)', 'ROUTINE_SETTLE in a handler'), ('PYCO_SCRIPT_VM_VALUE_CHARGE(1, 0)', 'VALUE_CHARGE in a handler')):
+                            ('PYCO_SCRIPT_VM_ROUTINE_SETTLE(x, 1, 0)', 'ROUTINE_SETTLE in a handler'), ('PYCO_SCRIPT_VM_ROUTINE_HELD(0)', 'ROUTINE_HELD in a handler')):
             plant(compare, '        ' + text + ' \\\n' + compare, label, 'where it may not stand')
         hdr = open(header).read()
         run(source, 'a header\'s guard by #ifdef', 'outside the second list', hdr.replace('#if !defined(PYCO_SCRIPT_VM_CHARGING)', '#ifndef PYCO_SCRIPT_VM_CHARGING', 1))

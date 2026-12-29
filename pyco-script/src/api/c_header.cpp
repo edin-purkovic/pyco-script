@@ -244,9 +244,9 @@ void pyco_script_destroy_context(pyco_script_context_t *context)
     pyco_script::destroy(reinterpret_cast<context_t *>(context));
 }
 
-void pyco_script_set_limits(pyco_script_context_t *context, uint32_t recursion_limit, uint64_t step_budget)
+void pyco_script_set_limits(pyco_script_context_t *context, uint32_t recursion_limit, uint64_t step_budget, uint64_t work_budget)
 {
-    pyco_script::set_limits(reinterpret_cast<context_t *>(context), recursion_limit, step_budget);
+    pyco_script::set_limits(reinterpret_cast<context_t *>(context), recursion_limit, step_budget, work_budget);
 }
 
 void pyco_script_interrupt(pyco_script_context_t *context)
@@ -274,6 +274,11 @@ pyco_script_call_status_t pyco_script_run_counted(pyco_script_context_t *context
 uint32_t pyco_script_elements_done(const pyco_script_context_t *context)
 {
     return pyco_script::elements_done(reinterpret_cast<const context_t *>(context));
+}
+
+void pyco_script_spent(const pyco_script_context_t *context, pyco_script_spent_t *spent)
+{
+    *spent = _same<pyco_script_spent_t>(pyco_script::spent(reinterpret_cast<const context_t *>(context)));
 }
 
 void pyco_script_release_results(pyco_script_context_t *context)
@@ -789,6 +794,7 @@ SAME_MEMBER(compile_options_t, files);
 SAME_MEMBER(compile_options_t, unoptimized);
 SAME_MEMBER(compile_options_t, without_debug_info);
 SAME_MEMBER(compile_options_t, without_declarations);
+SAME_MEMBER(compile_options_t, work_budgets);
 SAME_MEMBER(compile_options_t, warnings_as_errors);
 SAME_MEMBER(compile_options_t, compile_time_steps);
 SAME_MEMBER(compile_options_t, host);
@@ -808,6 +814,7 @@ SAME_STRUCT(context_options_t);
 SAME_MEMBER(context_options_t, allocator);
 SAME_MEMBER(context_options_t, recursion_limit);
 SAME_MEMBER(context_options_t, step_budget);
+SAME_MEMBER(context_options_t, work_budget);
 SAME_MEMBER(context_options_t, register_capacity);
 SAME_MEMBER(context_options_t, user_data);
 SAME_MEMBER(context_options_t, hash_seed);
@@ -818,6 +825,11 @@ SAME_MEMBER(argument_t, kind);
 SAME_STRUCT(call_options_t);
 SAME_MEMBER(call_options_t, run_allocator);
 SAME_MEMBER(call_options_t, step_budget);
+SAME_MEMBER(call_options_t, work_budget);
+SAME_STRUCT(spent_t);
+SAME_MEMBER(spent_t, steps);
+SAME_MEMBER(spent_t, work);
+SAME_MEMBER(spent_t, work_counted);
 SAME_STRUCT(batch_value_t);
 SAME_MEMBER(batch_value_t, value);
 SAME_MEMBER(batch_value_t, stride);

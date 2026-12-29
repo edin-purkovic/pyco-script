@@ -121,13 +121,13 @@ namespace
         uint64_t pending; // what the charging VM's last rows owe, not settled at the run's end (R30, AQ517)
     };
 
-    // `function` of `program` run once on the charging VM or the run's, with `budget`: 0 none, every step counted;
-    // on the charging VM with a count whose limit is `limit` (R6), which counts its blocks made (R30).
+    // `function` of `program` run once on the charging VM or the run's, with `budget`: 0 none, every step counted.
+    // On the charging VM the count is of work, its budget with it, and its memory's limit is `limit` (R6).
     _ran_t _run_limited(test::context_t *context, const bytecode::verified_program_t *program, uint32_t function, const uint64_t *arguments, uint32_t count, bool compile_time, uint64_t budget, uint64_t limit)
     {
-        vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = budget, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
+        vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = compile_time ? 0 : budget, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
         vm::context_t machine = {};
-        vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = limit, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+        vm::counter_t counter = vm::run_counter(limit, budget == 0 ? UINT64_MAX : budget);
         _ran_t ran = {};
         ran.made = compile_time ? charges::create(options, &machine) : vm::create(options, &machine);
         if (!ran.made)
@@ -140,7 +140,7 @@ namespace
         vm::ran_t ended = compile_time ? charges::run(&machine, program, function, given, results) : vm::run(&machine, program, function, given, results);
         ran.returned = ended == vm::ran_t::returned;
         ran.trap = machine.trap;
-        ran.steps = machine.steps;
+        ran.steps = compile_time ? counter.work : machine.steps;
         ran.offset = machine.trap_offset;
         ran.pending = counter.owed;
         if (compile_time)
@@ -538,7 +538,7 @@ void a_run_holds_at_most_twice_what_it_counts(test::context_t *context)
         {
             vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = 0, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
             vm::context_t machine = {};
-            vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = charges::MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+            vm::counter_t counter = vm::run_counter(charges::MEMORY, UINT64_MAX);
             _held_t held = {.inner = context->allocator, .counter = &counter, .bytes = 0, .blocks = 0, .past = 0, .most = 0, .most_bytes = 0, .most_count = 0, .most_counted = 0};
             const allocator_t holding = {.allocate = _held_allocate, .reallocate = _held_reallocate, .free = _held_free, .user_data = &held};
             PYCO_SCRIPT_REQUIRE(context, charges::create(options, &machine));
@@ -594,7 +594,7 @@ void a_block_counts_what_its_layout_says(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
         vm::options_t options = {.allocator = context->allocator, .recursion_limit = 1024, .step_budget = 0, .register_capacity = 4096, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = uint64_t{1} << 16, .first_chunk = true};
         vm::context_t machine = {};
-        vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = charges::MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+        vm::counter_t counter = vm::run_counter(charges::MEMORY, UINT64_MAX);
         _held_t held = {.inner = context->allocator, .counter = &counter, .bytes = 0, .blocks = 0, .past = 0, .most = 0, .most_bytes = 0, .most_count = 0, .most_counted = 0};
         const allocator_t holding = {.allocate = _held_allocate, .reallocate = _held_reallocate, .free = _held_free, .user_data = &held};
         PYCO_SCRIPT_REQUIRE(context, charges::create(options, &machine));
@@ -1008,10 +1008,10 @@ void a_run_counts_the_same_again(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, charges::create(options, &machine));
         for (uint32_t run = 0; run < 2; run++)
         {
-            vm::counter_t counter = {.base = 0, .used = 0, .kept = 0, .limit = UINT64_MAX, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}};
+            vm::counter_t counter = vm::run_counter(UINT64_MAX, UINT64_MAX);
             machine.counter = &counter;
             PYCO_SCRIPT_CHECK(context, charges::run(&machine, &program, function, {arguments, 1}, &results[2 * place + run]) == vm::ran_t::returned);
-            steps[2 * place + run] = machine.steps;
+            steps[2 * place + run] = counter.work;
         }
         charges::destroy(&machine);
     }
@@ -1095,6 +1095,95 @@ void a_rows_own_trap_stands_over_its_blocks_made(test::context_t *context)
     printf("pyco-script-vm-tests: a split out of memory at a count of %llu: %llu steps, %llu blocks made and not settled; at its own steps %.*s\n", static_cast<unsigned long long>(limit - 1),
            static_cast<unsigned long long>(out.steps), static_cast<unsigned long long>(out.pending / CHARGES.block_made), static_cast<int>(name.length), name.data);
     PYCO_SCRIPT_CHECK(context, !at.returned && at.trap == bytecode::trap_t::out_of_memory && at.steps == out.steps && at.pending == out.pending);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+void reads_far_apart_are_told_by_their_pages(test::context_t *context)
+{
+    // A read of a block past 4 MB on a page of it that isn't among the last ones read (007/06 G7, AQ663): counted by
+    // hand where every page is read once in order, and by what a table of 1,024 pages holds elsewhere. The count is the
+    // same again, and the same where no block is ever put where another was, so it turns on no address.
+    const char *text = "import strings\n\nspot :: struct { x int64, y int64, more [14]int64 }\n\n"
+                       "made :: function(count int) []uint8 { return strings.to_bytes(strings.repeat(\"x\", count)) }\n\n"
+                       // sixteen reads of each page, in order
+                       "walked :: function(count int) int {\n    cells := made(count)\n    sum := 0\n    for at in 0 ..< count by 256 { sum += int(cells[at]) }\n    return sum\n}\n\n"
+                       // all over the array
+                       "chased :: function(count int) int {\n    cells := made(count)\n    sum := 0\n    at := 0\n    for _ in 0 ..< 100000 {\n        at = (at * 77 + 7919) & (count - 1)\n        sum += int(cells[at])\n    }\n    return sum\n}\n\n"
+                       // two arrays turn by turn, each in order: the pages of both
+                       "beside :: function(count int) int {\n    one := made(count)\n    two := made(count)\n    sum := 0\n    for at in 0 ..< count by 256 { sum += int(one[at]) + int(two[at]) }\n    return sum\n}\n\n"
+                       // one after another, each let go: every array is a new block, wherever it is put
+                       "again :: function(count int) int {\n    sum := 0\n    for turn in 0 ..< 3 {\n        cells := made(count)\n        for near in 0 ..< 1024 { sum += int(cells[near * 28 + turn]) }\n    }\n    return sum\n}\n\n"
+                       // the last of one array and the first of another, which an arena puts right after it
+                       "edges :: function(count int) int {\n    one := made(count)\n    two := made(count)\n    sum := 0\n    for _ in 0 ..< 10 { sum += int(one[count - 1]) + int(two[0]) }\n    return sum\n}\n\n"
+                       // a list of structs read by its elements' places, and written
+                       "spots :: function(count int) int {\n    held := []spot{}\n    held.reserve(count)\n    for at in 0 ..< count { held.push(spot { .x = int64(at) }) }\n    sum := 0\n    for at in 0 ..< count {\n        held[at].y = 1\n        sum = (sum + int(held[at].x + held[at].y)) & 0xFFFF\n    }\n    return sum\n}\n\n"
+                       // two that grow turn by turn, in place but for the first time, each read at its end by its own
+                       // name, and through a span that sees more of it each time (AQ785)
+                       "last :: function(&view span[uint8]) int { return int(view[view.length() - 1]) }\n\n"
+                       "grown :: function(count int) int {\n    one := made(count)\n    two := made(count)\n    sum := 0\n    for turn in 0 ..< 20480 {\n        one.push(1)\n        two.push(1)\n        end := count + turn\n"
+                       "        sum += int(one[end]) + int(two[end]) + last(one) + last(two)\n    }\n    return sum\n}\n\n"
+                       // slices of one, each beginning a page before the last, and spans of the same
+                       "slid :: function(count int) int {\n    cells := made(count)\n    sum := 0\n    for turn in 0 ..< 64 {\n        part := cells[count - 1 - turn * 4096 ..< count]\n        sum += int(part[0]) + last(part)\n    }\n    return sum\n}\n\n"
+                       "main :: function() int {\n    return walked(8) + chased(8) + beside(8) + again(28672) + edges(8) + spots(8) + grown(8) + slid(262144)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+    constexpr uint64_t LARGE = uint64_t{8} << 20;
+    constexpr uint64_t SMALL = uint64_t{1} << 20;
+    struct read_t
+    {
+        const char *name;
+        uint64_t count;
+        uint64_t least;
+        uint64_t most;
+    };
+    const read_t READS[] = {
+        {"walked", LARGE, 2048, 2048},
+        {"walked", SMALL, 0, 0},
+        {"chased", SMALL, 0, 0},
+        {"chased", LARGE, 100000 / 3, 100000 * 2 / 3}, // of 2,048 pages the table holds half
+        {"beside", LARGE, 2 * 2048, 2 * 2048 + 2 * 2048 / 16}, // and a page again where one of the other's took its place
+        {"again", LARGE, 3 * 7, 3 * 8},      // 28 KB of each
+        {"edges", LARGE + 100, 2, 2},
+        {"spots", 40960, 1280, 1280},        // 5 MB, 32 to a page
+        {"grown", LARGE, 2 * 5, 2 * 6},      // 20 KB more of each
+        {"slid", LARGE, 64, 64},
+    };
+    constexpr size_t ROOM = size_t{128} << 20;
+    uint8_t *room = static_cast<uint8_t *>(core::allocate(context->allocator, ROOM, 64));
+    PYCO_SCRIPT_REQUIRE(context, room != nullptr);
+    for (const read_t &read : READS)
+    {
+        const uint32_t function = function_named(&program, read.name);
+        PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+        uint64_t seen[3] = {};
+        uint64_t work[3] = {};
+        uint64_t results[3] = {};
+        vm::far_pages_t *far = nullptr;
+        for (uint32_t run = 0; run < 3; run++) // twice on one table, then by an arena, which puts nothing where another stood
+        {
+            arena_t arena = {};
+            initialize(&arena, room, ROOM);
+            vm::context_t machine = {};
+            PYCO_SCRIPT_REQUIRE(context, charges::create({.allocator = context->allocator, .recursion_limit = 64}, &machine));
+            vm::counter_t counter = vm::run_counter(UINT64_MAX, UINT64_MAX, &far);
+            machine.counter = &counter;
+            if (far != nullptr)
+            {
+                far->fresh = true;
+            }
+            PYCO_SCRIPT_CHECK(context, charges::run(&machine, &program, function, {&read.count, 1}, &results[run], run < 2 ? nullptr : allocator_of(&arena)) == vm::ran_t::returned);
+            seen[run] = counter.far_reads;
+            work[run] = counter.work;
+            charges::destroy(&machine);
+        }
+        core::free(context->allocator, far, sizeof(vm::far_pages_t), alignof(vm::far_pages_t));
+        printf("pyco-script-vm-tests: `%s` of %llu: %llu reads far apart\n", read.name, static_cast<unsigned long long>(read.count), static_cast<unsigned long long>(seen[0]));
+        PYCO_SCRIPT_CHECK(context, seen[0] >= read.least && seen[0] <= read.most);
+        PYCO_SCRIPT_CHECK(context, seen[1] == seen[0] && seen[2] == seen[0] && work[1] == work[0] && work[2] == work[0] && results[1] == results[0] && results[2] == results[0]);
+    }
+    core::free(context->allocator, room, ROOM, 64);
     bytecode::destroy(&program);
     destroy(&built);
 }

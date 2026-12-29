@@ -471,6 +471,9 @@ namespace pyco_script
                 .visit = 5187,
                 .key_visit = 7784,
                 .counted_visit = 9603,
+                .far_page = 0,
+                .host_called = 51200,
+                .host_entered = 204800,
             };
             for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(charges.rows); row++)
             {
@@ -480,6 +483,40 @@ namespace pyco_script
         }
 
         constexpr charges_t CHARGES = _charges();
+
+        bool ends_by_work(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::copy:
+            case opcode_t::copy_constant:
+            case opcode_t::move_record:
+            case opcode_t::zero:
+            case opcode_t::make_case:
+            case opcode_t::unpack_case:
+            case opcode_t::string_compare:
+            case opcode_t::fixed_fill:
+            case opcode_t::fixed_fill_record:
+            case opcode_t::fixed_reversed:
+            case opcode_t::map_lookup:
+            case opcode_t::map_next:
+            case opcode_t::map_contains:
+            case opcode_t::map_clear:
+            case opcode_t::map_find:
+            case opcode_t::span_make:
+            case opcode_t::return_values:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        bool ends_by_work_at(const uint32_t *code)
+        {
+            instruction_t row = {};
+            uint32_t words = 0;
+            return decode(code, 2, 0, &row, &words) && ends_by_work(row.opcode);
+        }
 
         const uint32_t *fixed_charge(opcode_t opcode, const uint32_t *code)
         {

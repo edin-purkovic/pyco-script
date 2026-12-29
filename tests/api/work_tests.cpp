@@ -1,0 +1,375 @@
+// tests/api/work_tests.cpp - an entry's work budget (plans/007-boundary 06 G1, G2, G8, G9): where it ends an entry,
+// what `spent` says of one, and whose budget holds an entry inside another, a batch's elements, and what a host's
+// function makes.
+
+#include "cases.h"
+
+#include <pyco-script/src/api/api.h>
+#include <pyco-script/src/bytecode/charges.h>
+
+#include <string.h>
+
+using namespace pyco_script;
+
+namespace
+{
+    constexpr uint64_t _PLENTY = uint64_t{1} << 40;
+
+    // What the host's functions here run and note: the program they call into, a handle's budgets, and what each entry
+    // inside the outer one ended with.
+    struct work_t
+    {
+        const program_t *program;
+        call_options_t given;
+        call_status_t inside;
+        spent_t before; // the calling entry's, as the host's function began
+        spent_t within; // and the inner one's after it had ended, asked of the outer
+        uint32_t calls;
+        char said[160];
+    };
+
+    const char *const TEXT = R"(import work
+
+export counted :: function(n int) int {
+    held := [string: int]{}
+    names := []string{}
+    for index in 0 ..< n {
+        name := "item {index % 17}"
+        names.push(name)
+        held[name] = (held[name] ?? 0) + index
+    }
+    names.sort()
+    total := 0
+    for name in names { total += held[name] ?? 0 }
+    return total & 0xFFFF
+}
+
+export spins :: function() {
+    count := 0
+    while { count = wrapping_add(count, 1) }
+}
+
+export copies :: function(n int) int {
+    many := []int64{}
+    for _ in 0 ..< n { many.push(1) }
+    total := 0
+    for index in 0 ..< 8 {
+        mine := many
+        mine[index] = 2
+        total += int(mine[index])
+    }
+    return total
+}
+
+export outer :: function(n int) int {
+    sum := 0
+    for index in 0 ..< n { sum += work.inside(index) }
+    return sum
+}
+
+export step :: function(&mutable sum int, add int) { sum += add }
+
+export turn :: function(value int) int {
+    total := 0
+    for index in 0 ..< value { total += index }
+    return total
+}
+
+export told :: function(length int) int {
+    return work.text(length).length()
+}
+)";
+}
+
+static work_t *_work(host_call_t *call)
+{
+    return static_cast<work_t *>(user_data(call));
+}
+
+// An entry of `counted` inside the one that calls, by the budgets the case gave.
+static int32_t _inside(host_call_t *made, int32_t index)
+{
+    work_t *work = _work(made);
+    context_t *running = context_of(made);
+    const function_t counted = find(work->program, "counted", "function(n int) int");
+    int32_t gave = 0;
+    const int32_t given = 20 + index;
+    const argument_t values[] = {{.address = &given, .size = sizeof(given), .kind = argument_kind_t::value}, {.address = &gave, .size = sizeof(gave), .kind = argument_kind_t::value}};
+    work->before = spent(running);
+    work->inside = call(running, counted, values, 2, work->given);
+    const text_t said = trap_message(running);
+    const uint32_t kept = said.length < sizeof(work->said) - 1 ? said.length : static_cast<uint32_t>(sizeof(work->said)) - 1;
+    memcpy(work->said, said.data, kept);
+    work->said[kept] = '\0';
+    work->within = spent(running);
+    work->calls++;
+    return work->inside == call_status_t::returned ? gave : -1;
+}
+
+static text_t _long_text(host_call_t *made, int32_t length)
+{
+    static char text[1 << 20];
+    memset(text, 'x', sizeof(text));
+    _work(made)->calls++;
+    return {.data = text, .length = static_cast<uint32_t>(length)};
+}
+
+static host_t *_host(const allocator_t *allocator)
+{
+    host_t *host = create_host(allocator);
+    const module_t module = add_module(host, "work");
+    const bool offered = add_function(module, "inside", _inside, {.effect = effect_t::may_call_script}) && add_function(module, "text", _long_text);
+    if (!offered || !is_valid(host))
+    {
+        const text_t said = host_errors(host);
+        printf("%.*s\n", static_cast<int>(said.length), said.data);
+    }
+    return host;
+}
+
+static program_t *_compiled(test::context_t *context, host_t *host, bool work_budgets, bool unoptimized)
+{
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    program_t *program = nullptr;
+    const compiled_t compiled = compile_text(compiler, text_of(TEXT), {.unoptimized = unoptimized, .work_budgets = work_budgets, .host = host}, &program);
+    const text_t said = diagnostics_text(compiler);
+    printf("%.*s", static_cast<int>(said.length), said.data);
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled);
+    destroy(compiler);
+    return program;
+}
+
+template <typename T>
+static argument_t _of(T *value)
+{
+    return {.address = value, .size = sizeof(T), .kind = argument_kind_t::value};
+}
+
+// One call of a function of one `int` each way.
+static call_status_t _call(context_t *running, const program_t *program, const char *name, int32_t given, int32_t *gave, const call_options_t &options = {})
+{
+    const argument_t values[] = {_of(&given), _of(gave)};
+    return call(running, find(program, name, "function(n int) int"), values, 2, options);
+}
+
+void a_work_budget_ends_an_entry_where_its_work_passes_it(test::context_t *context)
+{
+    // `spent` is the least budget that an entry returns with, on any context and in every run; its steps are the
+    // steps of an entry without one, and so is what it gives.
+    host_t *host = _host(context->allocator);
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        program_t *program = _compiled(context, host, true, level == 0);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        work_t work = {.program = program};
+        context_t *running = create_context({.allocator = context->allocator, .user_data = &work});
+        context_t *other = create_context({.allocator = context->allocator, .register_capacity = 1, .user_data = &work});
+        other->machine.relocate_at_every_call = true;
+        const char *const NAMES[] = {"counted", "copies", "outer", "told", "turn"};
+        for (const char *name : NAMES)
+        {
+            int32_t wanted = 0;
+            PYCO_SCRIPT_CHECK(context, _call(running, program, name, 60, &wanted) == call_status_t::returned);
+            const spent_t plain = spent(running);
+            PYCO_SCRIPT_CHECK(context, plain.steps > 0 && plain.work == 0 && !plain.work_counted);
+            int32_t gave = 0;
+            PYCO_SCRIPT_CHECK(context, _call(running, program, name, 60, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == wanted);
+            const spent_t cost = spent(running);
+            PYCO_SCRIPT_CHECK(context, cost.steps == plain.steps && cost.work > cost.steps && cost.work_counted);
+            for (uint32_t turn = 0; turn < 2; turn++)
+            {
+                context_t *const on = turn == 0 ? running : other;
+                PYCO_SCRIPT_CHECK(context, _call(on, program, name, 60, &gave, {.work_budget = cost.work}) == call_status_t::returned && gave == wanted && spent(on).work == cost.work && spent(on).steps == cost.steps);
+                PYCO_SCRIPT_CHECK(context, _call(on, program, name, 60, &gave, {.work_budget = cost.work - 1}) == call_status_t::trapped && trap(on).kind == trap_kind_t::budget_exhausted && spent(on).work >= cost.work);
+            }
+            // Anywhere under it, the same place twice.
+            for (uint64_t budget = 1; budget < cost.work; budget += 1 + cost.work / 40)
+            {
+                position_t places[2] = {};
+                spent_t spents[2] = {};
+                for (uint32_t turn = 0; turn < 2; turn++)
+                {
+                    context_t *const on = turn == 0 ? running : other;
+                    PYCO_SCRIPT_CHECK(context, _call(on, program, name, 60, &gave, {.work_budget = budget}) == call_status_t::trapped && trap(on).kind == trap_kind_t::budget_exhausted);
+                    places[turn] = trap(on).position;
+                    spents[turn] = spent(on);
+                    PYCO_SCRIPT_CHECK(context, spents[turn].work > budget && places[turn].line > 0);
+                }
+                PYCO_SCRIPT_CHECK(context, places[0].line == places[1].line && places[0].column == places[1].column && spents[0].work == spents[1].work && spents[0].steps == spents[1].steps);
+            }
+        }
+        // What the source doesn't show costs too: 8 copies of an array of 10,000, at as many steps as of 10.
+        int32_t gave = 0;
+        spent_t costs[2] = {};
+        for (uint32_t turn = 0; turn < 2; turn++)
+        {
+            PYCO_SCRIPT_CHECK(context, _call(running, program, "copies", turn == 0 ? 10 : 10000, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == 16);
+            costs[turn] = spent(running);
+        }
+        printf("pyco-script-api-tests: 8 copies of 10 and of 10,000 numbers at level %u: work of %llu and %llu\n", level, static_cast<unsigned long long>(costs[0].work), static_cast<unsigned long long>(costs[1].work));
+        PYCO_SCRIPT_CHECK(context, costs[1].work - costs[0].work > 8 * 9990 * 8 / 32);
+        destroy(running);
+        destroy(other);
+        destroy(program);
+    }
+    destroy(host);
+}
+
+void a_budget_says_which_ran_out(test::context_t *context)
+{
+    host_t *host = _host(context->allocator);
+    program_t *program = _compiled(context, host, true, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    work_t work = {.program = program};
+    context_t *running = create_context({.allocator = context->allocator, .step_budget = 1000000, .user_data = &work});
+    const function_t spins = find(program, "spins", "function()");
+    const struct
+    {
+        call_options_t options;
+        const char *said;
+    } ENDS[] = {
+        {{}, "its step budget of 1,000,000 ran out"},
+        {{.step_budget = 999}, "its step budget of 999 ran out"},
+        {{.work_budget = 20050}, "its work budget of 20,050 ran out"},
+        {{.step_budget = 40, .work_budget = 5000000}, "its step budget of 40 ran out"},
+        {{.step_budget = 5000000, .work_budget = 1}, "its work budget of 1 ran out"},
+    };
+    for (const auto &end : ENDS)
+    {
+        PYCO_SCRIPT_CHECK(context, call(running, spins, nullptr, 0, end.options) == call_status_t::trapped && trap(running).kind == trap_kind_t::budget_exhausted);
+        const bool right = same_text(trap_message(running), end.said) && !trap_message_lost(running);
+        if (!right)
+        {
+            printf("`%.*s`, not `%s`\n", static_cast<int>(trap_message(running).length), trap_message(running).data, end.said);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+    }
+    interrupt(running);
+    PYCO_SCRIPT_CHECK(context, call(running, spins, nullptr, 0, {.work_budget = 5000}) == call_status_t::trapped && same_text(trap_message(running), "it was interrupted"));
+    PYCO_SCRIPT_CHECK(context, same_text(render_trap(running), "budget_exhausted in spins at main.pyco:17:8: it was interrupted\n"));
+    // The context's own, which `set_limits` gives anew, and a call's before it.
+    set_limits(running, 0, 0, 30000);
+    PYCO_SCRIPT_CHECK(context, call(running, spins, nullptr, 0) == call_status_t::trapped && same_text(trap_message(running), "its work budget of 30,000 ran out") && spent(running).work_counted);
+    PYCO_SCRIPT_CHECK(context, call(running, spins, nullptr, 0, {.work_budget = 40000}) == call_status_t::trapped && same_text(trap_message(running), "its work budget of 40,000 ran out"));
+    set_limits(running, 0, 70, 0);
+    PYCO_SCRIPT_CHECK(context, call(running, spins, nullptr, 0) == call_status_t::trapped && same_text(trap_message(running), "its step budget of 70 ran out") && !spent(running).work_counted);
+    destroy(running);
+    destroy(program);
+    destroy(host);
+}
+
+void an_entry_inside_another_spends_its_work(test::context_t *context)
+{
+    host_t *host = _host(context->allocator);
+    program_t *program = _compiled(context, host, true, false);
+    program_t *bare = _compiled(context, host, false, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr && bare != nullptr);
+    work_t work = {.program = program};
+    context_t *running = create_context({.allocator = context->allocator, .user_data = &work});
+    int32_t gave = 0;
+    int32_t wanted = 0;
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &wanted) == call_status_t::returned && !work.before.work_counted && !work.within.work_counted && work.within.steps > work.before.steps);
+    int32_t alone[3] = {};
+    uint64_t inner = 0; // what the three cost on their own
+    for (int32_t index = 0; index < 3; index++)
+    {
+        PYCO_SCRIPT_CHECK(context, _call(running, program, "counted", 20 + index, &alone[index], {.work_budget = _PLENTY}) == call_status_t::returned);
+        inner += spent(running).work;
+    }
+    PYCO_SCRIPT_CHECK(context, wanted == alone[0] + alone[1] + alone[2]);
+    // With none of its own it counts on in the other's, which it is held to.
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == wanted);
+    const uint64_t together = spent(running).work;
+    PYCO_SCRIPT_CHECK(context, work.before.work_counted && work.within.work > work.before.work && together >= inner && together < inner + 2000);
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = together}) == call_status_t::returned && gave == wanted && spent(running).work == together);
+    work.calls = 0;
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = inner / 2}) == call_status_t::trapped && trap(running).kind == trap_kind_t::budget_exhausted);
+    PYCO_SCRIPT_CHECK(context, work.calls == 2 && work.inside == call_status_t::trapped && strncmp(work.said, "its work budget of ", 19) == 0 && spent(running).work > inner / 2);
+    // Given one of its own it is held to that alone, and the other's count goes on from where it was.
+    work.given = {.work_budget = _PLENTY};
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == wanted);
+    const uint64_t apart = spent(running).work;
+    PYCO_SCRIPT_CHECK(context, apart < 2000 && work.within.work == work.before.work);
+    work.given = {.work_budget = 10};
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = apart}) == call_status_t::returned && gave == -3 && strcmp(work.said, "its work budget of 10 ran out") == 0);
+    // Inside one whose work isn't counted it is counted from none, and that one's isn't afterwards either.
+    work.given = {.work_budget = _PLENTY};
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave) == call_status_t::returned && gave == wanted && !work.within.work_counted && !spent(running).work_counted && spent(running).work == 0);
+    // A program that doesn't say what its code costs: refused by its own budget, and inside an entry that has one.
+    PYCO_SCRIPT_CHECK(context, _call(running, bare, "counted", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::mismatched);
+    PYCO_SCRIPT_CHECK(context, same_text(trap_message(running), "`counted`: it has a work budget, and its program was compiled without `work_budgets`"));
+    work.program = bare;
+    work.given = {};
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 1, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == -1 && work.inside == call_status_t::mismatched);
+    PYCO_SCRIPT_CHECK(context, strcmp(work.said, "`counted`: it is called inside an entry that has a work budget, and its program was compiled without `work_budgets`") == 0);
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 1, &gave) == call_status_t::returned && work.inside == call_status_t::returned);
+    destroy(running);
+    destroy(bare);
+    destroy(program);
+    destroy(host);
+}
+
+void a_batch_is_held_to_its_work_at_each_element(test::context_t *context)
+{
+    // A batch costs what as many calls do but for the entry's own part, which it has once (AQ786), and one that its
+    // budget ends has done the elements before.
+    host_t *host = _host(context->allocator);
+    program_t *program = _compiled(context, host, true, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    work_t work = {.program = program};
+    context_t *running = create_context({.allocator = context->allocator, .user_data = &work});
+    constexpr uint32_t COUNT = 64;
+    int32_t values[COUNT] = {};
+    int32_t results[COUNT] = {};
+    const uint64_t entered = bytecode::CHARGES.host_entered / 1024;
+    uint64_t each[COUNT + 1] = {entered}; // the work of the first so many, as calls one by one have it
+    const function_t turn = find(program, "turn", "function(value int) int");
+    for (uint32_t index = 0; index < COUNT; index++)
+    {
+        values[index] = static_cast<int32_t>(index * 7 % 13);
+        const argument_t one[] = {_of(&values[index]), _of(&results[index])};
+        PYCO_SCRIPT_CHECK(context, call(running, turn, one, 2, {.work_budget = _PLENTY}) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK(context, spent(running).work > entered);
+        each[index + 1] = each[index] + spent(running).work - entered;
+    }
+    int32_t given[COUNT] = {};
+    const batch_value_t spans[] = {{.value = _of(&values[0]), .stride = sizeof(int32_t)}, {.value = _of(&given[0]), .stride = sizeof(int32_t)}};
+    PYCO_SCRIPT_CHECK(context, run_batch(running, turn, COUNT, spans, 2, {.work_budget = _PLENTY}) == call_status_t::returned && elements_done(running) == COUNT);
+    PYCO_SCRIPT_CHECK(context, spent(running).work == each[COUNT] && memcmp(given, results, sizeof(given)) == 0);
+    for (uint32_t done = 0; done < COUNT; done++)
+    {
+        // With what the first `done` cost and one more, it ends in the element after them, or before it starts.
+        memset(given, 0xFF, sizeof(given));
+        PYCO_SCRIPT_CHECK(context, run_batch(running, turn, COUNT, spans, 2, {.work_budget = each[done] + 1}) == call_status_t::trapped && trap(running).kind == trap_kind_t::budget_exhausted && elements_done(running) == done);
+        PYCO_SCRIPT_CHECK(context, memcmp(given, results, done * sizeof(int32_t)) == 0 && given[done] == -1 && trap(running).has_element && trap(running).element == done);
+    }
+    destroy(running);
+    destroy(program);
+    destroy(host);
+}
+
+void what_a_host_makes_is_worked_for(test::context_t *context)
+{
+    // A text of the host's becomes a string of the script's: its bytes cost, though no step shows it, and the host's
+    // own time doesn't. By hand: the bytes past the shorter's at the rate of a byte copied.
+    host_t *host = _host(context->allocator);
+    program_t *program = _compiled(context, host, true, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    work_t work = {.program = program};
+    context_t *running = create_context({.allocator = context->allocator, .user_data = &work});
+    uint64_t costs[2] = {};
+    for (uint32_t turn = 0; turn < 2; turn++)
+    {
+        int32_t gave = 0;
+        const int32_t length = turn == 0 ? 100 : 1 << 20;
+        PYCO_SCRIPT_CHECK(context, _call(running, program, "told", length, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == length);
+        costs[turn] = spent(running).work;
+    }
+    const uint64_t bytes = (uint64_t{1} << 20) - 100;
+    const uint64_t wanted = bytes * bytecode::CHARGES.byte / 1024;
+    printf("pyco-script-api-tests: a host's text of 100 bytes and of a megabyte: work of %llu and %llu\n", static_cast<unsigned long long>(costs[0]), static_cast<unsigned long long>(costs[1]));
+    PYCO_SCRIPT_CHECK(context, costs[1] - costs[0] >= wanted && costs[1] - costs[0] <= wanted + 1);
+    destroy(running);
+    destroy(program);
+    destroy(host);
+}

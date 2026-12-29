@@ -6,6 +6,7 @@
 #include "api.h"
 
 #include <pyco-script/src/host/host.h>
+#include <pyco-script/src/vm/vm_charging.h>
 
 #include <string.h>
 
@@ -352,7 +353,7 @@ namespace pyco_script
         const vm::context_t &machine = asked->context->machine;
         // An entry inside another has that one's allocator, which the host may take back with all it gave once the
         // outermost has ended; what is the host's own outlives them (T1).
-        for (uint32_t index = 0; index < asked->callee->parameter_count && machine.entry != nullptr && machine.run_allocator != machine.allocator; index++)
+        for (uint32_t index = 0; index < asked->callee->parameter_count && !api::is_of_context(machine); index++)
         {
             const bytecode::host_place_t &place = asked->callee->places[index];
             const argument_t &value = asked->values[index];
@@ -487,8 +488,101 @@ namespace pyco_script
         return _is_apart(asked) && (asked->context->machine.entry == nullptr || _is_free(asked)) && _is_its_own(asked) && (!callee.counted || _is_counted_right(asked));
     }
 
+    // What an entry about to start is held to (plans/007-boundary 06 B4): `own_work` its own budget of work, the
+    // context's for one that the host itself starts, 0 for none; and `steps` and `work` what bounds it, the other's
+    // for an entry inside another that has none of its own, 0 where nothing does.
+    struct _budgets_t
+    {
+        uint64_t steps;
+        uint64_t own_work;
+        uint64_t work;
+        bool worked_out; // the work passed its budget
+    };
+
+    static _budgets_t _budgets_of(const context_t *context, const call_options_t &options)
+    {
+        const vm::context_t &machine = context->machine;
+        const uint64_t own = options.work_budget != 0 || machine.entry != nullptr ? options.work_budget : context->work_budget;
+        return {.steps = options.step_budget != 0 ? options.step_budget : machine.step_budget, .own_work = own, .work = own != 0 ? own : machine.counter != nullptr ? machine.counter->work_budget : 0, .worked_out = false};
+    }
+
+    // Whether an entry whose work is counted is of a program that says what its code costs, or why it can't run.
+    static bool _is_costed(_asked_t *asked, const _budgets_t &budgets)
+    {
+        const bool costed = budgets.work == 0 || bytecode::has_stretches(asked->program);
+        if (!costed)
+        {
+            _begin(asked, UINT32_MAX);
+            core::append(&asked->why, budgets.own_work != 0 ? "it has a work budget" : "it is called inside an entry that has a work budget");
+            core::append(&asked->why, ", and its program was compiled without `work_budgets`");
+        }
+        return costed;
+    }
+
+    // The entry by the VM that charges, its work counted from none where it has a budget of its own, and else on in the
+    // count of the one it stands in. That one's allocator is the one behind its counter, so a block is counted once.
+    // Out of line, so an entry without a budget saves no register for it.
+    static PYCO_SCRIPT_NOINLINE vm::ran_t _run_charged(context_t *context, const _asked_t &asked, const call_options_t &options, _budgets_t *budgets, const vm::refusing_t &refusing)
+    {
+        vm::context_t &machine = context->machine;
+        vm::counter_t *outer = machine.counter;
+        const allocator_t *standing = machine.run_allocator;
+        vm::counter_t counter = vm::entry_counter(budgets->own_work != 0 ? 0 : outer->work, budgets->work, &context->far);
+        if (outer == nullptr && context->far != nullptr)
+        {
+            context->far->fresh = true;
+        }
+        machine.counter = &counter;
+        machine.run_allocator = outer != nullptr ? outer->inner : standing;
+        const vm::ran_t ran = asked.spans == nullptr ? vm::charging::enter(&machine, asked.program, asked.entered, asked.values, options.run_allocator, options.step_budget)
+                                                     : vm::charging::enter_batch(&machine, asked.program, asked.entered, asked.values, asked.spans, asked.count, options.run_allocator, options.step_budget, refusing);
+        machine.counter = outer;
+        machine.run_allocator = standing;
+        if (budgets->own_work == 0)
+        {
+            outer->work = counter.work;
+            outer->owed = bytecode::saturated_sum(outer->owed, counter.owed); // what its end gave back
+        }
+        budgets->worked_out = counter.work > counter.work_budget;
+        context->work = counter.work; // which the outermost's own end writes last
+        return ran;
+    }
+
+    // A number with a comma at each thousand.
+    static void _append_grouped(core::clipped_t *why, uint64_t number)
+    {
+        uint64_t unit = 1;
+        while (number / unit >= 1000)
+        {
+            unit *= 1000;
+        }
+        core::append_unsigned(why, number / unit);
+        for (unit /= 1000; unit > 0; unit /= 1000)
+        {
+            const uint64_t three = number / unit % 1000;
+            core::append(why, three < 10 ? ",00" : three < 100 ? ",0" : ",");
+            core::append_unsigned(why, three);
+        }
+    }
+
+    // Which budget ended an entry by `budget_exhausted`, as its trap's message; or that an interrupt did, which stands
+    // until the outermost entry has ended (06 B6).
+    static PYCO_SCRIPT_NOINLINE void _say_budget(context_t *context, const _budgets_t &budgets)
+    {
+        const vm::context_t &machine = context->machine;
+        const bool interrupted = !budgets.worked_out && (machine.entry != nullptr ? machine.interrupt_met : budgets.steps == 0 || machine.steps <= budgets.steps);
+        core::clipped_t said = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false};
+        core::append(&said, interrupted ? "it was interrupted" : budgets.worked_out ? "its work budget of " : "its step budget of ");
+        if (!interrupted)
+        {
+            _append_grouped(&said, budgets.worked_out ? budgets.work : budgets.steps);
+            core::append(&said, " ran out");
+        }
+        context->refusal_length = core::finish(&said);
+    }
+
     // What an entry that began came to.
-    static call_status_t _ended(context_t *context, vm::ran_t ran)
+    static call_status_t _ended(context_t *context, vm::ran_t ran, const _budgets_t &budgets)
     {
         if (ran != vm::ran_t::trapped)
         {
@@ -498,6 +592,10 @@ namespace pyco_script
         {
             api::say_breach(context);
             return call_status_t::broken_promise;
+        }
+        if (context->machine.trap == bytecode::trap_t::budget_exhausted)
+        {
+            _say_budget(context, budgets);
         }
         return call_status_t::trapped;
     }
@@ -536,11 +634,12 @@ namespace pyco_script
     {
         context->refusal_length = 0;
         _asked_t asked = {.context = context, .program = nullptr, .entered = {}, .callee = nullptr, .values = values, .spans = spans, .count = elements, .why = {.bytes = context->refusal, .capacity = sizeof(context->refusal), .length = 0, .cut = false}};
+        _budgets_t budgets = _budgets_of(context, options);
         bool held = _find_named(context, function, &asked.entered, &asked.program);
         if (held)
         {
             asked.callee = asked.entered.callee;
-            held = _is_held(&asked, count, options);
+            held = _is_held(&asked, count, options) && _is_costed(&asked, budgets);
         }
         else
         {
@@ -562,15 +661,18 @@ namespace pyco_script
         // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
         // (R7).
         const vm::refusing_t refusing = {.say = _say_refused, .asked = &asked};
-        vm::ran_t ran = spans == nullptr ? vm::enter(&context->machine, asked.program, asked.entered, values, options.run_allocator, options.step_budget)
-                                         : vm::enter_batch(&context->machine, asked.program, asked.entered, values, spans, elements, options.run_allocator, options.step_budget, refusing);
+        const bool charged = budgets.work != 0; // else by the VM that counts steps alone (06 G2)
+        vm::ran_t ran = charged            ? _run_charged(context, asked, options, &budgets, refusing)
+                        : spans == nullptr ? vm::enter(&context->machine, asked.program, asked.entered, values, options.run_allocator, options.step_budget)
+                                           : vm::enter_batch(&context->machine, asked.program, asked.entered, values, spans, elements, options.run_allocator, options.step_budget, refusing);
+        context->work_counted = charged;
         context->program = asked.program; // the last entry's to have ended, whatever others it had inside it
         context->refusal_length = 0;
         if (ran == vm::ran_t::refused)
         {
             return _mismatched(context, &asked);
         }
-        return _ended(context, ran);
+        return _ended(context, ran, budgets);
     }
 
     // First of all, a call made by a function of the host's while the context runs an entry, before a word of that

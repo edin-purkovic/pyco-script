@@ -98,7 +98,7 @@ namespace pyco_script
         {
             return nullptr;
         }
-        *context = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = options.user_data, .refusal = {}, .refusal_length = 0};
+        *context = {.allocator = allocator, .machine = {}, .program = nullptr, .rendered = {.bytes = {.allocator = allocator}}, .user_data = options.user_data, .refusal = {}, .refusal_length = 0, .work_budget = options.work_budget, .work = 0, .work_counted = false, .far = nullptr};
         vm::options_t machine = {.allocator = allocator, .recursion_limit = options.recursion_limit, .step_budget = options.step_budget, .register_capacity = options.register_capacity, .relocate_at_every_call = false, .map_seed = options.hash_seed};
         if (!vm::create(machine, &context->machine))
         {
@@ -120,6 +120,7 @@ namespace pyco_script
         {
             vm::destroy(&context->machine);
             core::destroy(&context->rendered.bytes);
+            core::free(context->allocator, context->far, sizeof(vm::far_pages_t), alignof(vm::far_pages_t));
             core::free(context->allocator, context, sizeof(context_t), alignof(context_t));
         }
     }
@@ -750,9 +751,18 @@ namespace pyco_script
         return {.file = api::text(bytecode::debug_path(block, at.file)), .line = at.line, .column = at.column, .end_line = at.end_line, .end_column = at.end_column};
     }
 
-    void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget)
+    void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget, uint64_t work_budget)
     {
         vm::set_limits(&context->machine, recursion_limit, step_budget);
+        context->work_budget = work_budget; // which an entry reads as it starts, and one inside another never does
+    }
+
+    spent_t spent(const context_t *context)
+    {
+        const vm::context_t &machine = context->machine;
+        const bool running = machine.entry != nullptr;
+        const bool counted = running ? machine.counter != nullptr : context->work_counted;
+        return {.steps = machine.steps, .work = !counted ? 0 : running ? machine.counter->work : context->work, .work_counted = counted};
     }
 
     void interrupt(context_t *context)
@@ -954,7 +964,7 @@ namespace pyco_script
     {
         const vm::context_t &machine = context->machine;
         bool shown = context->program && machine.trap != bytecode::trap_t::none && machine.has_message;
-        // Or why the last call ran nothing (03-2), which left no trap.
+        // Or why the last call ran nothing (03-2), which left no trap, or which budget ended it.
         return shown ? api::text({.data = machine.message, .length = machine.message_length}) : api::text({.data = context->refusal, .length = context->refusal_length});
     }
 
@@ -974,9 +984,10 @@ namespace pyco_script
             kept = index == 0 ? core::append(&context->rendered, api::view(frame.name)) && core::append(&context->rendered, core::text(" in ")) : core::append(&context->rendered, core::text("  called from "));
             kept = kept && core::append(&context->rendered, api::view(frame.function)) && (!frame.has_source || (core::append(&context->rendered, core::text(" at ")) && _append_place(&context->rendered, frame)));
             kept = kept && (!frame.has_element || (core::append(&context->rendered, core::text(", element ")) && core::append_unsigned(&context->rendered, frame.element)));
-            if (kept && index == 0 && context->machine.has_message)
+            const text_t message = index == 0 ? trap_message(context) : text_t{};
+            if (kept && message.length > 0)
             {
-                kept = core::append(&context->rendered, core::text(": ")) && core::append(&context->rendered, api::view(trap_message(context)));
+                kept = core::append(&context->rendered, core::text(": ")) && core::append(&context->rendered, api::view(message));
             }
             kept = kept && core::append_byte(&context->rendered, '\n');
         }

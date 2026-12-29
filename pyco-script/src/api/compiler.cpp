@@ -159,7 +159,7 @@ namespace pyco_script
         if (clean && copied && held == ir::verified_t::held)
         {
             generated = codegen::generate(allocator, &compiler->ir, &compiler->registry, &compiler->diagnostics, &verified, &compiler->fault,
-                                          {.debug = !options.without_debug_info, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = {.data = plain.data, .count = options.unoptimized ? 0u : plain_count}});
+                                          {.debug = !options.without_debug_info, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = options.work_budgets, .unoptimized = {.data = plain.data, .count = options.unoptimized ? 0u : plain_count}});
         }
         for (uint32_t function = 0; function < plain_count; function++)
         {

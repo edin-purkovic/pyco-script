@@ -642,7 +642,7 @@ static pyco_script_program_t *compiled(const pyco_script_allocator_t *allocator,
 {
     files_t files = {0};
     const pyco_script_compiler_options_t own = {.allocator = allocator};
-    const pyco_script_compile_options_t options = {.root = PYCO_SCRIPT_TEXT("main.pyco"), .files = {.user_data = &files, .list = list_files, .read = read_file}, .host = host};
+    const pyco_script_compile_options_t options = {.root = PYCO_SCRIPT_TEXT("main.pyco"), .files = {.user_data = &files, .list = list_files, .read = read_file}, .work_budgets = true, .host = host};
     pyco_script_compiler_t *compiler = pyco_script_create_compiler(&own);
     pyco_script_program_t *program = NULL;
     if (pyco_script_compile(compiler, &options, &program) != PYCO_SCRIPT_COMPILED_COMPILED)
@@ -890,18 +890,29 @@ static void traps(pyco_script_context_t *context, const pyco_script_program_t *p
         function = found(program, "endless", "function() int");
         CHECK(pyco_script_call(context, function, &result, 1, &options) == PYCO_SCRIPT_CALL_STATUS_TRAPPED);
         pyco_script_trap(context, &trap);
-        CHECK(trap.kind == PYCO_SCRIPT_TRAP_KIND_BUDGET_EXHAUSTED);
+        CHECK(trap.kind == PYCO_SCRIPT_TRAP_KIND_BUDGET_EXHAUSTED && same(pyco_script_trap_message(context), "its step budget of 1,000 ran out"));
         pyco_script_interrupt(context);
         CHECK(pyco_script_call(context, function, &result, 1, NULL) == PYCO_SCRIPT_CALL_STATUS_TRAPPED);
         pyco_script_trap(context, &trap);
-        CHECK(trap.kind == PYCO_SCRIPT_TRAP_KIND_BUDGET_EXHAUSTED);
+        CHECK(trap.kind == PYCO_SCRIPT_TRAP_KIND_BUDGET_EXHAUSTED && same(pyco_script_trap_message(context), "it was interrupted"));
+        // A bound on time: the work of an entry, which `pyco_script_spent` gives, and which ends one past its budget.
+        {
+            const pyco_script_call_options_t working = {.work_budget = 100000};
+            pyco_script_spent_t cost;
+            pyco_script_spent(context, &cost);
+            CHECK(!cost.work_counted && cost.work == 0 && cost.steps == 1);
+            CHECK(pyco_script_call(context, function, &result, 1, &working) == PYCO_SCRIPT_CALL_STATUS_TRAPPED);
+            CHECK(same(pyco_script_trap_message(context), "its work budget of 100,000 ran out"));
+            pyco_script_spent(context, &cost);
+            CHECK(cost.work_counted && cost.work > 100000 && cost.steps > 0 && cost.steps < cost.work);
+        }
         function = found(program, "deep", "function(count int) int");
-        pyco_script_set_limits(context, 8, 0);
+        pyco_script_set_limits(context, 8, 0, 0);
         CHECK(call_int(context, function, 7, &gave) == PYCO_SCRIPT_CALL_STATUS_RETURNED && gave == 7);
         CHECK(call_int(context, function, 8, &gave) == PYCO_SCRIPT_CALL_STATUS_TRAPPED);
         pyco_script_trap(context, &trap);
         CHECK(trap.kind == PYCO_SCRIPT_TRAP_KIND_STACK_OVERFLOW);
-        pyco_script_set_limits(context, 0, 0);
+        pyco_script_set_limits(context, 0, 0, 0);
         CHECK(call_int(context, function, 8, &gave) == PYCO_SCRIPT_CALL_STATUS_RETURNED && gave == 8);
     }
 }

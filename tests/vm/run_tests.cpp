@@ -134,6 +134,7 @@ static const test::case_t CASES[] = {
     {"a_run_counts_the_same_again", a_run_counts_the_same_again},
     {"a_block_made_is_charged_where_the_count_is_held", a_block_made_is_charged_where_the_count_is_held},
     {"a_rows_own_trap_stands_over_its_blocks_made", a_rows_own_trap_stands_over_its_blocks_made},
+    {"reads_far_apart_are_told_by_their_pages", reads_far_apart_are_told_by_their_pages},
 };
 
 int main(int argument_count, char **arguments)

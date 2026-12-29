@@ -466,7 +466,7 @@ void api_operations_fuzzed(test::context_t *context)
             {
                 contexts[slot].recursion_limit = 1 + test::below(&random, 64);
                 contexts[slot].step_budget = test::below(&random, 2) ? 0 : 50 + test::below(&random, 100000);
-                set_limits(contexts[slot].context, contexts[slot].recursion_limit, contexts[slot].step_budget);
+                set_limits(contexts[slot].context, contexts[slot].recursion_limit, contexts[slot].step_budget, 0);
                 census.limits++;
             }
             break;

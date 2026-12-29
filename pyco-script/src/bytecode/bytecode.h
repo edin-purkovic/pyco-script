@@ -2067,6 +2067,9 @@ namespace pyco_script
             // program's, each of whose instructions can trap by the budget (plans/006-abstraction 04 R30). Set by
             // codegen's `open_generation` alone, since no host's block holds such entries.
             bool every_row;
+            // With debug info, an entry for each instruction a work budget can end a run at too (`ends_by_work`,
+            // charges.h), for a program whose stretches will be summed (plans/007-boundary 06 B6).
+            bool work_rows;
             const source::registry_t *registry; // with debug info, the sources the ranges are in, which the positions are of
             uint32_t function_words_maximum;    // a function's code words, at most FUNCTION_WORDS_MAXIMUM
             uint64_t program_bytes_maximum;     // the block's bytes, at most PROGRAM_BYTES_MAXIMUM
@@ -2774,6 +2777,12 @@ namespace pyco_script
         // reads them, each word that names a program's array or map compared by the one it names. On a difference its
         // text is in `message`.
         [[nodiscard]] bool verified_alike(const verified_program_t *whole, const verified_program_t *grown, core::string_builder_t *message);
+        // Whether its stretches are summed, so a run that charges may take it (verify_options_t).
+        inline bool has_stretches(const verified_program_t *verified)
+        {
+            return verified->_stretch_steps != nullptr;
+        }
+
         // Where the steps of a stretch stand, from where its first instruction does (`stretch_steps`): one number, so a
         // run keeps one register for the table. A growth moves the table, never a run's.
         inline uintptr_t stretch_bias(const verified_program_t *verified)

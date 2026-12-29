@@ -228,7 +228,7 @@ extern const char MESSAGE_EXPECTED[];
 // build_hand() unverified, for a program malformed on purpose, which its case says; with `every_row`, a debug entry for
 // every instruction, as the compile-time program has (plans/006-abstraction 04 R30).
 bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr,
-                      bool every_row = false);
+                      bool every_row = false, bool work_rows = false);
 // The program's disassembly is `expected`, printed when it is not.
 bool disassembles_as(pyco_script::test::context_t *context, const pyco_script::bytecode::program_t *program, const char *expected, const char *name);
 

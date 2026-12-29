@@ -10,6 +10,7 @@
 // 03 R9), the strings (05 R1), the text forms, their children, formats and names (05 R25, R27), the signatures and
 // their slots (plans/006-abstraction 01 R3), and the method tables and their functions (plans/006-abstraction 02 R3).
 
+#include "charges.h"
 #include "block.h"
 
 namespace pyco_script
@@ -634,20 +635,21 @@ namespace pyco_script
                 return built_t::limited;
             }
             const opcode_info_t &info = opcode_info(instruction.opcode);
-            // An entry for each instruction that can trap (R7): `step` and `call` among them, by budget and depth; and
-            // in the compile-time program every instruction, each of which can trap by the budget (006/04 R30).
-            bool noted = builder->debug && (builder->every_row || info.traps != 0);
+            // An entry for each instruction that can trap (R7): `step` and `call` among them, by budget and depth; for
+            // a program with work budgets each that one can end a run at (007/06); and in the compile-time program
+            // every instruction (006/04 R30).
+            bool noted = builder->debug && (builder->every_row || info.traps != 0 || (builder->work_rows && ends_by_work(instruction.opcode)));
             uint32_t code = builder->code.count;
             uint32_t entries = builder->entries.count;
             bool kept = core::push(&builder->code, words[0]) && (count == 1 || core::push(&builder->code, words[1]));
             if (noted)
             {
-                // A function with no source gives each entry the no-place form (006/01 R24). In the compile-time
-                // program a row the IR gives no range stands at its function's name, so every entry is placed
-                // (006/04 R30), but only a row that cannot trap in a host's program: one that can keeps its own range,
-                // and with none is refused as in a host's, so a trap's place (E1802) is never the name's.
+                // A function with no source gives each entry the no-place form (006/01 R24). A row that has no trap of
+                // its own and that the IR gives no range stands at its function's name, so every entry is placed
+                // (006/04 R30); one that can trap keeps its own range, and with none is refused, so a trap's place
+                // (E1802) is never the name's.
                 bool unplaced = range.start._value == 0 && range.end._value == 0;
-                range = builder->every_row && unplaced && info.traps == 0 ? source::range_t{.start = {record->name_start}, .end = {record->name_end}} : range;
+                range = unplaced && info.traps == 0 ? source::range_t{.start = {record->name_start}, .end = {record->name_end}} : range;
                 range = (record->flags & FUNCTION_NO_SOURCE) != 0 ? source::range_t{} : range;
                 debug_position_t position = (record->flags & FUNCTION_NO_SOURCE) != 0 ? debug_position_t{} : position_of(builder, range);
                 const uint32_t entry[8] = {record->code_count, range.start._value, range.end._value, position.file, position.line, position.column, position.end_line, position.end_column};
@@ -1090,6 +1092,7 @@ namespace pyco_script
             return {.allocator = allocator,
                     .debug = debug,
                     .every_row = false,
+                    .work_rows = false,
                     .registry = registry,
                     .function_words_maximum = function_words_maximum,
                     .program_bytes_maximum = program_bytes_maximum,

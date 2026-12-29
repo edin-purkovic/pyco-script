@@ -187,12 +187,13 @@ static host_t *_host(test::context_t *context, nest_t *nest)
     return host;
 }
 
-static program_t *_compiled(test::context_t *context, host_t *host, const char *text, bool unoptimized)
+static program_t *_compiled(test::context_t *context, host_t *host, const char *text, bool unoptimized, bool work_budgets = false)
 {
     compiler_t *compiler = create_compiler();
     program_t *program = nullptr;
     compile_options_t options = {.host = host};
     options.unoptimized = unoptimized;
+    options.work_budgets = work_budgets;
     compiled_t compiled = compile_text(compiler, _text(text), options, &program);
     text_t listed = diagnostics_text(compiler);
     printf("%.*s", static_cast<int>(listed.length), listed.data);
@@ -313,10 +314,10 @@ void an_entry_stands_inside_another(test::context_t *context)
         {"lost", 3, call_status_t::trapped, 0, "nested.lost", "assertion_failed", 2, 19, "too deep: one 3"},
         {"lost", -2, call_status_t::returned, 5, "", "", 0, 0, ""},
         {"elsewhere", 4, call_status_t::returned, 4106, "", "", 0, 0, ""},
-        {"bounded", 2000, call_status_t::returned, 15, "", "budget_exhausted", 1, 25, ""}, // more steps in all than the outer's own budget
-        {"unbounded", 2, call_status_t::returned, 2, "", "budget_exhausted", 1, 25, ""}, // with no step left to take
-        {"spent", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 25, ""},
-        {"stopped", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 3, ""},
+        {"bounded", 2000, call_status_t::returned, 15, "", "budget_exhausted", 1, 25, "its step budget of 2,000 ran out"}, // more steps in all than the outer's own budget
+        {"unbounded", 2, call_status_t::returned, 2, "", "budget_exhausted", 1, 25, "its step budget of 5,000 ran out"}, // with no step left to take
+        {"spent", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 25, "its step budget of 5,000 ran out"},
+        {"stopped", 2, call_status_t::trapped, 0, "budget_exhausted", "budget_exhausted", 1, 3, "it was interrupted"},
         {"after", 6, call_status_t::returned, 7, "", "", 0, 0, ""},
         {"unknown", 2, call_status_t::returned, 5, "", "", 0, 0, "the handle names no function: `find` gave none"},
         {"undeclared", 2, call_status_t::broken_promise, 0, "broken_promise", "", 0, 0, ""},
@@ -327,19 +328,22 @@ void an_entry_stands_inside_another(test::context_t *context)
     };
     uint32_t refusals = 0;
     uint64_t stack = 0;
-    for (uint32_t which = 0; which < 4; which++) // each level, the stacks still and moved at every call
+    for (uint32_t which = 0; which < 8; which++) // each level, the stacks still and moved at every call, its work counted or not
     {
-        program_t *program = _compiled(context, host, TEXT, (which & 1) != 0);
-        program_t *other = _compiled(context, host, OTHER, (which & 1) != 0);
+        const bool counted = (which & 4) != 0;
+        program_t *program = _compiled(context, host, TEXT, (which & 1) != 0, counted);
+        program_t *other = _compiled(context, host, OTHER, (which & 1) != 0, counted);
         PYCO_SCRIPT_REQUIRE(context, program != nullptr && other != nullptr);
         nest.program = program;
         nest.other = other;
-        context_t *running = create_context({.allocator = context->allocator, .recursion_limit = 64, .step_budget = 5000, .register_capacity = 1, .user_data = &nest});
+        context_t *running = create_context({.allocator = context->allocator, .recursion_limit = 64, .step_budget = 5000, .work_budget = counted ? 10000000u : 0u, .register_capacity = 1, .user_data = &nest});
         PYCO_SCRIPT_REQUIRE(context, running != nullptr);
         running->machine.relocate_at_every_call = (which & 2) != 0;
         for (const ending_t &ending : ENDINGS)
         {
             PYCO_SCRIPT_CHECK(context, _ends(context, running, program, &nest, ending, nullptr, nullptr));
+            const spent_t cost = spent(running);
+            PYCO_SCRIPT_CHECK(context, cost.steps > 0 && cost.work_counted == counted && (cost.work > cost.steps) == counted);
         }
         // How deep they nest: the entry past the limit traps before it runs, and those it stands in go on.
         const ending_t DEEPEST = {"step", 40, call_status_t::returned, -1, "", "", 0, 0, ""};

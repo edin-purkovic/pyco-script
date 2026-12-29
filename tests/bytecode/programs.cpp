@@ -37,7 +37,7 @@ static bool _listed(bytecode::builder_t *builder, uint32_t index, const hand_fun
     return bytecode::add_callable(builder, index, {.data = forms, .count = hand.parameters.count + declared});
 }
 
-bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program, const hand_memory_t *memory, bool every_row)
+bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program, const hand_memory_t *memory, bool every_row, bool work_rows)
 {
     // The registry from the heap, so a sweep of the builder's allocations counts the builder's alone.
     char text[HAND_SOURCE_SIZE];
@@ -54,6 +54,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     }
     bytecode::builder_t builder = bytecode::make_builder(allocator, debug, &registry, 0, 0, 0);
     builder.every_row = every_row;
+    builder.work_rows = work_rows;
     bool kept = true;
     // The records, then the strings, the arrays and the struct constants, each at the index its place gives it.
     // A function value's record (006/01 R1) once the signatures up to its own are added, each at its place.

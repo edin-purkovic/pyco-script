@@ -65,7 +65,7 @@ static program_t *_compiled(test::context_t *context, const char *text)
     PYCO_SCRIPT_ASSERT(length > 0 && length < static_cast<int32_t>(sizeof(whole)), "a planted program of the room's size");
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     program_t *program = nullptr;
-    const compiled_t status = compile_text(compiler, {.data = whole, .length = static_cast<uint32_t>(length)}, {.host = test_host::shared()}, &program);
+    const compiled_t status = compile_text(compiler, {.data = whole, .length = static_cast<uint32_t>(length)}, {.work_budgets = true, .host = test_host::shared()}, &program);
     if (status != compiled_t::compiled)
     {
         const text_t said = diagnostics_text(compiler);
@@ -107,7 +107,7 @@ void the_walk_sees_each_difference(test::context_t *context)
         {"a trap for a return", "go :: function(a int) int {\n    assert(false)\n    return a\n}\n", "go :: function(a int) int { return a }\n", "it ends unlike: "},
         {"another trap", "go :: function() int {\n    assert(false)\n    return 1\n}\n", "go :: function() int { return must(?int{}) }\n", "it traps unlike"},
         {"what the test host is told", "import test\n\ngo :: function() { test.log(\"a\") }\n", "import test\n\ngo :: function() { test.log(\"b\") }\n", "the test host was told otherwise"},
-        {"what a budget meets", "go :: function() {\n    for index in 0 ..< 5 { _ = index }\n}\n", "go :: function() {\n    for index in 0 ..< 50 { _ = index }\n}\n", "it ends unlike: "},
+        {"how many steps it takes", "go :: function() {\n    for index in 0 ..< 5 { _ = index }\n}\n", "go :: function() {\n    for index in 0 ..< 50 { _ = index }\n}\n", "the two levels count other steps: "},
         {"an echo of a value", "walk_given_0 :: function(value int) int { return if value == 7 then 8 else value }\n", "walk_given_0 :: function(value int) int { return if value == 7 then 8 else value }\n",
          "what it was given isn't what came back"},
         {"an echo of what is written", "walk_put_0 :: function(&mutable to string, value string) { to = value + \".\" }\n", "walk_put_0 :: function(&mutable to string, value string) { to = value + \".\" }\n",

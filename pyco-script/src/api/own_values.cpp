@@ -94,7 +94,7 @@ namespace pyco_script
     // the old one, if it is the last, would give a block that is the context's (AQ730).
     static bool _is_together(const vm::context_t &machine, core::clipped_t *said)
     {
-        bool together = machine.entry == nullptr || machine.run_allocator == machine.allocator;
+        bool together = api::is_of_context(machine);
         core::append(said, together ? "" : "the entry that runs has an allocator of its own: let it go, or write it over, once the entry has returned");
         return together;
     }

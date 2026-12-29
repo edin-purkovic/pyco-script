@@ -170,9 +170,14 @@ def deciding(kind):
     return tuple(dict.fromkeys(spelled))
 
 
+# The rates that no constant's run gives, so no kind decides: a call of a host's function, an entry of a host's, and a
+# page read far away, recorded by entries with a work budget (plans/007-boundary 06).
+OF_ENTRIES = ("HOST_CALLED", "HOST_ENTERED", "FAR_PAGE")
+
+
 def rates_of(figures):
-    """Each rate by its field of charges_t, written as the kinds write it: BYTE."""
-    return {name.upper(): int(value) for name, value in re.findall(r"^ {16}\.(\w+) = (\d+),$", figures, re.M)}
+    """Each rate by its field of charges_t, written as the kinds write it: BYTE. Those of OF_ENTRIES are left out."""
+    return {name.upper(): int(value) for name, value in re.findall(r"^ {16}\.(\w+) = (\d+),$", figures, re.M) if name.upper() not in OF_ENTRIES}
 
 
 def tables_of(text):

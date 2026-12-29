@@ -62,8 +62,16 @@ namespace pyco_script
         const bytecode::verified_program_t *program; // the last entry's, one that a script gave its host among them
         core::string_builder_t rendered; // render_trap's
         void *user_data;                 // the host's own (context_options_t)
-        char refusal[256];               // why the last call ran nothing, one sentence, for a `mismatched` one (007-boundary 03-2)
+        // Why the last call ran nothing, one sentence, for a `mismatched` one (007-boundary 03-2), or which budget
+        // ended it (06 B6): no allocator is asked for either.
+        char refusal[256];
         uint32_t refusal_length;
+        // The work budget of the next entries that the host itself starts, 0 for none, and the work of the last that
+        // has ended, if it was counted (06 B4, B6).
+        uint64_t work_budget;
+        uint64_t work;
+        bool work_counted;
+        vm::far_pages_t *far; // the table of the entries whose work is counted, null until one reads a large block
     };
 
     namespace api
@@ -113,6 +121,12 @@ namespace pyco_script
         bool own_holds(const program_t *program, const own_type_t &own, const void *at, const char *what, core::clipped_t *said);
         bool has_own_default(const program_t *program, const own_type_t &own, core::clipped_t *said);
         bool is_together(const vm::context_t &machine, core::clipped_t *said);
+        // Whether the running entry's values come of the context's own allocator, or no entry runs: where its work is
+        // counted the counter's allocator stands in front of the one it has (06 B4).
+        inline bool is_of_context(const vm::context_t &machine)
+        {
+            return machine.entry == nullptr || (machine.counter != nullptr ? machine.counter->inner : machine.run_allocator) == machine.allocator;
+        }
         // A type's default over memory that is zero.
         void write_default(const bytecode::verified_program_t *program, uint32_t form, uint8_t *at);
         // Whether a type, a form of the program's, has a default, and whether that is all zero bytes: worked out for

@@ -593,6 +593,7 @@ namespace pyco_script
                            .modes = {.allocator = allocator},
                            .results = {.allocator = allocator},
                            .name = {.bytes = {.allocator = allocator}}};
+            generation->builder.work_rows = options.stretches;
             _function_state_t *state = &generation->state;
             state->ir = ir;
             state->lookup = &generation->lookup;

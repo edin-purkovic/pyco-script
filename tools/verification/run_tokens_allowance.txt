@@ -1,6 +1,22 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 007-07-4 (plans/007-boundary 07-4): the breach that names a number asked for in place (AQ766), which the public
-# header's functions alone tell
-cut 007-07-4
-breach_t
+# 007-06-3 (plans/007-boundary 06): the counter with an entry's work and its table of pages, the two functions the
+# charging VM shares with the run's, a parser given its context, and the public header's budgets; the run's object on
+# release is the base's, instruction for instruction
+cut 007-06-3
+_strings_call
+_strings_parse
+builder_t
+call_options_t
+compile_options_t
+context_options_t
+counter_t
+entry_counter
+far_pages_t
+has_stretches
+is_anothers
+is_lent_on
+run_counter
+set_limits
+spent
+spent_t

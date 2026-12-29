@@ -72,6 +72,7 @@ void a_stretch_is_counted_where_it_is_entered(pyco_script::test::context_t *cont
 void a_run_counts_the_same_again(pyco_script::test::context_t *context);
 void a_block_made_is_charged_where_the_count_is_held(pyco_script::test::context_t *context);
 void a_rows_own_trap_stands_over_its_blocks_made(pyco_script::test::context_t *context);
+void reads_far_apart_are_told_by_their_pages(pyco_script::test::context_t *context);
 // tests/vm/map_tests.cpp: a map's block (plans/005-data 07).
 void inserts_grow_a_maps_block_by_doubling(pyco_script::test::context_t *context);
 void a_queue_holds_its_level_and_allocates_nothing_more(pyco_script::test::context_t *context);

@@ -58,8 +58,9 @@ main :: function() string {
   library's heap. Source is read through your callbacks, so the library needs no file system.
 - **A script's failure is a trap, not a crash.** The VM runs only bytecode its verifier has accepted, and every
   failure is a trap the host reads back. Calls nest only to a recursion limit (1,024 unless the host sets another).
-  A context's step budget stops a loop or a recursion that never ends, an allocator with a cap, such as the arena,
-  bounds what a call's values take, and an interrupt from another thread bounds its time.
+  A step budget stops a loop or a recursion that never ends, a work budget bounds a call's time at the same place in
+  every run, an allocator with a cap, such as the arena, bounds what its values take, and another thread may interrupt
+  it.
 - **Threads are simple.** A compiled program is immutable and shared freely; each thread runs it in its own
   execution context.
 
@@ -385,7 +386,6 @@ them.
 **Not built yet**
 
 - Coroutines (`async`, `await`, tasks).
-- A budget that bounds an entry's time.
 - Tooling: a command-line compiler, serialized bytecode with a runtime-only library, hot reload.
 - A stable release. Until then the API and the bytecode format may change.
 

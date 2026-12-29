@@ -1149,6 +1149,9 @@ namespace pyco_script
         // Nothing of what the program declares ("what a program declares", below), which is a sixth to a third of a
         // program: every count is 0, and a value can't be carried to it or from it (`copy_across`).
         bool without_declarations;
+        // What each part of the program's code costs kept beside it, up to a fifth more memory, so its entries may have
+        // a work budget (`call_options_t`): without it one that has is `mismatched`.
+        bool work_budgets;
         bool warnings_as_errors; // a warning keeps its code and becomes an error
         // A test mode, as `unoptimized` is: compile-time evaluation's step limit, 0 for the language's (18). A host
         // that sets it compiles outside the language; the tests lower it so a case that passes the limit stays quick.
@@ -1259,6 +1262,7 @@ namespace pyco_script
         const allocator_t *allocator; // 0 = the heap
         uint32_t recursion_limit;     // how deeply calls nest, the entry one level: 0 = pyco_script_config.h's VM_RECURSION_LIMIT
         uint64_t step_budget;         // 0 = none: an entry runs until it returns, traps or is interrupted
+        uint64_t work_budget;         // 0 = none: an entry's work isn't counted; one of `call_options_t`'s for the others
         uint32_t register_capacity;   // the first registers: 0 = VM_REGISTER_CAPACITY; one that holds all the limit lets a run use never grows
         void *user_data;              // the host's own, which `user_data` gives each of its functions a script calls
         // What the maps of the context's entries place their keys under. Nothing a script sees turns on it but the work
@@ -1275,7 +1279,7 @@ namespace pyco_script
     void destroy(context_t *context);
     // The limits of the context's next entries, 0 their defaults as in context_options_t: asked for by a function of
     // the host's while an entry runs, the next the host itself starts, never the one that runs nor one inside it.
-    void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget);
+    void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget, uint64_t work_budget);
     // The one function a context takes from another thread: its running entry, and each it stands inside, or its next
     // traps with budget_exhausted at its next step or call (docs/language/05, "Limits the host sets").
     void interrupt(context_t *context);
@@ -1322,6 +1326,12 @@ namespace pyco_script
         // This entry's own, 0 the context's. An entry inside another given one is bounded by it alone, its steps not
         // counted in the other's; given none, it counts on in the other's and has what that one has left.
         uint64_t step_budget;
+        // The same of its work, which bounds its time where steps bound its turns and its calls (docs/language/20, "How
+        // much a script may do"): each instruction a unit, about the time of a plain one, and what a longer operation
+        // costs as many more. Its program is one compiled with `work_budgets`. An entry inside one whose work is
+        // counted is counted too, whatever it is given, so its program is such a one as well; and an entry that has no
+        // work budget, nor stands in one that has, pays nothing for it.
+        uint64_t work_budget;
     };
 
     // Calls `function` with `values`, `count` of them: one for each of its parameters and then one for each of its
@@ -1407,6 +1417,19 @@ namespace pyco_script
     [[nodiscard]] call_status_t run_counted(context_t *context, function_t function, const counted_value_t *values, uint32_t value_count, const call_options_t &options = {});
     // How many elements of the last batch are done, however it ended; 0 after a `call`.
     uint32_t elements_done(const context_t *context);
+
+    // What the last entry that the host itself started has cost, entries inside it with it but for one that had a
+    // budget of its own; after a trap what it had cost by then. Asked by a function of the host's while an entry runs:
+    // what that one has cost so far, in the counts it is held to. A host that sets a budget measures here what its
+    // scripts need, and leaves room: a later version of Pyco Script may count work otherwise, and so may a program
+    // compiled otherwise.
+    struct spent_t
+    {
+        uint64_t steps;
+        uint64_t work;     // 0 where it wasn't counted
+        bool work_counted; // the entry had a work budget, or stood in one that had
+    };
+    spent_t spent(const context_t *context);
 
     // Gives back now what the last entry's results and what the host made since hold, and its trap's report, for a host
     // that destroys a program with its allocator and keeps the context; the next entry does it otherwise.
@@ -2722,8 +2745,9 @@ namespace pyco_script
     trap_t trap_frame(const context_t *context, uint32_t index); // all zero at an index past trap_frame_count
     // The last trap's message (docs/language/04 `assert`, 08 `must`): the bytes its `assert` or `must` made, copied
     // into the context's allocator before the call returned, so a reset of the call's allocator leaves it whole; valid
-    // until the context's next call or its destruction. Empty when the trap carries none, and when its copy was
-    // refused, which trap_message_lost then says; the trap is the same either way.
+    // until the context's next call or its destruction. Of `budget_exhausted` it says which budget ran out, or that the
+    // entry was interrupted. Empty when the trap carries none, and when its copy was refused, which trap_message_lost
+    // then says; the trap is the same either way.
     text_t trap_message(const context_t *context);
     bool trap_message_lost(const context_t *context);
     // The last trap as text, a line for it and one for each frame it was called from, as "division_by_zero in inner at

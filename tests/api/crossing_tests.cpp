@@ -636,8 +636,10 @@ static bool _crosses(crossing_t *crossing)
 static bool _crossed(test::context_t *context, const char *declared, const crossed_t &crossed)
 {
     bool right = true;
-    for (uint32_t level = 0; level < 2 && right; level++)
+    for (uint32_t turn = 0; turn < 4 && right; turn++) // each level, and then the same with its entries' work counted
     {
+        const uint32_t level = turn & 1;
+        const bool counted = turn >= 2;
         core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
         bool kept = _append(&text, "import outside\n\n") && _append(&text, declared) && _written(&text, FUNCTIONS, crossed);
         crossing_t *standing = nullptr;
@@ -650,6 +652,7 @@ static bool _crossed(test::context_t *context, const char *declared, const cross
         program_t *program = nullptr;
         compile_options_t options = {};
         options.unoptimized = level == 0;
+        options.work_budgets = counted;
         options.host = host;
         compiled_t compiled = kept ? compile_text(compiler, {.data = text.bytes.data, .length = text.bytes.count}, options, &program) : compiled_t::none;
         if (compiled != compiled_t::compiled)
@@ -661,7 +664,7 @@ static bool _crossed(test::context_t *context, const char *declared, const cross
         destroy(compiler);
         allocator_t scribbling = {.allocate = _scribbling_allocate, .reallocate = nullptr, .free = _scribbling_free, .user_data = const_cast<allocator_t *>(context->allocator)};
         core::tracking_allocator_t tracking = {.parent = &scribbling};
-        crossing_t crossing = {.crossed = &crossed, .program = program, .running = create_context({.allocator = core::allocator_of(&tracking)}), .size = 0, .signature = {.bytes = {.allocator = context->allocator}}};
+        crossing_t crossing = {.crossed = &crossed, .program = program, .running = create_context({.allocator = core::allocator_of(&tracking), .work_budget = counted ? UINT64_MAX : 0}), .size = 0, .signature = {.bytes = {.allocator = context->allocator}}};
         standing = &crossing;
         right = compiled == compiled_t::compiled && crossing.running != nullptr;
         if (right)
@@ -675,7 +678,7 @@ static bool _crossed(test::context_t *context, const char *declared, const cross
         right = right && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
         if (!right)
         {
-            printf("`%s`, %s: values `%s` and `%s`, %llu left\n%s", crossed.type, level == 0 ? "at O0" : "optimized", crossed.first, crossed.second, static_cast<unsigned long long>(core::live_count(&tracking)), declared == DECLARED ? "" : declared);
+            printf("`%s`, %s%s: values `%s` and `%s`, %llu left\n%s", crossed.type, level == 0 ? "at O0" : "optimized", counted ? ", its work counted" : "", crossed.first, crossed.second, static_cast<unsigned long long>(core::live_count(&tracking)), declared == DECLARED ? "" : declared);
         }
         core::destroy(&tracking);
         core::destroy(&crossing.signature);

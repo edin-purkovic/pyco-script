@@ -1216,6 +1216,21 @@ namespace pyco_script
                     const text_t message = trap_message(walk->sides[0].context);
                     return _differs(walk, "a right call was refused: ", message.data, message.length);
                 }
+                const spent_t costs[2] = {spent(walk->sides[0].context), spent(walk->sides[1].context)};
+                if (costs[0].steps != costs[1].steps)
+                {
+                    char said[64];
+                    snprintf(said, sizeof(said), "%llu and %llu", static_cast<unsigned long long>(costs[0].steps), static_cast<unsigned long long>(costs[1].steps));
+                    return _differs(walk, "the two levels count other steps: ", said);
+                }
+                for (const spent_t &cost : costs)
+                {
+                    if (cost.work_counted ? cost.work <= cost.steps : cost.work != 0)
+                    {
+                        return _differs(walk, "an entry's work is counted as less than its steps, or not counted and given");
+                    }
+                    walk->report->charged += cost.work_counted ? 1 : 0;
+                }
                 // After a trap what was lent for writing holds a value of its type and nothing more is promised of it.
                 for (uint32_t index = 0; index < place_count && statuses[0] == call_status_t::returned; index++)
                 {
@@ -1487,6 +1502,8 @@ namespace pyco_script
             }
             *walk = {.allocator = allocator, .report = report, .random = {.state = seed}};
             const program_t *programs[2] = {unoptimized, optimized};
+            // Work counted on neither side, one or both, so the two VMs are held to each other too.
+            const uint32_t counted = test::below(&walk->random, 4);
             bool whole = true;
             for (uint32_t side = 0; side < 2; side++)
             {
@@ -1494,7 +1511,7 @@ namespace pyco_script
                 to->program = programs[side];
                 to->room = core::allocate(allocator, _ROOM, 64);
                 initialize(&to->arena, to->room, to->room != nullptr ? _ROOM : 0);
-                to->context = create_context({.allocator = allocator, .recursion_limit = 64, .step_budget = _STEPS_MOST, .register_capacity = 0, .user_data = &to->told});
+                to->context = create_context({.allocator = allocator, .recursion_limit = 64, .step_budget = _STEPS_MOST, .work_budget = (counted >> side & 1) != 0 ? UINT64_MAX : 0, .register_capacity = 0, .user_data = &to->told});
                 whole = whole && to->room != nullptr && to->context != nullptr;
             }
             whole = whole || _differs(walk, "the walk's own allocator refused");
@@ -1683,6 +1700,7 @@ namespace pyco_script
             options.root = {.data = files->data[0].path.data, .length = files->data[0].path.length};
             options.files = {.user_data = const_cast<core::view_t<const hosted_file_t> *>(files), .list = _list, .read = _read};
             options.unoptimized = unoptimized;
+            options.work_budgets = true;
             options.compile_time_steps = compile_time::TEST_STEPS;
             static host_t *const HOST = _open_host();
             options.host = HOST;
@@ -1762,6 +1780,7 @@ namespace pyco_script
             all->undrawn += report.undrawn;
             all->calls += report.calls;
             all->trapped += report.trapped;
+            all->charged += report.charged;
             all->batches += report.batches;
             all->elements += report.elements;
             all->limited += report.limited;
@@ -1776,9 +1795,9 @@ namespace pyco_script
 
         void print(const char *who, uint32_t walked, const walk_report_t &all)
         {
-            printf("%s: %u programs, %u entries, %u that take an interface's value; %u calls, %u of them trapped, and %u batches of %u elements, %u ended by a budget; %u values kept and %u given again, %u spoiled and refused, %u of them by another program's text, %u given back "
+            printf("%s: %u programs, %u entries, %u that take an interface's value; %u calls, %u of them trapped, the work of %u runs of them counted, and %u batches of %u elements, %u ended by a budget; %u values kept and %u given again, %u spoiled and refused, %u of them by another program's text, %u given back "
                    "as they were given, %u of a declared type carried across; %u calls past its room\n",
-                   who, walked, all.entries, all.undrawn, all.calls, all.trapped, all.batches, all.elements, all.limited, all.kept, all.given_again, all.spoiled, all.anothers, all.echoed, all.carried, all.past_room);
+                   who, walked, all.entries, all.undrawn, all.calls, all.trapped, all.charged, all.batches, all.elements, all.limited, all.kept, all.given_again, all.spoiled, all.anothers, all.echoed, all.carried, all.past_room);
         }
     } // namespace differential
 } // namespace pyco_script

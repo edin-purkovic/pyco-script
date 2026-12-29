@@ -2156,16 +2156,16 @@ namespace pyco_script
                     _write_argument(&writer, function.parameters[0], 0, {.before = "a", .after = "", .written = written}, false);
                     _say(&writer, "\n    set.p_%u = r0\n", index);
                 }
-                // What each gave and wrote, held alike by `==`, or where that says no by their text, which reads a NaN
-                // as every other (AQ783: a function called over and over grows a float past its type); and one time
-                // in four by their text alone, which tells `-0.0` from `0.0` and one order of a map's entries from
-                // another.
+                // What each gave and wrote, held alike by `==`, or by their text where one holds a NaN, which equals
+                // nothing and is written as every other (AQ783: a function called over and over grows a float past
+                // its type); and one time in four by their text alone, which tells `-0.0` from `0.0` and one order of
+                // a map's entries from another.
                 for (uint32_t at = 0; at < taken.result_count; at++)
                 {
                     const bool as_text = _below(&draw, 4) == 0;
                     if (!as_text)
                     {
-                        _say(&writer, "    if r%u != s%u && \"{r%u}\" != \"{s%u}\" {\n        return %u\n    }\n", at, at, at, at, at + 1);
+                        _say(&writer, "    if r%u != s%u && (r%u == r%u || \"{r%u}\" != \"{s%u}\") {\n        return %u\n    }\n", at, at, at, at, at, at, at + 1);
                         continue;
                     }
                     _say(&writer, "    if \"{r%u}\" != \"{s%u}\" {\n        return %u\n    }\n", at, at, at + 1);
@@ -2181,7 +2181,7 @@ namespace pyco_script
                     const char *other = of == host_form_t::fields || of == host_form_t::method ? "kept.a" : of == host_form_t::elements ? "y" : "b";
                     if (!as_text)
                     {
-                        _say(&writer, "    if %s%u != %s%u && \"{%s%u}\" != \"{%s%u}\" {\n        return %u\n    }\n", one, at, other, at, one, at, other, at, at + 10);
+                        _say(&writer, "    if %s%u != %s%u && (%s%u == %s%u || \"{%s%u}\" != \"{%s%u}\") {\n        return %u\n    }\n", one, at, other, at, one, at, one, at, one, at, other, at, at + 10);
                         continue;
                     }
                     _say(&writer, "    if \"{%s%u}\" != \"{%s%u}\" {\n        return %u\n    }\n", one, at, other, at, at + 10);
@@ -2192,7 +2192,7 @@ namespace pyco_script
                     {
                         _say(&writer, "    e%u := ", at);
                         _write_expression(&writer, values[at], false);
-                        _say(&writer, "\n    if d%u != e%u && \"{d%u}\" != \"{e%u}\" {\n        return %u\n    }\n", at, at, at, at, at + 20);
+                        _say(&writer, "\n    if d%u != e%u && (d%u == d%u || \"{d%u}\" != \"{e%u}\") {\n        return %u\n    }\n", at, at, at, at, at, at, at + 20);
                     }
                 }
                 _say(&writer, "    return 0\n}\n\n");

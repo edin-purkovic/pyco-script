@@ -25,7 +25,7 @@ namespace pyco_script
 
         static bool _modules_alike(void *user, core::string_builder_t *difference)
         {
-            static const char *const NAMES[HOSTED_RUNS] = {"the interpreter", "the evaluator", "the VM", "the VM, moving its stacks at every call,"};
+            static const char *const NAMES[HOSTED_RUNS] = {"the interpreter", "the evaluator", "the VM", "the VM, moving its stacks at every call,", "the VM that charges"};
             const offered_module_t *made = static_cast<const offered_module_t *>(user);
             for (uint32_t run = 0; run < HOSTED_RUNS; run++)
             {

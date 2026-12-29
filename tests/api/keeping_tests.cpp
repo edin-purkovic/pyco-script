@@ -211,6 +211,7 @@ static program_t *_compiled(test::context_t *context, host_t *host, bool unoptim
     program_t *program = nullptr;
     compile_options_t options = {.host = host};
     options.unoptimized = unoptimized;
+    options.work_budgets = true;
     compiled_t compiled = compile_text(compiler, _text(TEXT), options, &program);
     if (compiled != compiled_t::compiled)
     {
@@ -223,9 +224,10 @@ static program_t *_compiled(test::context_t *context, host_t *host, bool unoptim
     return program;
 }
 
-static context_t *_context(const allocator_t *allocator, void *user_data)
+// `counted`: its entries' work too, by a budget that none passes, so they run by the VM that charges.
+static context_t *_context(const allocator_t *allocator, void *user_data, bool counted = false)
 {
-    return create_context({.allocator = allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .user_data = user_data});
+    return create_context({.allocator = allocator, .recursion_limit = 0, .step_budget = 0, .work_budget = counted ? UINT64_MAX : 0, .register_capacity = 0, .user_data = user_data});
 }
 
 void what_a_script_fills_is_the_contexts_or_its_hosts(test::context_t *context)
@@ -234,12 +236,12 @@ void what_a_script_fills_is_the_contexts_or_its_hosts(test::context_t *context)
     // calls in a row and frees nothing; the same as `owned` is written where it stands, its block not copied, and the
     // host's to give back.
     host_t *host = _host(context);
-    for (uint32_t which = 0; which < 4; which++) // each level, the stacks still and moved at every call
+    for (uint32_t which = 0; which < 8; which++) // each level, the stacks still and moved at every call, its work counted or not
     {
         program_t *program = _compiled(context, host, (which & 1) != 0);
         PYCO_SCRIPT_REQUIRE(context, program != nullptr);
         core::tracking_allocator_t tracking = {.parent = context->allocator};
-        context_t *running = _context(core::allocator_of(&tracking), program);
+        context_t *running = _context(core::allocator_of(&tracking), program, (which & 4) != 0);
         running->machine.relocate_at_every_call = (which & 2) != 0;
         function_t add = find(program, "add", "function(&mutable items []int, n int)");
         array_t<int32_t> own = {};
@@ -550,20 +552,23 @@ void what_a_host_owns_outlives_the_entry_around(test::context_t *context)
     host_t *host = _host(context);
     program_t *program = _compiled(context, host, false);
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
-    core::tracking_allocator_t tracking = {.parent = context->allocator};
-    context_t *running = _context(core::allocator_of(&tracking), program);
-    function_t keeps = find(program, "keeps", "function() int");
-    int32_t gave = 0;
-    const argument_t giving[] = {_of(&gave)};
-    _kept_here = {};
-    PYCO_SCRIPT_CHECK(context, call(running, keeps, giving, 1, {.run_allocator = context->allocator, .step_budget = 0}) == call_status_t::returned && gave == 0);
-    PYCO_SCRIPT_CHECK(context, strcmp(_kept_here.said, "`add`: argument 0 is the host's own, and the entry this one would stand inside has an allocator of its own, whose memory it would keep") == 0);
-    PYCO_SCRIPT_CHECK(context, call(running, keeps, giving, 1) == call_status_t::returned && gave == 1 && _kept_here.said[0] == 0);
-    PYCO_SCRIPT_CHECK(context, elements_of(_kept_here.own).count == 1 && elements_of(_kept_here.own).first[0] == 9);
-    PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("[]int"), &_kept_here.own, sizeof(_kept_here.own)));
-    destroy(running);
-    PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
-    core::destroy(&tracking);
+    for (uint32_t turn = 0; turn < 2; turn++) // the work of its entries counted on the second
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        context_t *running = _context(core::allocator_of(&tracking), program, turn == 1);
+        function_t keeps = find(program, "keeps", "function() int");
+        int32_t gave = 0;
+        const argument_t giving[] = {_of(&gave)};
+        _kept_here = {};
+        PYCO_SCRIPT_CHECK(context, call(running, keeps, giving, 1, {.run_allocator = context->allocator, .step_budget = 0}) == call_status_t::returned && gave == 0);
+        PYCO_SCRIPT_CHECK(context, strcmp(_kept_here.said, "`add`: argument 0 is the host's own, and the entry this one would stand inside has an allocator of its own, whose memory it would keep") == 0);
+        PYCO_SCRIPT_CHECK(context, call(running, keeps, giving, 1) == call_status_t::returned && gave == 1 && _kept_here.said[0] == 0);
+        PYCO_SCRIPT_CHECK(context, elements_of(_kept_here.own).count == 1 && elements_of(_kept_here.own).first[0] == 9);
+        PYCO_SCRIPT_CHECK(context, destroy(running, program, type_spelled("[]int"), &_kept_here.own, sizeof(_kept_here.own)));
+        destroy(running);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        core::destroy(&tracking);
+    }
     destroy(program);
     destroy(host);
 }

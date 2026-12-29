@@ -119,7 +119,7 @@ namespace pyco_script
             return _trap(out, trap, range, function) && core::append(out, core::text(" offset ")) && core::append_unsigned(out, offset);
         }
 
-        bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference, bool charging)
+        bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference)
         {
             bool trapped = ran == vm::ran_t::trapped;
             bool alike = trapped == (bytecode->trap != bytecode::trap_t::none);
@@ -168,7 +168,7 @@ namespace pyco_script
                     return false;
                 }
             }
-            if ((!charging && bytecode->steps != context->steps) || bytecode->deepest != context->deepest)
+            if (bytecode->steps != context->steps || bytecode->deepest != context->deepest)
             {
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the counts differ: the evaluator's ")) && core::append_unsigned(difference, bytecode->steps) && core::append(difference, core::text(" steps at depth ")) &&
                                    core::append_unsigned(difference, bytecode->deepest) && core::append(difference, core::text(", the VM's ")) && core::append_unsigned(difference, context->steps) &&
@@ -581,9 +581,15 @@ namespace pyco_script
                 compared = compared_t::refused;
             }
             // A third run, by the VM that charges, its stretches held to the rows it executes (each_row.h): where they
-            // are summed, for a program that calls no host's function, and not one its budget ends, since that VM
-            // charges more.
-            const uint32_t modes = program->_stretch_steps != nullptr && program->_host_callee_count == 0 && expected->trap != bytecode::trap_t::budget_exhausted ? 3 : 2;
+            // are summed. Its steps are every run's, whatever it charges beside them, and so is where a step budget
+            // ends it (06 B1). Where that returned, and calls no host's function, three more: held to the work it did,
+            // it returns, and held to one less, or to a drawn part of it, it ends by its budget (06 G8).
+            uint32_t modes = bytecode::has_stretches(program) ? 3 : 2;
+            uint64_t worked = 0;
+            uint64_t part = 0;
+            constexpr uint32_t CHARGING = 2;
+            constexpr uint32_t ONE_LESS = 4;
+            constexpr uint32_t IN_PART = 5;
             for (uint32_t mode = 0; mode < modes && compared == compared_t::alike; mode++)
             {
                 memset(areas, 0, static_cast<size_t>(size));
@@ -610,7 +616,7 @@ namespace pyco_script
                                          .register_capacity = mode == 1 ? 1u : 0u,
                                          .relocate_at_every_call = mode == 1,
                                          .map_seed = map_seed};
-                const bool charging = mode == 2;
+                const bool charging = mode >= CHARGING;
                 vm::each_row::counts_t counts = {};
                 if (!(charging ? vm::each_row::create(options, &context) : vm::create(options, &context)))
                 {
@@ -625,7 +631,7 @@ namespace pyco_script
                 core::tracking_allocator_t run = {.parent = working(&vm_work), .limit_bytes = RUN_BYTES_MOST};
                 uint64_t made_before = work == nullptr ? 0 : work->vm.made;
                 const core::view_t<const uint64_t> given = {.data = passed.data, .count = passed.count};
-                vm::ran_t ran = charging ? vm::each_row::run_counted(&context, &counts, program, entry, given, results.data, core::allocator_of(&run)) : vm::run(&context, program, entry, given, results.data, core::allocator_of(&run));
+                vm::ran_t ran = charging ? vm::each_row::run_counted(&context, &counts, program, entry, given, results.data, core::allocator_of(&run), mode == CHARGING ? UINT64_MAX : mode == ONE_LESS ? worked - 1 : mode == IN_PART ? part : worked) : vm::run(&context, program, entry, given, results.data, core::allocator_of(&run));
                 // AQ293: this run's bytes made against the evaluator's run of it, each mode alone.
                 uint64_t run_made = work == nullptr ? 0 : work->vm.made - made_before;
                 if (work != nullptr && expected_made >= WORK_RATIO_FLOOR)
@@ -674,7 +680,17 @@ namespace pyco_script
                                        core::append(difference, _mode_text(mode)));
                     compared = compared_t::different;
                 }
-                else if (!same(expected, ran, &context, results.data, difference, charging))
+                else if (mode >= ONE_LESS)
+                {
+                    const uint64_t held = mode == ONE_LESS ? worked - 1 : part;
+                    if (ran != vm::ran_t::trapped || context.trap != bytecode::trap_t::budget_exhausted || counts.counter.work <= held)
+                    {
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("a run that returned after work of ")) && core::append_unsigned(difference, worked) && core::append(difference, core::text(" ends otherwise than by its budget of ")) &&
+                                           core::append_unsigned(difference, held) && core::append(difference, core::text(", after ")) && core::append_unsigned(difference, counts.counter.work));
+                        compared = compared_t::different;
+                    }
+                }
+                else if (!same(expected, ran, &context, results.data, difference))
                 {
                     PYCO_SCRIPT_UNUSED(core::append(difference, _mode_text(mode)));
                     compared = compared_t::different;
@@ -694,6 +710,9 @@ namespace pyco_script
                 }
                 else if (ran != vm::ran_t::trapped)
                 {
+                    modes = mode == CHARGING && program->_host_callee_count == 0 ? IN_PART + 1 : modes;
+                    worked = counts.counter.work;
+                    part = 1 + core::hash_bytes(&worked, sizeof(worked), 0) % (worked - 1); // one that returns has worked for its call and its return
                     // The struct results' scalars, from the VM's areas, against the evaluator's, a string's bytes too.
                     core::clear(&leaves);
                     core::clear(&text);
@@ -824,10 +843,10 @@ namespace pyco_script
             bytecode::verified_program_t first = {};
             bytecode::verified_program_t second = {};
             bytecode::verified_program_t undebugged = {};
-            compared_t compared = _generated(codegen::generate(first_filling, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
+            compared_t compared = _generated(codegen::generate(first_filling, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain}), difference);
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(second_filling, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
+                compared = _generated(codegen::generate(second_filling, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain}), difference);
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(&first), bytecode::program(&second)))
             {
@@ -881,7 +900,7 @@ namespace pyco_script
             diagnostics::list_t diagnostics = {.allocator = allocator};
             bytecode::verified_program_t program = {};
             host_bridge_t bridge = {};
-            compared_t compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
+            compared_t compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain}), difference);
             if (compared == compared_t::alike)
             {
                 bool bridged = hosted->give(&program, hosted->user) && make_bridge(allocator, &program, &bridge, hosted->begin == nullptr ? nullptr : hosted->begin(hosted->user, 0));

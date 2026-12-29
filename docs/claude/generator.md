@@ -105,8 +105,9 @@ dispatch in fewer than 5, with its reason; the coverage run fails on any other s
 
 ## What compile time reaches (plans/006-abstraction 05 R1, R2)
 
-The charging VM runs a program's constants alone. Two functions do there what a run does elsewhere (AQ670), each
-called by a constant and by the run and held one value, each in half of the programs that plant no trap:
+The charging VM runs a program's constants, and the entries that have a work budget, as the oracles and the walk give
+some. Of a program's constants, two functions do there what a run does elsewhere (AQ670), each called by a constant
+and by the run and held one value, each in half of the programs that plant no trap:
 
 - **every operation of one drawn scalar type:** its operators, its comparisons as values and as branches, against a
   register and a constant, and its conversions to every other type. `the_drawn_work_ends_far_under_the_limit` runs each

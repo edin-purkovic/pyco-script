@@ -90,6 +90,28 @@ namespace pyco_script
             uint64_t offset;
         };
 
+        // The last pages an entry, or a constant's run, read of the blocks past the near caches' size
+        // (plans/007-boundary 06 G7, AQ663): a read on a page that isn't among them is charged as one far away. A page
+        // is named by its block's number, given in the order the run first reads them, and its place in the block, so
+        // the count is the same on every machine. A block is known by where it stands until it is freed, or a host's
+        // function has returned, which may have freed one and made another there; then by a new number. The charging
+        // VM's alone.
+        struct far_pages_t
+        {
+            uint64_t pages[1024]; // by a hash of the page: a block's number past 32 bits, and which of its pages
+            struct
+            {
+                uintptr_t from; // what the run has seen of it: an array's storage, or what its spans viewed
+                uint64_t bytes;
+                uintptr_t first; // where it was first seen from, which its pages are counted from, before it and after
+                uint32_t number;
+            } blocks[16];
+            uint32_t count;
+            uint32_t next;    // the block that goes when there is room for no more
+            uint32_t numbers; // given so far
+            bool fresh;       // a run began since: nothing here is its own
+        };
+
         // What a host did that its declaration, or its call, doesn't allow (plans/007-boundary 02 T7): the entry ends
         // with it once the host's function has returned, and the first of a call is the one said.
         enum class breach_t : uint32_t
@@ -151,13 +173,24 @@ namespace pyco_script
         // registers and frames. A make that would take their sum past `limit` is refused, as its allocator's refusal
         // is, and sets `past`. It is read only where storage is made and released, never in `_execute`'s primary
         // handlers; a run's context at run time has none.
-        // The last four are the charging object's alone (R30's block made, AQ517): `owed` is what a row's work
+        // The rest are the charging object's alone (R30's block made, AQ517): `owed` is what a row's work
         // owes that has no steps to charge, in 1024ths of a step, each block made and each turn of a counting walk
         // at its rate; where the count is next held to its budget it is charged and set back to none, the entry's
         // return last. A constant's run allocates through `counting`, which forwards to `inner`, the run's allocator,
         // and owes each block it gives and counts its bytes, so a block made anywhere a run's allocator reaches
         // (vm.cpp, maps.cpp, the text writer, core's scratch) is counted; a value's block, whose site has counted it
         // in the language's terms, through `storing`, which owes it and counts no more.
+        //
+        // `work` is what the run has cost so far (plans/007-boundary 06 B1, B2), held to `work_budget`: apart from its
+        // steps, which stand where every run's do. Past its budget it says so from there on, and that is how a trap by
+        // it is told from one by the steps. `hosted` while a function of the host's runs (B8). An entry of a host's
+        // with a work budget has a counter of its own too, on the native stack of the call that made it, with no limit
+        // on memory (`entry_counter`).
+        //
+        // `far` is where the context has its table of pages (`far_pages_t`), made of its allocator at the first read of
+        // such a block, or null for no table and nothing charged; `near` where the page of the last such read begins,
+        // `near_bytes` of it its block's, 0 for none, which the table holds for certain; and `far_reads` how many were
+        // charged.
         struct counter_t
         {
             uint64_t base;
@@ -169,7 +202,32 @@ namespace pyco_script
             const allocator_t *inner;
             allocator_t counting;
             allocator_t storing;
+            uint64_t work;
+            uint64_t work_budget;
+            bool hosted;
+            far_pages_t **far;
+            uintptr_t near;
+            uint64_t near_bytes;
+            uint64_t far_reads;
         };
+
+        // A counter from none, held to `limit` on memory and to `work_budget`, UINT64_MAX for none of either.
+        inline counter_t run_counter(uint64_t limit, uint64_t work_budget, far_pages_t **far = nullptr)
+        {
+            return {.base = 0, .used = 0, .kept = 0, .limit = limit, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}, .work = 0, .work_budget = work_budget, .hosted = false, .far = far, .near = 0, .near_bytes = 0, .far_reads = 0};
+        }
+
+        // The counter of a host's entry (plans/007-boundary 06 B4), which goes on from `work`. Its memory has no limit,
+        // since a host's allocator is what bounds that (W6), and its counts of it begin in the middle, for an entry may
+        // free a block that was made before it.
+        inline counter_t entry_counter(uint64_t work, uint64_t work_budget, far_pages_t **far)
+        {
+            counter_t counter = run_counter(UINT64_MAX, work_budget, far);
+            counter.used = uint64_t{1} << 62;
+            counter.kept = uint64_t{1} << 62;
+            counter.work = work;
+            return counter;
+        }
 
         // What the bytes an entry is lent for writing hold, by the counts of each string, array, map and interface
         // value that stands in them (03 T11): what their host says they do; a block no count of which is but the
@@ -336,7 +394,9 @@ namespace pyco_script
             uint32_t message_length;
             bool has_message;
             bool message_lost;
-            counter_t *counter; // a constant's run's count (plans/006-abstraction 04 R6), null at run time
+            // A constant's run's count (plans/006-abstraction 04 R6), or that of the entry that runs where it has a
+            // work budget or stands in one that has (plans/007-boundary 06 B4); null for any other's.
+            counter_t *counter;
             uint64_t memory_chunk_size;      // options_t's, its default applied
             uint32_t first_register_capacity; // the stacks' first room, which `shrink` gives the context back
             uint32_t first_frame_capacity;
@@ -412,6 +472,17 @@ namespace pyco_script
             uint32_t function;
             const uint8_t *captures;
         };
+
+        // The run's VM's alone, which the charging VM calls too, since neither runs anything nor makes a block:
+        //
+        // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
+        // in progress, `program`'s: a variable of the script's, which holds its counts.
+        bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);
+        // Whether a value of `type` at `at` is of another program's (03 T3): a string, an array or a map that is a
+        // constant of none of `program`'s, or an array or a map whose types are numbered otherwise, for the value that
+        // is one itself; and with asserts for each that stands in it, `*kind` then saying what. Two programs of one
+        // text number their types alike, so of theirs the constants alone are told.
+        bool is_anothers(const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at, bytecode::record_kind_t *kind);
         // The function that parameter `index` of the call numbered `number` is, and its program; false where no call
         // that stands has the number.
         [[nodiscard]] bool find_given(const context_t *context, uint64_t number, uint32_t index, entered_t *entered, const bytecode::verified_program_t **program);
@@ -438,9 +509,6 @@ namespace pyco_script
         // say how far each stands from the next (04). `refused` where an element holds a wrong byte, which `refusing`
         // has said.
         [[nodiscard]] ran_t enter_batch(context_t *context, const bytecode::verified_program_t *program, const entered_t &entered, const argument_t *values, const batch_value_t *spans, uint32_t count, const allocator_t *run_allocator, uint64_t step_budget, const refusing_t &refusing);
-        // Whether `at`, `size` bytes, lies in what the script lent for writing to the function of the host's that is
-        // in progress, `program`'s: a variable of the script's, which holds its counts.
-        bool is_lent_on(const context_t *context, const bytecode::verified_program_t *program, const void *at, uint64_t size);
         // The elements that value `index` of what an entry is given stands for; none for a text.
         elements_t elements_given(const bytecode::verified_program_t *program, const bytecode::host_place_t &place, const given_t &given, uint32_t index);
         // Whether a byte from `from` to `to` stands in an array, a map or an interface value that the elements hold, to
@@ -465,11 +533,6 @@ namespace pyco_script
         // A string of `length` bytes from the context's allocator, counted once and on no list; 0 when it refuses.
         uint64_t new_string(context_t *context, const char *bytes, uint32_t length);
         void release_string(context_t *context, uint64_t word);
-        // Whether a value of `type` at `at` is of another program's (03 T3): a string, an array or a map that is a
-        // constant of none of `program`'s, or an array or a map whose types are numbered otherwise, for the value that
-        // is one itself; and with asserts for each that stands in it, `*kind` then saying what. Two programs of one
-        // text number their types alike, so of theirs the constants alone are told.
-        bool is_anothers(const bytecode::verified_program_t *program, uint32_t type, const uint8_t *at, bytecode::record_kind_t *kind);
         // The same of what an entry is given, its argument in `*index`: those that are one themselves in every build,
         // and a batch's first element's, since each other's is looked at as it is bound.
         bool is_given_anothers(const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const given_t &given, uint32_t *index, bytecode::record_kind_t *kind);

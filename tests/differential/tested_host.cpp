@@ -21,7 +21,7 @@ namespace pyco_script
 
         static bool _alike(void *user, core::string_builder_t *difference)
         {
-            static const char *const NAMES[HOSTED_RUNS] = {"the interpreter", "the evaluator", "the VM", "the VM, moving its stacks at every call,"};
+            static const char *const NAMES[HOSTED_RUNS] = {"the interpreter", "the evaluator", "the VM", "the VM, moving its stacks at every call,", "the VM that charges"};
             const tested_host_t *tested = static_cast<const tested_host_t *>(user);
             for (uint32_t run = 1; run < HOSTED_RUNS; run++)
             {

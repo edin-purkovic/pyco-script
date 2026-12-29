@@ -168,7 +168,7 @@ PYCO_SCRIPT_RULE(math_code, "a math row's function is none its routine has, a di
 // ---- each function's debug entries, with the block's flag (R12) -----------------------------------------------------
 PYCO_SCRIPT_RULE(debug_order, "a function's debug entries are not in strictly increasing order of their offsets")
 PYCO_SCRIPT_RULE(debug_offset, "a debug entry is not at an instruction's first word")
-PYCO_SCRIPT_RULE(debug_missing, "an instruction that can trap has no debug entry, or one that cannot has one")
+PYCO_SCRIPT_RULE(debug_missing, "an instruction that can trap has no debug entry, or one that can end no run has one")
 PYCO_SCRIPT_RULE(debug_range, "a debug entry's range starts past its end")
 PYCO_SCRIPT_RULE(debug_file, "a function's name's or a debug entry's file is none of the debug info's paths")
 PYCO_SCRIPT_RULE(debug_position, "a function's name's or a debug entry's position has a line or a column of 0, or starts past its end")

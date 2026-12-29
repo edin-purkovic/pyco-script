@@ -18,11 +18,10 @@ namespace pyco_script
     {
         namespace each_row
         {
-            ran_t run_counted(context_t *context, counts_t *counts, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator)
+            ran_t run_counted(context_t *context, counts_t *counts, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator, uint64_t work_budget)
             {
-                *counts = {.counter = {.base = 0, .used = 0, .kept = 0, .limit = UINT64_MAX, .past = false, .owed = 0, .inner = nullptr, .counting = {}, .storing = {}}, .arrived = 0, .rows = 0};
+                *counts = {.counter = entry_counter(0, work_budget, nullptr), .arrived = 0, .rows = 0}; // as an entry's, which may free what its host made
                 context->counter = &counts->counter;
-                context->step_budget = 0;
                 return run(context, program, function, arguments, results, run_allocator);
             }
 

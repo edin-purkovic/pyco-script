@@ -30,6 +30,7 @@ namespace pyco_script
             uint32_t undrawn;     // of them, those that take an interface's value alone, which no host can make
             uint32_t calls;       // pairs of calls
             uint32_t trapped;     // of those, the ones that ended by a trap
+            uint32_t charged;     // the calls, one of a pair or both, whose work was counted
             uint32_t batches;     // batches held to their calls
             uint32_t elements;    // and what they ran
             uint32_t limited;     // batches, or their calls, that a budget ended, which are not compared

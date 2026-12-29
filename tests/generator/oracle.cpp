@@ -542,7 +542,7 @@ static bool _named_trap(core::string_view_t message, ir::trap_t *trap)
         return false;
     }
     core::string_view_t name = core::slice(message, open + 1, open + 1 + close);
-    for (uint32_t kind = 1; kind < generator::TRAP_KINDS; kind++)
+    for (uint32_t kind = 1; kind < ir::TRAP_COUNT; kind++)
     {
         if (core::equal(name, ir::trap_name(static_cast<ir::trap_t>(kind))))
         {

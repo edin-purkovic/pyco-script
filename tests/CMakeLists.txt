@@ -299,6 +299,21 @@ endif()
 # The C header, by a host in C (plans/007-boundary 08). C is asked for here, where the tests are built, so a project
 # that embeds the library alone needs no C compiler of CMake's.
 enable_language(C)
+
+# A host in C is linked as a C project links one: by the C compiler, over the library's file alone, so a symbol of a C++
+# runtime that slipped into the library fails the build (AQ778). The library by its target would not do, since CMake
+# then adds the C++ runtime by itself. What the sanitizers, the coverage and the fuzzer add is C++, and links as that.
+function(pyco_script_link_as_c target)
+    target_include_directories(${target} PRIVATE "$<TARGET_PROPERTY:pyco_script,INTERFACE_INCLUDE_DIRECTORIES>")
+    if(PYCO_SCRIPT_SANITIZE OR PYCO_SCRIPT_COVERAGE OR PYCO_SCRIPT_FUZZ OR MSVC)
+        set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
+        target_link_libraries(${target} PRIVATE pyco_script)
+    else()
+        set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
+        target_link_libraries(${target} PRIVATE "$<TARGET_FILE:pyco_script>")
+        add_dependencies(${target} pyco_script)
+    endif()
+endfunction()
 add_subdirectory(c)
 
 # The README held to the library (plans/007-boundary 07-2): each program of the language in it compiled and run, with
@@ -333,8 +348,8 @@ add_custom_command(
     COMMENT "Cutting the README's C program out of it"
     VERBATIM)
 add_executable(pyco-script-readme-c-host "${readme_c_host}")
-set_target_properties(pyco-script-readme-c-host PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF LINKER_LANGUAGE CXX)
-target_link_libraries(pyco-script-readme-c-host PRIVATE pyco_script)
+set_target_properties(pyco-script-readme-c-host PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+pyco_script_link_as_c(pyco-script-readme-c-host)
 pyco_script_configure_host(pyco-script-readme-c-host)
 add_test(NAME pyco-script-readme-c-host
     COMMAND "${CMAKE_COMMAND}"

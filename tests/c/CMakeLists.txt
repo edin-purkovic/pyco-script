@@ -1,7 +1,8 @@
 # tests/c: the C header, pyco-script/pyco_script_c.h (plans/007-boundary 08), held by a host in C99 alone.
 #
 # - pyco-script-c-host: host.c, which calls every function of the header and holds each answer. host.txt is what it
-#   prints, the number of its checks among it, so none is passed over in silence.
+#   prints, the number of its checks among it, so none is passed over in silence. It is linked by the C compiler, as a C
+#   project links it, so the library asks for no C++ runtime (AQ778).
 # - pyco-script-c-names: the header held to pyco_script.h by name, the library's symbols and the host's to the header,
 #   and its version to version.txt (names.py), with a self-test of planted faults.
 # - pyco-script-c-header-alone: the header by itself in each version of C and C++ it is for, with every warning.
@@ -21,8 +22,7 @@ if(PYCO_SCRIPT_SANITIZE AND NOT MSVC)
     pyco_script_sanitize_target(pyco-script-c-host-object)
 endif()
 add_executable(pyco-script-c-host $<TARGET_OBJECTS:pyco-script-c-host-object>)
-set_target_properties(pyco-script-c-host PROPERTIES LINKER_LANGUAGE CXX)
-target_link_libraries(pyco-script-c-host PRIVATE pyco_script)
+pyco_script_link_as_c(pyco-script-c-host)
 pyco_script_configure_host(pyco-script-c-host)
 add_test(NAME pyco-script-c-host
     COMMAND "${CMAKE_COMMAND}"

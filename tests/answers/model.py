@@ -402,12 +402,12 @@ class Case:
             lambda s: {"==": lambda x, y: x == y, "!=": lambda x, y: x != y, "<": lambda x, y: x < y, "<=": lambda x, y: x <= y, ">": lambda x, y: x > y, ">=": lambda x, y: x >= y}[w](f(s), g(s)),
         )
     def target(self, t, c, d):
-        """A place assigned: (text, prepare(s) -> parts, read(s, parts), write(s, parts, v)); its index is evaluated once, first, and its bounds asked there and at the write."""
+        """A place assigned: (text, prepare(s) -> parts, read(s, parts), write(s, parts, v)); its index is evaluated once, first; its bounds are asked where it is read, if it is, and at the write (04)."""
         if t == "T" and R.random() < .4 and "l" not in c["forbid"] | c["nowrite"]:
             text, f = self.element(c, d)
             def write(s, i, v):
                 s["l"][at(s["l"], i)] = v
-            return text, lambda s: at(s["l"], f(s)), lambda s, i: s["l"][at(s["l"], i)], write
+            return text, f, lambda s, i: s["l"][at(s["l"], i)], write
         w = self.scalars(t, c, True)
         if not w:
             return None

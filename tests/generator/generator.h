@@ -483,7 +483,6 @@ namespace pyco_script
         };
 
         constexpr uint32_t CONSTRUCT_COUNT = static_cast<uint32_t>(construct_t::count);
-        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::negative_count) + 1;
         // The IR's operations, `trap` its table's last row.
         constexpr uint32_t OPCODE_SLOTS = static_cast<uint32_t>(ir::opcode_t::trap) + 1;
 
@@ -514,7 +513,7 @@ namespace pyco_script
             uint64_t constructs[CONSTRUCT_COUNT];
             uint64_t operations[OPCODE_SLOTS];          // by ir::opcode_t, each production written
             uint64_t types[ir::TYPE_COUNT];             // each value declared, by its type
-            uint64_t planted[TRAP_KINDS];               // each trap planted, by its kind
+            uint64_t planted[ir::TRAP_COUNT];           // each trap planted, by its kind
             uint32_t pairs[PLACE_COUNT][USE_COUNT];     // the places family's functions, by the place and the use
             uint32_t cycles[CYCLE_STEP_COUNT][2][2];    // its texts, by the type written, its holder an enum, a constant
             uint64_t float_constants[OPCODE_SLOTS];     // by ir::opcode_t, float productions over constants taken back

@@ -101,6 +101,42 @@ call (E0413).
 of a call, the values of a multiple assignment. In an assignment, the parts of the target that are expressions (an
 index) are evaluated before the value. A compound assignment, `++` and `--` read the target where it is evaluated,
 before the value, and write it after: `total += next()` adds the call's result to `total` as it was before the call.
+*Pending user review (plans/007-boundary, AQ780):* **the element itself is found once the value has been made,** as an
+argument's is ([11](11-values-and-references.md#exclusivity)). So an index out of bounds traps after the value is
+evaluated, and a value whose call lengthens the array is written into the longer one. A compound assignment, `++` and
+`--` read the element first, so there the bounds come before the value.
+
+```pyco
+main :: function() int {
+    cells := [1, 2]
+    zero := 0
+    cells[2] = 1 / zero   # expect trap division_by_zero
+    return cells[0]
+}
+```
+
+```pyco
+main :: function() int {
+    cells := [1, 2]
+    zero := 0
+    cells[2] += 1 / zero   # expect trap index_out_of_bounds
+    return cells[0]
+}
+```
+
+```pyco
+lengthen :: function(&mutable cells []int) int {
+    cells.push(3)
+    return 7
+}
+
+main :: function() []int {
+    cells := [1, 2]
+    cells[2] = lengthen(&mutable cells)
+    return cells
+}
+# expect: [1, 2, 7]
+```
 
 ```pyco
 main :: function() (int, int, int) {

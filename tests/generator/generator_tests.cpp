@@ -288,8 +288,8 @@ struct _census_t
     uint64_t constructs[generator::CONSTRUCT_COUNT];
     uint64_t operations[generator::OPCODE_SLOTS];
     uint64_t types[ir::TYPE_COUNT];
-    uint64_t planted[generator::TRAP_KINDS];
-    uint64_t trapped[generator::TRAP_KINDS]; // by the O0 run's trap, none its returns
+    uint64_t planted[ir::TRAP_COUNT];
+    uint64_t trapped[ir::TRAP_COUNT]; // by the O0 run's trap, none its returns
     uint32_t pressure_limited;
     uint32_t pressure_values[3]; // the pressure functions keeping 1 to 128 values live, 129 to 254, and more (AQ25)
     uint32_t refusals[5];        // R7: no compiler, the compile refused, no context, out_of_memory, a trap's message lost (AQ156)
@@ -349,7 +349,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     {
         census->types[index] += program->types[index];
     }
-    for (uint32_t index = 0; index < generator::TRAP_KINDS; index++)
+    for (uint32_t index = 0; index < ir::TRAP_COUNT; index++)
     {
         census->planted[index] += program->planted[index];
     }
@@ -391,8 +391,11 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
 }
 
-static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count"};
-static_assert(PYCO_SCRIPT_COUNT_OF(_TRAP_NAMES) == generator::TRAP_KINDS, "a name for each trap kind");
+// How a run ended, by its trap: the IR's name of it.
+static core::string_view_t _ending_name(ir::trap_t trap)
+{
+    return trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(trap);
+}
 
 // The mix's gates over a run of the fuzz.
 enum class _mix_gate_t : uint32_t
@@ -487,14 +490,16 @@ static void _print_census(const char *program_name, const _census_t *census)
     printf("%s: the generator's census, the most a VM run made over its evaluator's run (AQ293, past %llu bytes): %.2f, the bound %llu\n", program_name, static_cast<unsigned long long>(differential::WORK_RATIO_FLOOR), census->vm_ratio_most,
            static_cast<unsigned long long>(differential::WORK_RUN_TIMES));
     printf("%s: the generator's census, the O0 runs:", program_name);
-    for (uint32_t index = 0; index < generator::TRAP_KINDS; index++)
+    for (uint32_t index = 0; index < ir::TRAP_COUNT; index++)
     {
-        printf(" %s %llu", _TRAP_NAMES[index], static_cast<unsigned long long>(census->trapped[index]));
+        core::string_view_t name = _ending_name(static_cast<ir::trap_t>(index));
+        printf(" %.*s %llu", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->trapped[index]));
     }
     printf("\n%s: the generator's census, the traps planted:", program_name);
-    for (uint32_t index = 1; index < generator::TRAP_KINDS; index++)
+    for (uint32_t index = 1; index < ir::TRAP_COUNT; index++)
     {
-        printf(" %s %llu", _TRAP_NAMES[index], static_cast<unsigned long long>(census->planted[index]));
+        core::string_view_t name = _ending_name(static_cast<ir::trap_t>(index));
+        printf(" %.*s %llu", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->planted[index]));
     }
     printf("\n%s: the generator's census, the constructs:", program_name);
     for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
@@ -1969,7 +1974,8 @@ void the_reducer_keeps_the_failure(test::context_t *context)
             PYCO_SCRIPT_CHECK(context, generator::reduce(&program, _traps_alike, &trapping, generator::REDUCE_CANDIDATES_MOST, _REDUCED_WHOLE_MILLISECONDS, &reduced));
             oracle_report_t after = {};
             judge(context->allocator, &program, &after);
-            printf("pyco-script-generator-tests: the reducer: a program trapping with %s, from %u bytes to %u, %u of %u candidates kept, in %llu ms\n", _TRAP_NAMES[static_cast<uint32_t>(report.trap)], before, program.bytes.count, reduced.kept, reduced.candidates, static_cast<unsigned long long>(reduced.milliseconds));
+            core::string_view_t name = _ending_name(report.trap);
+            printf("pyco-script-generator-tests: the reducer: a program trapping with %.*s, from %u bytes to %u, %u of %u candidates kept, in %llu ms\n", static_cast<int>(name.length), name.data, before, program.bytes.count, reduced.kept, reduced.candidates, static_cast<unsigned long long>(reduced.milliseconds));
             print_program(&program);
             PYCO_SCRIPT_CHECK(context, reduced.finished && program.bytes.count < before && after.check == oracle_check_t::none && after.trap == report.trap);
             destroy(&after);

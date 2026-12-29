@@ -52,8 +52,8 @@ main :: function() string {
 **For the host that embeds it**
 
 - **One library, one header,** and the same in C. Link `libpyco_script.a` and include `pyco-script/pyco_script.h`, or
-  `pyco-script/pyco_script_c.h` from C. The library uses no C++ standard library, no exceptions and no RTTI, and keeps no
-  global state a run depends on.
+  `pyco-script/pyco_script_c.h` from C. The library uses no C++ standard library, no exceptions and no RTTI, so a C
+  project links it by its C compiler, with no C++ runtime. It keeps no global state a run depends on.
 - **Your allocator, your files.** Every byte goes through an `allocator_t`: pass your own, or none for the C
   library's heap. Source is read through your callbacks, so the library needs no file system.
 - **A script's failure is a trap, not a crash.** The VM runs only bytecode its verifier has accepted, and every

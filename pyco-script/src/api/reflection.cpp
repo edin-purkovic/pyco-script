@@ -95,8 +95,8 @@ namespace pyco_script
         const bool placed = shown.kind != bytecode::text_kind_t::function; // a function value is never in memory (20)
         info.size = placed ? static_cast<uint32_t>(layout.size) : 0;
         info.alignment = placed ? layout.alignment : 0;
-        info.has_default = api::has_default(block, form);
-        info.zero_is_default = info.has_default && api::is_zero_default(block, form);
+        info.has_default = api::has_default(program, form);
+        info.zero_is_default = info.has_default && api::is_zero_default(program, form);
         switch (shown.kind)
         {
         case bytecode::text_kind_t::scalar:

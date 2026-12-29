@@ -73,6 +73,7 @@ namespace pyco_script
         struct _crossing_t
         {
             context_t *context;
+            const program_t *made_for; // the new program, whose block and the old one's follow
             const bytecode::verified_program_t *program;
             const bytecode::verified_program_t *old_program;
             const bytecode::program_t *block;
@@ -250,12 +251,12 @@ namespace pyco_script
         case bytecode::text_kind_t::array:
         case bytecode::text_kind_t::fixed:
         {
-            const bool each = _how(crossing, _child_form(crossing->block, made, 0), _child_form(crossing->old_block, held, 0)) != _carried_t::nothing && api::has_default(crossing->block, _child_form(crossing->block, made, 0));
+            const bool each = _how(crossing, _child_form(crossing->block, made, 0), _child_form(crossing->old_block, held, 0)) != _carried_t::nothing && api::has_default(crossing->made_for, _child_form(crossing->block, made, 0));
             return !each ? _carried_t::nothing : made.kind == bytecode::text_kind_t::optional ? _carried_t::optional : made.kind == bytecode::text_kind_t::array ? _carried_t::array : _carried_t::fixed;
         }
         case bytecode::text_kind_t::map:
         {
-            const bool values = _how(crossing, _child_form(crossing->block, made, 1), _child_form(crossing->old_block, held, 1)) != _carried_t::nothing && api::has_default(crossing->block, _child_form(crossing->block, made, 1));
+            const bool values = _how(crossing, _child_form(crossing->block, made, 1), _child_form(crossing->old_block, held, 1)) != _carried_t::nothing && api::has_default(crossing->made_for, _child_form(crossing->block, made, 1));
             return values && _keys_apart(crossing, _child_form(crossing->block, made, 0), _child_form(crossing->old_block, held, 0)) ? _carried_t::map : _carried_t::nothing;
         }
         case bytecode::text_kind_t::enumeration:
@@ -773,7 +774,7 @@ namespace pyco_script
             const uint32_t which = _case_of(*crossing, pair, from);
             const uint32_t place = which < pair.count ? crossing->parts.data[pair.first + which] : bytecode::NOT_LISTED;
             // A case that is gone, or whose payload now has a part that no value begins as (13).
-            if (place == bytecode::NOT_LISTED || (made.kind == bytecode::text_kind_t::cases && !api::has_default(crossing->block, _child_form(crossing->block, made, place))))
+            if (place == bytecode::NOT_LISTED || (made.kind == bytecode::text_kind_t::cases && !api::has_default(crossing->made_for, _child_form(crossing->block, made, place))))
             {
                 _left(crossing, step);
                 return;
@@ -799,7 +800,7 @@ namespace pyco_script
         {
             const uint32_t which = static_cast<uint32_t>(_bits(from, _TAG_SIZE));
             const uint32_t payload = _child_form(crossing->block, made, which);
-            if (!api::has_default(crossing->block, payload)) // as an enum's case whose payload no value begins as
+            if (!api::has_default(crossing->made_for, payload)) // as an enum's case whose payload no value begins as
             {
                 _left(crossing, step);
                 return;
@@ -919,6 +920,7 @@ namespace pyco_script
         }
         const allocator_t *allocator = context->allocator;
         _crossing_t crossing = {.context = context,
+                                .made_for = program,
                                 .program = &program->verified,
                                 .old_program = &old_program->verified,
                                 .block = bytecode::program(&program->verified),

@@ -619,3 +619,93 @@ export broken :: function(which bool) int {
     destroy(program);
     destroy(compiler);
 }
+
+// AQ760: a property of a handle raises the traps it was given, read, written, and read for a value nobody uses, since a
+// call of a function that names a trap is never dropped (20, "Host traps"); one given none breaks its promise by the
+// same.
+namespace
+{
+    host_trap_t _gone;
+
+    int32_t _kept_or_gone(host_call_t *call, thing_t thing)
+    {
+        if (thing.bits == 0)
+        {
+            raise(call, _gone);
+        }
+        return static_cast<int32_t>(thing.bits);
+    }
+
+    void _keep_or_gone(host_call_t *call, thing_t thing, int32_t)
+    {
+        if (thing.bits == 0)
+        {
+            raise(call, _gone);
+        }
+    }
+
+    thing_t _thing(int32_t number)
+    {
+        return {.bits = static_cast<uint64_t>(number)};
+    }
+} // namespace
+
+void a_property_raises_the_traps_it_is_given(test::context_t *context)
+{
+    module_t scene = {};
+    host_t *host = _made(context, &scene);
+    _gone = add_trap(scene, "gone");
+    const property_options_t options = {.traps = {.first = &_gone, .count = 1, .stride = 0}};
+    PYCO_SCRIPT_CHECK(context, add_function(scene, "thing_of", _thing) && add_property(scene, "held", _kept_or_gone, _keep_or_gone, options) && add_property(scene, "seen", _kept_or_gone, options) &&
+                                   add_property(scene, "quiet", _kept_or_gone, _keep_or_gone) && is_valid(host));
+    static const char TEXT[] = R"(import scene
+
+read :: function(number int) int {
+    return scene.thing_of(number).held
+}
+
+wrote :: function(number int) int {
+    thing := scene.thing_of(number)
+    thing.held = 3
+    return 5
+}
+
+saw :: function(number int) int {
+    return scene.thing_of(number).seen
+}
+
+unused :: function(number int) int {
+    _ = scene.thing_of(number).seen
+    return 6
+}
+
+broke :: function(number int) int {
+    return scene.thing_of(number).quiet
+}
+)";
+    // `seen` was given with no setter, its traps after its getter: the form that a script only reads.
+    static const char WRITES[] = "import scene\n\nmain :: function() int {\n    thing := scene.thing_of(1)\n    thing.seen = 3\n    return thing.held\n}\n";
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    program_t *program = nullptr;
+    PYCO_SCRIPT_CHECK(context, compile_text(compiler, {.data = WRITES, .length = sizeof(WRITES) - 1}, {.host = host}, &program) == compiled_t::failed && diagnostic_count(compiler) == 1 && same_text(diagnostic(compiler, 0).code, "E2001"));
+    PYCO_SCRIPT_REQUIRE(context, compile_text(compiler, {.data = TEXT, .length = sizeof(TEXT) - 1}, {.host = host}, &program) == compiled_t::compiled);
+    destroy(compiler);
+    destroy(host);
+    context_t *running = create_context({.allocator = context->allocator});
+    const struct
+    {
+        const char *name;
+        int32_t gives; // for the thing of number 7
+        call_status_t ends; // for the one of number 0
+    } ASKED[] = {{"read", 7, call_status_t::trapped}, {"wrote", 5, call_status_t::trapped}, {"saw", 7, call_status_t::trapped}, {"unused", 6, call_status_t::trapped}, {"broke", 7, call_status_t::broken_promise}};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ASKED); index++)
+    {
+        const entry_t<int32_t(int32_t)> entry = find_entry<int32_t(int32_t)>(program, ASKED[index].name);
+        int32_t given = 0;
+        PYCO_SCRIPT_CHECK(context, call(running, entry, &given, 7) == call_status_t::returned && given == ASKED[index].gives);
+        PYCO_SCRIPT_CHECK(context, call(running, entry, &given, 0) == ASKED[index].ends);
+        PYCO_SCRIPT_CHECK(context, ASKED[index].ends != call_status_t::trapped || (trap(running).kind == trap_kind_t::host_trap && same_text(trap(running).name, "scene.gone")));
+    }
+    destroy(running);
+    destroy(program);
+}

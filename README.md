@@ -262,6 +262,9 @@ target_link_libraries(my_host PRIVATE pyco_script)
 Without CMake, compile as C++20 with the repository's root and `pyco-script/config/` on the include path: the header
 includes `pyco_script_config.h`, the library's compile-time constants, which a host may replace with a copy of its own.
 
+[`examples/`](examples/README.md) holds a whole host to read: a world of 200 creatures moved by a script, with a trap handled
+and the script replaced while it runs.
+
 A host's own structs, enums and handles cross the same way: describe a struct's fields once, and scripts read and write
 the host's memory where it stands. A batch runs one script function over arrays of the host's in a single call. Events
 tell a host what happened, annotations mark a script's declarations for its tools, and reflection reads what a compiled
@@ -343,6 +346,7 @@ runs are kept beside them as baselines.
 | `pyco-script/src/` | The library, one directory per module: `core`, `source`, `diagnostics`, `bytecode`, `vm`, `syntax`, `semantic`, `ir`, `codegen`, `compile_time`, `api` |
 | `docs/language/` | The language specification |
 | `tests/` | The test suites, the oracles they compare against, the fuzzer and its corpora |
+| `examples/` | Programs that embed Pyco Script, written to be read |
 | `benchmarks/` | Benchmark kernels, C++ references and the runner |
 | `tools/` | Generators for committed tables, and the verification scripts |
 

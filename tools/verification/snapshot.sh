@@ -73,7 +73,7 @@ esac
 B=$D/cut_$NAME
 rm -rf "${B:?}" && mkdir -p "$B/unpacked" || exit 1
 shasum -a 256 $files > "$B/$NAME.sha256"
-find pyco-script tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > "$D/sources_$NAME.sha"
+find pyco-script tests cmake benchmarks examples docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > "$D/sources_$NAME.sha"
 {
     echo "# Diff of snapshot $NAME against HEAD $head"
     git diff HEAD -- $changed $deleted

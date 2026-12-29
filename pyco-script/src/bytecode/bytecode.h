@@ -2602,8 +2602,7 @@ namespace pyco_script
             uint32_t _record_count;
             // The host's functions the program calls, in `host_function`'s order, all their places in one array, and
             // for each text form whether a value of it holds a byte T6's walk tests; and in place of each enum's
-            // cases among the text children, their values in rising order, so one is found by halves (AQ706). None
-            // where it calls none.
+            // cases among the text children, their values in rising order, so one is found by halves (AQ706).
             host_callee_t *_host_callees;
             host_place_t *_host_places;
             // The callable functions', in the name index's order, and then one for each function form: how any function

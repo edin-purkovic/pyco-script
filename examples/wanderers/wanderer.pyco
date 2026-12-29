@@ -1,0 +1,44 @@
+# A wanderer of the plain, as its script sees one. The host keeps a `mind` for each, runs `update` over all of them once
+# a turn, and runs what carries `@on_bell` when it rings the bell.
+
+import math
+import plain
+
+mind :: struct {
+    # How far one turn takes it.
+    @range(0.1, 5.0) stride float = 1.5,
+    # Where it has been, by the camps' numbers.
+    camps []int,
+    # Set by the bell.
+    homeward bool,
+}
+
+# One turn of one wanderer: a step towards the next camp, or towards its home once the bell has rung. `at` is the host's
+# own memory, and `who` stands for the wanderer in it.
+mind.update :: mutable function(&mutable at vec2, who plain.wanderer) {
+    goal := if this.homeward then who.home else plain.camp(this.camps.length())
+    way := goal - at
+
+    # The tired are slower, a half at 40 and a third at 20. Nothing here says what happens at no energy at all.
+    slower := 1 + 40 / who.energy
+    step := this.stride / float(slower)
+
+    if math.length(way) > step {
+        at += math.normalize(way) * step
+        if who.energy > 20 {
+            who.energy -= 1
+        }
+        return
+    }
+    at = goal
+    who.energy = 100
+    if !this.homeward {
+        emit plain.arrived(who, this.camps.length())
+        this.camps.push(this.camps.length())
+    }
+}
+
+@on_bell
+mind.turn_home :: mutable function() {
+    this.homeward = true
+}

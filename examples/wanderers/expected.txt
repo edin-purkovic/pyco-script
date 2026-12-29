@@ -1,0 +1,19 @@
+wanderer.pyco: a mind is 24 bytes
+  stride float = 1.5, from 0.1 to 5.0   How far one turn takes it.
+  camps []int = 0 of them   Where it has been, by the camps' numbers.
+  homeward bool = false   Set by the bell.
+turn 25: 67 arrivals, wanderer 0 at (29.00, 20.00), wanderer 199 at (67.59, 64.41)
+turn 50, the bell: mind.turn_home, all of them
+turn 50: 187 arrivals, wanderer 0 at (66.50, 20.00), wanderer 199 at (40.17, 38.83)
+turn 75: 187 arrivals, wanderer 0 at (30.59, 9.20), wanderer 199 at (59.36, 56.74)
+turn 80, wanderer 7: division_by_zero in mind.update at wanderer.pyco:23:22, element 7
+turn 100: 187 arrivals, wanderer 0 at (10.00, 3.01), wanderer 199 at (69.41, 66.12)
+taken across, but for: the new program has no place for `camps` and 1 other place
+wanderer_2.pyco: a mind is 24 bytes
+turn 150: 373 arrivals, wanderer 0 at (35.00, 20.00), wanderer 199 at (51.14, 49.06)
+turn 200: 584 arrivals, wanderer 0 at (80.00, 50.00), wanderer 199 at (32.86, 32.00)
+wanderer 0 now:
+  stride float = 1.5, from 0.1 to 5.0   How far one turn takes it.
+  camps int = 2   How many camps it has been at.
+  resting bool = false   Set by the bell.
+  name string = "one who has been at 2"   What the others call it.

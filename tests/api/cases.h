@@ -101,11 +101,13 @@ void a_hosts_function_makes_and_reads_values(pyco_script::test::context_t *conte
 void a_program_is_held_to_its_hosts_functions(pyco_script::test::context_t *context);
 void a_functions_type_is_its_signature(pyco_script::test::context_t *context);
 void typed_functions_take_and_give_every_value(pyco_script::test::context_t *context);
+void a_property_raises_the_traps_it_is_given(pyco_script::test::context_t *context);
 // nested_tests.cpp: an entry a host's function starts inside the one that called it.
 void an_entry_stands_inside_another(pyco_script::test::context_t *context);
 void an_entry_inside_another_is_given_texts(pyco_script::test::context_t *context);
 // entry_tests.cpp: a host's call of a script's function, every value by its address.
 void a_function_is_found_by_its_signature(pyco_script::test::context_t *context);
+void a_reasons_text_ends_in_a_nul(pyco_script::test::context_t *context);
 void an_entry_takes_and_gives_every_kind_of_value(pyco_script::test::context_t *context);
 void an_entry_is_refused_before_it_runs(pyco_script::test::context_t *context);
 void an_entry_inside_another_takes_what_it_was_lent(pyco_script::test::context_t *context);
@@ -132,6 +134,9 @@ void drawn_types_cross_by_every_mode(pyco_script::test::context_t *context);
 // seed_tests.cpp: the seed a host gives its context's maps.
 void a_hosts_seed_changes_no_output(pyco_script::test::context_t *context);
 void a_hosts_key_holds_no_secret_of_the_hashs(pyco_script::test::context_t *context);
+// bare_tests.cpp: programs with little or nothing to call.
+void a_root_with_nothing_to_call_is_as_one_with_a_main(pyco_script::test::context_t *context);
+void what_a_type_is_costs_no_more_with_its_depth(pyco_script::test::context_t *context);
 // own_tests.cpp: values of a script's types in the host's own memory.
 void a_hosts_own_values_are_what_was_done_to_them(pyco_script::test::context_t *context);
 void a_hosts_own_value_begins_as_its_fields_do(pyco_script::test::context_t *context);

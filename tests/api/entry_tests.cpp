@@ -291,8 +291,57 @@ void a_function_is_found_by_its_signature(test::context_t *context)
         memcpy(wide + at, "\xC3\xA9", 2);
     }
     reason_t cut = {};
-    PYCO_SCRIPT_CHECK(context, find(program, "uses", wide, &cut)._of == nullptr && cut.length <= sizeof(cut.text) && cut.length > sizeof(cut.text) - 2 && core::valid_utf8_length(cut.text, cut.length) == cut.length && memcmp(cut.text + cut.length - 3, "...", 3) == 0);
+    PYCO_SCRIPT_CHECK(context, find(program, "uses", wide, &cut)._of == nullptr && cut.length < sizeof(cut.text) && cut.length > sizeof(cut.text) - 3 && core::valid_utf8_length(cut.text, cut.length) == cut.length && memcmp(cut.text + cut.length - 3, "...", 3) == 0);
     PYCO_SCRIPT_CHECK(context, find(nullptr, "uses", "function() int", &cut)._of == nullptr && same_text(_said(cut), "there is no program: the compile gave none"));
+    destroy(program);
+    destroy(host);
+}
+
+// AQ763: a reason's text ends in a NUL, so a host prints it by `%s`: in memory that held something else before, the
+// longest there is, a short one after it, and none, from each kind of function that says why.
+void a_reasons_text_ends_in_a_nul(test::context_t *context)
+{
+    host_t *host = _host(context);
+    program_t *program = _compiled(context, host, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    char wide[1024];
+    memset(wide, 'x', sizeof(wide));
+    wide[sizeof(wide) - 1] = '\0';
+    const shared_type_t types[3] = {{.text = wide}, {.text = "!"}, {.text = "int"}};
+    const char *const signatures[3] = {wide, "function(n int) int", "function() int"};
+    int32_t number = 0;
+    for (uint32_t which = 0; which < 3; which++)
+    {
+        reason_t why;
+        memset(static_cast<void *>(&why), 0xFF, sizeof(why));
+        for (uint32_t step = 0; step < 6; step++)
+        {
+            const uint32_t at = step % 3; // too long, short, none: over what the last one left
+            bool done = false;
+            switch (which)
+            {
+            case 0:
+                done = find(program, "uses", signatures[at], &why)._of != nullptr;
+                break;
+            case 1:
+                done = static_cast<bool>(at == 2 ? find_entry<int32_t()>(program, "uses", &why) : find_entry<int32_t()>(program, at == 0 ? wide : "nowhere", &why));
+                break;
+            default:
+            {
+                const host_type_t type = type_of(program, &types[at], &why);
+                done = at == 2 && initialize(program, type, &number, sizeof(number), &why);
+                break;
+            }
+            }
+            const size_t written = strnlen(why.text, sizeof(why.text));
+            const bool right = done == (at == 2) && written == why.length && (at == 0 ? why.length == sizeof(why.text) - 1 : at == 1 ? why.length > 0 && why.length < 200 : why.length == 0);
+            if (!right)
+            {
+                printf("%u, step %u: %s, length %u, %zu bytes before a NUL\n", which, step, done ? "done" : "refused", why.length, written);
+            }
+            PYCO_SCRIPT_CHECK(context, right);
+        }
+    }
     destroy(program);
     destroy(host);
 }

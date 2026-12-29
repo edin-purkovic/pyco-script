@@ -1,0 +1,44 @@
+# The wanderer's script a day later. Its `mind` has changed: `homeward` is called `resting` now, `camps` counts them
+# where it listed them, and `name` is new.
+
+import math
+import plain
+
+mind :: struct {
+    # How far one turn takes it.
+    @range(0.1, 5.0) stride float = 1.5,
+    # How many camps it has been at.
+    camps int,
+    # Set by the bell.
+    resting bool,
+    # What the others call it.
+    name string = "nobody",
+}
+
+mind.update :: mutable function(&mutable at vec2, who plain.wanderer) {
+    if this.resting {
+        return
+    }
+    goal := plain.camp(this.camps)
+    way := goal - at
+    slower := if who.energy > 0 then 1 + 40 / who.energy else 4
+    step := this.stride / float(slower)
+
+    if math.length(way) > step {
+        at += math.normalize(way) * step
+        if who.energy > 20 {
+            who.energy -= 1
+        }
+        return
+    }
+    at = goal
+    who.energy = 100
+    emit plain.arrived(who, this.camps)
+    this.camps += 1
+    this.name = "one who has been at {this.camps}"
+}
+
+@on_bell
+mind.rest :: mutable function() {
+    this.resting = true
+}

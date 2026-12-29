@@ -381,6 +381,7 @@ namespace pyco_script
         static_assert(__builtin_offsetof(program_t, holds) == 0, "a program's holds stand first, at its own address");
         program_t *program = reinterpret_cast<program_t *>(holds);
         bytecode::destroy(&program->verified);
+        core::destroy(&program->defaults);
         core::free(program->allocator, program, sizeof(program_t), alignof(program_t));
     }
 
@@ -392,7 +393,14 @@ namespace pyco_script
             bytecode::destroy(verified);
             return nullptr;
         }
-        *made = {.holds = {.count = 1, .let_go = _let_go}, .allocator = allocator, .verified = *verified};
+        *made = {.holds = {.count = 1, .let_go = _let_go}, .allocator = allocator, .verified = *verified, .defaults = {}};
+        if (!api::read_defaults(allocator, bytecode::program(verified), &made->defaults))
+        {
+            core::destroy(&made->defaults);
+            core::free(allocator, made, sizeof(program_t), alignof(program_t));
+            bytecode::destroy(verified);
+            return nullptr;
+        }
         made->verified._holds = &made->holds;
         *verified = {};
         return made;

@@ -477,4 +477,6 @@ if(PYCO_SCRIPT_BUILD_TESTS)
     add_subdirectory(tests)
     # The benchmarks against C++ (plans/003 11), whose runner is a suite of the test framework.
     add_subdirectory(benchmarks)
+    # The example hosts, each held to what it prints (plans/007-boundary 07-3).
+    add_subdirectory(examples)
 endif()

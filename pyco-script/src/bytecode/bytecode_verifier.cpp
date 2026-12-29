@@ -10199,7 +10199,10 @@ namespace pyco_script
                 given_places += function ? form.child_count : 0;
                 most = function && form.child_count > most ? form.child_count : most;
             }
-            if (count == verified->_host_callee_count && entries == verified->_entry_callee_count)
+            // The tables stand for as many of each as the program has. A root of types alone has no function of either
+            // kind, and a host asks for its types' values all the same (AQ762).
+            const bool functions = count == verified->_host_callee_count && entries == verified->_entry_callee_count;
+            if (functions && text_form_count(program) == verified->_checked_form_count && text_child_count(program) == verified->_case_value_count && host_trap_count(program) == verified->_given_trap_count)
             {
                 return true;
             }

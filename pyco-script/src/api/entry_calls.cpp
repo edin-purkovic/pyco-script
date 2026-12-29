@@ -13,13 +13,11 @@ namespace pyco_script
 {
     static function_t _find(const program_t *program, core::string_view_t name, core::string_view_t signature, core::string_view_t shown, bool any_results, reason_t *why)
     {
-        uint32_t length = why != nullptr ? static_cast<uint32_t>(sizeof(why->text)) : 0;
+        core::clipped_t said = api::room_for(why);
+        said.length = said.capacity; // the room there is, then what was written of it
         uint32_t index = 0;
-        bool found = host::find_entry(program != nullptr ? bytecode::program(&program->verified) : nullptr, name, signature, shown, any_results, why != nullptr ? why->text : nullptr, why != nullptr ? &length : nullptr, &index);
-        if (why != nullptr)
-        {
-            why->length = length;
-        }
+        bool found = host::find_entry(program != nullptr ? bytecode::program(&program->verified) : nullptr, name, signature, shown, any_results, said.bytes, why != nullptr ? &said.length : nullptr, &index);
+        api::end_reason(why, &said);
         return found ? function_t{._of = program, ._index = index, ._call = 0} : function_t{};
     }
 

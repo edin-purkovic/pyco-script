@@ -1232,7 +1232,8 @@ namespace pyco_script
     };
 
     // Why a function wasn't found, or a value not made, in its caller's memory: one sentence, cut at a whole character
-    // where it is longer.
+    // where it is longer. Its text is `length` bytes, 507 at most, and a NUL after them; `length` is 0 where nothing
+    // went wrong.
     struct reason_t
     {
         uint32_t length;
@@ -2084,16 +2085,21 @@ namespace pyco_script
         const function_row_t row = typed::row(name, called, options);
         return add_method(module, &row);
     }
-    // A property of a handle: `add_property(scene, "position", position_of, set_position);`, or without its last, one a
-    // script only reads. Its getter reads, `effect_t::reads`, and neither raises a trap; a row says otherwise.
-    template <typename getter> bool add_property(module_t module, const char *name, getter *get)
+    struct property_options_t
     {
-        const property_row_t row = {.name = name, .get = typed::row(name, get, {.effect = effect_t::reads, .traps = {}}), .set = {}};
+        span_t<const host_trap_t> traps; // those that its getter or its setter may raise, and no other
+    };
+    // A property of a handle: `add_property(scene, "position", position_of, set_position);`, or without its setter, one
+    // a script only reads. Its getter reads, `effect_t::reads`, and neither raises a trap but those they are given:
+    // `add_property(scene, "position", position_of, set_position, {.traps = traps});`
+    template <typename getter> bool add_property(module_t module, const char *name, getter *get, const property_options_t &options = {})
+    {
+        const property_row_t row = {.name = name, .get = typed::row(name, get, {.effect = effect_t::reads, .traps = options.traps}), .set = {}};
         return add_property(module, &row);
     }
-    template <typename getter, typename setter> bool add_property(module_t module, const char *name, getter *get, setter *set)
+    template <typename getter, typename setter> bool add_property(module_t module, const char *name, getter *get, setter *set, const property_options_t &options = {})
     {
-        const property_row_t row = {.name = name, .get = typed::row(name, get, {.effect = effect_t::reads, .traps = {}}), .set = typed::row(name, set, {})};
+        const property_row_t row = {.name = name, .get = typed::row(name, get, {.effect = effect_t::reads, .traps = options.traps}), .set = typed::row(name, set, {.effect = {}, .traps = options.traps})};
         return add_property(module, &row);
     }
     // An event, and what is called at each `emit` of it: `add_event(scene, "left", on_left);`. For a host that doesn't

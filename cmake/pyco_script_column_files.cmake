@@ -20,7 +20,8 @@ function(pyco_script_column_files root out)
         "${root}/tools/*.h" "${root}/tools/*.cpp"
         "${root}/benchmarks/*.h" "${root}/benchmarks/*.cpp"
         "${root}/pyco-script/*CMakeLists.txt" "${root}/tests/*CMakeLists.txt" "${root}/cmake/*CMakeLists.txt"
-        "${root}/benchmarks/*CMakeLists.txt")
+        "${root}/benchmarks/*CMakeLists.txt"
+        "${root}/examples/*.h" "${root}/examples/*.cpp" "${root}/examples/*CMakeLists.txt")
     list(APPEND files CMakeLists.txt)
     list(SORT files)
     set(${out} "${files}" PARENT_SCOPE)

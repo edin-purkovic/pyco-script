@@ -51,6 +51,7 @@ namespace pyco_script
         bytecode::holds_t holds; // first, so its place is the program's (compiler.cpp)
         const allocator_t *allocator;
         bytecode::verified_program_t verified;
+        core::array_t<uint8_t> defaults; // of each of its types, by its form: api::HAS_DEFAULT and api::ZERO_DEFAULT
     };
 
     // An execution context: the VM's, and the program its last call ran, whose names and positions its trap reads.
@@ -84,7 +85,8 @@ namespace pyco_script
 
         inline core::clipped_t room_for(reason_t *why)
         {
-            return {.bytes = why != nullptr ? why->text : nullptr, .capacity = why != nullptr ? static_cast<uint32_t>(sizeof(why->text)) : 0, .length = 0, .cut = false};
+            // The last byte is the NUL's, which a host that prints the text by `%s` reads to.
+            return {.bytes = why != nullptr ? why->text : nullptr, .capacity = why != nullptr ? static_cast<uint32_t>(sizeof(why->text)) - 1 : 0, .length = 0, .cut = false};
         }
 
         inline void end_reason(reason_t *why, core::clipped_t *said)
@@ -92,6 +94,7 @@ namespace pyco_script
             if (why != nullptr)
             {
                 why->length = core::finish(said);
+                why->text[why->length] = '\0';
             }
         }
 
@@ -112,9 +115,22 @@ namespace pyco_script
         bool is_together(const vm::context_t &machine, core::clipped_t *said);
         // A type's default over memory that is zero.
         void write_default(const bytecode::verified_program_t *program, uint32_t form, uint8_t *at);
-        // Whether a type, a form of the program's, has a default, and whether that is all zero bytes (own_values.cpp).
-        bool has_default(const bytecode::program_t *block, uint32_t form);
-        bool is_zero_default(const bytecode::program_t *block, uint32_t form);
+        // Whether a type, a form of the program's, has a default, and whether that is all zero bytes: worked out for
+        // every type as the program is made, each from those it holds by value (own_values.cpp). Asked anew, a struct
+        // of two of the one before it would cost twice as much with each level (AQ761).
+        constexpr uint8_t HAS_DEFAULT = 1;
+        constexpr uint8_t ZERO_DEFAULT = 2;
+        [[nodiscard]] bool read_defaults(const allocator_t *allocator, const bytecode::program_t *block, core::array_t<uint8_t> *defaults);
+
+        inline bool has_default(const program_t *program, uint32_t form)
+        {
+            return (program->defaults.data[form] & HAS_DEFAULT) != 0;
+        }
+
+        inline bool is_zero_default(const program_t *program, uint32_t form)
+        {
+            return (program->defaults.data[form] & ZERO_DEFAULT) != 0;
+        }
         // A place of the program's debug info as the header gives it, all zero for none.
         position_t shown_position(const bytecode::program_t *block, const bytecode::debug_position_t &at);
         // Whether a string can be made of the text, or why not.

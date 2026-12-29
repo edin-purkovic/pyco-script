@@ -434,6 +434,7 @@ static const test::case_t CASES[] = {
     {"mutated_examples_end_refused_at_any_allocation", mutated_examples_end_refused_at_any_allocation},
     {"compilations_are_the_same_under_any_map_seed", compilations_are_the_same_under_any_map_seed},
     {"every_program_ends_alike_over_drawn_layouts", every_program_ends_alike_over_drawn_layouts},
+    {"a_host_calls_every_example_alike", a_host_calls_every_example_alike},
     {"every_place_holds_a_type_aligned_to_16", every_place_holds_a_type_aligned_to_16},
     {"a_refusal_over_given_layouts_ends_clean", a_refusal_over_given_layouts_ends_clean},
     {"two_threads_count_one_value", two_threads_count_one_value},

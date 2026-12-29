@@ -69,6 +69,7 @@ void compile_time_runs_end_refused_at_any_allocation(pyco_script::test::context_
 void mutated_examples_end_refused_at_any_allocation(pyco_script::test::context_t *context);
 void compilations_are_the_same_under_any_map_seed(pyco_script::test::context_t *context);
 void every_program_ends_alike_over_drawn_layouts(pyco_script::test::context_t *context);
+void a_host_calls_every_example_alike(pyco_script::test::context_t *context);
 void every_place_holds_a_type_aligned_to_16(pyco_script::test::context_t *context);
 void a_refusal_over_given_layouts_ends_clean(pyco_script::test::context_t *context);
 void two_threads_count_one_value(pyco_script::test::context_t *context);

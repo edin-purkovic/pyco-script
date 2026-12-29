@@ -47,7 +47,7 @@ pyco_script_configure_target(pyco-script-test-host)
 
 # pyco-script-differential: bytecode held to the IR (plans/003 07 R7, R8, R10), codegen's output run by the evaluator
 # against the interpreter, which the spec and codegen suites share; refused in libpyco_script.a as the oracles are.
-add_library(pyco-script-differential STATIC differential/differential.cpp differential/drawn_layouts.cpp differential/refusals.cpp differential/host_bridge.cpp differential/drawn_host.cpp differential/tested_host.cpp differential/each_row.cpp)
+add_library(pyco-script-differential STATIC differential/differential.cpp differential/drawn_layouts.cpp differential/refusals.cpp differential/host_bridge.cpp differential/drawn_host.cpp differential/tested_host.cpp differential/each_row.cpp differential/host_walk.cpp)
 target_include_directories(pyco-script-differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-script-differential PUBLIC pyco-script-interpreter pyco-script-evaluator pyco-script-test-host)
 pyco_script_configure_target(pyco-script-differential)
@@ -143,7 +143,7 @@ pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp host_tes
 # The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.
-pyco_script_add_suite(generator oracle.cpp generator_tests.cpp twin_tests.cpp ../ir/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(generator oracle.cpp generator_tests.cpp twin_tests.cpp walk_tests.cpp ../ir/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The fuzzer's suite (plans/003 10-3): its engine held to the planted targets, the dictionary, the merge and the
 # reducer. The mapped file's case is a ctest entry (pyco-script-fuzzer-crash-leaves-its-input, below, beside the other
 # entries that trap), since its target ends the process.

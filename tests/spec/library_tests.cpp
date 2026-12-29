@@ -7,6 +7,7 @@
 
 #include "differential/differential.h"
 #include "differential/drawn_layouts.h"
+#include "differential/host_walk.h"
 #include "differential/tested_host.h"
 #include "fuzzer/fuzzer.h"
 #include "generator/generator.h"
@@ -919,6 +920,44 @@ void every_program_ends_alike_over_drawn_layouts(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, differ == 0 && over > 40 && held > 40 && draws.raised > 20 && draws.plain > 20);
     core::destroy(&added);
     _destroy_generated(&generated);
+    spec::destroy(&specification);
+}
+
+void a_host_calls_every_example_alike(test::context_t *context)
+{
+    // plans/007-boundary 07-5: every example that compiles, called by a host that knows only what it says of itself.
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    test::random_t random = {.state = test::seed(context)};
+    differential::walk_report_t all = {};
+    uint32_t walked = 0;
+    uint32_t differ = 0;
+    for (uint32_t index = 0; index < specification.examples.count; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
+        for (uint32_t file = 0; file < example.file_count; file++)
+        {
+            const spec::example_file_t &held = specification.files.data[example.first_file + file];
+            PYCO_SCRIPT_REQUIRE(context, core::push(&files, {.path = held.path, .text = held.text}));
+        }
+        if (files.count > 0)
+        {
+            differential::walk_report_t report = {};
+            if (!differential::walk_files(context->allocator, {.data = files.data, .count = files.count}, 4, test::next(&random), &report))
+            {
+                differ++;
+                printf("example %u (#%.*s): %.*s\n%.*s\n", index, static_cast<int>(example.anchor.length), example.anchor.data, static_cast<int>(report.difference.bytes.count), report.difference.bytes.data,
+                       static_cast<int>(example.text.length), example.text.data);
+            }
+            walked += report.entries > 0 ? 1 : 0;
+            differential::add(&all, report);
+            differential::destroy(&report);
+        }
+        core::destroy(&files);
+    }
+    differential::print("pyco-script-spec-tests: a host's walk", walked, all);
+    PYCO_SCRIPT_CHECK(context, differ == 0 && walked > 200 && all.echoed > 1000 && all.spoiled > 100 && all.anothers > 5);
     spec::destroy(&specification);
 }
 

@@ -100,3 +100,6 @@ void an_identity_assertion_reads_its_value_once(pyco_script::test::context_t *co
 void a_program_with_generics_ends_as_its_twin(pyco_script::test::context_t *context);
 void a_program_ends_alike_in_any_order(pyco_script::test::context_t *context);
 void a_pairs_difference_is_seen(pyco_script::test::context_t *context);
+// walk_tests.cpp: a host that calls what each program declares.
+void a_host_calls_every_program_alike(pyco_script::test::context_t *context);
+void the_walk_sees_each_difference(pyco_script::test::context_t *context);

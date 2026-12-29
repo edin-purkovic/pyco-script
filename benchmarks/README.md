@@ -45,9 +45,10 @@ gets.
   (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48), `005-10-baseline.txt` (stage 10's,
   005-10-2b's release build with `_execute` on a 64-byte boundary, AQ329 and AQ340), M4a's kept figures,
   `m4a-baseline.txt` and its switch twin `m4a-baseline-switch.txt` (3245e33's release runners, 12-2, plans/005-data
-  12 R8), and **M4b's, `m4b-baseline.txt` and its switch twin `m4b-baseline-switch.txt`** (006-05-3's release runners
-  at the sizes of 006/05 R8), the newest; a later run is set beside `m4b-baseline.txt`, and the switch runner's beside
-  its twin (`baseline.sh`'s seventh argument names the runner). It is taken by
+  12 R8), M4b's, `m4b-baseline.txt` and its switch twin `m4b-baseline-switch.txt` (006-05-3's release runners at the
+  sizes of 006/05 R8), and **M5's, `m5-baseline.txt`** (007-06-4's release runner), the newest; a later run is set
+  beside `m5-baseline.txt`, and the switch runner's beside M4b's twin, since M5 took none of its own (`baseline.sh`'s
+  seventh argument names the runner). It is taken by
   `tools/verification/baseline.sh`, which writes the file as git stores it, with no carriage return (AQ150), and its
   one-file manifest. One launch is one draw (AQ331, 005-10): it launches the runner five times whole and ten more for
   `fib_iterative` alone, and `baseline_lines.py` writes each kernel's lines from its median launch by its optimized
@@ -55,7 +56,12 @@ gets.
   M4b's stages added `006-01-baseline.txt`, `calls_through`'s lines alone (006-01-2c's release runner), a kernel M4a's
   figures have no line for, held at each window by its ratio to `calls_1` (006/01 R2). A kernel whose slower figure is
   its code's place in memory and not the code, a placement mark, records no line: three of `m4b-baseline.txt`'s are
-  M4a's for that reason, `copied_over`'s, `fib_iterative`'s and, on M4a's VM at the size it has now, `calls_1`'s.
+  M4a's for that reason, `copied_over`'s, `fib_iterative`'s and, on M4a's VM at the size it has now, `calls_1`'s. So
+  does one whose slower figure is the machine's, or whose C++ reference moved by its place: the lines of `words`,
+  `baked`, `shapes` and `shapes_grown` in `m5-baseline.txt` are M4b's, since side by side the two versions took 0.914
+  to 1.011 of the same cycles. A reference in a slow place would make a gain that nobody made. The machine moves
+  between baselines too: over the 38 kernels that both hold, C++'s own least time read about 2.5% higher in M5's at the
+  median, so a kernel's figure beside an earlier baseline's is read with its C++ beside it.
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
   C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.

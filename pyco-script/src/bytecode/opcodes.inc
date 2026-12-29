@@ -387,6 +387,9 @@ PYCO_SCRIPT_OPCODE(store_frame, frame_store, primary, none, scalar, 0, none, non
 PYCO_SCRIPT_OPCODE(load_through, through_load, primary, scalar, address, 0, none, none, none, none, "a = the field of the type in c at b's slot plus the offset")
 PYCO_SCRIPT_OPCODE(store_through, through_store, primary, none, scalar, 0, none, none, none, b, "the field of the type in c at b's slot plus the offset = a")
 PYCO_SCRIPT_OPCODE(address_of, address_of, primary, address, none, 0, none, none, none, none, "a = the address of the frame's slot at the offset")
+// A counted slot let go of where its value ends (plans/007-boundary 07-8): what its record counts released, and the
+// slot zero, as `zero` leaves it, with no reference taken.
+PYCO_SCRIPT_OPCODE(release, frame_release, primary, none, none, 0, none, none, none, none, "the frame's counted slot at the offset, of the record in the first word = zeros, what it counts let go of")
 PYCO_SCRIPT_OPCODE(copy, memory_copy, extended, none, address, 0, none, none, none, a, "a's slot = b's slot, the record's bytes")
 PYCO_SCRIPT_OPCODE(copy_constant, memory_constant, extended, none, address, 0, none, none, none, a, "a's slot = the struct constant the second word names")
 PYCO_SCRIPT_OPCODE(zero, memory_zero, extended, none, address, 0, none, none, none, a, "a's slot = zeros, the record's bytes")

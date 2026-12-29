@@ -559,7 +559,7 @@ namespace pyco_script
         static bool _is_memory(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
-                   format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
+                   format == format_t::frame_release || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
                    format == format_t::memory_case || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures ||
                    format == format_t::interface_make || format == format_t::interface_make_scalar; // their own checks hold their references (006/02)
@@ -8556,6 +8556,30 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(_release_block(&machine, old[0]));
                     break;
                 }
+                case format_t::frame_release:
+                {
+                    // A counted slot let go of (007-boundary 07-8): the slot at its first byte, one of the frame's
+                    // counted run and of the record the row names; what it counts released, and the slot zero.
+                    uint32_t slot = _slot_at(&machine, running, instruction.word);
+                    if (!_assumed(&machine, assumption_t::memory, slot != UINT32_MAX && slot >= running.counted_first && slot - running.counted_first < running.counted_count &&
+                                                                       running.slots.data[slot].place == instruction.word && running.slots.data[slot].record == bytecode::released_record(instruction)))
+                    {
+                        break;
+                    }
+                    uint32_t record = running.slots.data[slot].record;
+                    uint64_t size = _record_size(&machine, record);
+                    if (!_pay(&machine, unpaid_class_t::copied, size) || !_pay_walks(&machine, record, 1))
+                    {
+                        ran = ran_t::refused; // as a zero's (AQ201, AQ204)
+                        break;
+                    }
+                    uint8_t *bytes = machine.memory.data + frame->memory_first + instruction.word;
+                    if (_count(&machine, record, bytes, _counting_t::release))
+                    {
+                        memset(bytes, 0, static_cast<size_t>(size));
+                    }
+                    break;
+                }
                 case format_t::memory_copy:
                 case format_t::memory_zero:
                 case format_t::memory_constant:
@@ -9065,6 +9089,7 @@ namespace pyco_script
             case format_t::function_make:
             case format_t::function_make_captures:
                 return unpaid_t::constant; // two words written (006/01 R1)
+            case format_t::frame_release:
             case format_t::memory_copy:
             case format_t::memory_constant:
             case format_t::memory_zero:

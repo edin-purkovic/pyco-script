@@ -1728,12 +1728,7 @@ namespace pyco_script
                 // A copy of strings whose source slot is read by nothing after it moves them instead (005/05 R2, R19):
                 // a by-value argument's last use among them, its counts unchanged.
                 uint32_t source = state->access_feeds.data[row.first_access + 1];
-                const ir::access_t &from = function->accesses.data[row.first_access + 1];
-                ir::slot_kind_t kind = function->slots.data[from.slot].kind;
-                // A constant read in place is the program's, never moved from (R41).
-                bool dies = from.index_count == 0 && (kind == ir::slot_kind_t::local || kind == ir::slot_kind_t::temporary) && state->slot_constant.data[from.slot] == _NONE &&
-                            state->slot_last.data[from.slot] == state->position.data[instruction];
-                bool moved = row.opcode == ir::opcode_t::move || (dies && ir::holds_strings(state->ir, ir::access_type(state->ir, function, access, &record)) && from.slot != access.slot);
+                bool moved = row.opcode == ir::opcode_t::move || _moves_source(state, row);
                 PYCO_SCRIPT_UNUSED(_record_of(state, ir::access_type(state->ir, function, access, &record), &record));
                 if (!_put(state, {.opcode = moved ? bytecode::opcode_t::move_record : bytecode::opcode_t::copy, .a = _register(state, feed), .b = _register(state, source), .c = 0, .d = 0, .word = record << 8}, row.range))
                 {
@@ -2357,8 +2352,29 @@ namespace pyco_script
             core::clear(&state->rename_pairs);
         }
 
+        // The slots let go of at `instruction` (07-8): after it, or before it where it leads its block.
+        static bool _releases(_function_state_t *state, uint32_t instruction, bool leads)
+        {
+            for (; state->release_next < state->releases.count; state->release_next++)
+            {
+                const _release_t &next = state->releases.data[state->release_next];
+                if (next.instruction != instruction || next.leads != leads)
+                {
+                    break;
+                }
+                uint32_t slot = state->counted_first + next.frame;
+                uint32_t record = state->frame_slots.data[slot];
+                if (!_put(state, {.opcode = bytecode::opcode_t::release, .a = static_cast<uint8_t>(record), .b = static_cast<uint8_t>(record >> 8), .c = static_cast<uint8_t>(record >> 16), .d = 0, .word = state->frame_offsets.data[slot]}, _instruction(state, instruction).range))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         bool _emit(_function_state_t *state)
         {
+            state->release_next = 0;
             const ir::function_t *function = state->function;
             _clear(state);
             state->limited = false;
@@ -2390,6 +2406,10 @@ namespace pyco_script
                 const ir::block_t &row = function->blocks.data[block];
                 state->labels.data[block] = bytecode::here(state->builder);
                 uint32_t first_note = state->notes.count;
+                if (!_releases(state, row.first_instruction, true))
+                {
+                    return false;
+                }
                 for (uint32_t index = 0; index + 1 < row.instruction_count; index++)
                 {
                     // A fused comparison's loads are its branch's, where their registers are reserved.
@@ -2403,7 +2423,7 @@ namespace pyco_script
                     state->emitting_kept = 0;
                     bool emitted = (state->fused.data[instruction] || _loads_for(state, instruction)) && _operation(state, instruction) && _emitted_as_its_form(state, instruction);
                     state->emitting = _NONE;
-                    if (!emitted)
+                    if (!emitted || !_releases(state, instruction, false))
                     {
                         return false;
                     }
@@ -2414,6 +2434,7 @@ namespace pyco_script
                     return false;
                 }
             }
+            PYCO_SCRIPT_ASSERT(state->release_next == state->releases.count, "every slot let go of has its row");
             // The stubs, after the blocks, each its edge's moves and a jump on.
             for (uint32_t index = 0; index < state->stubs.count; index++)
             {

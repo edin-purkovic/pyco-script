@@ -116,6 +116,7 @@ PYCO_SCRIPT_RULE(return_count, "a return gives another number of values than its
 PYCO_SCRIPT_RULE(trap_code, "a trap instruction raises a trap its row does not hold")
 PYCO_SCRIPT_RULE(memory_access, "a load or a store of the frame's memory is not at a field of its type in a memory slot, or a load reads into an enum other than its tag as a uint32, or a store writes into one")
 PYCO_SCRIPT_RULE(address_slot, "an address_of is not at a memory slot's first byte")
+PYCO_SCRIPT_RULE(release_slot, "a release is not at the first byte of one of its function's counted slots, or its record is not that slot's (plans/007-boundary 07-8)")
 PYCO_SCRIPT_RULE(record_index, "a copy, a zeroing or a comparison names no record or a function value's, a comparison one that is or holds an interface value, a copy or a zeroing a span's, a span's make no array's, fixed array's or span's, a struct constant's copy no constant, or a case's make or unpack no payload record an enum lists")
 PYCO_SCRIPT_RULE(constant_place, "a program constant read in place is one with no place: a field of it is held apart, by a reference (plans/006-abstraction 05 R16)")
 PYCO_SCRIPT_RULE(string_condition, "a string comparison names no condition")

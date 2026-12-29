@@ -2857,6 +2857,13 @@ namespace pyco_script
             _zero_counted(callee, memory);
         }
 
+        // A counted slot let go of where its value ends (07-8), and zero.
+        static void _release_slot(const context_t *context, uint32_t record, uint8_t *at)
+        {
+            _count_record(context, record, at, _counting_t::release);
+            memset(at, 0, bytecode::record_layout(context->program, record).size);
+        }
+
         // ---- a trap's message (R28) ---------------------------------------------------------------------------------
 
         static void _free_message(context_t *context)
@@ -5886,6 +5893,10 @@ namespace pyco_script
                     PYCO_SCRIPT_ASSERT(a < frame && b < frame && c < bytecode::TYPE_COUNT, "registers inside the frame and a type (08 R1's 5, 6)");
                     PYCO_SCRIPT_ASSERT(registers[b] != 0, "a reference a slot's address (005/01 R17)");
                 }
+                else if constexpr (F == format_t::frame_release)
+                {
+                    PYCO_SCRIPT_ASSERT(pc[1] < net.memory_size && (pc[0] >> 8) < bytecode::record_count(net.program), "a slot inside its memory and a record (07-8)");
+                }
                 else if constexpr (F == format_t::address_of)
                 {
                     PYCO_SCRIPT_ASSERT(a < frame && pc[1] < net.memory_size, "a register inside the frame and a slot inside its memory (005/01 R17)");
@@ -6617,6 +6628,15 @@ namespace pyco_script
         _store_field(reinterpret_cast<uint8_t *>(registers[_b(word)]) + pc[1], _c<format_t::through_store, page_t::primary>(word, pc), registers[_a(word)]); \
         pc += _WORDS<format_t::through_store, page_t::primary>;                                                                                         \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                          \
+    }
+// A counted slot let go of where its value ends (07-8): a word that is 0 holds nothing, in a record of one.
+#define PYCO_SCRIPT_VM_BODY_frame_release(format, page, result, operands, evaluation, kind, other)            \
+    {                                                                                                         \
+        _check<format_t::frame_release, page_t::primary, type_class_t::none>(net, pc, registers);             \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_bytes(context, word >> 8), CHARGES.byte))               \
+        _release_slot(context, word >> 8, frame->memory + pc[1]);                                             \
+        pc += _WORDS<format_t::frame_release, page_t::primary>;                                               \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 #define PYCO_SCRIPT_VM_BODY_address_of(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                         \

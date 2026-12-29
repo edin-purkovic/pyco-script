@@ -60,6 +60,7 @@ static const test::case_t CASES[] = {
     {"memory_rules_hold_on_their_own_programs", memory_rules_hold_on_their_own_programs},
     {"field_references_hold_their_rules", field_references_hold_their_rules},
     {"an_elements_pins_hold", an_elements_pins_hold},
+    {"a_slot_let_go_of_is_a_counted_one_whole", a_slot_let_go_of_is_a_counted_one_whole},
     {"a_constants_element_pins_nothing", a_constants_element_pins_nothing},
     {"an_elements_holder_is_written", an_elements_holder_is_written},
     {"spans_live_from_their_make_to_their_call", spans_live_from_their_make_to_their_call},

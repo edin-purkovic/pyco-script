@@ -3947,11 +3947,30 @@ namespace pyco_script
             return false;
         }
 
-        // A place's value kept from the evaluation of `next`, unless that can change nothing (005/05: a string read
-        // before its operands are, as a struct's is).
-        static _place_t _kept_from(_builder_t *builder, _place_t place, type_t type, uint32_t next, source::range_t range)
+        // Whether evaluating `next` may write what `node`, before suffix `end` of a postfix, was read from (07-8,
+        // AQ784): of a path, its variable; of anything else read where it stands, any variable.
+        static bool _may_change(const _builder_t *builder, uint32_t node, uint32_t end, uint32_t next)
         {
-            return _changes_nothing(builder, next) ? place : _kept(builder, place, type, range);
+            if (_changes_nothing(builder, next))
+            {
+                return false;
+            }
+            uint32_t name = semantic::path_name(builder->tree, node, end);
+            return name == 0 || _may_write(builder, next, _symbol(builder, name));
+        }
+
+        // The suffixes of a whole node, as `path_name` takes them.
+        static uint32_t _whole_end(const _builder_t *builder, uint32_t node)
+        {
+            return _kind(builder, node) == node_kind_t::postfix ? _count(builder, node) : 1;
+        }
+
+        // The value of `place`, `node`'s before suffix `end`, kept from the evaluation of `next` where that may write
+        // what it was read from (005/05): a value that is kept is a second holder of what it holds, whose next write
+        // copies it whole.
+        static _place_t _kept_from(_builder_t *builder, _place_t place, type_t type, uint32_t node, uint32_t end, uint32_t next, source::range_t range)
+        {
+            return _may_change(builder, node, end, next) ? _kept(builder, place, type, range) : place;
         }
 
         // ---- vectors (005/08) ---------------------------------------------------------------------------------------
@@ -4029,13 +4048,13 @@ namespace pyco_script
             return later ? _kept(builder, place, given, range) : place;
         }
 
-        // Whether evaluating any of `node`'s children from `first` on may change a place read before them: every one
-        // of them, not the next alone, since the operation reads its sources after the last (AQ281).
-        static bool _later_changes(const _builder_t *builder, uint32_t node, uint32_t first, uint32_t count)
+        // Whether evaluating any of `node`'s children from `first` on may change the place `read` gave before them:
+        // every one of them, not the next alone, since the operation reads its sources after the last (AQ281).
+        static bool _later_changes(const _builder_t *builder, uint32_t read, uint32_t node, uint32_t first, uint32_t count)
         {
             for (uint32_t index = first; index < count; index++)
             {
-                if (!_changes_nothing(builder, _child(builder, node, index)))
+                if (_may_change(builder, read, _whole_end(builder, read), _child(builder, node, index)))
                 {
                     return true;
                 }
@@ -4235,7 +4254,7 @@ namespace pyco_script
             }
             else if (_math(builder, _type(builder, _child(builder, node, 0))))
             {
-                vector = _vector_operand(builder, _child(builder, node, 0), _type(builder, _child(builder, node, 0)), _later_changes(builder, node, 1, count > 1 ? 2 : 1), _range(builder, node));
+                vector = _vector_operand(builder, _child(builder, node, 0), _type(builder, _child(builder, node, 0)), _later_changes(builder, _child(builder, node, 0), node, 1, count > 1 ? 2 : 1), _range(builder, node));
             }
             else
             {
@@ -4335,11 +4354,11 @@ namespace pyco_script
             return arguments.node != 0 ? _place(builder, _arguments_node(builder, arguments, index)) : arguments.places[index];
         }
 
-        // Whether evaluating any argument from `first` on may change a place an earlier one gave (AQ281); a made
-        // function's parameters change nothing.
-        static PYCO_SCRIPT_INLINE bool _arguments_change(const _builder_t *builder, const _built_in_arguments_t &arguments, uint32_t first, uint32_t count)
+        // Whether evaluating any argument after `index` may change the place that one gave (AQ281); a made function's
+        // parameters change nothing.
+        static PYCO_SCRIPT_INLINE bool _arguments_change(const _builder_t *builder, const _built_in_arguments_t &arguments, uint32_t index, uint32_t count)
         {
-            return arguments.node != 0 && _later_changes(builder, arguments.suffix, first, count);
+            return arguments.node != 0 && _later_changes(builder, _arguments_node(builder, arguments, index), arguments.suffix, index + 1, count);
         }
 
         // The call's result type, or the made function's.
@@ -4398,7 +4417,7 @@ namespace pyco_script
             _place_t sources[3] = {_no_place(builder), _no_place(builder), _no_place(builder)};
             for (uint32_t index = 0; index < count && index < 3 && !_stopped(builder); index++)
             {
-                sources[index] = _arguments_vector(builder, arguments, index, type, _arguments_change(builder, arguments, index + 1, count), range);
+                sources[index] = _arguments_vector(builder, arguments, index, type, _arguments_change(builder, arguments, index, count), range);
             }
             opcode_t opcode = opcode_t::vector_absolute;
             switch (built_in)
@@ -5224,7 +5243,7 @@ namespace pyco_script
             type_t type = builder->ir->string_type;
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
             source::range_t range = _token_range(builder, written);
-            _place_t places[3] = {into, _kept_from(builder, _place(builder, _child(builder, node, 0)), type, _child(builder, node, 1), range), _no_place(builder)};
+            _place_t places[3] = {into, _kept_from(builder, _place(builder, _child(builder, node, 0)), type, _child(builder, node, 0), _whole_end(builder, _child(builder, node, 0)), _child(builder, node, 1), range), _no_place(builder)};
             places[2] = _place(builder, _child(builder, node, 1));
             _emit_places(builder, opcode_t::string_join, nullptr, 0, nullptr, 0, 0, range, places, 3);
             for (uint32_t index = 2; index < _count(builder, node) && !_stopped(builder); index++)
@@ -6815,14 +6834,14 @@ namespace pyco_script
             {
                 // A float vector's `==` by IEEE per component, and `!=` its `not` (005/08 R1), a `quat`'s and a
                 // matrix's likewise (08-2); an int vector's is its bytes', `equal_structures`'.
-                _place_t compared[2] = {_kept_from(builder, _place(builder, _child(builder, node, 0)), type, _child(builder, node, 1), range), _no_place(builder)};
+                _place_t compared[2] = {_kept_from(builder, _place(builder, _child(builder, node, 0)), type, _child(builder, node, 0), _whole_end(builder, _child(builder, node, 0)), _child(builder, node, 1), range), _no_place(builder)};
                 compared[1] = _place(builder, _child(builder, node, 1));
                 uint32_t made = _emit_places(builder, opcode_t::vector_equal, nullptr, 0, &TYPE_BOOL, 1, 0, range, compared, 2);
                 value_t equal = made == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, made).first_result};
                 return _token(builder, written) == token_kind_t::bang_equal ? _unary_operation(builder, opcode_t::logic_not, equal, TYPE_BOOL, range) : equal;
             }
             _place_t left = _place(builder, _child(builder, node, 0));
-            _place_t places[2] = {is_span(builder->ir, type) ? left : is_string(builder->ir, type) ? _kept_from(builder, left, type, _child(builder, node, 1), range) : _kept(builder, left, type, range), _no_place(builder)};
+            _place_t places[2] = {is_span(builder->ir, type) ? left : _kept_from(builder, left, type, _child(builder, node, 0), _whole_end(builder, _child(builder, node, 0)), _child(builder, node, 1), range), _no_place(builder)};
             places[1] = _place(builder, _child(builder, node, 1));
             opcode_t opcode = _token(builder, written) == token_kind_t::bang_equal ? opcode_t::not_equal_structures : opcode_t::equal_structures;
             switch (_token(builder, written))
@@ -8086,10 +8105,10 @@ namespace pyco_script
 
         // A call of a script function (05): each argument left to right, then the call, then each write-back assigned
         // to its variable or stored into its field (R4). A scalar `&mutable` argument is its variable's value, or its
-        // field's, read; a struct argument is a place (005/01 R5): the caller's own for `&` and `&mutable`, a
-        // temporary copy for one by value; and each struct result goes to a temporary of its own, the call's places
-        // the struct parameters' in order, then the results'. Its declared results: the scalars' values consecutive,
-        // and the structs' temporaries.
+        // field's, read; a struct argument is a place (005/01 R5): the caller's own for `&` and `&mutable`, and for one
+        // by value unless the call may write it, or a host is given it, when it is a temporary copy (07-8); and each
+        // struct result goes to a temporary of its own, the call's places the struct parameters' in order, then the
+        // results'. Its declared results: the scalars' values consecutive, and the structs' temporaries.
         PYCO_SCRIPT_NOINLINE static _values_t _call(_builder_t *builder, source::range_t range, uint32_t callee, uint32_t arguments, const _receiver_t *receiver)
         {
             // A declaration's slot for the one struct result, taken before anything is built, the function value and
@@ -8277,7 +8296,13 @@ namespace pyco_script
                 if (is_structure(types[argument]))
                 {
                     _place_t place = _place(builder, path);
-                    if (modes[argument] == semantic::parameter_mode_t::value)
+                    if (modes[argument] == semantic::parameter_mode_t::value && !hosts)
+                    {
+                        // No callee writes its parameter, so it reads the value where it stands (07-8), but for one
+                        // that the call may write meanwhile, by another argument or its receiver.
+                        place = receiver_written || _may_change(builder, path, _whole_end(builder, path), arguments) ? _kept(builder, place, types[argument], _range(builder, written)) : place;
+                    }
+                    else if (modes[argument] == semantic::parameter_mode_t::value)
                     {
                         _place_t copy = _temporary(builder, types[argument]);
                         _copy(builder, copy, place, _range(builder, written));
@@ -9618,7 +9643,7 @@ namespace pyco_script
             uint32_t first = _child(builder, suffix, 0);
             uint32_t last = _child(builder, suffix, 1);
             _place_t text = _prefix_place(builder, node, end - 1, type);
-            text = _changes_nothing(builder, first) && _changes_nothing(builder, last) ? text : _kept(builder, text, type, range);
+            text = _may_change(builder, node, end - 1, first) || _may_change(builder, node, end - 1, last) ? _kept(builder, text, type, range) : text;
             value_t offsets[2] = {_value(builder, first), {0}};
             offsets[1] = _value(builder, last);
             _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, type), text};
@@ -10202,7 +10227,7 @@ namespace pyco_script
             uint32_t key_node = _child(builder, suffix, 0);
             _place_t places[3] = {destination.slot != 0 ? destination : _temporary(builder, _optional_of(builder, semantic::map_value(&model->types, checked))), {}, {}};
             uint32_t place_count = 1;
-            places[place_count++] = _kept_from(builder, _prefix_place(builder, node, end - 1, map), map, key_node, range);
+            places[place_count++] = _kept_from(builder, _prefix_place(builder, node, end - 1, map), map, node, end - 1, key_node, range);
             value_t operands[1] = {};
             uint32_t operand_count = 0;
             _map_part(builder, key_node, map_key(builder->ir, map), places, &place_count, operands, &operand_count);
@@ -10279,7 +10304,7 @@ namespace pyco_script
             bool in_place = !span && end > 2 && _through_element(builder, node, end - 1) && (_folded_to(builder, node, end - 1) != 0 || _indexes_change_nothing(builder, node, end));
             _place_t place = span ? _prefix_place(builder, node, end - 1, array)
                              : in_place ? _written_place(builder, node, end - 1, nullptr, false, true)
-                                        : _kept_from(builder, _prefix_place(builder, node, end - 1, array), array, index_node, range);
+                                        : _kept_from(builder, _prefix_place(builder, node, end - 1, array), array, node, end - 1, index_node, range);
             value_t index = _value(builder, index_node);
             if (span && is_structure(element))
             {
@@ -10326,7 +10351,7 @@ namespace pyco_script
             uint32_t first = _child(builder, suffix, 0);
             uint32_t last = _child(builder, suffix, 1);
             _place_t source = _prefix_place(builder, node, end - 1, array);
-            source = _changes_nothing(builder, first) && _changes_nothing(builder, last) ? source : _kept(builder, source, array, range);
+            source = _may_change(builder, node, end - 1, first) || _may_change(builder, node, end - 1, last) ? _kept(builder, source, array, range) : source;
             value_t bounds[2] = {_value(builder, first), {0}};
             bounds[1] = _value(builder, last);
             _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, array), source};
@@ -10378,7 +10403,7 @@ namespace pyco_script
             PYCO_SCRIPT_UNUSED(found); // checked by the assert only
             type_t array = _lowered(model, builder->ir, made);
             _place_t source = _prefix_place(builder, node, end - 1, fixed);
-            source = _changes_nothing(builder, first) && _changes_nothing(builder, last) ? source : _kept(builder, source, fixed, range);
+            source = _may_change(builder, node, end - 1, first) || _may_change(builder, node, end - 1, last) ? _kept(builder, source, fixed, range) : source;
             value_t bounds[2] = {};
             _wide_bounds(builder, suffix, range, bounds);
             _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, array), source};
@@ -10636,7 +10661,7 @@ namespace pyco_script
                 }
                 else if (place_count < 3)
                 {
-                    places[place_count++] = _arguments_vector(builder, arguments, index, _arguments_type(builder, arguments, index), _arguments_change(builder, arguments, index + 1, count), range);
+                    places[place_count++] = _arguments_vector(builder, arguments, index, _arguments_type(builder, arguments, index), _arguments_change(builder, arguments, index, count), range);
                 }
             }
             if (_stopped(builder))
@@ -10714,7 +10739,7 @@ namespace pyco_script
                 else if (place_count < 3)
                 {
                     _place_t place = _arguments_place(builder, arguments, index);
-                    places[place_count++] = _arguments_change(builder, arguments, index + 1, count) ? _kept(builder, place, given, range) : place;
+                    places[place_count++] = _arguments_change(builder, arguments, index, count) ? _kept(builder, place, given, range) : place;
                 }
             }
             if (_stopped(builder))
@@ -10765,7 +10790,7 @@ namespace pyco_script
             _place_t places[4] = {_no_place(builder), _no_place(builder), _no_place(builder), _no_place(builder)};
             for (uint32_t index = 0; index < count && index < 3 && !_stopped(builder); index++)
             {
-                places[index + 1] = _arguments_vector(builder, arguments, index, vector, _arguments_change(builder, arguments, index + 1, count), range);
+                places[index + 1] = _arguments_vector(builder, arguments, index, vector, _arguments_change(builder, arguments, index, count), range);
             }
             switch (built_in)
             {
@@ -11968,7 +11993,7 @@ namespace pyco_script
                 if (is_structure(key))
                 {
                     parts.key_place = _place(builder, written);
-                    bool changes = _count(builder, names) > 1 || _later_changes(builder, expressions, 0, _count(builder, expressions));
+                    bool changes = _count(builder, names) > 1 || _later_changes(builder, written, expressions, 0, _count(builder, expressions));
                     parts.key_place = changes ? _kept(builder, parts.key_place, key, _range(builder, written)) : parts.key_place;
                 }
                 else
@@ -12281,7 +12306,7 @@ namespace pyco_script
             }
             else
             {
-                current = _kept_from(builder, base, type, value, _range(builder, target));
+                current = _kept_from(builder, base, type, target, _whole_end(builder, target), value, _range(builder, target));
             }
             bool vector = _math(builder, _type(builder, value));
             _place_t right = vector ? _place(builder, value) : _no_place(builder);

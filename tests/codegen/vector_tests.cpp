@@ -231,19 +231,15 @@ function 0 shade (address, address) -> (), frame 5, memory 12
      8  address_of r2, [frame + 0]
     10  copy r1, r2, record 0
     12  return_values r0, 0
-function 1 main () -> (float32, float32, float32), frame 3, memory 24
+function 1 main () -> (float32, float32, float32), frame 3, memory 12
   slot 0: memory, record 0 at 0
-  slot 1: memory, record 0 at 12
-     0  address_of r0, [frame + 0]
-     2  constant_address r1, struct constant 2 in place
-     4  copy r0, r1, record 0
-     6  address_of r0, [frame + 0]
-     8  address_of r1, [frame + 12]
-    10  call 0 shade, r0, 2 in, 0 out
-    12  load_frame r0, float32 [frame + 12]
-    14  load_frame r1, float32 [frame + 16]
-    16  load_frame r2, float32 [frame + 20]
-    18  return_values r0, 3
+     0  constant_address r0, struct constant 2 in place
+     2  address_of r1, [frame + 0]
+     4  call 0 shade, r0, 2 in, 0 out
+     6  load_frame r0, float32 [frame + 0]
+     8  load_frame r1, float32 [frame + 4]
+    10  load_frame r2, float32 [frame + 8]
+    12  return_values r0, 3
 )text";
     PYCO_SCRIPT_CHECK(context, disassembles_as(context, TEXT, true, LISTING, "clamp(color, 0.0, 1.0)"));
     PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "clamp(color, 0.0, 1.0)"));

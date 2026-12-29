@@ -50,6 +50,13 @@ static instruction_t _sample(opcode_t opcode)
         instruction.c = 0x12;
         instruction.word = 0x80000001;
         break;
+    case format_t::frame_release:
+        // A record in the first word's three bytes (007-boundary 07-8).
+        instruction.a = 0x56;
+        instruction.b = 0x34;
+        instruction.c = 0x12;
+        instruction.word = 0x7FFFFFF8;
+        break;
     case format_t::call_function:
         // `d` in the low byte, the signature above it (006/01 R1).
         instruction.a = 11;
@@ -393,6 +400,7 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, UINT32_MAX};
     case format_t::through_load:
     case format_t::through_store:
+    case format_t::frame_release:
         return {true, true, true, 2, UINT32_MAX};
     case format_t::address_of:
     case format_t::memory_constant:
@@ -632,6 +640,8 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::load_through, .a = 1, .b = 2, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 4}, "2", "1", -1},
         {{.opcode = opcode_t::store_through, .a = 1, .b = 2, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 4}, "12", "", -1},
         {{.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8}, "", "1", -1},
+        // A slot let go of names its record in the first word: none of those bytes is a register (007-boundary 07-8).
+        {{.opcode = opcode_t::release, .a = 1, .b = 2, .c = 3, .d = 0, .word = 8}, "", "", -1},
         {{.opcode = opcode_t::copy, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
         {{.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
         {{.opcode = opcode_t::constant_address, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "", "1", -1},

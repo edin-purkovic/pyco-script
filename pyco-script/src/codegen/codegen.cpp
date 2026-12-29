@@ -23,6 +23,14 @@ namespace pyco_script
             core::destroy(&state->fused);
             core::destroy(&state->dropped);
             core::destroy(&state->unzeroed);
+            core::destroy(&state->counted_live);
+            core::destroy(&state->counted_quiet);
+            core::destroy(&state->counted_meets);
+            core::destroy(&state->begins_way);
+            core::destroy(&state->quiet_words);
+            core::destroy(&state->slot_root);
+            core::destroy(&state->access_ends);
+            core::destroy(&state->releases);
             core::destroy(&state->slot_constant);
             core::destroy(&state->constant_writer);
             core::destroy(&state->feeds);
@@ -138,6 +146,15 @@ namespace pyco_script
                     .fused = {.allocator = allocator},
                     .dropped = {.allocator = allocator},
                     .unzeroed = {.allocator = allocator},
+                    .counted_live = {.allocator = allocator},
+                    .counted_quiet = {.allocator = allocator},
+                    .counted_meets = {.allocator = allocator},
+                    .begins_way = {.allocator = allocator},
+                    .slot_root = {.allocator = allocator},
+                    .access_ends = {.allocator = allocator},
+                    .releases = {.allocator = allocator},
+                    .release_next = 0,
+                    .quiet_words = {.allocator = allocator},
                     .slot_constant = {.allocator = allocator},
                     .constant_writer = {.allocator = allocator},
                     .feeds = {.allocator = allocator},
@@ -395,8 +412,10 @@ namespace pyco_script
         //   temporary, and a comparison of a switch chain, four; at each result a move out and its break, two; at each
         //   access its `address_of` and an `address_field` for each step of its path; at each edge argument a move, a
         //   break and a constant's load, three; at each edge a stub's jump and a conditional, two, and a loop's hoisted
-        //   constants, at most every constant of the function; at each block two; and the return's moves of the frame's
-        //   results; every instruction at most two words;
+        //   constants, at most every constant of the function; at each block two; the return's moves of the frame's
+        //   results; at each access a `release` after it, and one at the merge and one at the continue target of each
+        //   region it is in (`_counted_meetings`), and at each block _WAY_RELEASES; every instruction at most two
+        //   words;
         // - bytes: a function's record (28 words), its types and modes, a constant (8 bytes) and a debug entry (32) for
         //   each instruction, its code, its switch tables (a header of three words and at most four entries a case,
         //   the default among them), its name with its module's path, its name index's word, and a slot (12 bytes) for
@@ -422,6 +441,22 @@ namespace pyco_script
             return uint64_t{function->values.count} + function->operands.count + function->accesses.count + window + _parameters_and_results(function) + 2;
         }
 
+        // The regions within one another, at most, the function's own not among them.
+        static uint64_t _deepest_region(const ir::function_t *function)
+        {
+            uint64_t deepest = 0;
+            for (uint32_t index = 0; index < function->regions.count; index++)
+            {
+                uint64_t depth = 0;
+                for (uint32_t region = index; region != 0; region = function->regions.data[region].parent)
+                {
+                    depth++;
+                }
+                deepest = depth > deepest ? depth : deepest;
+            }
+            return deepest;
+        }
+
         static uint64_t _instructions_bound(const ir::function_t *function)
         {
             uint64_t constants = 0;
@@ -439,7 +474,8 @@ namespace pyco_script
             {
                 paths += 1 + uint64_t{function->accesses.data[access].index_count};
             }
-            return 3 * uint64_t{function->instructions.count} + 4 * uint64_t{function->operands.count} + 2 * results + paths + 3 * uint64_t{function->arguments.count} +
+            uint64_t releases = uint64_t{function->accesses.count} * (1 + 2 * _deepest_region(function)) + _WAY_RELEASES * uint64_t{function->blocks.count};
+            return 3 * uint64_t{function->instructions.count} + 4 * uint64_t{function->operands.count} + 2 * results + paths + releases + 3 * uint64_t{function->arguments.count} +
                    uint64_t{function->edges.count} * (2 + constants) + 2 * uint64_t{function->blocks.count} + 2 * _parameters_and_results(function) + 8;
         }
 

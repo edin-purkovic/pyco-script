@@ -383,8 +383,9 @@ void a_constants_expression_meets_a_functions_limits(test::context_t *context)
     // walk, at the expression, its note naming the constant's compile-time program; the final program, whose constant
     // is its value, never meets them. E9909: an outer call's 199 arguments live while an inner call's 200 are made.
     // E9916: two values of a 2^30-byte struct live at once. E9917: 170 calls nested, each holding 199 struct values
-    // live while the next is made. (E9910 needs parameters or results the made function cannot have; E9908 and E9912
-    // are a function's too, the design note's list giving why no case reaches them.)
+    // that calls gave, live while the next is made (one a constant holds is read where it stands, 007/07-8). (E9910
+    // needs parameters or results the made function cannot have; E9908 and E9912 are a function's too, the design
+    // note's list giving why no case reaches them.)
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
     bool written = core::append(&text, core::text("wide :: function("));
     for (uint32_t index = 0; index < 200; index++)
@@ -415,15 +416,15 @@ void a_constants_expression_meets_a_functions_limits(test::context_t *context)
         written = written && core::append(&nested, core::text("take("));
         for (uint32_t index = 0; index < 199; index++)
         {
-            written = written && core::append(&nested, core::text("s{ .x = 1 }, "));
+            written = written && core::append(&nested, core::text("made(1), "));
         }
     }
-    written = written && core::append(&nested, core::text("s{ .x = 1 }"));
+    written = written && core::append(&nested, core::text("made(1)"));
     for (uint32_t level = 0; level < 170; level++)
     {
         written = written && core::append(&nested, core::text(")"));
     }
-    written = written && core::append(&nested, core::text(".x\n\nmain :: function() int {\n    return N\n}\n")) && core::append_byte(&nested, '\0');
+    written = written && core::append(&nested, core::text(".x\n\nmain :: function() int {\n    return N\n}\n\nmade :: function(n int) s {\n    return s{ .x = n }\n}\n")) && core::append_byte(&nested, '\0');
     PYCO_SCRIPT_REQUIRE(context, written);
     struct limited_t
     {

@@ -193,6 +193,23 @@ namespace pyco_script
 
         struct _moves_t;
 
+        // A counted frame slot let go of (07-8): after the row of `instruction`, or before it where it leads a block.
+        struct _release_t
+        {
+            uint32_t instruction;
+            uint32_t frame; // its place among the frame's counted slots
+            bool leads;
+        };
+
+        // What an access is to its counted slot: the last of its value, and one that leaves it held for a row that can
+        // tell.
+        constexpr uint8_t _ENDS_VALUE = 1;
+        constexpr uint8_t _ENDS_HELD = 2;
+
+        // The slots a way lets go of as it begins, at most: a way that reads nothing of what was bound before it lets
+        // go of it at once, and the rows of many ways beside many slots stay linear in the ways.
+        constexpr uint32_t _WAY_RELEASES = 8;
+
         // R7's tests in existing rows (expansion.cpp, plans/005-data 04 R16): whether a function holds one, and a copy
         // of it with each rewritten, from `allocator`, which ir::_destroy_body frees. False when an allocator refused.
         bool _has_tests(const ir::function_t *function);
@@ -200,7 +217,7 @@ namespace pyco_script
 
         // What an IR operation does to the memory slots its accesses name, for the entry's zeroing (plans/005-data 06
         // R41): a closed table with every operation listed, which a case holds to operations.inc; `unlisted`, an
-        // operation with no entry, is taken to write every slot it names. `_entry_zeros` drops a `zero` on its word,
+        // operation with no entry, is taken to write every slot it names. `_counted_slots` drops a `zero` on its word,
         // so an effect weaker than the operation's is a miscompile, never a cost (AQ291: a map's key read out as
         // `reads` kept a slot's bit clear and dropped the zero of the slot sharing it); it asserts every whole write
         // the IR's verifier counts (ir::writes_slot_whole) to be a write or a zeroing here.
@@ -261,6 +278,20 @@ namespace pyco_script
             bool drops_entry_zeros;
             core::array_t<uint8_t> dropped;
             core::array_t<uint64_t> unzeroed;
+            // The counted slots let go of (plans/007-boundary 07-8): each block's bits at its start, a frame slot of
+            // the run live, or `quiet`, written whole or its frame left before a row that could tell it is still held;
+            // each access's ends of its slot (`_ENDS_VALUE`, `_ENDS_HELD`); and the releases, in the rows' order.
+            core::array_t<uint64_t> counted_live;
+            core::array_t<uint64_t> counted_quiet;
+            // The slots each block may let go of as it begins, where the ways of a region that reads them meet; and
+            // whether it is one of the ways a branch or a switch goes, which may let go of any, WAY_RELEASES at most.
+            core::array_t<uint64_t> counted_meets;
+            core::array_t<uint8_t> begins_way;
+            core::array_t<uint32_t> slot_root; // an element's, a span's or a function value's slot: what it is made of
+            core::array_t<uint8_t> access_ends;
+            core::array_t<_release_t> releases;
+            uint32_t release_next; // the emission's place in `releases`
+            core::array_t<uint32_t> quiet_words; // `_counted_lives`' scratch: the words with a bit set since the last cleared
             // Constants read in place (R41, plans/006-abstraction 05 R16), at the optimized level: an IR temporary
             // written once, whole, by a `copy_constant` of a constant with a place, and then only read, is no frame
             // slot, its `copy_constant` emits nothing and each read takes the constant's `constant_address`. A
@@ -401,6 +432,7 @@ namespace pyco_script
         _function_state_t _make_state(const allocator_t *allocator, uint64_t map_seed);
         void _destroy_state(_function_state_t *state);
 
+        bool _moves_source(const _function_state_t *state, const ir::instruction_t &row);
         bool _value_is_constant(const _function_state_t *state, uint32_t value);
         // Whether a fixed array's scalar load or store has a constant index inside the array (005/06-2b): it is folded
         // to an offset, `load_through` or `store_through` at the element through the array's reference, the verifier

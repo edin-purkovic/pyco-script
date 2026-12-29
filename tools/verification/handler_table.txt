@@ -81,7 +81,7 @@ bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,
 constant_address 0 0 0 counted,entries,states
 convert_checked_signed_to_uint32 0 0 0 baked,built,hash,sorted,sorted_by,states
 convert_signed_to_float32 0 0 0 matrices,nbody,particles,shapes
-copy 3 0 1 counted,entries,matrices,nbody,particles,states        # since 1a6e633 (1d): stack 0 (better, held), adrp 1
+copy 3 0 1 entries,matrices,nbody,particles,states        # since 1a6e633 (1d): stack 0 (better, held), adrp 1
 copy_constant 3 0 0 batches,built,constants
 divide_int64 0 0 0 collatz
 fixed_load 1 0 0 arrays,baked
@@ -106,7 +106,8 @@ wrapping_add_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
 wrapping_multiply_uint32 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,words
-zero 2 0 0 built,matrices,nbody,particles,shapes,sorted,sorted_by,states
+release 2 0 0 built,hosted                                  # 007/07-8: as `zero`, its record's one count let go of or walked, each out of line
+zero 2 0 0 matrices,nbody,particles,shapes,sorted,sorted_by,states
 
 # The vector rows: the eleven run in place (vm.cpp's `_vector_in_place`) and the matrix products out of line.
 matrix_multiply 1 0 0 matrices                            # absent at dd85112; one call, `_vector_rows` (AQ285)

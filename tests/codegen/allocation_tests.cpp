@@ -87,6 +87,96 @@ void entry_zeros_stand_in_for_zero_rows(test::context_t *context)
     }
 }
 
+// 07-8 (AQ784): the `release` rows of each program at O0 and optimized. A counted slot is let go of after the row that
+// reads it last, or, where one way reads it and another doesn't, where the ways meet, and by no row where the frame, a
+// copy or a later write lets go of it before anything can tell.
+static const _shape_t RELEASES[] = {
+    {"a result read before the array it shares grows", "filled :: function(n int) []int {\n    xs := []int{}\n    for i in 0 ..< n {\n        xs.push(i)\n    }\n    return xs\n}\n\nsame :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := filled(4)\n    t := 0\n    for i in 0 ..< 3 {\n        t += same(xs).length()\n        xs.push(i)\n    }\n    return t\n}\n", 1, 1}, // after its length, since the push can tell
+    {"the array grown first", "filled :: function(n int) []int {\n    xs := []int{}\n    for i in 0 ..< n {\n        xs.push(i)\n    }\n    return xs\n}\n\nsame :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := filled(4)\n    t := 0\n    for i in 0 ..< 3 {\n        xs.push(i)\n        t += same(xs).length()\n    }\n    return t\n}\n", 1, 1}, // the next turn's push can tell
+    {"a result that nothing reads", "filled :: function(n int) []int {\n    xs := []int{}\n    for i in 0 ..< n {\n        xs.push(i)\n    }\n    return xs\n}\n\nsame :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := filled(4)\n    t := 0\n    for i in 0 ..< 3 {\n        _ = same(xs)\n        xs.push(i)\n    }\n    return t\n}\n", 1, 1}, // after the call
+    {"a result read before the frame ends", "filled :: function(n int) []int {\n    xs := []int{}\n    for i in 0 ..< n {\n        xs.push(i)\n    }\n    return xs\n}\n\nsame :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := filled(4)\n    t := 0\n    t += same(xs).length()\n    return t\n}\n", 0, 0}, // the frame lets go of both
+    {"a text written over before a row that can tell", "main :: function() int {\n    t := 0\n    for i in 0 ..< 3 {\n        s := \"\"\n        t += s.length()\n    }\n    return t\n}\n", 0, 0}, // the next turn's zero writes over it
+    {"a value read on one way of two", "filled :: function(n int) []int {\n    xs := []int{}\n    for i in 0 ..< n {\n        xs.push(i)\n    }\n    return xs\n}\n\nsame :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := filled(4)\n    t := 0\n    for i in 0 ..< 3 {\n        ys := same(xs)\n        if i == 1 {\n            t += ys.length()\n        } else {\n            t += 1\n        }\n        xs.push(i)\n    }\n    return t\n}\n", 2, 2}, // after its length, and where the ways meet
+    {"a value read on one way of a loop left early", "filled :: function(n int) []int {\n    xs := []int{}\n    for i in 0 ..< n {\n        xs.push(i)\n    }\n    return xs\n}\n\nsame :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := filled(4)\n    t := 0\n    for i in 0 ..< 3 {\n        ys := same(xs)\n        if i == 1 { break }\n        t += ys.length()\n    }\n    xs.push(9)\n    t += xs.length()\n    return t\n}\n", 2, 2}, // after its length, and past the loop
+    {"a copy at its last reading", "filled :: function(n int) []int {\n    xs := []int{}\n    for i in 0 ..< n {\n        xs.push(i)\n    }\n    return xs\n}\n\nsame :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := filled(4)\n    t := 0\n    ys := same(xs)\n    zs := ys\n    xs.push(1)\n    t += zs.length() + xs.length()\n    return t\n}\n", 0, 0}, // the copy moves it
+};
+
+void a_slot_is_let_go_of_where_its_value_ends(test::context_t *context)
+{
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RELEASES); index++)
+    {
+        const _shape_t &shape = RELEASES[index];
+        uint32_t o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::release);
+        uint32_t optimized = opcodes_in(context, shape.text, true, bytecode::opcode_t::release);
+        if (o0 != shape.o0 || optimized != shape.optimized)
+        {
+            printf("%s: %u releases at O0 and %u optimized, %u and %u expected\n", shape.name, o0, optimized, shape.o0, shape.optimized);
+        }
+        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && runs_alike(context, shape.text, shape.name));
+    }
+    // The row as it is written: after the length, the last reading, and before the push.
+    const char *const TEXT = "same :: function(xs []int) []int {\n    return xs\n}\n\nmain :: function() int {\n    xs := [1, 2]\n    n := same(xs).length()\n    xs.push(n)\n    return xs.length()\n}\n";
+    const char *const LISTING = R"text(record 0: array of int32
+struct constant 0: record 0, 01 00 00 00 00 00 00 00
+array 0: int32 x2, 01 00 00 00 02 00 00 00
+text form 0: array []int, record 0: form 1
+text form 1: scalar, int32
+callable main: forms 1
+callable same: forms 0, 0
+function 0 same (address, address) -> (), frame 2
+  slot 0: parameter 0, record 0
+  slot 1: result 0, record 0
+     0  copy r1, r0, record 0
+     2  return_values r0, 0
+function 1 main () -> (int32), frame 2, memory 16, counted slots 0 to 1
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 0 at 8
+     0  address_of r0, [frame + 0]
+     2  copy_constant r0, struct constant 0
+     4  address_of r0, [frame + 0]
+     6  address_of r1, [frame + 8]
+     8  call 0 same, r0, 2 in, 0 out
+    10  address_of r0, [frame + 8]
+    12  array_length r0, r0
+    13  release [frame + 8], record 0
+    15  address_of r1, [frame + 0]
+    17  array_push r1, r0, int32
+    18  address_of r0, [frame + 0]
+    20  array_length r0, r0
+    21  return_values r0, 1
+)text";
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, TEXT, true, LISTING, "a result let go of before its array grows"));
+}
+
+// 07-8 (AQ784): the `copy` rows of each program at O0 and optimized. A value is kept from what is evaluated after it
+// only where that may write its own variable, by a `&mutable` argument or a `mutable` method; and an argument by value
+// is read where it stands but for one the call may write.
+static const _shape_t KEPT[] = {
+    {"an index by a call that reads its array", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return xs[size(xs) - 1]\n}\n", 0, 0}, // nothing writes xs meanwhile
+    {"an index by a call that writes another", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return xs[bump(&mutable ys) - 4]\n}\n", 0, 0}, // ys is not xs
+    {"an index by a call that writes its array", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return xs[bump(&mutable xs) - 3]\n}\n", 1, 1}, // xs as it was before the call
+    {"two arrays compared", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return if xs == ys then 1 else 0\n}\n", 0, 0}, // a name's reading writes nothing
+    {"an array compared with one a call makes of it", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return if ys == ys[0 ..< bump(&mutable ys) - 1] then 1 else 0\n}\n", 2, 2}, // the left, and the slice's own
+    {"an argument by value", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return both(xs, size(xs))\n}\n", 0, 0}, // read where it stands
+    {"an argument by value beside a write of another", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return both(xs, bump(&mutable ys))\n}\n", 0, 0}, // ys is not xs
+    {"an argument by value beside a write of its own", "size :: function(xs []int) int {\n    return xs.length()\n}\n\nbump :: function(&mutable xs []int) int {\n    xs.push(1)\n    return xs.length()\n}\n\nboth :: function(xs []int, n int) int {\n    return xs.length() * 10 + n\n}\n\nmain :: function() int {\n    xs := [4, 2, 3]\n    ys := [4, 2, 3, 5]\n    return both(xs, bump(&mutable xs))\n}\n", 1, 1}, // xs as it was before the call
+};
+
+void a_value_is_kept_only_from_a_write_of_its_own(test::context_t *context)
+{
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(KEPT); index++)
+    {
+        const _shape_t &shape = KEPT[index];
+        uint32_t o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::copy);
+        uint32_t optimized = opcodes_in(context, shape.text, true, bytecode::opcode_t::copy);
+        if (o0 != shape.o0 || optimized != shape.optimized)
+        {
+            printf("%s: %u copies at O0 and %u optimized, %u and %u expected\n", shape.name, o0, optimized, shape.o0, shape.optimized);
+        }
+        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && runs_alike(context, shape.text, shape.name));
+    }
+}
+
 // AQ774: the `copy_constant` rows of each program, one struct literal in it, at O0 and optimized. A literal writes its
 // type's default only where it leaves out a field whose default isn't zero.
 #define UNIT "unit :: struct { hp int = 100, steps int, rank int = 7 }\n\nf :: function(n int) unit {\n    return "
@@ -385,14 +475,34 @@ void a_hint_past_r127_is_taken_only_when_free(test::context_t *context)
 
 void a_dying_string_is_moved_and_a_living_one_copied(test::context_t *context)
 {
-    // plans/005-data 05 R2, R19: a by-value string argument is the caller's temporary, filled by a copy; where the
-    // argument's own slot is read by nothing after the call, the copy is a move, its count unchanged, and where it is
-    // read after, a copy. Each runs alike on bytecode.
-    const char *dies = "echo :: function(text string) int {\n    return text.length()\n}\n\nmain :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    return echo(word)\n}\n";
-    const char *lives = "echo :: function(text string) int {\n    return text.length()\n}\n\nmain :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    return echo(word) + word.length()\n}\n";
-    PYCO_SCRIPT_CHECK(context, runs_alike(context, dies, "a string dying at its call") && runs_alike(context, lives, "a string read after its call"));
-    PYCO_SCRIPT_CHECK(context, opcodes_in(context, dies, false, bytecode::opcode_t::move_record) == 1 && opcodes_in(context, dies, false, bytecode::opcode_t::copy) == 0);
-    PYCO_SCRIPT_CHECK(context, opcodes_in(context, lives, false, bytecode::opcode_t::move_record) == 0 && opcodes_in(context, lives, false, bytecode::opcode_t::copy) == 1);
+    // plans/005-data 05 R2, R19, 007-boundary 07-8: a string copied to another variable, which then writes it. Where
+    // the variable it came from is read by nothing after, the copy is a move, its count unchanged, and where it is read
+    // after, a copy. A by-value argument is read where it stands, so it makes neither, read after the call or not. Each
+    // runs alike on bytecode.
+    struct string_program_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t moves;
+        uint32_t copies;
+    };
+    const string_program_t PROGRAMS[] = {
+        {"a string dying at its copy", "main :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    other := word\n    other += \"d\"\n    return other.length()\n}\n", 1, 0},
+        {"a string read after its copy", "main :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    other := word\n    other += \"d\"\n    return other.length() + word.length()\n}\n", 0, 1},
+        {"a string dying at its call", "echo :: function(text string) int {\n    return text.length()\n}\n\nmain :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    return echo(word)\n}\n", 0, 0},
+        {"a string read after its call", "echo :: function(text string) int {\n    return text.length()\n}\n\nmain :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    return echo(word) + word.length()\n}\n", 0, 0},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        const string_program_t &program = PROGRAMS[index];
+        const uint32_t moves = opcodes_in(context, program.text, false, bytecode::opcode_t::move_record);
+        const uint32_t copies = opcodes_in(context, program.text, false, bytecode::opcode_t::copy);
+        if (moves != program.moves || copies != program.copies)
+        {
+            printf("%s: %u moves and %u copies, %u and %u expected\n", program.name, moves, copies, program.moves, program.copies);
+        }
+        PYCO_SCRIPT_CHECK(context, moves == program.moves && copies == program.copies && runs_alike(context, program.text, program.name));
+    }
 }
 
 // 005/11 R15: a read takes what it reads. A part of an element is read through the element bound for reading, its

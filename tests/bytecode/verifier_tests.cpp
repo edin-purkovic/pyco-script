@@ -2630,6 +2630,7 @@ static const _rule_case_t TEXT_CASES[] = {
 static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size,      bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten,
                                                         bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result,
                                                         bytecode::rule_t::element_pinned, bytecode::rule_t::element_writable, bytecode::rule_t::argument_overlap, // the three by an_elements_pins_hold
+                                                        bytecode::rule_t::release_slot, // a_slot_let_go_of_is_a_counted_one_whole (007/07-8)
                                                         bytecode::rule_t::record_source_meets_destination, // a_record_pushed_from_its_arrays_holder_is_refused (06 R25, AQ227)
                                                         bytecode::rule_t::constant_place, // struct_constant_nodes_are_held (006/05 R16)
                                                         bytecode::rule_t::span_unmade, bytecode::rule_t::span_unconsumed, bytecode::rule_t::span_remade, bytecode::rule_t::span_touched,
@@ -6114,6 +6115,54 @@ struct _pins_shape_t
 static bool _measure_pins(test::context_t *context, void *user_data, uint32_t count, double *seconds);
 static bool _measure_calls(test::context_t *context, void *user_data, uint32_t count, double *seconds);
 
+void a_slot_let_go_of_is_a_counted_one_whole(test::context_t *context)
+{
+    // `release` (plans/007-boundary 07-8) on the methods program's records: a frame of a point at 0, which counts
+    // nothing, and two []point, at 8 and 16, its counted run. The row names a slot of the run by its first byte and its
+    // own record, and every other place or record is `release_slot`.
+    using bytecode::instruction_t;
+    const uint32_t POINT = 1;
+    const uint32_t POINT_ARRAY = 2;
+    const bytecode::slot_t SLOTS[] = {{bytecode::slot_kind_t::memory, POINT, 0}, {bytecode::slot_kind_t::memory, POINT_ARRAY, 8}, {bytecode::slot_kind_t::memory, POINT_ARRAY, 16}};
+    struct row_t
+    {
+        const char *name;
+        uint32_t place;
+        uint32_t record;
+        bool accepted;
+    };
+    const row_t ROWS[] = {
+        {"the run's first slot", 8, POINT_ARRAY, true},
+        {"its last", 16, POINT_ARRAY, true},
+        {"a slot that counts nothing", 0, POINT, false},
+        {"a counted slot by another's record", 8, POINT, false},
+        {"a counted slot by a record of no program's", 8, 1u << 16 | POINT_ARRAY, false},
+        {"inside a slot", 12, POINT_ARRAY, false},
+        {"past the frame's memory", 24, POINT_ARRAY, false},
+    };
+    for (const row_t &row : ROWS)
+    {
+        const instruction_t code[] = {
+            {.opcode = opcode_t::release, .a = static_cast<uint8_t>(row.record), .b = static_cast<uint8_t>(row.record >> 8), .c = static_cast<uint8_t>(row.record >> 16), .d = 0, .word = row.place},
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        };
+        const hand_function_t function = {.name = "released", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 2},
+                                          .name_range = {}, .modes = {}, .slots = {SLOTS, 3}, .memory_size = 24, .counted_first = 1, .counted_count = 2};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program, &METHOD_MEMORY));
+        bytecode::rejection_t rejection = {};
+        const bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        const bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::release_slot && rejection.offset == 0;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
 void an_elements_pins_hold(test::context_t *context)
 {
     const bytecode::verify_options_t AUDITED = {.audit_pins = true}; // each row's pins held to their walk (06 R43)
@@ -6144,6 +6193,9 @@ void an_elements_pins_hold(test::context_t *context)
     const row_t ROWS[] = {
         {"slot 0 zeroed under a writable reference into it", opcode_t::array_element_mutable, opcode_t::zero, 0, false, bytecode::rule_t::element_pinned},
         {"slot 1 zeroed under a writable reference into slot 0", opcode_t::array_element_mutable, opcode_t::zero, 8, true, bytecode::rule_t::element_pinned},
+        {"slot 0 let go of under a writable reference into it", opcode_t::array_element_mutable, opcode_t::release, 0, false, bytecode::rule_t::element_pinned},
+        {"slot 0 let go of under a read reference into it", opcode_t::array_element, opcode_t::release, 0, false, bytecode::rule_t::element_pinned},
+        {"slot 1 let go of under a writable reference into slot 0", opcode_t::array_element_mutable, opcode_t::release, 8, true, bytecode::rule_t::element_pinned},
         {"a writable reference under a read one", opcode_t::array_element, opcode_t::array_element_mutable, 0, false, bytecode::rule_t::element_writable},
         {"a writable reference under a writable one", opcode_t::array_element_mutable, opcode_t::array_element_mutable, 0, true, bytecode::rule_t::element_writable},
         {"slot 0 copied under a writable reference into it", opcode_t::array_element_mutable, opcode_t::copy, 0, false, bytecode::rule_t::element_pinned},
@@ -6176,6 +6228,9 @@ void an_elements_pins_hold(test::context_t *context)
         {
         case opcode_t::zero:
             code[count++] = {.opcode = opcode_t::zero, .a = static_cast<uint8_t>(row.target / 8), .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8};
+            break;
+        case opcode_t::release:
+            code[count++] = {.opcode = opcode_t::release, .a = POINT_ARRAY, .b = 0, .c = 0, .d = 0, .word = row.target};
             break;
         case opcode_t::array_element_mutable:
             code[count++] = {.opcode = opcode_t::array_element_mutable, .a = 5, .b = 0, .c = 3, .d = 0, .word = 3u | POINT << 8};

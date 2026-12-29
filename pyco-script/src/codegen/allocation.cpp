@@ -327,8 +327,8 @@ namespace pyco_script
 
         // Each candidate temporary whose `copy_constant` some read of it is outside the copy's block, and not dominated
         // by it, made `broken` (`_constants_in_place`'s second paragraph). Its scratch: a candidate's number by slot,
-        // in `slot_constant`, and the blocks' bits, a block's words in turn, in `unzeroed`, which `_entry_zeros` fills
-        // afresh. False when an allocator refused.
+        // in `slot_constant`, and the blocks' bits, a block's words in turn, in `unzeroed`, which `_counted_slots`
+        // fills afresh. False when an allocator refused.
         [[nodiscard]] static bool _copies_dominate(_function_state_t *state, uint32_t broken)
         {
             const ir::function_t *function = state->function;
@@ -2095,21 +2095,250 @@ namespace pyco_script
             return true;
         }
 
-        // At the optimized level, each whole counted slot's `zero` that every path from the entry reaches with the
-        // frame slot still zero: the entry zeroes the counted run whole (`_zero_counted`, the callee record's run), so
-        // the row would write what is there. A forward data-flow over the frame slots of the run, since IR slots whose
-        // lives do not overlap share one (`_frame_slots`) and nothing empties a frame slot at its scope's end: a bit a
-        // frame slot that may hold anything but zero bytes, set by a write of it or of a field (`_slot_effect`, a
-        // closed table), cleared by a whole `zero` and a whole `move`'s source; joins are unions, a loop's back edge
-        // carries its body's bits, and the passes run until nothing changes, each bit set at most once a block.
-        static bool _entry_zeros(_function_state_t *state)
+        // Whether a row can tell that a value nothing reads is still held (07-8): it runs other code, a function's or a
+        // host's, takes memory that it keeps, or writes storage that has to be its own first. Every other row leaves
+        // such a value as it finds it, so one that is written over, or let go of by the frame, before such a row costs
+        // no row. A comparison's walk of nested values takes memory too, which is its own and goes as it ends, so it
+        // is no row that can tell, and neither is one that only looks for a value.
+        static bool _tells_held(const ir::instruction_t &row)
+        {
+            switch (_slot_effect(row.opcode))
+            {
+            case _slot_effect_t::none:
+            case _slot_effect_t::reads:
+            case _slot_effect_t::zeroes:
+            case _slot_effect_t::moves:
+                return false;
+            case _slot_effect_t::binds:
+                return row.immediate != 0;
+            case _slot_effect_t::writes_all:
+                return row.opcode != ir::opcode_t::store && row.opcode != ir::opcode_t::fixed_store && row.opcode != ir::opcode_t::fixed_fill && row.opcode != ir::opcode_t::swizzle_write;
+            case _slot_effect_t::writes_first:
+            {
+                ir::form_t form = ir::operation_info(row.opcode).form;
+                return !(form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::make_case || form == ir::form_t::unpack_case || form == ir::form_t::vector_call ||
+                         row.opcode == ir::opcode_t::array_load_record || row.opcode == ir::opcode_t::fixed_load_record || row.opcode == ir::opcode_t::fixed_store_record ||
+                         row.opcode == ir::opcode_t::fixed_fill_record || row.opcode == ir::opcode_t::string_find || row.opcode == ir::opcode_t::map_lookup || row.opcode == ir::opcode_t::map_key_at ||
+                         row.opcode == ir::opcode_t::map_value_at || row.opcode == ir::opcode_t::array_last || row.opcode == ir::opcode_t::array_index_of || row.opcode == ir::opcode_t::function_make);
+            }
+            case _slot_effect_t::unlisted:
+                return true;
+            }
+            return true;
+        }
+
+        // The place in the counted run of the frame slot an access reads or writes, through what its slot is bound in,
+        // or _NONE.
+        static uint32_t _counted_frame(const _function_state_t *state, uint32_t slot)
+        {
+            while (state->slot_root.data[slot] != _NONE)
+            {
+                slot = state->slot_root.data[slot];
+            }
+            if (!_is_memory_slot(state->function, slot) || state->slot_bytecode.data[slot] == _NONE)
+            {
+                return _NONE;
+            }
+            uint32_t frame = state->slot_bytecode.data[slot] - state->counted_first;
+            return state->slot_bytecode.data[slot] < state->counted_first || frame >= state->counted_count ? _NONE : frame;
+        }
+
+        // Which counted frame slots are live, and which are quiet, at each block's start, and what each access ends: a
+        // backward data-flow to its fixed point, a slot live where a read of it may come before a whole write. False
+        // when an allocator refused.
+        [[nodiscard]] static bool _counted_lives(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t blocks = function->blocks.count;
+            uint32_t words = (state->counted_count + 63) / 64;
+            if (!_fill(&state->counted_live, (blocks + 1) * words, uint64_t{0}) || !_fill(&state->counted_quiet, (blocks + 1) * words, ~uint64_t{0}))
+            {
+                return false;
+            }
+            uint64_t *live = state->counted_live.data + blocks * words;
+            uint64_t *quiet = state->counted_quiet.data + blocks * words;
+            // A row that can tell clears `quiet` whole: the first in a block each word, every later one the words with
+            // a bit set since, so many such rows beside many slots cost their writes alone.
+            bool refused = false;
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                for (uint32_t place = state->order.count; place > 0; place--)
+                {
+                    uint32_t block = state->order.data[place - 1];
+                    const ir::block_t &row = function->blocks.data[block];
+                    const ir::instruction_t &terminator = _instruction(state, row.first_instruction + row.instruction_count - 1);
+                    for (uint32_t word = 0; word < words; word++)
+                    {
+                        live[word] = 0;
+                        quiet[word] = ~uint64_t{0};
+                        for (uint32_t edge = 0; edge < terminator.edge_count; edge++)
+                        {
+                            uint32_t target = function->edges.data[terminator.first_edge + edge].target;
+                            live[word] |= state->counted_live.data[target * words + word];
+                            quiet[word] &= state->counted_quiet.data[target * words + word];
+                        }
+                    }
+                    bool cleared = false;
+                    for (uint32_t index = row.instruction_count; index > 0; index--)
+                    {
+                        uint32_t instruction = row.first_instruction + index - 1;
+                        const ir::instruction_t &held = _instruction(state, instruction);
+                        if (state->dropped.data[instruction] != 0)
+                        {
+                            continue; // a constant's copy whose reads take its place (R41)
+                        }
+                        for (uint32_t access = held.first_access; access < held.first_access + held.access_count; access++)
+                        {
+                            uint32_t frame = _counted_frame(state, function->accesses.data[access].slot);
+                            bool ends = frame != _NONE && (live[frame / 64] >> (frame % 64) & 1) == 0;
+                            state->access_ends.data[access] = !ends ? 0 : (quiet[frame / 64] >> (frame % 64) & 1) == 0 ? _ENDS_VALUE | _ENDS_HELD : _ENDS_VALUE;
+                        }
+                        bool tells = _tells_held(held);
+                        bool calls = ir::is_call(ir::operation_info(held.opcode).form);
+                        for (uint32_t word = 0; tells && word < (cleared ? state->quiet_words.count : words); word++)
+                        {
+                            quiet[cleared ? state->quiet_words.data[word] : word] = 0;
+                        }
+                        if (tells)
+                        {
+                            core::clear(&state->quiet_words);
+                            cleared = true;
+                        }
+                        for (uint32_t access = 0; access < held.access_count; access++)
+                        {
+                            const ir::access_t &taken = function->accesses.data[held.first_access + access];
+                            uint32_t frame = _counted_frame(state, taken.slot);
+                            if (frame != _NONE && state->slot_root.data[taken.slot] == _NONE && ir::writes_slot_whole(state->ir, function, held, access))
+                            {
+                                live[frame / 64] &= ~(1ull << (frame % 64));
+                                quiet[frame / 64] |= calls ? 0 : 1ull << (frame % 64);
+                                refused = refused || (cleared && !calls && !core::push(&state->quiet_words, frame / 64));
+                            }
+                        }
+                        for (uint32_t access = 0; access < held.access_count; access++)
+                        {
+                            const ir::access_t &taken = function->accesses.data[held.first_access + access];
+                            uint32_t frame = _counted_frame(state, taken.slot);
+                            if (frame != _NONE && (state->slot_root.data[taken.slot] != _NONE || !ir::writes_slot_whole(state->ir, function, held, access)))
+                            {
+                                live[frame / 64] |= 1ull << (frame % 64);
+                            }
+                        }
+                    }
+                    for (uint32_t word = 0; word < words; word++)
+                    {
+                        changed = changed || state->counted_live.data[block * words + word] != live[word] || state->counted_quiet.data[block * words + word] != quiet[word];
+                        state->counted_live.data[block * words + word] = live[word];
+                        state->counted_quiet.data[block * words + word] = quiet[word];
+                    }
+                    if (refused)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // The counted frame slots each block may let go of as it begins: where a selection's or a loop's ways meet, its
+        // merge or a loop's continue target, those that something in that region reads or writes. A way that reads a
+        // slot no more, beside another that does, lets go of it as it begins, and holds what is past _WAY_RELEASES of
+        // them to there. So the rows are linear in the accesses and the ways, however many of each a region has. False
+        // when an allocator refused.
+        [[nodiscard]] static bool _counted_meetings(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t words = (state->counted_count + 63) / 64;
+            uint32_t blocks = function->blocks.count;
+            if (!_fill(&state->counted_meets, (blocks + function->regions.count) * words, uint64_t{0}) || !_fill(&state->begins_way, blocks, uint8_t{0}))
+            {
+                return false;
+            }
+            // A block one edge leads to, from a branch or a switch: 1; one that more lead to, 2, which begins no way.
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                const ir::block_t &row = function->blocks.data[state->order.data[place]];
+                const ir::instruction_t &terminator = _instruction(state, row.first_instruction + row.instruction_count - 1);
+                for (uint32_t edge = terminator.first_edge; edge < terminator.first_edge + terminator.edge_count; edge++)
+                {
+                    uint8_t *way = &state->begins_way.data[function->edges.data[edge].target];
+                    *way = *way == 0 && terminator.edge_count > 1 ? 1 : 2;
+                }
+            }
+            uint64_t *held = state->counted_meets.data + blocks * words; // each region's, its regions' among them
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &row = _instruction(state, instruction);
+                for (uint32_t access = row.first_access; access < row.first_access + row.access_count; access++)
+                {
+                    uint32_t frame = _counted_frame(state, function->accesses.data[access].slot);
+                    uint64_t bit = 1ull << (frame % 64);
+                    for (uint32_t region = function->blocks.data[row.block].region; frame != _NONE && (held[region * words + frame / 64] & bit) == 0; region = function->regions.data[region].parent)
+                    {
+                        held[region * words + frame / 64] |= bit; // the function's region is its own parent
+                    }
+                }
+            }
+            for (uint32_t region = 1; region < function->regions.count; region++)
+            {
+                const ir::region_t &row = function->regions.data[region];
+                const uint32_t meetings[2] = {row.merge, row.kind == ir::region_kind_t::loop ? row.continue_target : ir::NO_BLOCK};
+                for (uint32_t block : meetings)
+                {
+                    for (uint32_t word = 0; word < words && block != ir::NO_BLOCK; word++)
+                    {
+                        state->counted_meets.data[block * words + word] |= held[region * words + word];
+                    }
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] static bool _let_go(_function_state_t *state, uint32_t instruction, uint32_t frame, bool leads)
+        {
+            return core::push(&state->releases, _release_t{.instruction = instruction, .frame = frame, .leads = leads});
+        }
+
+        // Where each counted slot is let go of (07-8), and, at the optimized level, each whole counted slot's `zero`
+        // that every path from the entry reaches with the frame slot still zero (R41): the entry zeroes the counted
+        // run whole (`_zero_counted`, the callee record's run), so the row would write what is there. A forward
+        // data-flow over the frame slots of the run, since IR slots whose lives do not overlap share one
+        // (`_frame_slots`): a bit a frame slot that may hold anything but zero bytes, set by a write of it or of a
+        // field (`_slot_effect`, a closed table), cleared by a whole `zero`, a whole `move`'s source and a release;
+        // joins are unions, a loop's back edge carries its body's bits, and the passes run until nothing changes, each
+        // bit set at most once a block. A slot whose value has ended and which may be held is let go of where it ends,
+        // as a way that doesn't read it begins, or where the ways of a region meet (`_counted_meetings`), but for one
+        // that is quiet there. The first eight of a way are of what may be held there, which only grows from pass to
+        // pass, so what goes past them does too.
+        static bool _counted_slots(_function_state_t *state)
         {
             const ir::function_t *function = state->function;
             uint32_t blocks = function->blocks.count;
             uint32_t counted = state->counted_count;
-            if (!state->drops_entry_zeros || counted == 0)
+            core::clear(&state->releases);
+            if (!_fill(&state->access_ends, function->accesses.count, uint8_t{0}) || !_fill(&state->slot_root, function->slots.count, _NONE))
+            {
+                return false;
+            }
+            if (counted == 0)
             {
                 return true;
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &row = _instruction(state, instruction);
+                if ((_slot_effect(row.opcode) == _slot_effect_t::binds || row.opcode == ir::opcode_t::function_make) && row.access_count > 1)
+                {
+                    uint32_t *root = &state->slot_root.data[function->accesses.data[row.first_access].slot];
+                    const uint32_t bound_in = function->accesses.data[row.first_access + 1].slot;
+                    PYCO_SCRIPT_ASSERT(*root == _NONE || *root == bound_in, "a slot bound in one place, whose life its reads are (AQ208)");
+                    *root = bound_in;
+                }
+            }
+            if (!_counted_lives(state) || !_counted_meetings(state))
+            {
+                return false;
             }
             uint32_t words = (counted + 63) / 64;
             // Each block's bits at its start, then one block's as the walk goes.
@@ -2118,48 +2347,72 @@ namespace pyco_script
                 return false;
             }
             uint64_t *walk = state->unzeroed.data + blocks * words;
-            // Each round marks every whole `zero` afresh, so the last, which changes no block's bits, marks them from
-            // the fixed point.
+            // Each round marks every whole `zero` and every release afresh, so the last, which changes no block's bits,
+            // marks them from the fixed point.
             bool changed = true;
             while (changed)
             {
                 changed = false;
+                core::clear(&state->releases);
                 for (uint32_t place = 0; place < state->order.count; place++)
                 {
                     uint32_t block = state->order.data[place];
                     const ir::block_t &row = function->blocks.data[block];
+                    uint32_t given = state->begins_way.data[block] == 1 ? _WAY_RELEASES : 0;
                     for (uint32_t word = 0; word < words; word++)
                     {
                         walk[word] = state->unzeroed.data[block * words + word];
+                        const uint64_t ended = walk[word] & ~state->counted_live.data[block * words + word] & ~state->counted_quiet.data[block * words + word];
+                        for (uint32_t bit = 0; bit < 64 && ended >> bit != 0; bit++)
+                        {
+                            const bool meets = (state->counted_meets.data[block * words + word] >> bit & 1) != 0;
+                            if ((ended >> bit & 1) == 0 || (!meets && given == 0))
+                            {
+                                continue;
+                            }
+                            given -= meets ? 0 : 1;
+                            walk[word] &= ~(1ull << bit);
+                            if (!_let_go(state, row.first_instruction, word * 64 + bit, true))
+                            {
+                                return false;
+                            }
+                        }
                     }
                     for (uint32_t index = 0; index < row.instruction_count; index++)
                     {
                         uint32_t instruction = row.first_instruction + index;
                         const ir::instruction_t &held = _instruction(state, instruction);
                         _slot_effect_t effect = _slot_effect(held.opcode);
+                        bool moved = held.opcode == ir::opcode_t::copy && _moves_source(state, held);
                         for (uint32_t access = 0; access < held.access_count; access++)
                         {
                             const ir::access_t &taken = function->accesses.data[held.first_access + access];
-                            if (!_is_memory_slot(function, taken.slot) || state->slot_bytecode.data[taken.slot] == _NONE)
-                            {
-                                continue;
-                            }
-                            // The frame slot's place in the run, from its first (`counted_first`, 0 as `_frame_slots`
-                            // lays the run out today); a slot before or past it is not one the entry zeroes.
-                            uint32_t frame = state->slot_bytecode.data[taken.slot] - state->counted_first;
-                            if (state->slot_bytecode.data[taken.slot] < state->counted_first || frame >= counted)
+                            uint32_t frame = state->slot_root.data[taken.slot] == _NONE ? _counted_frame(state, taken.slot) : _NONE;
+                            if (frame == _NONE)
                             {
                                 continue;
                             }
                             bool clears = false;
-                            bool sets = _sets_slot(effect, access, taken, &clears);
+                            bool sets = _sets_slot(moved ? _slot_effect_t::moves : effect, access, taken, &clears);
                             PYCO_SCRIPT_ASSERT(sets || clears || !ir::writes_slot_whole(state->ir, function, held, access), "a whole write of a slot a write or a zeroing in the table of slot effects (AQ291)");
                             uint64_t bit = 1ull << (frame % 64);
-                            if (clears && effect == _slot_effect_t::zeroes)
+                            if (clears && effect == _slot_effect_t::zeroes && state->drops_entry_zeros)
                             {
                                 state->dropped.data[instruction] = (walk[frame / 64] & bit) == 0 ? 1 : 0;
                             }
                             walk[frame / 64] = sets ? walk[frame / 64] | bit : (clears ? walk[frame / 64] & ~bit : walk[frame / 64]);
+                        }
+                        for (uint32_t access = held.first_access; access < held.first_access + held.access_count && index + 1 < row.instruction_count; access++)
+                        {
+                            uint32_t frame = (state->access_ends.data[access] & _ENDS_HELD) != 0 ? _counted_frame(state, function->accesses.data[access].slot) : _NONE;
+                            if (frame != _NONE && (walk[frame / 64] >> (frame % 64) & 1) != 0)
+                            {
+                                walk[frame / 64] &= ~(1ull << (frame % 64));
+                                if (!_let_go(state, instruction, frame, false))
+                                {
+                                    return false;
+                                }
+                            }
                         }
                     }
                     // The block's bits into each successor's start.
@@ -2179,12 +2432,23 @@ namespace pyco_script
             return true;
         }
 
+        // Whether a copy's source is let go of by it, so the row moves it (005/05 R2, R19): a whole local or temporary
+        // that holds a count and whose value ends here. A constant read in place is the program's, never moved from
+        // (R41).
+        bool _moves_source(const _function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::access_t &to = state->function->accesses.data[row.first_access];
+            const ir::access_t &from = state->function->accesses.data[row.first_access + 1];
+            return from.index_count == 0 && from.slot != to.slot && _is_memory_slot(state->function, from.slot) && state->slot_constant.data[from.slot] == _NONE &&
+                   (state->access_ends.data[row.first_access + 1] & _ENDS_VALUE) != 0;
+        }
+
         bool _allocate(_function_state_t *state)
         {
             state->out_of_registers = false;
             state->live_past_registers = false;
             state->temporary_used = false;
-            // Nothing dropped until _entry_zeros says so, whichever way the allocation ends.
+            // Nothing dropped until _counted_slots says so, whichever way the allocation ends.
             if (!_fill(&state->dropped, state->function->instructions.count, uint8_t{0}))
             {
                 return false;
@@ -2201,7 +2465,7 @@ namespace pyco_script
             {
                 return true; // a plain form that can't need past r254, measured for its other limits (AQ136)
             }
-            if (!_entry_zeros(state) || !_plan(state) || !_live_ranges(state))
+            if (!_counted_slots(state) || !_plan(state) || !_live_ranges(state))
             {
                 return false;
             }

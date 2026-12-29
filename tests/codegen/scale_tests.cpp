@@ -165,6 +165,50 @@ static bool _write_else_ifs_live(core::string_builder_t *out, uint32_t count)
     return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
 }
 
+// `count` / 16 texts made first and read by the last of as many ways of one `match`, each way with a selection of its
+// own: a slot let go of as each way begins, or where each way's own selection ends, would be as many rows as there are
+// ways, for each text (07-8).
+static bool _write_texts_read_on_one_way(core::string_builder_t *out, uint32_t count)
+{
+    const uint32_t each = count / 16;
+    bool written = core::append(out, core::text("made :: function(n int) string { return \"{n}\" }\n\nways :: function(n int) int {\n"));
+    for (uint32_t index = 0; index < each && written; index++)
+    {
+        written = _number(out, "    s", index, " := made(n)\n");
+    }
+    written = written && core::append(out, core::text("    total := 0\n    match n {\n"));
+    for (uint32_t index = 0; index < each && written; index++)
+    {
+        written = _number(out, "        ", index, " => {\n            if total == 0 { total = made(n).length() }\n            total += made(n).length()\n        }\n");
+    }
+    written = written && core::append(out, core::text("        _ => {\n"));
+    for (uint32_t index = 0; index < each && written; index++)
+    {
+        written = _number(out, "            total += s", index, ".length()\n");
+    }
+    return written && core::append(out, core::text("        }\n    }\n    return total + made(n).length()\n}\n\nmain :: function() int { return ways(3) }\n")) && core::append_byte(out, '\0');
+}
+
+// `count` texts, all live to the end, half of them made before and half after `count` / 2 statements that each call: a
+// row that calls can tell of each value held (07-8).
+static bool _write_calls_beside_texts(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("made :: function(n int) string { return \"{n}\" }\n\nbeside :: function(n int) int {\n    total := 0\n"));
+    for (uint32_t index = 0; index < count / 2 && written; index++)
+    {
+        written = _number(out, "    s", index, " := made(n)\n");
+    }
+    for (uint32_t index = 0; index < count / 2 && written; index++)
+    {
+        written = core::append(out, core::text("    total += made(total).length()\n"));
+    }
+    for (uint32_t index = 0; index < count / 2 && written; index++)
+    {
+        written = _number(out, "    total += s", index, ".length()\n");
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
 struct _measured_t
 {
     write_t write;
@@ -318,6 +362,34 @@ void generating_structs_live_at_once_scales_linearly(test::context_t *context)
     const char *const names[1] = {"generating structs live at once"};
     _measured_t measured = {.write = _write_structs_live, .expected = codegen::generated_t::generated};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+}
+
+void slots_read_on_one_of_many_ways_scale_linearly(test::context_t *context)
+{
+    const char *const names[1] = {"generating texts read on one of many ways"};
+    _measured_t measured = {.write = _write_texts_read_on_one_way, .expected = codegen::generated_t::generated};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+    // The rows too: twice the ways beside twice the texts let go of twice as many, not four times.
+    uint32_t releases[2] = {};
+    for (uint32_t twice = 0; twice < 2; twice++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, _write_texts_read_on_one_way(&text, twice == 0 ? 1024 : 2048));
+        releases[twice] = opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::release);
+        core::destroy(&text.bytes);
+    }
+    if (releases[1] > releases[0] * 5 / 2 || releases[0] < 64 * 8)
+    {
+        printf("64 ways beside 64 texts: %u releases; 128 beside 128: %u\n", releases[0], releases[1]);
+    }
+    PYCO_SCRIPT_CHECK(context, releases[1] <= releases[0] * 5 / 2 && releases[0] >= 64 * 8);
+}
+
+void calls_beside_many_slots_scale_linearly(test::context_t *context)
+{
+    const char *const names[1] = {"generating calls beside many texts"};
+    _measured_t measured = {.write = _write_calls_beside_texts, .expected = codegen::generated_t::generated};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 32000));
 }
 
 void generating_field_paths_scales_linearly(test::context_t *context)

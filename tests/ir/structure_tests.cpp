@@ -39,7 +39,6 @@ function 1 main () -> (bool, int32) @9:1
   slot s2 local point
   slot s3 local point
   slot s4 temporary point
-  slot s5 temporary point
   b0 in 0:
     copy_constant s1, constant 0
     store s1.0, int32 1
@@ -48,8 +47,7 @@ function 1 main () -> (bool, int32) @9:1
     %2 int32 = load s1.1
     %3 int32 = call 0 shift(%2; s4, s2, s3) @13:14
     store s1.1, %3
-    copy s5, s1
-    %4 bool = equal_structures s5, s3 @14:18
+    %4 bool = equal_structures s1, s3 @14:18
     %5 int32 = load s2.0
     return %4, %5
 )dump",
@@ -578,8 +576,8 @@ static bool _break_slots(ir::program_t *program, _broken_slot_t broken)
     }
     case _broken_slot_t::slot_unwritten:
     {
-        // The first copy of a constant made into another temporary of its type, so its own is read with no whole
-        // write of it dominating the read (005/01 R18).
+        // The first copy of a constant made into another local or temporary of its type, so its own is read with no
+        // whole write of it dominating the read (005/01 R18).
         found = _instruction(main, ir::opcode_t::copy_constant);
         if (found == UINT32_MAX)
         {
@@ -589,7 +587,7 @@ static bool _break_slots(ir::program_t *program, _broken_slot_t broken)
         for (uint32_t slot = 1; slot < main->slots.count; slot++)
         {
             const ir::slot_t &other = main->slots.data[slot];
-            if (slot != access.slot && other.kind == ir::slot_kind_t::temporary && ir::same(other.type, main->slots.data[access.slot].type))
+            if (slot != access.slot && (other.kind == ir::slot_kind_t::temporary || other.kind == ir::slot_kind_t::local) && ir::same(other.type, main->slots.data[access.slot].type))
             {
                 access.slot = slot;
                 return true;

@@ -1681,7 +1681,8 @@ void map_slots_read_out_keep_their_zeros_run_alike(test::context_t *context)
     // AQ291: a key or a value read out of a map's entry into a slot (`map_key_at`, `map_value_at`) writes the slot,
     // so a later `zero` of an IR slot sharing its frame slot is kept at the optimized level a host gets (plain forms
     // given): `m[""] = 0` after a loop over `m` inserts "", never the last key the loop left there. Each runs alike on
-    // the interpreter, the evaluator and the VM, and its optimized program keeps a `zero`.
+    // the interpreter, the evaluator and the VM, and its optimized program keeps a `zero`, or a `release` before it,
+    // which leaves the slot as empty (007/07-8).
     struct program_row_t
     {
         const char *name;
@@ -1699,10 +1700,11 @@ void map_slots_read_out_keep_their_zeros_run_alike(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
         uint32_t zeros = opcodes_in(context, PROGRAMS[index].text, true, bytecode::opcode_t::zero);
-        if (zeros == 0)
+        uint32_t releases = opcodes_in(context, PROGRAMS[index].text, true, bytecode::opcode_t::release);
+        if (zeros == 0 && releases == 0)
         {
-            printf("%s: no zero kept, optimized\n", PROGRAMS[index].name);
+            printf("%s: no zero kept and nothing let go of, optimized\n", PROGRAMS[index].name);
         }
-        PYCO_SCRIPT_CHECK(context, zeros > 0);
+        PYCO_SCRIPT_CHECK(context, zeros > 0 || releases > 0);
     }
 }

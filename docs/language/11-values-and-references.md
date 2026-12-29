@@ -41,7 +41,9 @@ it, field by field; a struct holding an array copies the array's O(1) handle, no
 **When values are destroyed.** A local is destroyed at the end of its block, after the block's `defer`s have run; a
 temporary at the end of its statement. Destroying is never observable (there are no destructors), so Pyco Script
 promises only that the memory a value used comes back, never when; a trap stops an entry without running anything of the
-script's, and the host reclaims what it used.
+script's, and the host reclaims what it used. *Pending user review (plans/007-boundary 07-8):* a value that nothing
+reads any more holds nothing back, whether or not its block or its statement has ended: after the last use of `alias`,
+a change to `numbers` copies nothing, and a `push` costs what it adds.
 
 **Never escaping.** A span, a function value or a reference exists only as a parameter. Storing one in a variable, a
 field or an element, returning it, or capturing it in an inline function is an error (E1103), whose message names the
@@ -79,8 +81,8 @@ same storage**, or the function would see one thing under two names, one of them
 - **The rule.** A `&mutable` argument may not overlap any other argument of the call that is passed by reference, `&`
   or `&mutable` (E0511, [05](05-functions.md#parameters)). A mutable method's receiver counts as a `&mutable`
   argument. A plain method's receiver counts as a `&` argument, since `this` is a reference
-  ([06](06-structs-and-methods.md#methods)). A by-value argument may overlap, because its value is copied before the
-  call runs.
+  ([06](06-structs-and-methods.md#methods)). A by-value argument may overlap, because the call reads the value as it
+  was where the argument is written.
 - **Later arguments.** An argument passed by reference is the caller's path itself when the function runs, so a later
   argument of the same call may not change a path that overlaps it: a `&mutable` argument, or a mutable method's
   receiver, of a call anywhere inside the later argument is E0511 at that write, labelled at the earlier reference. A

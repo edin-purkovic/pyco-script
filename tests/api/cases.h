@@ -32,6 +32,11 @@ bool calls_main(pyco_script::host_t *host);
 // program, or null when it did not compile, which is printed with the compiler's diagnostics.
 pyco_script::program_t *compile_printed(pyco_script::compiler_t *compiler, const char *text, const pyco_script::compile_options_t &options = {}, pyco_script::compiled_t *compiled = nullptr);
 
+// holder_tests.cpp: what a dead value holds back (plans/007-boundary 07-8, AQ784).
+void a_value_nothing_reads_holds_nothing_back(pyco_script::test::context_t *context);
+void a_value_that_is_read_later_is_a_holder(pyco_script::test::context_t *context);
+void a_value_beside_a_write_of_its_own_is_what_it_was(pyco_script::test::context_t *context);
+
 // compile_tests.cpp: compiling through the API, its diagnostics, an unsupported construct, and the float environment
 // at compile (plans/003 09 R13).
 void a_host_compiles_a_program_of_its_files(pyco_script::test::context_t *context);

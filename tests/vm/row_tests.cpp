@@ -476,6 +476,7 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::through_load:
         case format_t::through_store:
         case format_t::address_of:
+        case format_t::frame_release:
         case format_t::memory_copy:
         case format_t::memory_constant:
         case format_t::constant_address:

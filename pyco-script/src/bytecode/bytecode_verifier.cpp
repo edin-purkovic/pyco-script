@@ -3956,6 +3956,17 @@ namespace pyco_script
                 }
                 break;
             }
+            case format_t::frame_release:
+            {
+                // A counted slot whole, of its own record (07-8).
+                uint32_t slot = _memory_slot_at(verifier, record, instruction.word);
+                const slot_t *held = slot == UINT32_MAX ? nullptr : verifier->slots + record.slots_first + slot;
+                if (!held || held->place != instruction.word || held->record != released_record(instruction) || slot < record.counted_first || slot - record.counted_first >= record.counted_count)
+                {
+                    return _rejected(verifier, rule_t::release_slot, index, at);
+                }
+                break;
+            }
             case format_t::memory_copy:
             case format_t::memory_zero:
             case format_t::memory_compare:
@@ -7995,6 +8006,12 @@ namespace pyco_script
                 }
                 return count;
             }
+            if (info.format == format_t::frame_release)
+            {
+                // The one use of a place no register refers to, which the walk finds by the row's own offset (07-8).
+                uses[count++] = {.register_index = 0, .touch = _pin_touch_t::writes, .narrowed = false, .offset = 0, .size = 0};
+                return count;
+            }
             uint8_t written[2] = {};
             uint32_t written_count = written_references(instruction, written);
             // A writable span's make binds its source for writing as a writable element's reference does its array
@@ -8848,11 +8865,12 @@ namespace pyco_script
                     for (uint32_t use = 0; use < count; use++)
                     {
                         _state_t used = frame[uses[use].register_index];
-                        if (!_is_reference(used))
+                        bool released = instruction.opcode == opcode_t::release;
+                        if (!released && !_is_reference(used))
                         {
                             continue;
                         }
-                        _place_t place = _place_of(verifier, record, _target_of(used));
+                        _place_t place = _place_of(verifier, record, released ? _memory_slot_at(verifier, record, instruction.word) : _target_of(used));
                         if (uses[use].narrowed)
                         {
                             place.offset += uses[use].offset;

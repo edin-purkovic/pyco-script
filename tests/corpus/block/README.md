@@ -59,7 +59,11 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   007/01-1: sections at multiples of 16, and what a program uses of its host; 007/02-1: its host's functions and traps)
   every block was remade by a scratch tool at 19 and at 20: the header gained four sections' extents each time, those of
   20 before `host_names`, all of them empty, and the sections were laid out again as `lay_out_block` lays them out, each
-  section's bytes as they were; no code moved.
+  section's bytes as they were; no code moved. At version 26 (007/07-8: `release`, which stands before `array_length` on
+  the primary page) each instruction was decoded by the table before it and encoded again by its name, every other byte
+  but the version's as it was: `element_holder_unwritten.block`'s 62 with 26 recoded,
+  `record_copied_over_its_holder.block`'s 75 with 30, each `wide_text_appended_whole` block's 43 with 15, and
+  `debug_paths_past_their_size.block`'s 17 with none.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

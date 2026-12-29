@@ -207,6 +207,8 @@ namespace pyco_script
             through_load,    // a written, of the type c names; b a reference read; the second word an offset in its slot
             through_store,   // a read, of the type c names; b a mutable reference read; the second word an offset
             address_of,      // a written, a reference; the second word a memory slot's offset in the frame's memory
+            frame_release,   // a counted slot's record above the code's byte, its offset in the frame's memory the
+                             // second word (plans/007-boundary 07-8)
             memory_copy,     // extended: a a mutable reference, b a reference, read; the record above the low byte
             memory_constant, // extended: a a mutable reference, read; the second word a struct constant's index
             memory_zero,     // extended: a a mutable reference, read; the record above the low byte
@@ -450,6 +452,12 @@ namespace pyco_script
         constexpr uint32_t record_of(const instruction_t &instruction)
         {
             return instruction.word >> 8;
+        }
+
+        // The record of the slot `release` lets go of (07-8): the first word's three bytes above its code.
+        constexpr uint32_t released_record(const instruction_t &instruction)
+        {
+            return uint32_t{instruction.a} | uint32_t{instruction.b} << 8 | uint32_t{instruction.c} << 16;
         }
 
         // The scalar type `map_key_at` and `map_value_at` write (005/07): the second word's low byte.
@@ -912,6 +920,8 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::through_load:
             case format_t::through_store:
+                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::frame_release:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::address_of:
             case format_t::memory_constant:

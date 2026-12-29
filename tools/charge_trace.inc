@@ -117,9 +117,10 @@ void pyco_script_trace_added(uint64_t before, uint64_t units, uint64_t per_1024)
     pyco_script_trace_grouped(trace_operation, units, per_1024);
 }
 
+// What is owed at no rate, as a page read far away is until its own is recorded, is nothing.
 void pyco_script_trace_owe(uint64_t units, uint64_t per_1024)
 {
-    if (trace_on)
+    if (trace_on && per_1024 != 0)
     {
         (per_1024 == constant_rates::BLOCK_MADE.per_1024 ? trace_blocks : trace_turns) += units;
     }

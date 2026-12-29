@@ -169,6 +169,7 @@ namespace pyco_script
             case opcode_t::store_frame:
             case opcode_t::load_through:
             case opcode_t::store_through:
+            case opcode_t::release:
             case opcode_t::copy:
             case opcode_t::zero:
             case opcode_t::string_compare:
@@ -492,6 +493,7 @@ namespace pyco_script
             case opcode_t::copy_constant:
             case opcode_t::move_record:
             case opcode_t::zero:
+            case opcode_t::release:
             case opcode_t::make_case:
             case opcode_t::unpack_case:
             case opcode_t::string_compare:

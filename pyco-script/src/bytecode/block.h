@@ -36,8 +36,9 @@ namespace pyco_script
         // calls and their traps, `host_call`, last on the primary page, and the three ends it has (007-boundary 02); 21
         // from 007/03-2: the forms of each function a host can call, and an interface's; 22 from 007/03-3: the defaults
         // of the types they name; 23 from 007/04-3: a function's form; 24 from 007/05-1: a host's event among the
-        // functions a program calls; 25 from 007/05-3: what the program declares.
-        constexpr uint32_t _VERSION = 25;
+        // functions a program calls; 25 from 007/05-3: what the program declares; 26 from 007/07-8: `release`, a
+        // counted slot let go of where its value ends.
+        constexpr uint32_t _VERSION = 26;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
         constexpr uint32_t _DEFAULT_PAST = 1u << 31; // in its field's word, of a default no program holds whole
@@ -361,7 +362,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0x82e477b3eda942d9ull; // 007/05-1, version 25
+        constexpr uint64_t _FINGERPRINT = 0xe7f072c973c3f9d5ull; // 007/07-8, version 26
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

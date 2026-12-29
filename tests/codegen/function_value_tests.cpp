@@ -143,9 +143,8 @@ static void _function_value(ir::program_t *program, ir::type_t type, uint32_t si
 // function value's struct of signature 0, `(int32) -> (int32)`, twice's; add_captured's `c` its captures slot, so its
 // signature is signature 0 too. `main` makes a value of add_captured with `c` as its captures at every turn of its
 // loop, in the loop's block, and calls it there, the make consumed by that call; makes `w` of twice and passes it to
-// apply, which calls it through its parameter; and makes `u` of twice and calls it. A struct argument's copy into a
-// temporary, which no function value takes, is apply's `w` passed whole, and its temporary made a captures' slot,
-// zeroed.
+// apply, which calls it through its parameter; and makes `u` of twice and calls it. A struct argument by value is read
+// where it stands (007/07-8), so apply's is `w` itself.
 static bool _function_values(built_program_t *built)
 {
     ir::program_t *program = &built->ir;
@@ -165,27 +164,16 @@ static bool _function_values(built_program_t *built)
     // add_captured's `c` (its slot 1, its last parameter) its captures, so its signature is twice's; `value`, main's
     // s2's type, a function value of signature 0.
     ir::function_t *entry = &program->functions.data[main];
-    ir::type_t captures_type = program->functions.data[add_captured].slots.data[1].type;
     if (!_captures(program, add_captured, 1))
     {
         return false;
     }
     _function_value(program, entry->slots.data[2].type, 0);
-    // main: s1 c, s2 v, s3 w, s4 u, s5 and s6 temporaries; each row found before any is changed.
+    // main: s1 c, s2 v, s3 w, s4 u; each row found before any is changed.
     const uint32_t zeros[3] = {_nth(entry, ir::opcode_t::zero, 0), _nth(entry, ir::opcode_t::zero, 1), _nth(entry, ir::opcode_t::zero, 2)};
     const uint32_t calls[3] = {_nth(entry, ir::opcode_t::call, 0), _nth(entry, ir::opcode_t::call, 1), _nth(entry, ir::opcode_t::call, 2)};
-    uint32_t copied = _nth(entry, ir::opcode_t::copy, 1);
     bool kept = _make(entry, zeros[0], add_captured, 2, 1) && _call_through(entry, calls[0], 2, 0, 1) && _make(entry, zeros[1], twice, 3, 0);
-    // apply's `w`: s3 itself, its temporary s6 a captures' slot, zeroed.
-    kept = kept && copied != UINT32_MAX && calls[1] != UINT32_MAX && entry->instructions.data[calls[1]].access_count == 1;
-    if (kept)
-    {
-        entry->slots.data[6].type = captures_type;
-        entry->instructions.data[copied].opcode = ir::opcode_t::zero;
-        entry->instructions.data[copied].access_count = 1;
-        const uint32_t passed[1] = {3};
-        kept = _accesses(entry, calls[1], passed, 1);
-    }
+    kept = kept && calls[1] != UINT32_MAX && entry->instructions.data[calls[1]].access_count == 1 && entry->accesses.data[entry->instructions.data[calls[1]].first_access].slot == 3;
     kept = kept && _make(entry, zeros[2], twice, 4, 0) && _call_through(entry, calls[2], 4, 0, 0);
     // apply calls `f`, its slot 1, where it called twice.
     ir::function_t *applying = &program->functions.data[apply];

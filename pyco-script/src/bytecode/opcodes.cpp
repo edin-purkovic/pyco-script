@@ -379,6 +379,7 @@ namespace pyco_script
             case format_t::through_load:
             case format_t::through_store:
             case format_t::address_of:
+            case format_t::frame_release:
             case format_t::memory_field:
             case format_t::constant_address:
             case format_t::element_at: // a reference made, its binding the `writes` table's
@@ -738,6 +739,7 @@ namespace pyco_script
             case format_t::step:
             case format_t::trap:
             case format_t::extended:
+            case format_t::frame_release:
                 break;
             case format_t::frame_load:
             case format_t::address_of:

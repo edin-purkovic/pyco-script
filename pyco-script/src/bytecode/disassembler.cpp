@@ -508,6 +508,12 @@ namespace pyco_script
                 _text(disassembly, core::text(", "));
                 _place(disassembly, false, 0, -1, instruction.word);
                 return;
+            case format_t::frame_release:
+                _text(disassembly, core::text(" "));
+                _place(disassembly, false, 0, -1, instruction.word);
+                _text(disassembly, core::text(", record "));
+                _unsigned(disassembly, released_record(instruction));
+                return;
             case format_t::memory_copy:
             case format_t::memory_case:
                 _text(disassembly, core::text(" "));

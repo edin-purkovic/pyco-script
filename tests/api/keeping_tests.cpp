@@ -577,7 +577,8 @@ void what_is_read_out_of_a_result_is_the_contexts(test::context_t *context)
 {
     // T11 to any depth (AQ722): what stands in an array or a map the context holds is the context's too, however deep,
     // so a host may lend an element it read there for writing, and what an entry left in a span's elements. The array
-    // keeps its own. Lent as the host's own it would be written in the array's memory: refused with asserts.
+    // keeps its own. Lent as the host's own it would be written in the array's memory and let go of twice: refused with
+    // asserts, and with none the host's word is taken, so there it isn't lent so.
     host_t *host = _host(context);
     program_t *program = _compiled(context, host, false);
     PYCO_SCRIPT_REQUIRE(context, program != nullptr);
@@ -592,9 +593,11 @@ void what_is_read_out_of_a_result_is_the_contexts(test::context_t *context)
     function_t fill = find(program, "fill", "function(&mutable k kept, n int)");
     function_t rename = find(program, "rename", "function(&mutable name string)");
     function_t rename_all = find(program, "rename_all", "function(&mutable names span[string])");
+    const uint32_t kinds = PYCO_SCRIPT_ASSERTS != 0 ? 2 : 1;
+    uint32_t wrongly = 0;
     for (uint32_t which = 0; which < 5; which++)
     {
-        for (uint32_t kind = 0; kind < 2; kind++) // the context's as the host says, and wrongly the host's own
+        for (uint32_t kind = 0; kind < kinds; kind++) // the context's as the host says, and wrongly the host's own
         {
             PYCO_SCRIPT_CHECK(context, call(running, several, giving, 4) == call_status_t::returned);
             uint64_t position = 0;
@@ -613,13 +616,9 @@ void what_is_read_out_of_a_result_is_the_contexts(test::context_t *context)
             call_status_t status = which < 2 ? call(running, fill, filling, 2) : which < 4 ? call(running, rename, renaming, 1) : call(running, rename_all, renaming_all, 1);
             if (kind == 1)
             {
-                // A build with no asserts takes the host's word, so this case is for the others.
-                PYCO_SCRIPT_CHECK(context, PYCO_SCRIPT_ASSERTS == 0 || status == call_status_t::mismatched);
-                if (PYCO_SCRIPT_ASSERTS != 0)
-                {
-                    continue;
-                }
-                break;
+                PYCO_SCRIPT_CHECK(context, status == call_status_t::mismatched);
+                wrongly++;
+                continue;
             }
             bool right = status == call_status_t::returned;
             right = right && (which != 0 || (same_text(text_of(element.name), "two 1x") && elements_of(element.items).count == 3 && same_text(text_of(element.maybe.held), "m1")));
@@ -637,6 +636,7 @@ void what_is_read_out_of_a_result_is_the_contexts(test::context_t *context)
             PYCO_SCRIPT_CHECK(context, right);
         }
     }
+    PYCO_SCRIPT_CHECK(context, wrongly == (PYCO_SCRIPT_ASSERTS != 0 ? 5 : 0));
     destroy(running);
     PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
     core::destroy(&tracking);

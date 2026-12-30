@@ -71,7 +71,7 @@ namespace pyco_script
         uint64_t work_budget;
         uint64_t work;
         bool work_counted;
-        vm::far_pages_t *far; // the table of the entries whose work is counted, null until one reads a large block
+        vm::far_pages_t *far; // the table of the entries whose work is counted, null until the first begins
     };
 
     namespace api

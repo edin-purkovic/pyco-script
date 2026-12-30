@@ -119,6 +119,16 @@ static bool _shows(context_t *running, const pair_t &pair, const char *expected,
 }
 
 static const carried_t RULES[] = {
+    {"a map's losses in its entries' order", "kind :: enum { a, b }\nitem :: struct { x int, y int }\nstate :: struct { m [kind: item] }", "state { .m = [kind.a: item { .x = 1, .y = 2 }, kind.b: item { .x = 3, .y = 4 }] }",
+     "kind :: enum { a }\nitem :: struct { x int }\nstate :: struct { m [kind: item] }", "state { .m = [kind.a: item { .x = 1 }] }", "`m[].y` and 1 other place"},
+    {"a map's lost key before its values", "kind :: enum { a, b }\nitem :: struct { x int, y int }\nstate :: struct { m [kind: item], n int }", "state { .m = [kind.b: item { .x = 3, .y = 4 }, kind.a: item { .x = 1, .y = 2 }], .n = 5 }",
+     "kind :: enum { a }\nitem :: struct { x int }\nstate :: struct { m [kind: item] }", "state { .m = [kind.a: item { .x = 1 }] }", "`m[]` and 2 other places"},
+    {"a map's lost key after all its values", "kind :: enum { a, b, c }\nstate :: struct { m [kind: []kind] }", "state { .m = [kind.a: [kind.a, kind.c], kind.b: [kind.b], kind.c: [kind.a]] }",
+     "kind :: enum { b, a }\nstate :: struct { m [kind: []kind] }", "state { .m = [kind.a: [kind.a, kind.b], kind.b: [kind.b]] }", "`m[][]` and 1 other place"},
+    {"a map in a map, its first case gone", "kind :: enum { a, b }\nplace :: struct { x int }\nitem :: struct { gone float, y int }\nstate :: struct { deep [kind: [place: item]], none_of [kind: int] }",
+     "state { .deep = [kind.b: [place { .x = 1 }: item { .gone = 1.5, .y = 2 }], kind.a: [place: item]{}], .none_of = [kind.a: 0] }",
+     "kind :: enum { b }\nplace :: struct { x int }\nitem :: struct { y int }\nstate :: struct { deep [kind: [place: item]], none_of [kind: int] }",
+     "state { .deep = [kind.b: [place { .x = 1 }: item { .y = 2 }]], .none_of = [kind: int]{} }", "`deep[][].gone` and 2 other places"},
     {"fields by their names", "state :: struct { a int, b string, c float, d int, gone string, e int }", "state { .a = 1, .b = \"two\", .c = 3.5, .d = 4, .gone = \"left\", .e = 0 }",
      "state :: struct { e int = 9, b string, a int, added int = 7, d string = \"new\", c float }", "state { .e = 0, .b = \"two\", .a = 1, .added = 7, .d = \"new\", .c = 3.5 }", "`d` and 1 other place"},
     {"what held nothing isn't told", "state :: struct { a int, b string, c []int, d ?int, e bool, f [string: int], g float, h vec3, kept int }", "state { .g = -0.0, .kept = 3 }", "state :: struct { kept int, more string = \"x\" }",

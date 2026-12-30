@@ -229,6 +229,13 @@
 #define PYCO_SCRIPT_VM_EXECUTE_ALIGNED __attribute__((aligned(64)))
 #endif
 
+// Keeps the parameters of a function of this file as they are written, whatever its body reads of them.
+#if defined(_MSC_VER)
+#define PYCO_SCRIPT_VM_AS_WRITTEN
+#else
+#define PYCO_SCRIPT_VM_AS_WRITTEN __attribute__((used))
+#endif
+
 namespace pyco_script
 {
     namespace vm
@@ -1264,10 +1271,28 @@ namespace pyco_script
             counter->near_bytes = 0;
         }
 
+        // The table of the pages that a run reads of large blocks, made of the context's allocator as the first run to
+        // count begins; false where that refused it, which ends the run as any refused allocation does. A read has no
+        // way to end one, and a large block may come from the program or the host, with none made in the run (AQ792).
+        static bool _hold_pages(const context_t *context)
+        {
+            vm::far_pages_t **far = context->counter->far;
+            if (far != nullptr && *far == nullptr)
+            {
+                *far = static_cast<vm::far_pages_t *>(core::allocate(context->allocator, sizeof(vm::far_pages_t), alignof(vm::far_pages_t)));
+                if (*far != nullptr)
+                {
+                    memset(*far, 0, sizeof(**far));
+                }
+            }
+            return far == nullptr || *far != nullptr;
+        }
+
         // A read, or a write, at `at` of a large block, past the page of the last one: its page looked for in the
-        // table, and owed as one far away where it isn't there, which holds it then. Without memory for a table each
-        // page is one.
-        static PYCO_SCRIPT_NOINLINE void _far_read(const context_t *context, uintptr_t from, uint64_t bytes, uintptr_t at)
+        // table, and owed as one far away where it isn't there, which holds it then. Called as it is written: given the
+        // counter in the context's place, as a compiler may do, its callers' rows are laid out otherwise than the
+        // charges were recorded on.
+        static PYCO_SCRIPT_NOINLINE PYCO_SCRIPT_VM_AS_WRITTEN void _far_read(const context_t *context, uintptr_t from, uint64_t bytes, uintptr_t at)
         {
             vm::counter_t *counter = context->counter;
             if (counter->far == nullptr)
@@ -1275,60 +1300,48 @@ namespace pyco_script
                 return;
             }
             vm::far_pages_t *far = *counter->far;
-            bool fresh = far != nullptr && far->fresh;
-            if (far == nullptr)
+            PYCO_SCRIPT_ASSERT(far != nullptr, "a run that counts holds its table of pages from its start (AQ792)");
+            if (far->fresh)
             {
-                far = static_cast<vm::far_pages_t *>(core::allocate(context->allocator, sizeof(vm::far_pages_t), alignof(vm::far_pages_t)));
-                *counter->far = far;
-                fresh = true;
+                memset(far, 0, sizeof(*far));
             }
-            uint64_t key = 0;
-            uint64_t *held = &key;
-            uintptr_t first = from;
-            if (far != nullptr)
+            uint32_t block = 0;
+            while (block < far->count && at - far->blocks[block].from >= far->blocks[block].bytes)
             {
-                if (fresh)
-                {
-                    memset(far, 0, sizeof(*far));
-                }
-                uint32_t block = 0;
-                while (block < far->count && at - far->blocks[block].from >= far->blocks[block].bytes)
+                block++;
+            }
+            if (block == far->count)
+            {
+                // None that holds it. One it lies over is the same block, of which the run now sees more.
+                block = 0;
+                while (block < far->count && (far->blocks[block].from >= from + bytes || from >= far->blocks[block].from + far->blocks[block].bytes))
                 {
                     block++;
                 }
-                if (block == far->count)
+                if (block < far->count)
                 {
-                    // None that holds it. One it lies over is the same block, of which the run now sees more.
-                    block = 0;
-                    while (block < far->count && (far->blocks[block].from >= from + bytes || from >= far->blocks[block].from + far->blocks[block].bytes))
-                    {
-                        block++;
-                    }
-                    if (block < far->count)
-                    {
-                        const uintptr_t end = far->blocks[block].from + far->blocks[block].bytes;
-                        far->blocks[block].from = far->blocks[block].from < from ? far->blocks[block].from : from;
-                        far->blocks[block].bytes = (end > from + bytes ? end : from + bytes) - far->blocks[block].from;
-                    }
-                    else
-                    {
-                        const uint32_t most = PYCO_SCRIPT_COUNT_OF(far->blocks);
-                        block = far->count < most ? far->count++ : far->next++ % most;
-                        far->blocks[block] = {.from = from, .bytes = bytes, .first = from, .number = ++far->numbers};
-                    }
+                    const uintptr_t end = far->blocks[block].from + far->blocks[block].bytes;
+                    far->blocks[block].from = far->blocks[block].from < from ? far->blocks[block].from : from;
+                    far->blocks[block].bytes = (end > from + bytes ? end : from + bytes) - far->blocks[block].from;
                 }
-                from = far->blocks[block].from;
-                bytes = far->blocks[block].bytes;
-                first = far->blocks[block].first;
-                key = uint64_t{far->blocks[block].number} << 32 | static_cast<uint32_t>((at - first) / FAR_PAGE);
-                held = &far->pages[key * 0x9E3779B97F4A7C15ull >> 54];
+                else
+                {
+                    const uint32_t most = PYCO_SCRIPT_COUNT_OF(far->blocks);
+                    block = far->count < most ? far->count++ : far->next++ % most;
+                    far->blocks[block] = {.from = from, .bytes = bytes, .first = from, .number = ++far->numbers};
+                }
             }
+            from = far->blocks[block].from;
+            bytes = far->blocks[block].bytes;
+            const uintptr_t first = far->blocks[block].first;
+            const uint64_t key = uint64_t{far->blocks[block].number} << 32 | static_cast<uint32_t>((at - first) / FAR_PAGE);
+            uint64_t *held = &far->pages[key * 0x9E3779B97F4A7C15ull >> 54];
             // The page as far as its block goes: past that another block may stand, which the count can't know.
             const uintptr_t page = first + (at - first) / FAR_PAGE * FAR_PAGE;
             const uintptr_t end = page + FAR_PAGE < from + bytes ? page + FAR_PAGE : from + bytes;
             counter->near = page > from ? page : from;
             counter->near_bytes = end - counter->near;
-            if (far == nullptr || *held != key)
+            if (*held != key)
             {
                 *held = key;
                 counter->far_reads++;
@@ -9147,6 +9160,12 @@ namespace pyco_script
             {
                 _close_memory(context, 0, 0); // a trap left its frames open
             }
+#if PYCO_SCRIPT_VM_CHARGING
+            if (!_hold_pages(context))
+            {
+                return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
+            }
+#endif
             frame_t below_frame = {}; // what the entry's own bytes are held as, closed with the entry
             if (own_size > UINT32_MAX || !_hold_registers(context, base + entry.frame_size, base) || !_hold_memory(context, &below_frame, static_cast<uint32_t>(own_size)) ||
                 !_hold_memory(context, &context->frames[own->first_frame], entry.memory_size))

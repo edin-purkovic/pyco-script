@@ -28,6 +28,12 @@ namespace
         char said[160];
     };
 
+    struct refusing_table_t
+    {
+        const allocator_t *from;
+        uint32_t asked; // how often a block of the table's size was asked for
+    };
+
     const char *const TEXT = R"(import work
 
 export counted :: function(n int) int {
@@ -65,6 +71,15 @@ export outer :: function(n int) int {
     sum := 0
     for index in 0 ..< n { sum += work.inside(index) }
     return sum
+}
+
+export far :: function(n int) int {
+    held := []int64{}
+    held.reserve(n)
+    for index in 0 ..< 8 { held.push(int64(index)) }
+    total := 0
+    for index in 0 ..< 8 { total += int(held[index]) }
+    return total
 }
 
 export step :: function(&mutable sum int, add int) { sum += add }
@@ -407,6 +422,110 @@ void a_text_of_separators_ends_within_a_piece(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, spent(running).work > budget && spent(running).work <= budget + piece);
     }
     printf("pyco-script-api-tests: %u separators split: work of %llu, their pieces' %llu\n", COUNT, static_cast<unsigned long long>(whole), static_cast<unsigned long long>(found));
+    destroy(running);
+    destroy(program);
+    destroy(host);
+}
+
+// Refuses the first request of the size of the table of pages, and gives the rest.
+static void *_no_table(void *user_data, size_t size, size_t alignment)
+{
+    refusing_table_t *refusing = static_cast<refusing_table_t *>(user_data);
+    const bool table = size == sizeof(vm::far_pages_t);
+    refusing->asked += table ? 1 : 0;
+    return table && refusing->asked == 1 ? nullptr : refusing->from->allocate(refusing->from->user_data, size, alignment);
+}
+
+static void _give_back(void *user_data, void *memory, size_t size, size_t alignment)
+{
+    const refusing_table_t *refusing = static_cast<const refusing_table_t *>(user_data);
+    refusing->from->free(refusing->from->user_data, memory, size, alignment);
+}
+
+void a_refused_table_of_pages_ends_what_it_is_for(test::context_t *context)
+{
+    // Work is the same in every run (20), so no run goes on without the table that tells its far reads: a compile whose
+    // table is refused is refused, and an entry traps, as for any other allocation (AQ792).
+    const char *const CONSTANT = "reads :: function(n int) int {\n    held := []int64{}\n    held.reserve(n)\n    for index in 0 ..< 8 { held.push(int64(index)) }\n    total := 0\n    for index in 0 ..< 8 { total += int(held[index]) }\n    return total\n}\n\n"
+                                 "READ :: reads(600000)\n\nexport read :: function() int { return READ }\n";
+    refusing_table_t refusing = {.from = context->allocator, .asked = 0};
+    const allocator_t refused = {.allocate = _no_table, .reallocate = nullptr, .free = _give_back, .user_data = &refusing};
+    compiler_t *compiler = create_compiler({.allocator = &refused});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *constant = nullptr;
+    PYCO_SCRIPT_CHECK(context, compile_text(compiler, text_of(CONSTANT), {}, &constant) == compiled_t::refused && constant == nullptr && refusing.asked == 1);
+    PYCO_SCRIPT_CHECK(context, compile_text(compiler, text_of(CONSTANT), {}, &constant) == compiled_t::compiled && constant != nullptr && refusing.asked == 2);
+    destroy(constant);
+    destroy(compiler);
+
+    // An entry that reads a block past 4 MB, each of its context's allocations refused in turn: it gives what it gives
+    // and costs what it costs, or it traps for memory, and then does both once there is some.
+    host_t *host = _host(context->allocator);
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        program_t *program = _compiled(context, host, true, level == 0);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        uint64_t whole = 0;
+        uint32_t without_table = 0;
+        uint32_t trapped = 0;
+        for (uint64_t at = 0; at < 64; at++)
+        {
+            core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = at};
+            work_t work = {.program = program};
+            context_t *running = create_context({.allocator = core::allocator_of(&tracking), .user_data = &work});
+            PYCO_SCRIPT_CHECK(context, running != nullptr || at > 0);
+            if (running != nullptr)
+            {
+                int32_t gave = 0;
+                const call_status_t ended = _call(running, program, "far", 600000, &gave, {.work_budget = _PLENTY});
+                const bool out = ended == call_status_t::trapped && trap(running).kind == trap_kind_t::out_of_memory;
+                whole = at == 0 ? spent(running).work : whole;
+                PYCO_SCRIPT_CHECK(context, out ? at > 0 : ended == call_status_t::returned && gave == 28 && spent(running).work == whole);
+                trapped += out ? 1 : 0;
+                without_table += running->far == nullptr ? 1 : 0;
+                PYCO_SCRIPT_CHECK(context, out || (running->far != nullptr && running->far->numbers == 1));
+                tracking.fail_at = 0;
+                PYCO_SCRIPT_CHECK(context, _call(running, program, "far", 600000, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == 28 && spent(running).work == whole);
+                destroy(running);
+            }
+            const bool reached = at == 0 || at <= core::allocation_count(&tracking);
+            PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+            core::destroy(&tracking);
+            if (!reached)
+            {
+                break;
+            }
+            PYCO_SCRIPT_CHECK(context, at < 63);
+        }
+        PYCO_SCRIPT_CHECK(context, without_table == 1 && trapped > without_table);
+        destroy(program);
+    }
+
+    // A batch refused it has done none of its elements. A context has one table: an entry inside another that has it
+    // asks for none, whosever budget it runs on, and one that starts the count inside an entry without asks once.
+    program_t *program = _compiled(context, host, true, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    work_t work = {.program = program};
+    refusing.asked = 0;
+    context_t *running = create_context({.allocator = &refused, .user_data = &work});
+    PYCO_SCRIPT_REQUIRE(context, running != nullptr);
+    const function_t turn = find(program, "turn", "function(value int) int");
+    const int32_t taken[] = {3, 4, 5};
+    int32_t given[] = {-1, -1, -1};
+    const batch_value_t spans[] = {{.value = _of(&taken[0]), .stride = sizeof(int32_t)}, {.value = _of(&given[0]), .stride = sizeof(int32_t)}};
+    PYCO_SCRIPT_CHECK(context, run_batch(running, turn, 3, spans, 2, {.work_budget = _PLENTY}) == call_status_t::trapped && trap(running).kind == trap_kind_t::out_of_memory);
+    PYCO_SCRIPT_CHECK(context, elements_done(running) == 0 && given[0] == -1 && given[1] == -1 && given[2] == -1 && refusing.asked == 1);
+    PYCO_SCRIPT_CHECK(context, run_batch(running, turn, 3, spans, 2, {.work_budget = _PLENTY}) == call_status_t::returned && elements_done(running) == 3);
+    PYCO_SCRIPT_CHECK(context, given[0] == 3 && given[1] == 6 && given[2] == 10 && refusing.asked == 2);
+    int32_t gave = 0;
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && work.calls == 3 && refusing.asked == 2);
+    work.given = {.work_budget = _PLENTY};
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && work.calls == 6 && refusing.asked == 2);
+    destroy(running);
+    refusing.asked = 1; // so none is refused from here on
+    running = create_context({.allocator = &refused, .user_data = &work});
+    PYCO_SCRIPT_REQUIRE(context, running != nullptr);
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave) == call_status_t::returned && work.calls == 9 && refusing.asked == 2);
     destroy(running);
     destroy(program);
     destroy(host);

@@ -121,7 +121,7 @@ CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRI
 KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)",
                 '_open_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
 # R30's counting allocator and the count itself, a charging block of these functions alone.
-COUNTING = {'_owe', '_worked', '_work_left', '_blocks_of', '_far_forgotten', '_far_freed', '_far_read', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
+COUNTING = {'_owe', '_worked', '_work_left', '_blocks_of', '_far_forgotten', '_far_freed', '_hold_pages', '_far_read', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
 # The one directive its block may hold, and its end (AQ596): moving storage (core/containers.h) asks again for the size a
 # block has, and that move is none of the run's.
 COUNTING_DIRECTIVES = ['#if PYCO_SCRIPT_MOVED_BELOW', '#endif']
@@ -133,7 +133,7 @@ MEMBER_WRITE = re.compile(r'(?:->|\.)\s*(owed|inner|counting|storing)\s*(?:=(?!=
 # The routines that allocate the context's own storage, its stacks, its frames' memory and a trap's message, which no
 # constant's value lives in (frames' words are charged as R24's frame word); every other allocation in vm.cpp goes
 # through the run's allocator.
-KEPT_ROUTINES = {'_far_read': 'the table of the last pages read', '_take_message': "a trap's message", '_next_chunk': "the frames' memory", '_grow_registers': 'the register stack', '_grow_frames': 'the frame stack',
+KEPT_ROUTINES = {'_hold_pages': 'the table of the last pages read', '_take_message': "a trap's message", '_next_chunk': "the frames' memory", '_grow_registers': 'the register stack', '_grow_frames': 'the frame stack',
                  'create': "the context's stacks and first chunk", 'shrink': "the context's stacks", '_room_for_made': "the list of what stands on a context", '_kept_bytes': "what an entry leaves its host", 'set_message': "a breach's message"}
 # What vm.cpp may hand the run's allocator, or a builder made on it, to without its being an allocator's user: core's
 # free and destroy, which only give back, and the C library's copies.

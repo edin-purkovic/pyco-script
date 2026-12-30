@@ -802,7 +802,8 @@ extern "C"
     //     refuses one the context doesn't hold.
     //   - `owned`, the host's own: written where it stands, and the host gives it back. What a script changes every
     //     frame is lent so. One that the context alone holds is refused. An element read out of an array or a map is
-    //     the array's or the map's, and never the host's own until it is copied.
+    //     the array's or the map's, and never the host's own until it is copied: one lent as the host's own all the
+    //     same would be freed twice, and is refused by a build of the library with asserts alone.
     //
     // What the script lent by `&mutable` to the host's function that starts an entry is written where it stands, of
     // either kind. An entry inside another can't tell a `value` of the host's own from one the script gave it.
@@ -961,9 +962,9 @@ extern "C"
     //
     // A field that is new, that changed its type or whose case is gone keeps what the new program gives it. What the
     // old value had there and the new one hasn't is **told, and is no failure:** the answer is true, and `*why` says
-    // the first by its path, `items[].owner`, and how many more there are. False, with `to` as it was, where a type
-    // isn't its program's or its size, where the old value holds a byte its type has no value for, where the new type
-    // has no default, or where the allocator refuses.
+    // the first by its path, `items[].owner`, in the order that the old value's parts stand, and how many more there
+    // are. False, with `to` as it was, where a type isn't its program's or its size, where the old value holds a byte
+    // its type has no value for, where the new type has no default, or where the allocator refuses.
     bool pyco_script_copy_across(pyco_script_context_t *context, const pyco_script_program_t *program, pyco_script_host_type_t type, void *to, uint32_t size, const pyco_script_program_t *old_program, pyco_script_host_type_t old_type, const void *from, uint32_t old_size, pyco_script_reason_t *why);
 
     // Whether the host's own struct lies in memory as the script's of the row's name, `main.mover`, does, asked once a

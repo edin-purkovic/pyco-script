@@ -68,6 +68,7 @@ namespace pyco_script
             uint32_t count;
             uint32_t stride;
             uint32_t old_stride;
+            bool gone; // lost with the case that held it, and told of whatever it held
         };
 
         struct _crossing_t
@@ -555,7 +556,16 @@ namespace pyco_script
         {
             return;
         }
-        crossing->kept = crossing->kept && core::push(&crossing->waiting, _waiting_t{.pair = lost ? bytecode::NOT_LISTED : pair, .old_form = old_form, .step = step, .to = to, .from = from, .count = count, .stride = stride, .old_stride = old_stride});
+        crossing->kept = crossing->kept && core::push(&crossing->waiting, _waiting_t{.pair = lost ? bytecode::NOT_LISTED : pair, .old_form = old_form, .step = step, .to = to, .from = from, .count = count, .stride = stride, .old_stride = old_stride, .gone = false});
+    }
+
+    // An entry left out of its map, told of in its place among the values that wait.
+    static void _wait_gone(_crossing_t *crossing, uint32_t step)
+    {
+        if (crossing->telling)
+        {
+            crossing->kept = crossing->kept && core::push(&crossing->waiting, _waiting_t{.pair = bytecode::NOT_LISTED, .old_form = bytecode::NOT_LISTED, .step = step, .to = nullptr, .from = nullptr, .count = 1, .stride = 0, .old_stride = 0, .gone = true});
+        }
     }
 
     // A word that names a block made just now, which the list holds, stored where it is held too.
@@ -653,7 +663,7 @@ namespace pyco_script
     }
 
     // The entries of a map put into a new one in their order, their keys whole and their values at their defaults, and
-    // each value then waiting where it stands.
+    // each value then waiting where it stands, the first entry whose key is gone in its place among them.
     static void _cross_map(_crossing_t *crossing, const _pair_t &pair, uint32_t step, uint8_t *to, const uint8_t *from)
     {
         const bytecode::text_form_t &made = bytecode::text_form(crossing->block, pair.form);
@@ -670,15 +680,13 @@ namespace pyco_script
         const uint8_t *key = nullptr;
         const uint8_t *value = nullptr;
         core::array_t<const uint8_t *> values = {.allocator = crossing->context->allocator}; // the old ones that have an entry
+        uint32_t gone = UINT32_MAX;                                                          // how many of them stand before the first that hasn't
         while (crossing->kept && old_word != 0 && vm::next_entry(old_word, &position, &key, &value))
         {
             memcpy(defaults[2], defaults[0], sizes[0]);
             if (!_cross_key(crossing, forms[0], old_forms[0], defaults[2], key))
             {
-                if (crossing->kept)
-                {
-                    _left(crossing, each);
-                }
+                gone = gone == UINT32_MAX ? values.count : gone;
             }
             else
             {
@@ -696,9 +704,16 @@ namespace pyco_script
             // From the last, so the first is made first.
             const uint32_t first = crossing->waiting.count;
             position = 0;
-            for (uint32_t index = 0; index < values.count && vm::next_entry(word, &position, &key, &value); index++)
+            for (uint32_t index = 0; index <= values.count; index++)
             {
-                _wait(crossing, forms[1], old_forms[1], each, const_cast<uint8_t *>(value), values.data[index], 1, sizes[1], 0);
+                if (index == gone)
+                {
+                    _wait_gone(crossing, each);
+                }
+                if (index < values.count && vm::next_entry(word, &position, &key, &value))
+                {
+                    _wait(crossing, forms[1], old_forms[1], each, const_cast<uint8_t *>(value), values.data[index], 1, sizes[1], 0);
+                }
             }
             for (uint32_t low = first, high = crossing->waiting.count; low + 1 < high; low++)
             {
@@ -890,7 +905,7 @@ namespace pyco_script
                 const _pair_t pair = crossing->pairs.data[next.pair];
                 _cross(crossing, pair, next.step, next.to, next.from);
             }
-            else if (!crossing->steps.data[next.step].told && _holds_something(crossing->old_program, next.old_form, next.from))
+            else if (!crossing->steps.data[next.step].told && (next.gone || _holds_something(crossing->old_program, next.old_form, next.from)))
             {
                 _left(crossing, next.step);
             }

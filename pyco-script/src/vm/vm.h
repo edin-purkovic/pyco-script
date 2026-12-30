@@ -187,8 +187,8 @@ namespace pyco_script
         // with a work budget has a counter of its own too, on the native stack of the call that made it, with no limit
         // on memory (`entry_counter`).
         //
-        // `far` is where the context has its table of pages (`far_pages_t`), made of its allocator at the first read of
-        // such a block, or null for no table and nothing charged; `near` where the page of the last such read begins,
+        // `far` is where the context has its table of pages (`far_pages_t`), made of its allocator as the first run to
+        // count begins, or null for no table and nothing charged; `near` where the page of the last such read begins,
         // `near_bytes` of it its block's, 0 for none, which the table holds for certain; and `far_reads` how many were
         // charged.
         struct counter_t

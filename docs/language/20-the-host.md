@@ -645,9 +645,9 @@ value and why.
 - **What an entry writes into a string, an array or a map it was lent** has one holder. Where the host says the value is
   its own, as a state's is, the entry writes it where it stands, and the host gives it back. Any other is the context's:
   the entry writes a copy, and what it leaves there stands as a result does, until the next entry has ended. A value
-  that isn't held as its host says is refused: the context's lent as the host's own would be freed twice, and the
-  host's own lent as the context's read once it is gone. So a host fills an array by one call after another and frees
-  nothing, and lends what a script changes every frame as its own.
+  that isn't held as its host says is refused where that can be told: the context's lent as the host's own would be
+  freed twice, and the host's own lent as the context's read once it is gone. So a host fills an array by one call
+  after another and frees nothing, and lends what a script changes every frame as its own.
 - **A value that holds a string, an array, a map or an interface's value is its program's,** since a constant of it
   stands in that program and its blocks name that program's types. The program outlives it, but for what a context
   holds, which holds the program too. An entry of another program is given a string by its text, and the rest made anew;
@@ -783,9 +783,10 @@ the names of its fields and its cases, never by its types' names,** and nothing 
   entry whose key holds a case that is gone is left out.
 
 **What the old value held and the new one has no place for is told to the host, and is no failure:** the first by its
-path, `items[].owner`, and how many more there are. A part held something when it was a number other than 0, `true`, a
-string, an array or a map that wasn't empty, an optional that was there, an enum at another case than its first, or
-anything with such a part. A case that is gone is always told.
+path, `items[].owner`, and how many more there are. The first is the one met first as the old value is read from its
+first field, element and entry to its last. A part held something when it was a number other than 0, `true`, a string,
+an array or a map that wasn't empty, an optional that was there, an enum at another case than its first, or anything
+with such a part. A case that is gone is always told.
 
 An interface value can't be carried, and a type that holds one has no default ([13](13-interfaces.md)),
 so its value isn't made. The old value isn't changed, and goes with its own program.

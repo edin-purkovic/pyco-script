@@ -56,7 +56,7 @@ namespace pyco_script
             // compile has its error, and every later run ends the constant in error quietly.
             bool spent;
             recording_allocator_t recording;
-            vm::far_pages_t *far;  // the runs' table of pages, null until one reads a large block (007/06 G7)
+            vm::far_pages_t *far;  // the runs' table of pages, null until the first begins (007/06 G7)
             vm::counter_t counter; // the context's compile-time count (R6), 18's memory limit
             vm::context_t machine;
             bool machine_made;

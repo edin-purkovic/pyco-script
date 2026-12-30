@@ -119,6 +119,9 @@ static program_t *_compiled(test::context_t *context, const char *before, bool k
 
 void a_value_is_its_programs(test::context_t *context)
 {
+    // What asserts alone tell is given to a build that has them: with none the entry would let another program's nested
+    // value go by its own program's records.
+    uint32_t untold = 0;
     for (uint32_t twin = 0; twin < 2; twin++) // the giver's types numbered apart, and as the keeper's are
     {
         program_t *giver = _compiled(context, twin == 0 ? APART : "", twin == 1);
@@ -129,8 +132,14 @@ void a_value_is_its_programs(test::context_t *context)
         function_t gives = find(giver, "given", "function(n int) (string, []sack, [string: sack], []int, holding, string, []string, [string: int])");
         for (const crossed_t &crossed : CROSSED)
         {
+            const told_t told = twin == 0 ? crossed.apart : crossed.alike;
             for (uint32_t mode = crossed.value == 10 ? 1 : 0; mode < 3; mode++)
             {
+                if (told == told_t::with_asserts && PYCO_SCRIPT_ASSERTS == 0)
+                {
+                    untold++;
+                    continue;
+                }
                 given_t given = {};
                 const argument_t giving[] = {{.address = &one, .size = 4, .kind = argument_kind_t::value},
                                              {.address = &given.made, .size = 8, .kind = argument_kind_t::value},
@@ -155,8 +164,7 @@ void a_value_is_its_programs(test::context_t *context)
                 snprintf(name, sizeof(name), "%s%s", mode == 0 ? "take_" : mode == 1 ? "see_" : "write_", crossed.name);
                 snprintf(signature, sizeof(signature), "function(%sv %s) int", mode == 0 ? "" : mode == 1 ? "&" : "&mutable ", crossed.type);
                 call_status_t status = call(running, find(keeper, name, signature), taking, 2);
-                const told_t told = twin == 0 ? crossed.apart : crossed.alike;
-                bool refused = told == told_t::always || (told == told_t::with_asserts && PYCO_SCRIPT_ASSERTS != 0);
+                bool refused = told != told_t::never;
                 char wanted[256] = "";
                 if (refused)
                 {
@@ -175,6 +183,7 @@ void a_value_is_its_programs(test::context_t *context)
         destroy(giver);
         destroy(keeper);
     }
+    PYCO_SCRIPT_CHECK(context, untold == (PYCO_SCRIPT_ASSERTS != 0 ? 0 : 19));
 }
 
 namespace

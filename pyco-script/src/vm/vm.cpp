@@ -1015,6 +1015,84 @@ namespace pyco_script
             }
         }
 
+        // A row of 8 and 16 bits (plans/008-speed 01 L1), of the type its second word names, one of the row's by the
+        // verifier (narrow_type); its immediate is canonical for it.
+        template <format_t F, core::operation_t E, core::scalar_kind_t K>
+        static inline core::scalar_trap_t _narrow_of(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            uint64_t *written = &registers[_a(word)];
+            uint64_t first = registers[_b(word)];
+            if constexpr (F == format_t::narrow_abc)
+            {
+                return _binary<E, K>(first, registers[static_cast<uint8_t>(second)], written);
+            }
+            else if constexpr (F == format_t::narrow_abc_count)
+            {
+                return _count<E, K, core::scalar_kind_t::int64>(first, registers[static_cast<uint8_t>(second)], written);
+            }
+            else if constexpr (F == format_t::narrow_ab_immediate)
+            {
+                return _binary<E, K>(first, bytecode::narrow_immediate(static_cast<bytecode::type_t>(K), second), written);
+            }
+            else
+            {
+                static_assert(F == format_t::narrow_ab, "a narrow format");
+                return _unary<E, K, K>(first, written);
+            }
+        }
+
+        template <format_t F, type_class_t S, core::operation_t E>
+        static inline core::scalar_trap_t _narrow_row(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            bytecode::type_t type = static_cast<bytecode::type_t>((second >> 16) & 0xFF);
+            if constexpr (S != type_class_t::narrow_unsigned)
+            {
+                if (type == bytecode::type_t::int8)
+                {
+                    return _narrow_of<F, E, core::scalar_kind_t::int8>(registers, word, second);
+                }
+                if (S == type_class_t::narrow_signed || type == bytecode::type_t::int16)
+                {
+                    return _narrow_of<F, E, core::scalar_kind_t::int16>(registers, word, second);
+                }
+            }
+            if constexpr (S != type_class_t::narrow_signed)
+            {
+                return type == bytecode::type_t::uint8 ? _narrow_of<F, E, core::scalar_kind_t::uint8>(registers, word, second) : _narrow_of<F, E, core::scalar_kind_t::uint16>(registers, word, second);
+            }
+        }
+
+        // A narrow row's work, all of them in one routine: no kernel runs one, so `_execute` holds a call of it and
+        // none of its 58 forms.
+        template <opcode_t R, format_t F, type_class_t S, core::operation_t E>
+        static inline core::scalar_trap_t _narrow_case(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            if constexpr (bytecode::is_narrow(F))
+            {
+                return _narrow_row<F, S, E>(registers, word, second);
+            }
+            else
+            {
+                PYCO_SCRIPT_UNUSED(registers);
+                PYCO_SCRIPT_UNUSED(word);
+                PYCO_SCRIPT_UNUSED(second);
+                PYCO_SCRIPT_UNREACHABLE();
+            }
+        }
+
+        PYCO_SCRIPT_NOINLINE static core::scalar_trap_t _narrow(opcode_t row, uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            switch (row)
+            {
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, ...) \
+    case opcode_t::name:                                                                \
+        return _narrow_case<opcode_t::name, format_t::format, type_class_t::operands, _evaluations::evaluation>(registers, word, second);
+#include "../bytecode/opcodes.inc"
+#undef PYCO_SCRIPT_OPCODE
+            }
+            PYCO_SCRIPT_UNREACHABLE();
+        }
+
         // A branch: the comparison of `a` with `b` or with the short immediate, or `a`'s bool, and the next instruction
         // or the target. It relies on R1's 2, 5 and 9 as _value does, and on R1's 4: its target is an instruction's
         // first word in its function. The short immediate is the 16 bits of `b` and `c`, sign-extended for a row of
@@ -1094,11 +1172,33 @@ namespace pyco_script
             return value;
         }
 
-        // A register's canonical bits written to a field of its type: the type's width of them.
+        // A register's canonical bits written to a field of its type: the type's width of them, the low bytes first on
+        // every target M3 builds (D18). By its width and not by a copy of so many bytes, which is a call: a handler
+        // that stores one calls nothing for it.
         static inline void _store_field(uint8_t *at, uint8_t type, uint64_t bits)
         {
-            uint64_t width = bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size;
-            memcpy(at, &bits, width); // little-endian on every target M3 builds (D18), so the low bytes first
+            switch (bytecode::scalar_shift(static_cast<bytecode::type_t>(type)))
+            {
+            case 0:
+                memcpy(at, &bits, 1);
+                break;
+            case 1:
+                memcpy(at, &bits, 2);
+                break;
+            case 2:
+                memcpy(at, &bits, 4);
+                break;
+            default:
+                memcpy(at, &bits, 8);
+                break;
+            }
+        }
+
+        // Where the element `index` of scalars of `type` stands.
+        template <typename byte_t>
+        static inline byte_t *_element_at(byte_t *elements, uint64_t index, uint8_t type)
+        {
+            return elements + (index << bytecode::scalar_shift(static_cast<bytecode::type_t>(type)));
         }
 
         // Whether two scalar fields of `type` are equal: a float's by IEEE, -0.0 equal to 0.0 and a NaN to nothing
@@ -1568,7 +1668,7 @@ namespace pyco_script
         // An element's size: its scalar's, or its record's layout's.
         static uint64_t _stride(const bytecode::verified_program_t *verified, uint32_t element)
         {
-            return element < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(element)).size : bytecode::record_layout(verified, element - bytecode::RECORD_BASE).size;
+            return element < bytecode::TYPE_COUNT ? bytecode::scalar_size(static_cast<bytecode::type_t>(element)) : bytecode::record_layout(verified, element - bytecode::RECORD_BASE).size;
         }
 
         static bool _element_counted(const bytecode::verified_program_t *verified, uint32_t element)
@@ -2987,7 +3087,9 @@ namespace pyco_script
 
         // `a += b` (R5): grown in place, doubling, when `a` holds its string's only count; else a new string. False
         // past R1's bound or when the allocator refused, `a` then as it was.
-        static bool _append_text(const context_t *context, uint8_t *to, uint64_t piece)
+        // Out of line, as each helper marked so whose row the first page has: inlined, its values take the registers
+        // that the run holds over a call, and a kernel's `step` counts in memory (plans/008-speed 01).
+        PYCO_SCRIPT_NOINLINE static bool _append_text(const context_t *context, uint8_t *to, uint64_t piece)
         {
             uint32_t piece_length = _text_length(piece);
             return _append_bytes(context, to, piece_length == 0 ? nullptr : _text_bytes(piece), piece_length, piece);
@@ -3343,7 +3445,7 @@ namespace pyco_script
         }
 
         // `a = b + c`, read before `a` is released, since either may be it. False as an append is.
-        static bool _join_text(const context_t *context, uint8_t *to, uint64_t left, uint64_t right)
+        PYCO_SCRIPT_NOINLINE static bool _join_text(const context_t *context, uint8_t *to, uint64_t left, uint64_t right)
         {
             uint64_t length = uint64_t{_text_length(left)} + _text_length(right);
             if (length > bytecode::STRING_BYTES_MAXIMUM)
@@ -3483,14 +3585,14 @@ namespace pyco_script
         // An array row names its element's record, a fixed one its fixed array's, whose length bounds the index.
         static uint8_t *_live_entry(uint64_t word, uint64_t position);
 
-        static bytecode::trap_t _element_place(const context_t *context, uint32_t code, uint8_t *container, uint64_t index, uint32_t record, uint64_t *place)
+        static bytecode::trap_t _element_place(const context_t *context, opcode_t row, uint8_t *container, uint64_t index, uint32_t record, uint64_t *place)
         {
-            if (code == bytecode::CODE<opcode_t::map_value_element> || code == bytecode::CODE<opcode_t::map_value_element_mutable>)
+            if (row == opcode_t::map_value_element || row == opcode_t::map_value_element_mutable)
             {
                 // A map's record value (005/07 R7), the row naming the map's record: a `_mutable` row's map made its
                 // own first, then the live entry at the position found in the block it owns, none
                 // `index_out_of_bounds`.
-                if (code == bytecode::CODE<opcode_t::map_value_element_mutable> && _word_at(container) != 0)
+                if (row == opcode_t::map_value_element_mutable && _word_at(container) != 0)
                 {
                     bytecode::record_t map = bytecode::record(bytecode::program(context->program), record);
                     PYCO_SCRIPT_VM_OPERATION_UNITS(probes)
@@ -3513,7 +3615,7 @@ namespace pyco_script
                 *place = reinterpret_cast<uint64_t>(_entry_value(_map(word), entry));
                 return bytecode::trap_t::none;
             }
-            bool fixed = code == bytecode::CODE<opcode_t::fixed_element> || code == bytecode::CODE<opcode_t::fixed_element_mutable>;
+            bool fixed = row == opcode_t::fixed_element || row == opcode_t::fixed_element_mutable;
             if (fixed)
             {
                 bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
@@ -3531,7 +3633,7 @@ namespace pyco_script
                 return bytecode::trap_t::index_out_of_bounds;
             }
             uint64_t size = bytecode::record_layout(context->program, record).size;
-            if (code == bytecode::CODE<opcode_t::array_element_mutable>)
+            if (row == opcode_t::array_element_mutable)
             {
                 PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, container, bytecode::RECORD_BASE + record, length), CHARGES.byte) +
                                                   steps_of(_charge_unique_counted(context, container, bytecode::RECORD_BASE + record, length), CHARGES.element),
@@ -3699,7 +3801,7 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
-        static bytecode::trap_t _load_element(const context_t *context, uint8_t *to, uint64_t from, uint64_t index, uint32_t record)
+        PYCO_SCRIPT_NOINLINE static bytecode::trap_t _load_element(const context_t *context, uint8_t *to, uint64_t from, uint64_t index, uint32_t record)
         {
             if (index >= _array_length(from))
             {
@@ -3755,7 +3857,7 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
-        static bytecode::trap_t _push_element(const context_t *context, uint8_t *slot, const uint8_t *from, uint32_t record)
+        PYCO_SCRIPT_NOINLINE static bytecode::trap_t _push_element(const context_t *context, uint8_t *slot, const uint8_t *from, uint32_t record)
         {
             uint32_t length = _array_length(_word_at(slot));
             PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1) + bytecode::record_layout(context->program, record).size, CHARGES.byte) +
@@ -3813,7 +3915,7 @@ namespace pyco_script
         // `split` (10, plans/005-data 06 R16): the pieces of `text` between each occurrence of `separator`, each a
         // string of the run's (an empty one the zero word), so n occurrences give n + 1 pieces and "" gives [""]; an
         // empty separator traps first. Written whole into `to`, of `string`'s record's elements; refused, nothing kept.
-        static bytecode::trap_t _split_text(const context_t *context, uint8_t *to, uint64_t text, uint64_t separator, uint32_t string)
+        PYCO_SCRIPT_NOINLINE static bytecode::trap_t _split_text(const context_t *context, uint8_t *to, uint64_t text, uint64_t separator, uint32_t string)
         {
             core::string_view_t whole = _text_view(text);
             core::string_view_t needle = _text_view(separator);
@@ -3866,15 +3968,15 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
-        // The byte at an offset, the code point there, or the next one's offset, by the row's code.
-        static bytecode::trap_t _text_at(uint64_t word, int32_t offset, uint8_t code, uint64_t *result)
+        // The byte at an offset, the code point there, or the next one's offset, by the row.
+        static bytecode::trap_t _text_at(uint64_t word, int32_t offset, opcode_t row, uint64_t *result)
         {
             if (offset < 0 || static_cast<uint64_t>(offset) >= _text_length(word))
             {
                 return bytecode::trap_t::index_out_of_bounds;
             }
             const uint8_t *bytes = _text_bytes(word);
-            if (code == bytecode::CODE<opcode_t::string_byte>)
+            if (row == opcode_t::string_byte)
             {
                 *result = bytes[offset];
                 return bytecode::trap_t::none;
@@ -3885,7 +3987,7 @@ namespace pyco_script
             {
                 return bytecode::trap_t::string_boundary;
             }
-            *result = code == bytecode::CODE<opcode_t::string_decode> ? code_point : static_cast<uint64_t>(offset) + taken;
+            *result = row == opcode_t::string_decode ? code_point : static_cast<uint64_t>(offset) + taken;
             return bytecode::trap_t::none;
         }
 
@@ -5244,43 +5346,6 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
-        // A map row by its code: a primary one's the first word's low byte, an extended one's its top byte.
-        static opcode_t _map_opcode(bool extended, uint32_t code)
-        {
-            // Each row with its code a constant of the build (AQ413), so no loop over `_PAGES` runs here.
-            struct coded_t
-            {
-                opcode_t row;
-                uint8_t code;
-            };
-            if (!extended)
-            {
-                static constexpr coded_t PRIMARY[] = {{opcode_t::map_lookup, bytecode::CODE<opcode_t::map_lookup>}, {opcode_t::map_insert, bytecode::CODE<opcode_t::map_insert>},
-                                                      {opcode_t::map_next, bytecode::CODE<opcode_t::map_next>}, {opcode_t::map_key_at, bytecode::CODE<opcode_t::map_key_at>}};
-                for (const coded_t &row : PRIMARY)
-                {
-                    if (code == row.code)
-                    {
-                        return row.row;
-                    }
-                }
-                return opcode_t::map_value_at;
-            }
-            static constexpr coded_t EXTENDED[] = {{opcode_t::map_length, bytecode::CODE<opcode_t::map_length>},         {opcode_t::map_contains, bytecode::CODE<opcode_t::map_contains>},
-                                                   {opcode_t::map_remove, bytecode::CODE<opcode_t::map_remove>},         {opcode_t::map_clear, bytecode::CODE<opcode_t::map_clear>},
-                                                   {opcode_t::map_keys, bytecode::CODE<opcode_t::map_keys>},             {opcode_t::map_values, bytecode::CODE<opcode_t::map_values>},
-                                                   {opcode_t::map_key_at_record, bytecode::CODE<opcode_t::map_key_at_record>}, {opcode_t::map_own, bytecode::CODE<opcode_t::map_own>},
-                                                   {opcode_t::map_value_store, bytecode::CODE<opcode_t::map_value_store>}, {opcode_t::map_find, bytecode::CODE<opcode_t::map_find>}};
-            for (const coded_t &row : EXTENDED)
-            {
-                if (code == row.code)
-                {
-                    return row.row;
-                }
-            }
-            return opcode_t::map_value_at_record;
-        }
-
 #if PYCO_SCRIPT_VM_CHARGING
         // A clear's bytes (_map_clear): a map of its own's used entries and its index zeroed; none for a shared map or
         // the program's, let go. Its live entries released were charged when made or copied (the reading's rule).
@@ -5442,28 +5507,6 @@ namespace pyco_script
             }
         }
 
-        // A fixed array's method row by its extended code (the first word's top byte).
-        static opcode_t _fixed_opcode(uint32_t code)
-        {
-            if (code == bytecode::CODE<opcode_t::fixed_contains>)
-            {
-                return opcode_t::fixed_contains;
-            }
-            if (code == bytecode::CODE<opcode_t::fixed_index_of>)
-            {
-                return opcode_t::fixed_index_of;
-            }
-            if (code == bytecode::CODE<opcode_t::fixed_sort>)
-            {
-                return opcode_t::fixed_sort;
-            }
-            if (code == bytecode::CODE<opcode_t::fixed_sort_by>)
-            {
-                return opcode_t::fixed_sort_by; // 006/01 R13
-            }
-            return code == bytecode::CODE<opcode_t::fixed_reversed> ? opcode_t::fixed_reversed : opcode_t::fixed_swap;
-        }
-
         // A fixed array's row (005/06-2c, R7): `fixed_contains` and `fixed_index_of` a the result, b the fixed array, c
         // the value; `fixed_sort` a the fixed array; `fixed_reversed` a the destination, b the fixed array;
         // `fixed_swap` a the fixed array, b and c the indexes. The fixed record above the second word's low byte.
@@ -5557,9 +5600,8 @@ namespace pyco_script
         // refused.
         static bool _next_chunk(context_t *context, frame_t *frame, uint64_t needed);
 
-        // A frame's memory of `size` bytes: in the chunk in use when it fits, inline; else the next chunk, out of line
-        // (06 R27).
-        static PYCO_SCRIPT_INLINE bool _hold_memory(context_t *context, frame_t *frame, uint32_t size)
+        // A frame's memory of `size` bytes, in the chunk in use, inline (06 R27): false when it does not fit there.
+        static PYCO_SCRIPT_INLINE bool _take_memory(context_t *context, frame_t *frame, uint32_t size)
         {
             frame->chunk = context->chunk;
             frame->used = context->used;
@@ -5580,6 +5622,13 @@ namespace pyco_script
                 }
                 return true;
             }
+            return false;
+        }
+
+        // The same in the next chunk, made out of line, for a frame that `_take_memory` found no room for.
+        static PYCO_SCRIPT_INLINE bool _new_memory(context_t *context, frame_t *frame, uint32_t size)
+        {
+            uint64_t needed = bytecode::place_aligned(size);
             if constexpr (_POISONS_CHUNKS)
             {
                 bool held = _next_chunk(context, frame, needed);
@@ -5587,6 +5636,11 @@ namespace pyco_script
                 return held;
             }
             return _next_chunk(context, frame, needed);
+        }
+
+        static PYCO_SCRIPT_INLINE bool _hold_memory(context_t *context, frame_t *frame, uint32_t size)
+        {
+            return _take_memory(context, frame, size) || _new_memory(context, frame, size);
         }
 
         PYCO_SCRIPT_NOINLINE static bool _next_chunk(context_t *context, frame_t *frame, uint64_t needed)
@@ -5723,9 +5777,10 @@ namespace pyco_script
         // (plans/007-boundary 01 H6). Called by builds with asserts alone, and out of line with its asserts, so that
         // `_execute` keeps its registers.
         template <format_t F>
-        PYCO_SCRIPT_NOINLINE static void _check_places(const context_t *context, const uint32_t *pc, const uint64_t *registers)
+        PYCO_SCRIPT_NOINLINE static void _check_places(const context_t *context, opcode_t row, const uint32_t *pc, const uint64_t *registers)
         {
             const bytecode::verified_program_t *verified = context->program;
+            PYCO_SCRIPT_UNUSED(row);
             uint32_t written = pc[1] >> 8;
             uint32_t read = written;
             if constexpr (F == format_t::memory_constant)
@@ -5735,7 +5790,7 @@ namespace pyco_script
             else if constexpr (F == format_t::memory_case)
             {
                 uint32_t enumeration = bytecode::payload_enumeration(verified, read);
-                bool making = _is_optional_record(verified, enumeration) || (pc[0] >> 24) == bytecode::CODE<opcode_t::make_case>;
+                bool making = _is_optional_record(verified, enumeration) || row == opcode_t::make_case;
                 (making ? written : read) = enumeration;
             }
             PYCO_SCRIPT_ASSERT(registers[_a(pc[0])] % bytecode::record_layout(verified, written).alignment == 0, "a record written at its alignment (007/01 H6)");
@@ -5783,6 +5838,17 @@ namespace pyco_script
                     {
                         PYCO_SCRIPT_ASSERT(bytecode::is_canonical(_type_of_class(S), bytecode::extend(_type_of_class(S), pc[1])), "an immediate canonical for its row's type (08 R1's 7)");
                     }
+                }
+                else if constexpr (bytecode::is_narrow(F))
+                {
+                    // Of a type of its own, which its operands are of but a shift's count (008/01 L1).
+                    uint8_t named = static_cast<uint8_t>(pc[1] >> 16);
+                    bool reads = F == format_t::narrow_abc || F == format_t::narrow_abc_count;
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && (!reads || c < frame), "registers inside the frame (08 R1's 5)");
+                    PYCO_SCRIPT_ASSERT(named < bytecode::TYPE_COUNT && bytecode::in_class(S, static_cast<bytecode::type_t>(named)) && (pc[1] & ~bytecode::narrow_bits(F)) == 0, "a narrow row's type, and no other bit (008/01 L1)");
+                    bytecode::type_t type = static_cast<bytecode::type_t>(named);
+                    PYCO_SCRIPT_ASSERT(bytecode::is_canonical(type, registers[b]) && (F != format_t::narrow_abc || bytecode::is_canonical(type, registers[c])), "a register read canonical for its row's type (08 R1's 9)");
+                    PYCO_SCRIPT_ASSERT(F != format_t::narrow_ab_immediate || bytecode::is_canonical(type, bytecode::narrow_immediate(type, pc[1])), "an immediate canonical for its row's type (08 R1's 7)");
                 }
                 else if constexpr (F == format_t::a_type_immediate || F == format_t::a_type_constant)
                 {
@@ -5900,7 +5966,7 @@ namespace pyco_script
                 {
                     bool typed = b < bytecode::TYPE_COUNT;
                     PYCO_SCRIPT_ASSERT(a < frame && typed, "a register inside the frame and a type (08 R1's 5, 6)");
-                    PYCO_SCRIPT_ASSERT(!typed || uint64_t(pc[1]) + bytecode::scalar_layout(static_cast<bytecode::type_t>(b)).size <= net.memory_size, "a frame's access inside its memory (005/01 R17)");
+                    PYCO_SCRIPT_ASSERT(!typed || uint64_t(pc[1]) + bytecode::scalar_size(static_cast<bytecode::type_t>(b)) <= net.memory_size, "a frame's access inside its memory (005/01 R17)");
                     if constexpr (F == format_t::frame_store)
                     {
                         PYCO_SCRIPT_ASSERT(!typed || bytecode::is_canonical(static_cast<bytecode::type_t>(b), registers[a]), "a stored register canonical for its type (08 R1's 9)");
@@ -6132,6 +6198,18 @@ namespace pyco_script
                 return true;
             }
             return _grow_frames(context);
+        }
+
+        // Room for a callee's frame, its registers up to `needed` and its record: `call`'s one test, and the growth of
+        // whichever lacks it, out of line. False when the allocator or the count refused.
+        static PYCO_SCRIPT_INLINE bool _stacks_hold(const context_t *context, uint64_t needed)
+        {
+            return needed <= context->register_capacity && context->frame_count < context->frame_capacity && !context->relocate_at_every_call;
+        }
+
+        PYCO_SCRIPT_NOINLINE static bool _grow_stacks(context_t *context, uint64_t needed, uint32_t used)
+        {
+            return _hold_registers(context, needed, used) && _hold_frames(context);
         }
 
         // ---- the interrupt (R9) -------------------------------------------------------------------------------------
@@ -6366,10 +6444,10 @@ namespace pyco_script
         }
 
         // A record's copy or move by the memory rows (AQ502): `copy`'s bytes, `move`'s and the source's zeroed.
-        static uint64_t _charge_record_copied(const context_t *context, uint32_t code, uint32_t record)
+        static uint64_t _charge_record_copied(const context_t *context, opcode_t row, uint32_t record)
         {
             uint64_t size = bytecode::record_layout(context->program, record).size;
-            return code == bytecode::CODE<opcode_t::move_record> ? 2 * size : size;
+            return row == opcode_t::move_record ? 2 * size : size;
         }
 
         // A record zeroed (`memory_zero`), a struct constant written whole (_copy_constant): its bytes.
@@ -6437,6 +6515,13 @@ namespace pyco_script
         constexpr uint32_t _case(opcode_t opcode)
         {
             return (bytecode::_PAGES[static_cast<uint32_t>(opcode)] == page_t::extended ? 256u : 0u) + bytecode::code_of(opcode);
+        }
+
+        // An instruction's place there, by its first word.
+        static inline uint32_t _case_of(uint32_t word)
+        {
+            uint32_t code = word & 0xFF;
+            return code == bytecode::CODE<opcode_t::extended> ? 256u + (word >> 24) : code;
         }
 
         constexpr uint32_t _rows(page_t page)
@@ -6531,11 +6616,27 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_branch_short PYCO_SCRIPT_VM_BRANCH
 #define PYCO_SCRIPT_VM_BODY_branch_bool PYCO_SCRIPT_VM_BRANCH
 #define PYCO_SCRIPT_VM_BODY_branch_bool_unless PYCO_SCRIPT_VM_BRANCH
+// A row of 8 and 16 bits: its work out of line (`_narrow`).
+#define PYCO_SCRIPT_VM_NARROW(format, page, result, operands, evaluation, kind, other)               \
+    {                                                                                                 \
+        _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);           \
+        scalar = _narrow(row_opcode, registers, word, pc[1]);                                         \
+        if (scalar != core::scalar_trap_t::none) [[unlikely]]                                         \
+        {                                                                                             \
+            goto _operation_trapped;                                                                  \
+        }                                                                                             \
+        pc += _WORDS<format_t::format, page_t::page>;                                                 \
+        PYCO_SCRIPT_VM_NEXT();                                                                        \
+    }
+#define PYCO_SCRIPT_VM_BODY_narrow_abc PYCO_SCRIPT_VM_NARROW
+#define PYCO_SCRIPT_VM_BODY_narrow_abc_count PYCO_SCRIPT_VM_NARROW
+#define PYCO_SCRIPT_VM_BODY_narrow_ab PYCO_SCRIPT_VM_NARROW
+#define PYCO_SCRIPT_VM_BODY_narrow_ab_immediate PYCO_SCRIPT_VM_NARROW
 // A jump relies on R1's 4: its target is an instruction's first word in its function.
 #define PYCO_SCRIPT_VM_BODY_jump(format, page, result, operands, evaluation, kind, other) \
     {                                                                                     \
-        _check<format_t::jump, page_t::primary, type_class_t::none>(net, pc, registers);  \
-        pc = _target(pc, _WORDS<format_t::jump, page_t::primary>, pc[1]);                 \
+        _check<format_t::jump, page_t::page, type_class_t::none>(net, pc, registers);     \
+        pc = _target(pc, _WORDS<format_t::jump, page_t::page>, pc[1]);                    \
         PYCO_SCRIPT_VM_ARRIVED                                                            \
         PYCO_SCRIPT_VM_NEXT();                                                            \
     }
@@ -6543,13 +6644,13 @@ namespace pyco_script
 // on every cycle, so the budget bounds every run.
 #define PYCO_SCRIPT_VM_BODY_step(format, page, result, operands, evaluation, kind, other) \
     {                                                                                     \
-        _check<format_t::step, page_t::primary, type_class_t::none>(net, pc, registers);  \
+        _check<format_t::step, page_t::page, type_class_t::none>(net, pc, registers);     \
         PYCO_SCRIPT_VM_HELD                                                               \
         if (++steps > budget || _interrupted(context)) [[unlikely]]                       \
         {                                                                                 \
             goto _budget_trapped;                                                         \
         }                                                                                 \
-        pc += _WORDS<format_t::step, page_t::primary>;                                    \
+        pc += _WORDS<format_t::step, page_t::page>;                                       \
         PYCO_SCRIPT_VM_NEXT();                                                            \
     }
 #define PYCO_SCRIPT_VM_BODY_switch_table(format, page, result, operands, evaluation, kind, other) goto _jump_table;
@@ -6560,42 +6661,42 @@ namespace pyco_script
 // function's index and its captures' address, or none.
 #define PYCO_SCRIPT_VM_BODY_function_make(format, page, result, operands, evaluation, kind, other)                       \
     {                                                                                                                  \
-        _check<format_t::function_make, page_t::extended, type_class_t::none>(net, pc, registers);                     \
+        _check<format_t::function_make, page_t::page, type_class_t::none>(net, pc, registers);                         \
         *reinterpret_cast<bytecode::function_slot_t *>(registers[_a(word)]) = {.function = pc[1], .zero = 0, .captures = nullptr}; \
-        pc += _WORDS<format_t::function_make, page_t::extended>;                                                       \
+        pc += _WORDS<format_t::function_make, page_t::page>;                                                           \
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 #define PYCO_SCRIPT_VM_BODY_function_make_captures(format, page, result, operands, evaluation, kind, other)                                                                     \
     {                                                                                                                                                                         \
-        _check<format_t::function_make_captures, page_t::extended, type_class_t::none>(net, pc, registers);                                                                    \
+        _check<format_t::function_make_captures, page_t::page, type_class_t::none>(net, pc, registers);                                                                        \
         *reinterpret_cast<bytecode::function_slot_t *>(registers[_a(word)]) = {.function = pc[1], .zero = 0, .captures = reinterpret_cast<uint8_t *>(registers[_b(word)])}; \
-        pc += _WORDS<format_t::function_make_captures, page_t::extended>;                                                                                                     \
+        pc += _WORDS<format_t::function_make_captures, page_t::page>;                                                                                                         \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                                                \
     }
 // An interface value's make (006/02 R1, R2): its slot a frame's place the verifier holds whole, given a block of the
 // held value, a record's at b's slot or a scalar's in b, and the method table the second word names.
 #define PYCO_SCRIPT_VM_BODY_interface_make(format, page, result, operands, evaluation, kind, other)                                                     \
     {                                                                                                                                                  \
-        _check<format_t::interface_make, page_t::extended, type_class_t::none>(net, pc, registers);                                                    \
+        _check<format_t::interface_make, page_t::page, type_class_t::none>(net, pc, registers);                                                        \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_interface_bytes(context, pc[1]), CHARGES.byte))                                                                   \
         if (!_make_interface(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), 0, pc[1])) [[unlikely]] \
         {                                                                                                                                              \
             trap = bytecode::trap_t::out_of_memory;                                                                                                    \
             goto _trapped;                                                                                                                             \
         }                                                                                                                                              \
-        pc += _WORDS<format_t::interface_make, page_t::extended>;                                                                                      \
+        pc += _WORDS<format_t::interface_make, page_t::page>;                                                                                          \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                         \
     }
 #define PYCO_SCRIPT_VM_BODY_interface_make_scalar(format, page, result, operands, evaluation, kind, other)                                      \
     {                                                                                                                                         \
-        _check<format_t::interface_make_scalar, page_t::extended, type_class_t::none>(net, pc, registers);                                     \
+        _check<format_t::interface_make_scalar, page_t::page, type_class_t::none>(net, pc, registers);                                         \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_interface_bytes(context, pc[1]), CHARGES.byte))                                         \
         if (!_make_interface(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), nullptr, registers[_b(word)], pc[1])) [[unlikely]]    \
         {                                                                                                                                     \
             trap = bytecode::trap_t::out_of_memory;                                                                                           \
             goto _trapped;                                                                                                                    \
         }                                                                                                                                     \
-        pc += _WORDS<format_t::interface_make_scalar, page_t::extended>;                                                                      \
+        pc += _WORDS<format_t::interface_make_scalar, page_t::page>;                                                                          \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                \
     }
 // A member call's two rows share their format (006/02 R6): the `mutable` one goes to its own label, so each handler
@@ -6621,56 +6722,56 @@ namespace pyco_script
 // is written; and a copy's, a zeroing's and a comparison's record is their slots'.
 #define PYCO_SCRIPT_VM_BODY_frame_load(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                         \
-        _check<format_t::frame_load, page_t::primary, type_class_t::none>(net, pc, registers);                \
+        _check<format_t::frame_load, page_t::page, type_class_t::none>(net, pc, registers);                   \
         registers[_a(word)] = _load_field(frame->memory + pc[1], _b(word));                                   \
-        pc += _WORDS<format_t::frame_load, page_t::primary>;                                                  \
+        pc += _WORDS<format_t::frame_load, page_t::page>;                                                     \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 #define PYCO_SCRIPT_VM_BODY_frame_store(format, page, result, operands, evaluation, kind, other)               \
     {                                                                                                         \
-        _check<format_t::frame_store, page_t::primary, type_class_t::none>(net, pc, registers);               \
+        _check<format_t::frame_store, page_t::page, type_class_t::none>(net, pc, registers);                  \
         _store_field(frame->memory + pc[1], _b(word), registers[_a(word)]);                                   \
-        pc += _WORDS<format_t::frame_store, page_t::primary>;                                                 \
+        pc += _WORDS<format_t::frame_store, page_t::page>;                                                    \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 #define PYCO_SCRIPT_VM_BODY_through_load(format, page, result, operands, evaluation, kind, other)                                                         \
     {                                                                                                                                                    \
-        _check<format_t::through_load, page_t::primary, type_class_t::none>(net, pc, registers);                                                         \
-        registers[_a(word)] = _load_field(reinterpret_cast<const uint8_t *>(registers[_b(word)]) + pc[1], _c<format_t::through_load, page_t::primary>(word, pc)); \
-        pc += _WORDS<format_t::through_load, page_t::primary>;                                                                                           \
+        _check<format_t::through_load, page_t::page, type_class_t::none>(net, pc, registers);                                                            \
+        registers[_a(word)] = _load_field(reinterpret_cast<const uint8_t *>(registers[_b(word)]) + pc[1], _c<format_t::through_load, page_t::page>(word, pc));    \
+        pc += _WORDS<format_t::through_load, page_t::page>;                                                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                           \
     }
 #define PYCO_SCRIPT_VM_BODY_through_store(format, page, result, operands, evaluation, kind, other)                                                       \
     {                                                                                                                                                   \
-        _check<format_t::through_store, page_t::primary, type_class_t::none>(net, pc, registers);                                                       \
-        _store_field(reinterpret_cast<uint8_t *>(registers[_b(word)]) + pc[1], _c<format_t::through_store, page_t::primary>(word, pc), registers[_a(word)]); \
-        pc += _WORDS<format_t::through_store, page_t::primary>;                                                                                         \
+        _check<format_t::through_store, page_t::page, type_class_t::none>(net, pc, registers);                                                          \
+        _store_field(reinterpret_cast<uint8_t *>(registers[_b(word)]) + pc[1], _c<format_t::through_store, page_t::page>(word, pc), registers[_a(word)]);    \
+        pc += _WORDS<format_t::through_store, page_t::page>;                                                                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                          \
     }
 // A counted slot let go of where its value ends (07-8): a word that is 0 holds nothing, in a record of one.
 #define PYCO_SCRIPT_VM_BODY_frame_release(format, page, result, operands, evaluation, kind, other)            \
     {                                                                                                         \
-        _check<format_t::frame_release, page_t::primary, type_class_t::none>(net, pc, registers);             \
+        _check<format_t::frame_release, page_t::page, type_class_t::none>(net, pc, registers);                \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_bytes(context, word >> 8), CHARGES.byte))               \
         _release_slot(context, word >> 8, frame->memory + pc[1]);                                             \
-        pc += _WORDS<format_t::frame_release, page_t::primary>;                                               \
+        pc += _WORDS<format_t::frame_release, page_t::page>;                                                  \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 #define PYCO_SCRIPT_VM_BODY_address_of(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                         \
-        _check<format_t::address_of, page_t::primary, type_class_t::none>(net, pc, registers);                \
+        _check<format_t::address_of, page_t::page, type_class_t::none>(net, pc, registers);                   \
         registers[_a(word)] = reinterpret_cast<uint64_t>(frame->memory + pc[1]);                               \
-        pc += _WORDS<format_t::address_of, page_t::primary>;                                                  \
+        pc += _WORDS<format_t::address_of, page_t::page>;                                                     \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 // A copy of a counted record retains its source's strings before it releases its destination's (005/05 R3); `move`,
 // the row's own code telling it from `copy`, moves them, its source left zero.
 #define PYCO_SCRIPT_VM_BODY_memory_copy(format, page, result, operands, evaluation, kind, other)                     \
     {                                                                                                              \
-        _check<format_t::memory_copy, page_t::extended, type_class_t::none>(net, pc, registers);                   \
+        _check<format_t::memory_copy, page_t::page, type_class_t::none>(net, pc, registers);                       \
         if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                                    \
         {                                                                                                          \
-            _check_places<format_t::memory_copy>(context, pc, registers);                                          \
+            _check_places<format_t::memory_copy>(context, row_opcode, pc, registers);                              \
         }                                                                                                          \
         if constexpr (row_opcode == opcode_t::span_make || row_opcode == opcode_t::span_make_mutable)              \
         {                                                                                                          \
@@ -6681,15 +6782,15 @@ namespace pyco_script
             {                                                                                                      \
                 goto _out_of_memory_trapped;                                                                       \
             }                                                                                                      \
-            pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                 \
+            pc += _WORDS<format_t::memory_copy, page_t::page>;                                                     \
             PYCO_SCRIPT_VM_NEXT();                                                                                 \
         }                                                                                                          \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_copied(context, word >> 24, pc[1] >> 8), CHARGES.byte)) \
+        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_copied(context, row_opcode, pc[1] >> 8), CHARGES.byte)) \
         uint32_t record = pc[1] >> 8;                                                                              \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                            \
         uint8_t *from = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                          \
         uint64_t size = bytecode::record_layout(context->program, record).size;                                    \
-        if ((word >> 24) == bytecode::CODE<opcode_t::move_record>)                                              \
+        if constexpr (row_opcode == opcode_t::move_record)                                                      \
         {                                                                                                          \
             if (to != from)                                                                                        \
             {                                                                                                      \
@@ -6710,16 +6811,16 @@ namespace pyco_script
             }                                                                                                      \
             memmove(to, from, size);                                                                               \
         }                                                                                                          \
-        pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                     \
+        pc += _WORDS<format_t::memory_copy, page_t::page>;                                                         \
         PYCO_SCRIPT_VM_NEXT();                                                                                     \
     }
 // A constant's string words are its strings' indices, made the block's headers' addresses once copied (005/05 W5).
 #define PYCO_SCRIPT_VM_BODY_memory_constant(format, page, result, operands, evaluation, kind, other)           \
     {                                                                                                         \
-        _check<format_t::memory_constant, page_t::extended, type_class_t::none>(net, pc, registers);          \
+        _check<format_t::memory_constant, page_t::page, type_class_t::none>(net, pc, registers);              \
         if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                               \
         {                                                                                                     \
-            _check_places<format_t::memory_constant>(context, pc, registers);                                 \
+            _check_places<format_t::memory_constant>(context, row_opcode, pc, registers);                     \
         }                                                                                                     \
         bytecode::memory_constant_t constant = bytecode::memory_constant(context->program, pc[1]);            \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
@@ -6734,24 +6835,24 @@ namespace pyco_script
         {                                                                                                     \
             _count_record(context, constant.record, to, _counting_t::translate);                              \
         }                                                                                                     \
-        pc += _WORDS<format_t::memory_constant, page_t::extended>;                                            \
+        pc += _WORDS<format_t::memory_constant, page_t::page>;                                                \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 // A program constant read where the program holds it (005/06 R41, 006/05 R16): a's register its place's address, which
 // every row reads as a slot's and the verifier lets none write or move from.
 #define PYCO_SCRIPT_VM_BODY_constant_address(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                                \
-        _check<format_t::constant_address, page_t::extended, type_class_t::none>(net, pc, registers);                \
+        _check<format_t::constant_address, page_t::page, type_class_t::none>(net, pc, registers);                    \
         registers[_a(word)] = reinterpret_cast<uint64_t>(bytecode::constant_place(context->program, pc[1]));         \
-        pc += _WORDS<format_t::constant_address, page_t::extended>;                                                  \
+        pc += _WORDS<format_t::constant_address, page_t::page>;                                                      \
         PYCO_SCRIPT_VM_NEXT();                                                                                       \
     }
 #define PYCO_SCRIPT_VM_BODY_memory_zero(format, page, result, operands, evaluation, kind, other)              \
     {                                                                                                         \
-        _check<format_t::memory_zero, page_t::extended, type_class_t::none>(net, pc, registers);              \
+        _check<format_t::memory_zero, page_t::page, type_class_t::none>(net, pc, registers);                  \
         if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                               \
         {                                                                                                     \
-            _check_places<format_t::memory_zero>(context, pc, registers);                                     \
+            _check_places<format_t::memory_zero>(context, row_opcode, pc, registers);                         \
         }                                                                                                     \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_bytes(context, pc[1] >> 8), CHARGES.byte))       \
         uint32_t record = pc[1] >> 8;                                                                         \
@@ -6761,7 +6862,7 @@ namespace pyco_script
             _count_record(context, record, to, _counting_t::release);                                         \
         }                                                                                                     \
         memset(to, 0, bytecode::record_layout(context->program, record).size);                                \
-        pc += _WORDS<format_t::memory_zero, page_t::extended>;                                                \
+        pc += _WORDS<format_t::memory_zero, page_t::page>;                                                    \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 // An enum's case (005/03 R9, C6), named by its payload's record: `make_case` writes the enum whole, its tag the case,
@@ -6774,10 +6875,10 @@ namespace pyco_script
 // (006-02-1-reading's figures).
 #define PYCO_SCRIPT_VM_BODY_memory_case(format, page, result, operands, evaluation, kind, other)                                                       \
     {                                                                                                                                                \
-        _check<format_t::memory_case, page_t::extended, type_class_t::none>(net, pc, registers);                                                     \
+        _check<format_t::memory_case, page_t::page, type_class_t::none>(net, pc, registers);                                                         \
         if constexpr (PYCO_SCRIPT_ASSERTS != 0)                                                                                                      \
         {                                                                                                                                            \
-            _check_places<format_t::memory_case>(context, pc, registers);                                                                            \
+            _check_places<format_t::memory_case>(context, row_opcode, pc, registers);                                                                \
         }                                                                                                                                            \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_case_bytes(context, pc[1] >> 8), CHARGES.byte))                                                \
         uint32_t payload = pc[1] >> 8;                                                                                                               \
@@ -6815,34 +6916,50 @@ namespace pyco_script
                 memset(to, 0, size);                                                                                                                 \
             }                                                                                                                                        \
         }                                                                                                                                            \
-        pc += _WORDS<format_t::memory_case, page_t::extended>;                                                                                       \
+        pc += _WORDS<format_t::memory_case, page_t::page>;                                                                                           \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                       \
     }
+// The vector rows (AQ285): run out of line from the first, `pc` past the last, or on the one that trapped, its trap in
+// the context (AQ301). The trap they leave is read as this run's: none may stand before it (AQ302), as `run` clears it
+// and only a trap's end writes it otherwise. A row of the first page runs them from its own handler, its dispatch its
+// own (AQ194), and one of the second from `_vector_entry`, one for all.
+#define PYCO_SCRIPT_VM_VECTOR_ROWS()                                                                                  \
+    PYCO_SCRIPT_ASSERT(context->trap == bytecode::trap_t::none, "no trap standing when the vector rows run (AQ302)"); \
+    pc = _vector_rows(context, net, registers, pc);                                                                   \
+    if (context->trap != bytecode::trap_t::none) [[unlikely]]                                                         \
+    {                                                                                                                 \
+        goto _vector_trapped;                                                                                         \
+    }                                                                                                                 \
+    PYCO_SCRIPT_VM_NEXT();
 // A vector's row (plans/005-data 08 R19, R23): the float arithmetic rows run in place, the routine on the operands'
 // memory, n's fixed form by a switch (any one group of the rows alone in `_execute` keeps the dispatch's pc in its
 // register); every other runs out of `_execute`, with every vector row after it, by `_vector_rows` (AQ285, the
 // auditor's hybrid: 11 of 488 release dispatches through a copy of pc, against 275 of 557 with every row inline).
-#define PYCO_SCRIPT_VM_BODY_vector(format, page, result, operands, evaluation, kind, other)                       \
-    {                                                                                                         \
-        if constexpr (_vector_in_place(row_opcode))                                                           \
-        {                                                                                                     \
-            _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);                \
-            if (((pc[1] >> 8) & 0xFF) > 4) [[unlikely]]                                                       \
-            {                                                                                                 \
-                goto _vector_entry; /* a matrix's 9 or 16, out of line, so the handler stays a leaf (AQ301) */\
-            }                                                                                                 \
-            scalar = _vector_row_narrow<row_opcode>(registers, word, pc[1]);                                  \
-            if (scalar != core::scalar_trap_t::none) [[unlikely]]                                             \
-            {                                                                                                 \
-                goto _operation_trapped;                                                                      \
-            }                                                                                                 \
-            pc += _WORDS<format_t::vector, page_t::extended>;                                                 \
-            PYCO_SCRIPT_VM_NEXT();                                                                            \
-        }                                                                                                     \
-        else                                                                                                  \
-        {                                                                                                     \
-            goto _vector_entry;                                                                               \
-        }                                                                                                     \
+#define PYCO_SCRIPT_VM_BODY_vector(format, page, result, operands, evaluation, kind, other)                    \
+    {                                                                                                          \
+        if constexpr (_vector_in_place(row_opcode))                                                            \
+        {                                                                                                      \
+            _check<format_t::vector, page_t::page, type_class_t::none>(net, pc, registers);                    \
+            if (((pc[1] >> 8) & 0xFF) > 4) [[unlikely]]                                                        \
+            {                                                                                                  \
+                goto _vector_entry; /* a matrix's 9 or 16, out of line, so the handler stays a leaf (AQ301) */ \
+            }                                                                                                  \
+            scalar = _vector_row_narrow<row_opcode>(registers, word, pc[1]);                                   \
+            if (scalar != core::scalar_trap_t::none) [[unlikely]]                                              \
+            {                                                                                                  \
+                goto _operation_trapped;                                                                       \
+            }                                                                                                  \
+            pc += _WORDS<format_t::vector, page_t::page>;                                                      \
+            PYCO_SCRIPT_VM_NEXT();                                                                             \
+        }                                                                                                      \
+        else if constexpr (page_t::page == page_t::primary)                                                    \
+        {                                                                                                      \
+            PYCO_SCRIPT_VM_VECTOR_ROWS()                                                                       \
+        }                                                                                                      \
+        else                                                                                                   \
+        {                                                                                                      \
+            goto _vector_entry;                                                                                \
+        }                                                                                                      \
     }
 // 21's coded rows (plans/005-data 09 R17, R8): out of `_execute`, run by `_vector_rows` as the vector rows are, an
 // integer division's trap left in `context->trap` as theirs.
@@ -6857,17 +6974,17 @@ namespace pyco_script
 // A field's reference: its reference plus the offset, which the verifier holds to begin a record field (005/01 R22a).
 #define PYCO_SCRIPT_VM_BODY_memory_field(format, page, result, operands, evaluation, kind, other)               \
     {                                                                                                         \
-        _check<format_t::memory_field, page_t::extended, type_class_t::none>(net, pc, registers);              \
+        _check<format_t::memory_field, page_t::page, type_class_t::none>(net, pc, registers);                  \
         registers[_a(word)] = registers[_b(word)] + pc[1];                                                     \
-        pc += _WORDS<format_t::memory_field, page_t::extended>;                                               \
+        pc += _WORDS<format_t::memory_field, page_t::page>;                                                   \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
-// `==` and `!=` are one format; the row's own code, the first word's top byte on the extended page, tells them apart.
+// `==` and `!=` are one format, told apart by the row.
 #define PYCO_SCRIPT_VM_BODY_memory_compare(format, page, result, operands, evaluation, kind, other)                                                                                 \
     {                                                                                                                                                                             \
-        _check<format_t::memory_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                                                               \
+        _check<format_t::memory_compare, page_t::page, type_class_t::none>(net, pc, registers);                                                                                   \
         _counted_equality_t compared = _records_equal_counted(context, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                       \
-                                                              reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]), steps, budget);\
+                                                              reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::page>(word, pc)]), steps, budget);    \
         steps = compared.steps;                                                                                                                                                  \
         _equality_t found = compared.equality;                                                                                                                                   \
         if (found == _equality_t::exhausted) [[unlikely]]                                                                                                                         \
@@ -6879,85 +6996,85 @@ namespace pyco_script
             trap = bytecode::trap_t::out_of_memory;                                                                                                                               \
             goto _trapped;                                                                                                                                                        \
         }                                                                                                                                                                         \
-        registers[_a(word)] = (found == _equality_t::equal) == ((word >> 24) == bytecode::CODE<opcode_t::equal_records>) ? 1 : 0;                                            \
-        pc += _WORDS<format_t::memory_compare, page_t::extended>;                                                                                                                 \
+        registers[_a(word)] = (found == _equality_t::equal) == (row_opcode == opcode_t::equal_records) ? 1 : 0;                                                              \
+        pc += _WORDS<format_t::memory_compare, page_t::page>;                                                                                                                     \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                                                    \
     }
 // Strings (005/05): each reference a string's word, which the verifier holds; an operation past R1's bound, or one the
 // allocator refuses, traps with `out_of_memory`, its destination as it was.
 #define PYCO_SCRIPT_VM_BODY_string_pair(format, page, result, operands, evaluation, kind, other)                               \
     {                                                                                                                         \
-        _check<format_t::string_pair, page_t::extended, type_class_t::none>(net, pc, registers);                              \
+        _check<format_t::string_pair, page_t::page, type_class_t::none>(net, pc, registers);                                  \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_append(reinterpret_cast<const uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]))), CHARGES.byte)) \
         if (!_append_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])))) [[unlikely]] \
         {                                                                                                                     \
             trap = bytecode::trap_t::out_of_memory;                                                                           \
             goto _trapped;                                                                                                    \
         }                                                                                                                     \
-        pc += _WORDS<format_t::string_pair, page_t::extended>;                                                                \
+        pc += _WORDS<format_t::string_pair, page_t::page>;                                                                    \
         PYCO_SCRIPT_VM_NEXT();                                                                                                \
     }
 #define PYCO_SCRIPT_VM_BODY_string_join(format, page, result, operands, evaluation, kind, other)                                                  \
     {                                                                                                                                            \
-        _check<format_t::string_join, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
+        _check<format_t::string_join, page_t::page, type_class_t::none>(net, pc, registers);                                                     \
         uint64_t left = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                        \
-        uint64_t right = _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_join, page_t::extended>(word, pc)]));          \
+        uint64_t right = _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_join, page_t::page>(word, pc)]));              \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_text_join(left, right), CHARGES.byte))                                                          \
         if (!_join_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), left, right)) [[unlikely]]                                    \
         {                                                                                                                                        \
             trap = bytecode::trap_t::out_of_memory;                                                                                              \
             goto _trapped;                                                                                                                       \
         }                                                                                                                                        \
-        pc += _WORDS<format_t::string_join, page_t::extended>;                                                                                   \
+        pc += _WORDS<format_t::string_join, page_t::page>;                                                                                       \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                   \
     }
 #define PYCO_SCRIPT_VM_BODY_string_compare(format, page, result, operands, evaluation, kind, other)                                               \
     {                                                                                                                                            \
-        _check<format_t::string_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                              \
+        _check<format_t::string_compare, page_t::page, type_class_t::none>(net, pc, registers);                                                  \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_order(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])),                           \
-                                                     _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_compare, page_t::extended>(word, pc)]))), \
+                                                     _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_compare, page_t::page>(word, pc)]))),     \
                                        CHARGES.byte))                                                                                    \
         int32_t order = _text_order(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])),                                            \
-                                    _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_compare, page_t::extended>(word, pc)]))); \
+                                    _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_compare, page_t::page>(word, pc)])));     \
         bytecode::string_condition_t condition = static_cast<bytecode::string_condition_t>(pc[1] >> 8);                                          \
         bool holds = condition == bytecode::string_condition_t::less ? order < 0 : condition == bytecode::string_condition_t::less_equal ? order <= 0 \
                    : condition == bytecode::string_condition_t::greater ? order > 0 : order >= 0;                                                \
         registers[_a(word)] = holds ? 1 : 0;                                                                                                     \
-        pc += _WORDS<format_t::string_compare, page_t::extended>;                                                                                \
+        pc += _WORDS<format_t::string_compare, page_t::page>;                                                                                    \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                   \
     }
 #define PYCO_SCRIPT_VM_BODY_string_measure(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                             \
-        _check<format_t::string_measure, page_t::extended, type_class_t::none>(net, pc, registers);               \
+        _check<format_t::string_measure, page_t::page, type_class_t::none>(net, pc, registers);                   \
         if constexpr (row_opcode == opcode_t::span_length)                                                        \
         {                                                                                                         \
             registers[_a(word)] = reinterpret_cast<const bytecode::span_slot_t *>(registers[_b(word)])->length;   \
-            pc += _WORDS<format_t::string_measure, page_t::extended>;                                             \
+            pc += _WORDS<format_t::string_measure, page_t::page>;                                                 \
             PYCO_SCRIPT_VM_NEXT();                                                                                \
         }                                                                                                         \
         registers[_a(word)] = _text_length(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])));     \
-        pc += _WORDS<format_t::string_measure, page_t::extended>;                                                 \
+        pc += _WORDS<format_t::string_measure, page_t::page>;                                                     \
         PYCO_SCRIPT_VM_NEXT();                                                                                    \
     }
 // `byte(i)`, and a `for`'s step's code point and next offset, by the row's code (R21).
 #define PYCO_SCRIPT_VM_BODY_string_at(format, page, result, operands, evaluation, kind, other)                                                     \
     {                                                                                                                                             \
-        _check<format_t::string_at, page_t::extended, type_class_t::none>(net, pc, registers);                                                    \
+        _check<format_t::string_at, page_t::page, type_class_t::none>(net, pc, registers);                                                        \
         uint64_t found = 0;                                                                                                                       \
-        int32_t offset = static_cast<int32_t>(registers[_c<format_t::string_at, page_t::extended>(word, pc)]);                                     \
+        int32_t offset = static_cast<int32_t>(registers[_c<format_t::string_at, page_t::page>(word, pc)]);                                         \
         PYCO_SCRIPT_VM_FAR(_text_bytes(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]))), _charge_text_read(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), offset), _text_bytes(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]))) + offset) \
-        trap = _text_at(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), offset, static_cast<uint8_t>(word >> 24), &found);     \
+        trap = _text_at(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), offset, row_opcode, &found);                           \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                                          \
         {                                                                                                                                         \
             goto _trapped;                                                                                                                        \
         }                                                                                                                                         \
         registers[_a(word)] = found;                                                                                                              \
-        pc += _WORDS<format_t::string_at, page_t::extended>;                                                                                      \
+        pc += _WORDS<format_t::string_at, page_t::page>;                                                                                          \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
     }
 #define PYCO_SCRIPT_VM_BODY_string_slice(format, page, result, operands, evaluation, kind, other)                                                  \
     {                                                                                                                                             \
-        _check<format_t::string_slice, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
+        _check<format_t::string_slice, page_t::page, type_class_t::none>(net, pc, registers);                                                     \
         if constexpr (row_opcode == opcode_t::span_slice || row_opcode == opcode_t::span_slice_mutable)                                           \
         {                                                                                                                                         \
             trap = _slice_span(reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), registers[pc[1] & 0xFF], \
@@ -6966,7 +7083,7 @@ namespace pyco_script
             {                                                                                                                                     \
                 goto _trapped;                                                                                                                    \
             }                                                                                                                                     \
-            pc += _WORDS<format_t::string_slice, page_t::extended>;                                                                               \
+            pc += _WORDS<format_t::string_slice, page_t::page>;                                                                                   \
             PYCO_SCRIPT_VM_NEXT();                                                                                                                \
         }                                                                                                                                         \
         uint32_t second = pc[1];                                                                                                                  \
@@ -6981,7 +7098,7 @@ namespace pyco_script
         {                                                                                                                                         \
             goto _trapped;                                                                                                                        \
         }                                                                                                                                         \
-        pc += _WORDS<format_t::string_slice, page_t::extended>;                                                                                   \
+        pc += _WORDS<format_t::string_slice, page_t::page>;                                                                                       \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
     }
 
@@ -6989,32 +7106,32 @@ namespace pyco_script
 // the length, so a negative one is outside; each row decides its trap before it makes its array its own (R16).
 #define PYCO_SCRIPT_VM_BODY_array_measure(format, page, result, operands, evaluation, kind, other)               \
     {                                                                                                            \
-        _check<format_t::array_measure, page_t::primary, type_class_t::none>(net, pc, registers);               \
+        _check<format_t::array_measure, page_t::page, type_class_t::none>(net, pc, registers);                  \
         registers[_a(word)] = _array_length(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])));   \
-        pc += _WORDS<format_t::array_measure, page_t::primary>;                                                 \
+        pc += _WORDS<format_t::array_measure, page_t::page>;                                                    \
         PYCO_SCRIPT_VM_NEXT();                                                                                  \
     }
 #define PYCO_SCRIPT_VM_BODY_array_at(format, page, result, operands, evaluation, kind, other)                                          \
     {                                                                                                                                 \
-        _check<format_t::array_at, page_t::primary, type_class_t::none>(net, pc, registers);                                          \
+        _check<format_t::array_at, page_t::page, type_class_t::none>(net, pc, registers);                                             \
         uint64_t held = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                              \
-        uint64_t index = registers[_c<format_t::array_at, page_t::primary>(word, pc)];                                                 \
+        uint64_t index = registers[_c<format_t::array_at, page_t::page>(word, pc)];                                                    \
         uint8_t type = static_cast<uint8_t>(pc[1]);                                                                                    \
         if (index >= _array_length(held)) [[unlikely]]                                                                                 \
         {                                                                                                                             \
             trap = bytecode::trap_t::index_out_of_bounds;                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_FAR_ELEMENT(_array(held), bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, _array(held)->elements + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size) \
-        registers[_a(word)] = _load_field(_array(held)->elements + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, type); \
-        pc += _WORDS<format_t::array_at, page_t::primary>;                                                                             \
+        PYCO_SCRIPT_VM_FAR_ELEMENT(_array(held), bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(_array(held)->elements, index, type)) \
+        registers[_a(word)] = _load_field(_element_at(_array(held)->elements, index, type), type); \
+        pc += _WORDS<format_t::array_at, page_t::page>;                                                                                \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_put(format, page, result, operands, evaluation, kind, other)                                         \
     {                                                                                                                                 \
-        _check<format_t::array_put, page_t::primary, type_class_t::none>(net, pc, registers);                                         \
+        _check<format_t::array_put, page_t::page, type_class_t::none>(net, pc, registers);                                            \
         uint8_t *slot = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                                              \
-        uint64_t index = registers[_c<format_t::array_put, page_t::primary>(word, pc)];                                                \
+        uint64_t index = registers[_c<format_t::array_put, page_t::page>(word, pc)];                                                   \
         uint8_t type = static_cast<uint8_t>(pc[1]);                                                                                    \
         uint32_t length = _array_length(_word_at(slot));                                                                               \
         if (index >= length) [[unlikely]]                                                                                             \
@@ -7029,16 +7146,16 @@ namespace pyco_script
             trap = bytecode::trap_t::out_of_memory;                                                                                   \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_FAR_ELEMENT(header, bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, header->elements + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size) \
-        _store_field(header->elements + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, type, registers[_a(word)]); \
-        pc += _WORDS<format_t::array_put, page_t::primary>;                                                                            \
+        PYCO_SCRIPT_VM_FAR_ELEMENT(header, bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(header->elements, index, type)) \
+        _store_field(_element_at(header->elements, index, type), type, registers[_a(word)]); \
+        pc += _WORDS<format_t::array_put, page_t::page>;                                                                               \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_push(format, page, result, operands, evaluation, kind, other)                                        \
     {                                                                                                                                 \
-        _check<format_t::array_push, page_t::primary, type_class_t::none>(net, pc, registers);                                        \
+        _check<format_t::array_push, page_t::page, type_class_t::none>(net, pc, registers);                                           \
         uint8_t *slot = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                              \
-        uint8_t type = static_cast<uint8_t>(word >> 24);                                                                               \
+        uint8_t type = _c<format_t::array_push, page_t::page>(word, pc);                                                               \
         uint32_t length = _array_length(_word_at(slot));                                                                               \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, uint64_t{length} + 1), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, uint64_t{length} + 1), CHARGES.element)) \
         bytecode::array_header_t *header = _unique(context, slot, type, uint64_t{length} + 1);                                         \
@@ -7047,16 +7164,16 @@ namespace pyco_script
             trap = bytecode::trap_t::out_of_memory;                                                                                   \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        _store_field(header->elements + uint64_t{length} * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, type, registers[_b(word)]); \
+        _store_field(_element_at(header->elements, uint64_t{length}, type), type, registers[_b(word)]); \
         header->length = length + 1;                                                                                                  \
-        pc += _WORDS<format_t::array_push, page_t::primary>;                                                                           \
+        pc += _WORDS<format_t::array_push, page_t::page>;                                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_pop(format, page, result, operands, evaluation, kind, other)                                         \
     {                                                                                                                                 \
-        _check<format_t::array_pop, page_t::primary, type_class_t::none>(net, pc, registers);                                         \
+        _check<format_t::array_pop, page_t::page, type_class_t::none>(net, pc, registers);                                            \
         uint8_t *slot = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                                              \
-        uint8_t type = static_cast<uint8_t>(word >> 24);                                                                               \
+        uint8_t type = _c<format_t::array_pop, page_t::page>(word, pc);                                                                \
         uint32_t length = _array_length(_word_at(slot));                                                                               \
         if (length == 0) [[unlikely]]                                                                                                 \
         {                                                                                                                             \
@@ -7071,13 +7188,13 @@ namespace pyco_script
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         header->length = length - 1;                                                                                                  \
-        registers[_a(word)] = _load_field(header->elements + uint64_t{header->length} * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, type); \
-        pc += _WORDS<format_t::array_pop, page_t::primary>;                                                                            \
+        registers[_a(word)] = _load_field(_element_at(header->elements, uint64_t{header->length}, type), type); \
+        pc += _WORDS<format_t::array_pop, page_t::page>;                                                                               \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_slice(format, page, result, operands, evaluation, kind, other)                                       \
     {                                                                                                                                 \
-        _check<format_t::array_slice, page_t::primary, type_class_t::none>(net, pc, registers);                                       \
+        _check<format_t::array_slice, page_t::page, type_class_t::none>(net, pc, registers);                                          \
         uint32_t second = pc[1];                                                                                                      \
         uint64_t slice_source = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                             \
         uint64_t slice_end = 0;                                                                                                                \
@@ -7089,196 +7206,196 @@ namespace pyco_script
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::array_slice, page_t::primary>;                                                                          \
+        pc += _WORDS<format_t::array_slice, page_t::page>;                                                                             \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_record_at(format, page, result, operands, evaluation, kind, other)                                   \
     {                                                                                                                                 \
-        _check<format_t::array_record_at, page_t::extended, type_class_t::none>(net, pc, registers);                                  \
+        _check<format_t::array_record_at, page_t::page, type_class_t::none>(net, pc, registers);                                      \
         trap = _load_element(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), \
-                             registers[_c<format_t::array_record_at, page_t::extended>(word, pc)], pc[1] >> 8);                        \
+                             registers[_c<format_t::array_record_at, page_t::page>(word, pc)], pc[1] >> 8);                            \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::array_record_at, page_t::extended>;                                                                     \
+        pc += _WORDS<format_t::array_record_at, page_t::page>;                                                                         \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_record_put(format, page, result, operands, evaluation, kind, other)                                  \
     {                                                                                                                                 \
-        _check<format_t::array_record_put, page_t::extended, type_class_t::none>(net, pc, registers);                                 \
+        _check<format_t::array_record_put, page_t::page, type_class_t::none>(net, pc, registers);                                     \
         trap = _store_element(context, reinterpret_cast<uint8_t *>(registers[_b(word)]), reinterpret_cast<const uint8_t *>(registers[_a(word)]), \
-                              registers[_c<format_t::array_record_put, page_t::extended>(word, pc)], pc[1] >> 8);                     \
+                              registers[_c<format_t::array_record_put, page_t::page>(word, pc)], pc[1] >> 8);                         \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::array_record_put, page_t::extended>;                                                                    \
+        pc += _WORDS<format_t::array_record_put, page_t::page>;                                                                        \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 // Fixed arrays (005/06 R2, R35): the second word names the fixed array's record, whose length bounds the index, a
 // scalar row's element type in its low byte; nothing is made, so no row but an index's traps.
 #define PYCO_SCRIPT_VM_BODY_fixed_at(format, page, result, operands, evaluation, kind, other)                                          \
     {                                                                                                                                 \
-        _check<format_t::fixed_at, page_t::primary, type_class_t::none>(net, pc, registers);                                          \
-        uint64_t index = registers[_c<format_t::fixed_at, page_t::primary>(word, pc)];                                                 \
+        _check<format_t::fixed_at, page_t::page, type_class_t::none>(net, pc, registers);                                             \
+        uint64_t index = registers[_c<format_t::fixed_at, page_t::page>(word, pc)];                                                    \
         uint8_t type = static_cast<uint8_t>(pc[1]);                                                                                    \
         if (index >= bytecode::fixed_shape(context->program, pc[1] >> 8).length) [[unlikely]]                                            \
         {                                                                                                                             \
             trap = bytecode::trap_t::index_out_of_bounds;                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_FAR(reinterpret_cast<const uint8_t *>(registers[_b(word)]), uint64_t{bytecode::fixed_shape(context->program, pc[1] >> 8).length} * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, reinterpret_cast<const uint8_t *>(registers[_b(word)]) + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size) \
-        registers[_a(word)] = _load_field(reinterpret_cast<const uint8_t *>(registers[_b(word)]) + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, type); \
-        pc += _WORDS<format_t::fixed_at, page_t::primary>;                                                                             \
+        PYCO_SCRIPT_VM_FAR(reinterpret_cast<const uint8_t *>(registers[_b(word)]), uint64_t{bytecode::fixed_shape(context->program, pc[1] >> 8).length} * bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]), index, type)) \
+        registers[_a(word)] = _load_field(_element_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]), index, type), type); \
+        pc += _WORDS<format_t::fixed_at, page_t::page>;                                                                                \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_put(format, page, result, operands, evaluation, kind, other)                                         \
     {                                                                                                                                 \
-        _check<format_t::fixed_put, page_t::primary, type_class_t::none>(net, pc, registers);                                         \
-        uint64_t index = registers[_c<format_t::fixed_put, page_t::primary>(word, pc)];                                                \
+        _check<format_t::fixed_put, page_t::page, type_class_t::none>(net, pc, registers);                                            \
+        uint64_t index = registers[_c<format_t::fixed_put, page_t::page>(word, pc)];                                                   \
         uint8_t type = static_cast<uint8_t>(pc[1]);                                                                                    \
         if (index >= bytecode::fixed_shape(context->program, pc[1] >> 8).length) [[unlikely]]                                            \
         {                                                                                                                             \
             trap = bytecode::trap_t::index_out_of_bounds;                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_FAR(reinterpret_cast<const uint8_t *>(registers[_b(word)]), uint64_t{bytecode::fixed_shape(context->program, pc[1] >> 8).length} * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, reinterpret_cast<const uint8_t *>(registers[_b(word)]) + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size) \
-        _store_field(reinterpret_cast<uint8_t *>(registers[_b(word)]) + index * bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size, type, registers[_a(word)]); \
-        pc += _WORDS<format_t::fixed_put, page_t::primary>;                                                                            \
+        PYCO_SCRIPT_VM_FAR(reinterpret_cast<const uint8_t *>(registers[_b(word)]), uint64_t{bytecode::fixed_shape(context->program, pc[1] >> 8).length} * bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]), index, type)) \
+        _store_field(_element_at(reinterpret_cast<uint8_t *>(registers[_b(word)]), index, type), type, registers[_a(word)]); \
+        pc += _WORDS<format_t::fixed_put, page_t::page>;                                                                               \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_record_at(format, page, result, operands, evaluation, kind, other)                                   \
     {                                                                                                                                 \
-        _check<format_t::fixed_record_at, page_t::extended, type_class_t::none>(net, pc, registers);                                  \
+        _check<format_t::fixed_record_at, page_t::page, type_class_t::none>(net, pc, registers);                                      \
         trap = _load_fixed(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), \
-                           registers[_c<format_t::fixed_record_at, page_t::extended>(word, pc)], pc[1] >> 8);                          \
+                           registers[_c<format_t::fixed_record_at, page_t::page>(word, pc)], pc[1] >> 8);                              \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::fixed_record_at, page_t::extended>;                                                                     \
+        pc += _WORDS<format_t::fixed_record_at, page_t::page>;                                                                         \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_element_at(format, page, result, operands, evaluation, kind, other)                                        \
     {                                                                                                                                 \
-        _check<format_t::element_at, page_t::extended, type_class_t::none>(net, pc, registers);                                       \
+        _check<format_t::element_at, page_t::page, type_class_t::none>(net, pc, registers);                                           \
         if constexpr (row_opcode == opcode_t::span_element || row_opcode == opcode_t::span_element_mutable)                           \
         {                                                                                                                             \
-            trap = _span_place(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::extended>(word, pc)], pc[1] >> 8, \
+            trap = _span_place(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::page>(word, pc)], pc[1] >> 8,     \
                                &registers[_a(word)]);                                                                                 \
             if (trap != bytecode::trap_t::none) [[unlikely]]                                                                          \
             {                                                                                                                         \
                 goto _trapped;                                                                                                        \
             }                                                                                                                         \
-            pc += _WORDS<format_t::element_at, page_t::extended>;                                                                     \
+            pc += _WORDS<format_t::element_at, page_t::page>;                                                                         \
             PYCO_SCRIPT_VM_NEXT();                                                                                                    \
         }                                                                                                                             \
-        trap = _element_place(context, word >> 24, reinterpret_cast<uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::extended>(word, pc)], \
+        trap = _element_place(context, row_opcode, reinterpret_cast<uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::page>(word, pc)],     \
                               pc[1] >> 8, &registers[_a(word)]);                                                                      \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::element_at, page_t::extended>;                                                                          \
+        pc += _WORDS<format_t::element_at, page_t::page>;                                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 // An optional's value by reference (006/05, AQ626): its presence byte tested, then b's own address, where it stands.
 #define PYCO_SCRIPT_VM_BODY_optional_at(format, page, result, operands, evaluation, kind, other)                                       \
     {                                                                                                                                 \
-        _check<format_t::optional_at, page_t::extended, type_class_t::none>(net, pc, registers);                                      \
+        _check<format_t::optional_at, page_t::page, type_class_t::none>(net, pc, registers);                                          \
         if (reinterpret_cast<const uint8_t *>(registers[_b(word)])[bytecode::presence_offset(context->program, pc[1] >> 8)] == 0) [[unlikely]] \
         {                                                                                                                             \
             trap = bytecode::trap_t::none_unwrapped;                                                                                  \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         registers[_a(word)] = registers[_b(word)];                                                                                    \
-        pc += _WORDS<format_t::optional_at, page_t::extended>;                                                                         \
+        pc += _WORDS<format_t::optional_at, page_t::page>;                                                                             \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_record_put(format, page, result, operands, evaluation, kind, other)                                  \
     {                                                                                                                                 \
-        _check<format_t::fixed_record_put, page_t::extended, type_class_t::none>(net, pc, registers);                                 \
+        _check<format_t::fixed_record_put, page_t::page, type_class_t::none>(net, pc, registers);                                     \
         trap = _store_fixed(context, reinterpret_cast<uint8_t *>(registers[_b(word)]), reinterpret_cast<const uint8_t *>(registers[_a(word)]), \
-                            registers[_c<format_t::fixed_record_put, page_t::extended>(word, pc)], pc[1] >> 8);                       \
+                            registers[_c<format_t::fixed_record_put, page_t::page>(word, pc)], pc[1] >> 8);                           \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::fixed_record_put, page_t::extended>;                                                                    \
+        pc += _WORDS<format_t::fixed_record_put, page_t::page>;                                                                        \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_fill(format, page, result, operands, evaluation, kind, other)                                        \
     {                                                                                                                                 \
-        _check<format_t::fixed_fill, page_t::extended, type_class_t::none>(net, pc, registers);                                       \
+        _check<format_t::fixed_fill, page_t::page, type_class_t::none>(net, pc, registers);                                           \
         uint8_t *filled = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                            \
         uint8_t type = static_cast<uint8_t>(pc[1]);                                                                                    \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_fill_bytes(context, pc[1] >> 8), CHARGES.byte) + steps_of(_charge_fill_elements(context, pc[1] >> 8), CHARGES.moved_element)) \
-        uint64_t size = bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size;                                             \
+        uint64_t size = bytecode::scalar_size(static_cast<bytecode::type_t>(type));                                             \
         uint32_t length = bytecode::fixed_shape(context->program, pc[1] >> 8).length;                                                    \
         for (uint64_t element = 0; element < length; element++)                                                                       \
         {                                                                                                                             \
             _store_field(filled + element * size, type, registers[_b(word)]);                                                          \
         }                                                                                                                             \
-        pc += _WORDS<format_t::fixed_fill, page_t::extended>;                                                                          \
+        pc += _WORDS<format_t::fixed_fill, page_t::page>;                                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_record_fill(format, page, result, operands, evaluation, kind, other)                                        \
     {                                                                                                                                 \
-        _check<format_t::fixed_record_fill, page_t::extended, type_class_t::none>(net, pc, registers);                                       \
+        _check<format_t::fixed_record_fill, page_t::page, type_class_t::none>(net, pc, registers);                                           \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_fill_bytes(context, pc[1] >> 8), CHARGES.byte) + steps_of(_charge_fill_elements(context, pc[1] >> 8), CHARGES.moved_element) + \
                               steps_of(_charge_fill_counted(context, pc[1] >> 8), CHARGES.element))                                     \
         _fill_fixed(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8); \
-        pc += _WORDS<format_t::fixed_record_fill, page_t::extended>;                                                                          \
+        pc += _WORDS<format_t::fixed_record_fill, page_t::page>;                                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_slice(format, page, result, operands, evaluation, kind, other)                                       \
     {                                                                                                                                 \
-        _check<format_t::fixed_slice, page_t::primary, type_class_t::none>(net, pc, registers);                                       \
+        _check<format_t::fixed_slice, page_t::page, type_class_t::none>(net, pc, registers);                                          \
         trap = _slice_fixed(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), \
-                            registers[_c<format_t::fixed_slice, page_t::primary>(word, pc)], registers[static_cast<uint8_t>(pc[1])], pc[1] >> 8); \
+                            registers[_c<format_t::fixed_slice, page_t::page>(word, pc)], registers[static_cast<uint8_t>(pc[1])], pc[1] >> 8);    \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::fixed_slice, page_t::primary>;                                                                          \
+        pc += _WORDS<format_t::fixed_slice, page_t::page>;                                                                             \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_record_push(format, page, result, operands, evaluation, kind, other)                                 \
     {                                                                                                                                 \
-        _check<format_t::array_record_push, page_t::extended, type_class_t::none>(net, pc, registers);                                \
+        _check<format_t::array_record_push, page_t::page, type_class_t::none>(net, pc, registers);                                    \
         trap = _push_element(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8); \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::array_record_push, page_t::extended>;                                                                   \
+        pc += _WORDS<format_t::array_record_push, page_t::page>;                                                                       \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_record_pop(format, page, result, operands, evaluation, kind, other)                                  \
     {                                                                                                                                 \
-        _check<format_t::array_record_pop, page_t::extended, type_class_t::none>(net, pc, registers);                                 \
+        _check<format_t::array_record_pop, page_t::page, type_class_t::none>(net, pc, registers);                                     \
         trap = _pop_element(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<uint8_t *>(registers[_b(word)]), pc[1] >> 8); \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::array_record_pop, page_t::extended>;                                                                    \
+        pc += _WORDS<format_t::array_record_pop, page_t::page>;                                                                        \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_split(format, page, result, operands, evaluation, kind, other)                                       \
     {                                                                                                                                 \
-        _check<format_t::array_split, page_t::extended, type_class_t::none>(net, pc, registers);                                      \
+        _check<format_t::array_split, page_t::page, type_class_t::none>(net, pc, registers);                                          \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_split(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])),                \
-                                                     _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::array_split, page_t::extended>(word, pc)]))), \
+                                                     _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::array_split, page_t::page>(word, pc)]))),     \
                                        CHARGES.searched_byte))                                                                    \
         trap = _split_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), \
-                           _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::array_split, page_t::extended>(word, pc)])), pc[1] >> 8); \
+                           _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::array_split, page_t::page>(word, pc)])), pc[1] >> 8);     \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        pc += _WORDS<format_t::array_split, page_t::extended>;                                                                         \
+        pc += _WORDS<format_t::array_split, page_t::page>;                                                                             \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 
@@ -7286,7 +7403,7 @@ namespace pyco_script
 // spent or an interrupt met at a compared pair, or at `sort`'s charge, is the `step` row's trap.
 #define PYCO_SCRIPT_VM_BODY_array_call(format, page, result, operands, evaluation, kind, other)                         \
     {                                                                                                                  \
-        _check<format_t::array_call, page_t::extended, type_class_t::none>(net, pc, registers);                       \
+        _check<format_t::array_call, page_t::page, type_class_t::none>(net, pc, registers);                           \
         _counted_trap_t called = _array_call_counted(context, registers, word, pc[1], steps, budget);                  \
         trap = called.trap;                                                                                            \
         steps = called.steps;                                                                                          \
@@ -7298,13 +7415,13 @@ namespace pyco_script
             }                                                                                                          \
             goto _trapped;                                                                                             \
         }                                                                                                              \
-        pc += _WORDS<format_t::array_call, page_t::extended>;                                                          \
+        pc += _WORDS<format_t::array_call, page_t::page>;                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 // `insert`'s scalar and record rows, told apart by their operands' class, the element above `c`.
 #define PYCO_SCRIPT_VM_BODY_array_insert(format, page, result, operands, evaluation, kind, other)                       \
     {                                                                                                                  \
-        _check<format_t::array_insert, page_t::extended, type_class_t::none>(net, pc, registers);                     \
+        _check<format_t::array_insert, page_t::page, type_class_t::none>(net, pc, registers);                         \
         constexpr bool RECORD = type_class_t::operands == type_class_t::address;                                       \
         trap = _insert(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), registers[static_cast<uint8_t>(pc[1])], \
                        RECORD ? bytecode::RECORD_BASE + (pc[1] >> 8) : pc[1] >> 8, registers[_b(word)],                \
@@ -7313,12 +7430,12 @@ namespace pyco_script
         {                                                                                                              \
             goto _trapped;                                                                                             \
         }                                                                                                              \
-        pc += _WORDS<format_t::array_insert, page_t::extended>;                                                        \
+        pc += _WORDS<format_t::array_insert, page_t::page>;                                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 #define PYCO_SCRIPT_VM_BODY_array_reserve(format, page, result, operands, evaluation, kind, other)                      \
     {                                                                                                                  \
-        _check<format_t::array_reserve, page_t::extended, type_class_t::none>(net, pc, registers);                    \
+        _check<format_t::array_reserve, page_t::page, type_class_t::none>(net, pc, registers);                        \
         constexpr bool RECORD = type_class_t::operands == type_class_t::address;                                       \
         trap = _reserve(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), registers[_b(word)],                \
                         (pc[1] & bytecode::RESERVE_UNSIGNED) != 0, RECORD ? bytecode::RECORD_BASE + (pc[1] >> 8) : pc[1] >> 8); \
@@ -7326,14 +7443,14 @@ namespace pyco_script
         {                                                                                                              \
             goto _trapped;                                                                                             \
         }                                                                                                              \
-        pc += _WORDS<format_t::array_reserve, page_t::extended>;                                                       \
+        pc += _WORDS<format_t::array_reserve, page_t::page>;                                                           \
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
-// A fixed array's five, one format, the row's own code (the first word's top byte) telling them apart.
+// A fixed array's five, one format, told apart by the row.
 #define PYCO_SCRIPT_VM_BODY_fixed_method(format, page, result, operands, evaluation, kind, other)                       \
     {                                                                                                                  \
-        _check<format_t::fixed_method, page_t::extended, type_class_t::none>(net, pc, registers);                     \
-        _counted_trap_t called = _fixed_method_counted(context, registers, _fixed_opcode(word >> 24), _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, steps, budget);\
+        _check<format_t::fixed_method, page_t::page, type_class_t::none>(net, pc, registers);                         \
+        _counted_trap_t called = _fixed_method_counted(context, registers, row_opcode, _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, steps, budget);               \
         trap = called.trap;                                                                                            \
         steps = called.steps;                                                                                          \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
@@ -7344,7 +7461,7 @@ namespace pyco_script
             }                                                                                                          \
             goto _trapped;                                                                                             \
         }                                                                                                              \
-        pc += _WORDS<format_t::fixed_method, page_t::extended>;                                                        \
+        pc += _WORDS<format_t::fixed_method, page_t::page>;                                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 
@@ -7352,34 +7469,34 @@ namespace pyco_script
 // byte; a primary row's `c` the first word's top byte, an extended row's the second word's low byte.
 #define PYCO_SCRIPT_VM_BODY_map_at(format, page, result, operands, evaluation, kind, other)                              \
     {                                                                                                                  \
-        _check<format_t::map_at, page_t::primary, type_class_t::none>(net, pc, registers);                            \
-        _counted_trap_t called = _map_row_counted(context, registers, word, pc[1], false, steps);                    \
+        _check<format_t::map_at, page_t::page, type_class_t::none>(net, pc, registers);                               \
+        _counted_trap_t called = _map_row_counted(context, registers, row_opcode, word, _c<format_t::map_at, page_t::page>(word, pc), pc[1] >> 8, steps);\
         trap = called.trap;                                                                                            \
         steps = called.steps;                                                                                          \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
         {                                                                                                              \
             goto _trapped;                                                                                             \
         }                                                                                                              \
-        pc += _WORDS<format_t::map_at, page_t::primary>;                                                               \
+        pc += _WORDS<format_t::map_at, page_t::page>;                                                                  \
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 #define PYCO_SCRIPT_VM_BODY_map_method(format, page, result, operands, evaluation, kind, other)                          \
     {                                                                                                                  \
-        _check<format_t::map_method, page_t::extended, type_class_t::none>(net, pc, registers);                       \
-        _counted_trap_t called = _map_row_counted(context, registers, word, pc[1], true, steps);                     \
+        _check<format_t::map_method, page_t::page, type_class_t::none>(net, pc, registers);                           \
+        _counted_trap_t called = _map_row_counted(context, registers, row_opcode, word, _c<format_t::map_method, page_t::page>(word, pc), pc[1] >> 8, steps);\
         trap = called.trap;                                                                                            \
         steps = called.steps;                                                                                          \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
         {                                                                                                              \
             goto _trapped;                                                                                             \
         }                                                                                                              \
-        pc += _WORDS<format_t::map_method, page_t::extended>;                                                          \
+        pc += _WORDS<format_t::map_method, page_t::page>;                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 
 #define PYCO_SCRIPT_VM_BODY_trap_message(format, page, result, operands, evaluation, kind, other)                                                  \
     {                                                                                                                                             \
-        _check<format_t::trap_message, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
+        _check<format_t::trap_message, page_t::page, type_class_t::none>(net, pc, registers);                                                     \
         context->message_word = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                \
         _retain_text(context->message_word);                                                                                                      \
         context->has_message = true;                                                                                                              \
@@ -7389,7 +7506,7 @@ namespace pyco_script
 
 #define PYCO_SCRIPT_VM_BODY_string_call(format, page, result, operands, evaluation, kind, other)                                                   \
     {                                                                                                                                             \
-        _check<format_t::string_call, page_t::extended, type_class_t::none>(net, pc, registers);                                                  \
+        _check<format_t::string_call, page_t::page, type_class_t::none>(net, pc, registers);                                                      \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_built_in_searched(pc[1], registers, _b(word)), CHARGES.searched_byte) +                     \
                               steps_of(_charge_built_in_compared(pc[1], registers, _b(word)) + _charge_built_in_made(pc[1], registers, _b(word)),  \
                                        CHARGES.byte) +                                                                                     \
@@ -7400,7 +7517,7 @@ namespace pyco_script
         {                                                                                                                                         \
             goto _trapped;                                                                                                                        \
         }                                                                                                                                         \
-        pc += _WORDS<format_t::string_call, page_t::extended>;                                                                                    \
+        pc += _WORDS<format_t::string_call, page_t::page>;                                                                                        \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
     }
 
@@ -7426,10 +7543,9 @@ namespace pyco_script
         // A map row's entry (005/07): out of line as the others are, the step count threaded through and given back,
         // which no map row spends, so the loop's values stay where the other entries keep them (the dispatch check,
         // AQ237).
-        PYCO_SCRIPT_NOINLINE static _counted_trap_t _map_row_counted(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, bool extended, uint64_t steps)
+        PYCO_SCRIPT_NOINLINE static _counted_trap_t _map_row_counted(const context_t *context, uint64_t *registers, opcode_t row, uint32_t word, uint8_t c, uint32_t record, uint64_t steps)
         {
-            uint8_t c = extended ? static_cast<uint8_t>(second) : static_cast<uint8_t>(word >> 24);
-            bytecode::trap_t trap = _map_row(context, registers, _map_opcode(extended, extended ? word >> 24 : word & 0xFF), _a(word), _b(word), c, second >> 8);
+            bytecode::trap_t trap = _map_row(context, registers, row, _a(word), _b(word), c, record);
             return {.trap = trap, .steps = steps};
         }
 
@@ -7521,13 +7637,13 @@ namespace pyco_script
         {
             if constexpr (F == format_t::vector)
             {
-                _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);
+                _check<format_t::vector, bytecode::_PAGES[static_cast<uint32_t>(R)], type_class_t::none>(net, pc, registers);
                 *trap = _vector_row<R>(registers, word, pc[1]);
                 return true;
             }
             else if constexpr (F == format_t::math_call || F == format_t::integer_division)
             {
-                _check<F, page_t::extended, type_class_t::none>(net, pc, registers);
+                _check<F, bytecode::_PAGES[static_cast<uint32_t>(R)], type_class_t::none>(net, pc, registers);
                 *trap = _coded_row<R>(registers, word, pc[1]);
                 return true;
             }
@@ -7542,35 +7658,31 @@ namespace pyco_script
             }
         }
 
-#define PYCO_SCRIPT_VM_VECTOR_CASE_primary(name, format)
-#define PYCO_SCRIPT_VM_VECTOR_CASE_extended(name, format)                                               \
-    case bytecode::CODE<opcode_t::name>:                                                             \
+#define PYCO_SCRIPT_VM_VECTOR_CASE(name, format)                                                         \
+    case _case(opcode_t::name):                                                                          \
         if (!_vector_case<opcode_t::name, format_t::format>(net, registers, pc, word, &trap))            \
-        {                                                                                               \
-            return pc;                                                                                  \
-        }                                                                                               \
-        if (!first)                                                                                     \
-        {                                                                                               \
-            PYCO_SCRIPT_VM_COUNT(name)                                                                  \
-        }                                                                                               \
+        {                                                                                                \
+            return pc;                                                                                   \
+        }                                                                                                \
+        if (!first)                                                                                      \
+        {                                                                                                \
+            PYCO_SCRIPT_VM_COUNT(name)                                                                   \
+        }                                                                                                \
         break;
         PYCO_SCRIPT_NOINLINE static const uint32_t *_vector_rows(context_t *context, const _net_t &net, uint64_t *registers, const uint32_t *pc)
         {
-            constexpr uint32_t EXTENDED = bytecode::CODE<opcode_t::extended>;
+            // Each of their formats is two words on either page.
+            static_assert(_WORDS<format_t::vector, page_t::primary> == 2 && _WORDS<format_t::vector, page_t::extended> == 2 && _WORDS<format_t::math_call, page_t::extended> == 2 && _WORDS<format_t::integer_division, page_t::extended> == 2);
             // The row its handler counted (coverage alone) is the first; each after it is counted here. At compile time
             // their steps are in the sum of the stretch they stand in.
             [[maybe_unused]] bool first = true;
             for (;; first = false)
             {
                 uint32_t word = *pc;
-                if ((word & 0xFF) != EXTENDED)
-                {
-                    return pc;
-                }
                 core::scalar_trap_t trap = core::scalar_trap_t::none;
-                switch (word >> 24)
+                switch (_case_of(word))
                 {
-#define PYCO_SCRIPT_OPCODE(name, format, page, ...) PYCO_SCRIPT_VM_VECTOR_CASE_##page(name, format)
+#define PYCO_SCRIPT_OPCODE(name, format, ...) PYCO_SCRIPT_VM_VECTOR_CASE(name, format)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
                 default:
@@ -7584,8 +7696,7 @@ namespace pyco_script
                 pc += _WORDS<format_t::vector, page_t::extended>;
             }
         }
-#undef PYCO_SCRIPT_VM_VECTOR_CASE_primary
-#undef PYCO_SCRIPT_VM_VECTOR_CASE_extended
+#undef PYCO_SCRIPT_VM_VECTOR_CASE
 
         // A call through a function value's entry (006/01 R1), forced inline into `call_function`'s handler, the form
         // 01's Q1 measured and R2's bound was set on (006-01-2c: out of line it cost about 1 ns a call, calls_through
@@ -8108,51 +8219,61 @@ namespace pyco_script
                 goto _budget_trapped;
             }
             uint32_t index = pc[1];
-            const bytecode::callee_t &callee = bytecode::callee(context->program, index);
-            PYCO_SCRIPT_VM_CHARGE(steps_of(callee.counted_bytes / 8, CHARGES.frame_word))
+            const bytecode::callee_t *callee = &bytecode::callee(context->program, index);
+            PYCO_SCRIPT_VM_CHARGE(steps_of(callee->counted_bytes / 8, CHARGES.frame_word))
             uint32_t base = frame->base + _a(word);
-            bool held = _hold_registers(context, uint64_t(base) + callee.frame_size, base + _b(word)) && _hold_frames(context);
-            // Either may have moved its stack: no pointer into one outlives a call, so `frame` and `registers` are
-            // found again from the context, as M5's host calls will do too.
-            frame = &context->frames[context->frame_count - 1];
-            if (!held) [[unlikely]]
+            if (!_stacks_hold(context, uint64_t(base) + callee->frame_size)) [[unlikely]]
             {
-                trap = bytecode::trap_t::out_of_memory;
-                goto _trapped;
-            }
-            PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
-            // A function of no frame memory, so of no counted slot, takes none and its return gives none back: its
-            // record's `chunk` and `used` are never read, so a call pays what M3's did (AQ137).
-            if (callee.memory_size == 0) [[likely]]
-            {
-                PYCO_SCRIPT_ASSERT(callee.counted_count == 0, "a counted slot is frame memory's (R19)");
-                frame = &context->frames[context->frame_count++];
-                frame->function = index;
-                frame->base = base;
-                frame->call = pc;
-                frame->constants = callee.constants;
-                frame->memory = nullptr;
-                frame->counted = 0;
-            }
-            else
-            {
-                frame_t made = {.function = index, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
-                if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
+                const bool held = _grow_stacks(context, uint64_t(base) + callee->frame_size, base + _b(word));
+                // Either may have moved its stack: no pointer into one outlives a call, so `frame` and `registers` are
+                // found again from the context. And what stands above is read again, not kept: a value of the handler's
+                // held over the growth takes a register from the run on every call (plans/008-speed 01).
+                frame = &context->frames[context->frame_count - 1];
+                if (!held) [[unlikely]]
                 {
                     trap = bytecode::trap_t::out_of_memory;
                     goto _trapped;
                 }
-                _zero_counted(callee, made.memory);
-                frame = &context->frames[context->frame_count++];
-                *frame = made;
+                index = pc[1];
+                callee = &bytecode::callee(context->program, index);
+                base = frame->base + _a(word);
             }
+            PYCO_SCRIPT_ASSERT(uint64_t(base) + callee->frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
+            // A function of no frame memory, so of no counted slot, takes none and its return gives none back: its
+            // record's `chunk` and `used` are never read, so a call pays what M3's did (AQ137).
+            // The record is written where it will stand, and counted last, so a refusal leaves the caller's the last.
+            frame_t *made = &context->frames[context->frame_count];
+            made->function = index;
+            made->base = base;
+            made->call = pc;
+            made->constants = callee->constants;
+            made->memory = nullptr;
+            made->counted = callee->counted_count;
+            PYCO_SCRIPT_ASSERT(callee->memory_size != 0 || callee->counted_count == 0, "a counted slot is frame memory's (R19)");
+            if (callee->memory_size != 0) [[unlikely]]
+            {
+                if (!_take_memory(context, made, callee->memory_size)) [[unlikely]]
+                {
+                    if (!_new_memory(context, made, callee->memory_size)) [[unlikely]]
+                    {
+                        trap = bytecode::trap_t::out_of_memory;
+                        goto _trapped;
+                    }
+                    made = &context->frames[context->frame_count]; // read again, as past the stacks' growth
+                    callee = &bytecode::callee(context->program, pc[1]);
+                    base = made->base;
+                }
+                _zero_counted(*callee, made->memory);
+            }
+            frame = made;
+            context->frame_count++;
             context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
             registers = context->registers + base;
-            _poison(registers, callee.parameter_count, callee.frame_size);
-            _watch(&net, program, index);
-            pc = callee.code;
+            _poison(registers, callee->parameter_count, callee->frame_size);
+            _watch(&net, program, pc[1]);
+            pc = callee->code;
             PYCO_SCRIPT_VM_ARRIVED
-            constants = frame->constants;
+            constants = callee->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
 
@@ -8322,21 +8443,15 @@ namespace pyco_script
             goto _trapped;
         }
 
-        // The vector rows (AQ285): run out of line from the first, `pc` past the last, or on the one that trapped, its
-        // trap in the context (AQ301).
+        // The second page's vector rows, and a matrix's 9 or 16 numbers.
         _vector_entry:
         {
-            // The trap `_vector_rows` leaves is read as this run's: none may stand before it (AQ302), as `run` clears
-            // it and only a trap's end writes it otherwise.
-            PYCO_SCRIPT_ASSERT(context->trap == bytecode::trap_t::none, "no trap standing when the vector rows run (AQ302)");
-            pc = _vector_rows(context, net, registers, pc);
-            if (context->trap != bytecode::trap_t::none) [[unlikely]]
-            {
-                trap = context->trap;
-                goto _trapped;
-            }
-            PYCO_SCRIPT_VM_NEXT();
+            PYCO_SCRIPT_VM_VECTOR_ROWS()
         }
+
+        _vector_trapped:
+            trap = context->trap;
+            goto _trapped;
 
         _operation_trapped:
             trap = bytecode::trap_of(scalar);

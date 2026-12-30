@@ -95,9 +95,17 @@ static void _fail(_rows_t *rows, const char *row, const char *how, const uint64_
 }
 
 // A row's fixed charge at compile time (plans/006-abstraction 04 R30), stated here apart from the VM's selection by
-// its operands: the math rows by their function's table, every other row by its opcode (bytecode/charges.h).
+// its operands: the math rows by their function's table, a row of 8 and 16 bits by its type's entry, every other row by
+// its opcode (bytecode/charges.h).
 static uint64_t _row_fixed(const instruction_t &row)
 {
+    if (bytecode::is_narrow(bytecode::opcode_info(row.opcode).format))
+    {
+        const uint32_t place = static_cast<uint32_t>(row.opcode) - static_cast<uint32_t>(opcode_t::add_narrow);
+        const type_t type = static_cast<type_t>(row.word >> 16);
+        const uint32_t of = type == type_t::int8 ? 0 : type == type_t::int16 ? 1 : type == type_t::uint8 ? 2 : 3;
+        return bytecode::CHARGES.narrow[4 * place + of];
+    }
     switch (row.opcode)
     {
     case opcode_t::math_float32:
@@ -257,24 +265,29 @@ static void _coded_rows(_rows_t *rows, const bytecode::opcode_info_t &info, opco
 static void _value_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode, type_t type)
 {
     const char *row = info.name.data;
+    // A narrow row names the type (plans/008-speed 01 L1), beside `c` or an immediate.
+    const bool narrow = bytecode::is_narrow(info.format);
+    const uint32_t named = narrow ? static_cast<uint32_t>(type) << 16 : 0;
     type_t result = info.result == type_class_t::scalar || static_cast<uint32_t>(info.result) > static_cast<uint32_t>(type_class_t::float64) ? type : static_cast<type_t>(static_cast<uint32_t>(info.result) - 1);
     switch (info.format)
     {
     case format_t::abc:
+    case format_t::narrow_abc:
     {
         const type_t parameters[2] = {type, type};
-        const instruction_t code[2] = {_instruction(opcode, 2, 0, 1, 0, 0), _return(2)};
+        const instruction_t code[2] = {_instruction(opcode, 2, 0, 1, 0, named), _return(2)};
         _run(rows, row, parameters, 2, result, 3, {code, 2}, {});
         break;
     }
     case format_t::abc_count:
+    case format_t::narrow_abc_count:
     {
         // Counts of a narrow and a wide type of each signedness, read as the row's `other`.
         const type_t counts[] = {type_t::int8, type_t::uint16, type_t::int64, type_t::uint64};
         for (type_t count : counts)
         {
             const type_t parameters[2] = {type, count};
-            const instruction_t code[2] = {_instruction(opcode, 2, 0, 1, 0, 0), _return(2)};
+            const instruction_t code[2] = {_instruction(opcode, 2, 0, 1, 0, named), _return(2)};
             _run(rows, row, parameters, 2, result, 3, {code, 2}, {});
         }
         break;
@@ -287,21 +300,23 @@ static void _value_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcod
         break;
     }
     case format_t::ab:
+    case format_t::narrow_ab:
     {
         const type_t parameters[1] = {type};
-        const instruction_t code[2] = {_instruction(opcode, 1, 0, 0, 0, 0), _return(1)};
+        const instruction_t code[2] = {_instruction(opcode, 1, 0, 0, 0, named), _return(1)};
         _run(rows, row, parameters, 1, result, 2, {code, 2}, {});
         break;
     }
     case format_t::ab_immediate:
+    case format_t::narrow_ab_immediate:
     {
-        // Each sample an immediate's 32 bits extend to, as an immediate of the type.
+        // Each sample an immediate's bits extend to, 32 or a narrow row's 16, as an immediate of the type.
         uint64_t immediates[SAMPLES] = {};
         uint32_t count = sample_values(type, &rows->random, immediates);
         for (uint32_t index = 0; index < count; index++)
         {
-            uint32_t word = static_cast<uint32_t>(immediates[index]);
-            if (bytecode::extend(type, word) == immediates[index])
+            uint32_t word = narrow ? static_cast<uint16_t>(immediates[index]) | named : static_cast<uint32_t>(immediates[index]);
+            if (narrow || bytecode::extend(type, word) == immediates[index])
             {
                 const type_t parameters[1] = {type};
                 const instruction_t code[2] = {_instruction(opcode, 1, 0, 0, 0, word), _return(1)};
@@ -417,6 +432,10 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::abcd:
         case format_t::ab:
         case format_t::ab_immediate:
+        case format_t::narrow_abc:
+        case format_t::narrow_abc_count:
+        case format_t::narrow_ab:
+        case format_t::narrow_ab_immediate:
             count = _types_in(info.operands, types);
             for (uint32_t type = 0; type < count; type++)
             {

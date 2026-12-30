@@ -221,12 +221,14 @@ def function_figures(code):
 
 
 def cases_of(path, opcodes_path, name):
-    """The function's case of each extended row its jump table holds, {row: straight line}, from its one jump table:
+    """The function's case of each row its jump table holds, {row: straight line}, by the row's place there (vm.cpp's
+    `_case_of`: a primary row's code, or 256 and an extended row's), from its one jump table:
     `adrp`/`add` of the table into a register, `adr` of the base, `ldrb`/`ldrh` of the entry, `add` of the base and the
     entry shifted, `br`; the rows past the table's bound, and those whose entry is the out-of-range target, have none."""
     code, targets = _function(path, name)
     order = sorted(code)
-    rows = _rows(opcodes_path)["extended"]
+    pages = _rows(opcodes_path)
+    rows = {first + code: row for first, page in ((0, "primary"), (256, "extended")) for code, row in enumerate(pages[page])}
     for index, at in enumerate(order):
         load = re.match(r"ldr(b|h)\tw\d+, \[(x\d+), x\d+(?:, lsl #1)?\]", code[at])
         if not load or index < 4 or not code[order[index + 2]].startswith("br\t"):
@@ -247,7 +249,7 @@ def cases_of(path, opcodes_path, name):
         for entry in range(int(bound.group(1), 16) + 1):
             value = int.from_bytes(data[offset + size * entry:offset + size * (entry + 1)], "little")
             label = int(base.group(1), 16) + (value << int(shift.group(1)))
-            if label != int(out_of_range.group(1), 16) and lowest + entry < len(rows):
+            if label != int(out_of_range.group(1), 16) and lowest + entry in rows:
                 found[rows[lowest + entry]] = straight_line(code, label)[0]
         return code, found
     raise SystemExit(f"handler_check: no jump table in {name}")

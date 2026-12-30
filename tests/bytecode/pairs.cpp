@@ -99,7 +99,7 @@ static type_t _bytecode_type(ir::type_t type)
 
 static bool _value_form(format_t format)
 {
-    return format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab;
+    return format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab || (bytecode::is_narrow(format) && format != format_t::narrow_ab_immediate);
 }
 
 static bool _takes(ir::operand_types_t types, ir::type_t type)
@@ -157,7 +157,11 @@ static bool _computes(const ir_pair_t &pair, const bytecode::opcode_info_t &info
             core::scalar_trap_t expected_trap = core::evaluate(pair.operation->evaluation, kind, other, {.data = operands, .count = operand_count}, &expected);
             const uint64_t swapped[3] = {second[right], first[left], 0};
             uint64_t found = 0;
-            core::scalar_trap_t found_trap = core::evaluate(info.evaluation, info.kind, info.other, {.data = pair.swapped ? swapped : operands, .count = operand_count}, &found);
+            // A narrow row's kind is the type it names, the pair's (plans/008-speed 01 L1), its count's bits an
+            // int64's.
+            const bool narrow = bytecode::is_narrow(info.format);
+            const core::scalar_kind_t named = static_cast<core::scalar_kind_t>(operand);
+            core::scalar_trap_t found_trap = core::evaluate(info.evaluation, narrow ? named : info.kind, narrow ? (info.format == format_t::narrow_abc_count ? core::scalar_kind_t::int64 : named) : info.other, {.data = pair.swapped ? swapped : operands, .count = operand_count}, &found);
             if (expected_trap != found_trap || (expected_trap == core::scalar_trap_t::none && expected != found))
             {
                 return false;

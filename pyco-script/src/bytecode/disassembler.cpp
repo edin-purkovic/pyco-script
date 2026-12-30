@@ -288,6 +288,8 @@ namespace pyco_script
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
                 _text(disassembly, core::text(", "));
@@ -301,17 +303,30 @@ namespace pyco_script
                 }
                 return;
             case format_t::ab:
+            case format_t::narrow_ab:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
                 _text(disassembly, core::text(", "));
                 _register(disassembly, instruction.b);
                 return;
             case format_t::ab_immediate:
+            case format_t::narrow_ab_immediate:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
                 _text(disassembly, core::text(", "));
                 _register(disassembly, instruction.b);
                 _text(disassembly, core::text(", "));
+                if (info.format == format_t::narrow_ab_immediate)
+                {
+                    if (!_type_of(narrow_type_of(instruction), &type))
+                    {
+                        _text(disassembly, core::text("type "));
+                        _unsigned(disassembly, narrow_type_of(instruction));
+                        return;
+                    }
+                    _value(disassembly, type, narrow_immediate(type, instruction.word));
+                    return;
+                }
                 // The row's type, of one concrete type, extends its immediate.
                 type = static_cast<type_t>(static_cast<uint32_t>(info.result) - 1);
                 _value(disassembly, type, extend(type, instruction.word));
@@ -1107,7 +1122,19 @@ namespace pyco_script
                 _text(disassembly, core::text("  "));
                 disassembly->kept = disassembly->kept && core::append_unsigned(disassembly->out, at, {.base = 10, .width = 4, .zero_pad = false});
                 _text(disassembly, core::text("  "));
-                _text(disassembly, opcode_info(instruction.opcode).name);
+                const opcode_info_t &row = opcode_info(instruction.opcode);
+                if (is_narrow(row.format))
+                {
+                    // `add_int8`, the operation and its type (008/01 A4).
+                    static constexpr uint32_t OPERATION_ENDS = 6; // before `narrow`
+                    uint8_t named = narrow_type_of(instruction);
+                    _text(disassembly, {.data = row.name.data, .length = row.name.length - OPERATION_ENDS});
+                    _text(disassembly, named < TYPE_COUNT ? type_name(static_cast<type_t>(named)) : core::text("narrow"));
+                }
+                else
+                {
+                    _text(disassembly, row.name);
+                }
                 _operands(disassembly, index, shown, instruction, at, words);
                 source::range_t range = {};
                 if (debug_range(disassembly->program, index, at, &range))

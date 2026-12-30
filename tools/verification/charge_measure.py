@@ -90,7 +90,11 @@ TOOL = "pyco-script-constant-measure"
 KINDS, ROWS, FIGURES, HEADER = "tools/constant_kinds.inc", "tools/constant_rows.inc", "pyco-script/src/bytecode/charges.cpp", "pyco-script/src/bytecode/charges.h"
 STEPS_HEADER, CHAPTER = "pyco-script/src/compile_time/compile_time.h", "docs/language/18-compile-time-evaluation.md"
 OPCODES, VM, MEASURE = "pyco-script/src/bytecode/opcodes.inc", "pyco-script/src/vm/vm.cpp", "tools/constant_measure.cpp"
-TABLES = {"math_float32": ("CONSTANT_MATH_FLOAT32_ROWS", ("math_float32",)), "math_float64": ("CONSTANT_MATH_FLOAT64_ROWS", ("math_float64",)),
+TABLES = {"narrow": ("CONSTANT_NARROW_ROWS", ("add_narrow", "subtract_narrow", "multiply_narrow", "divide_narrow",
+                                                "remainder_narrow", "negate_narrow", "absolute_narrow", "add_immediate_narrow",
+                                                "subtract_immediate_narrow", "wrapping_add_narrow", "wrapping_subtract_narrow", "wrapping_multiply_narrow",
+                                                "wrapping_negate_narrow", "bit_not_narrow", "shift_left_narrow", "shift_right_narrow")),
+          "math_float32": ("CONSTANT_MATH_FLOAT32_ROWS", ("math_float32",)), "math_float64": ("CONSTANT_MATH_FLOAT64_ROWS", ("math_float64",)),
           "vector_math": ("CONSTANT_VECTOR_MATH_ROWS", ("vector_math",)), "matrix": ("CONSTANT_MATRIX_ROWS", ("matrix_math", "matrix_determinant")),
           "strings": ("CONSTANT_STRINGS_ROWS", ("string_call",)), "array": ("CONSTANT_ARRAY_ROWS", ("array_call",))}
 TABLE_OF = {opcode: table for table, (_, opcodes) in TABLES.items() for opcode in opcodes}

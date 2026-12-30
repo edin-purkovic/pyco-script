@@ -158,6 +158,26 @@ static uint32_t _primary_code(opcode_t opcode)
     return bytecode::opcode_info(opcode).code;
 }
 
+// A row's own bytes of its first word: its code, or on the second page `extended`'s and its code in the top byte.
+static uint32_t _row_code(opcode_t opcode)
+{
+    const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
+    return info.page == bytecode::page_t::primary ? info.code : bytecode::opcode_info(opcode_t::extended).code | static_cast<uint32_t>(info.code) << 24;
+}
+
+// A first word made another row's, `a` and `b` kept, where neither row has `c` there.
+static void _set_row(uint32_t *word, opcode_t opcode)
+{
+    *word = (*word & 0x00FFFF00u) | _row_code(opcode);
+}
+
+// `loop`'s add of an immediate made the row of 8 and 16 bits, of the type `named` and the immediate `value`.
+static void _add_narrow(bytecode::program_t *program, uint32_t named, uint32_t value)
+{
+    _set_row(&_code(program, 0)[1], opcode_t::add_immediate_narrow);
+    _code(program, 0)[2] = named << 16 | value;
+}
+
 // ---- the patches, each breaking one rule ------------------------------------------------------------------------
 
 static void _short_block(bytecode::program_t *program)
@@ -575,8 +595,24 @@ static void _load_into_r0(bytecode::program_t *program)
 // `loop`'s add an int8 row's, its immediate 200, which no int8 is: rejected before the row's read of the int32 is.
 static void _add_immediate_past_int8(bytecode::program_t *program)
 {
-    _code(program, 0)[1] = (_code(program, 0)[1] & ~0xFFu) | _primary_code(opcode_t::add_immediate_int8);
-    _code(program, 0)[2] = 200;
+    _add_narrow(program, static_cast<uint32_t>(type_t::int8), 200);
+}
+
+// `loop`'s add a row of 8 and 16 bits (plans/008-speed 01 L1) that names an int32, or no type; and one of an int8
+// with a bit in the word's top byte.
+static void _narrow_row_of_int32(bytecode::program_t *program)
+{
+    _add_narrow(program, static_cast<uint32_t>(type_t::int32), 1);
+}
+
+static void _narrow_row_of_no_type(bytecode::program_t *program)
+{
+    _add_narrow(program, bytecode::TYPE_COUNT, 1);
+}
+
+static void _narrow_row_past_its_type(bytecode::program_t *program)
+{
+    _add_narrow(program, 1u << 8 | static_cast<uint32_t>(type_t::int8), 1);
 }
 
 // `results` returning r2, which its call clobbered: past the call's one result, so unset.
@@ -585,17 +621,17 @@ static void _read_past_a_calls_results(bytecode::program_t *program)
     _set_byte(&_code(program, RESULTS_INDEX)[6], 1, 2);
 }
 
-// `rises`'s way out adding as int8s, so reading r66, which the loop makes an int64, as an int8: the rejection rests on
+// `rises`'s way out adding as int32s, so reading r66, which the loop makes an int64, as one: the rejection rests on
 // the rise of r64 around the loop reaching r65's copy, that copy's user, and the header's last writes (R19).
-static void _risen_read_as_int8(bytecode::program_t *program)
+static void _risen_read_as_int32(bytecode::program_t *program)
 {
-    _code(program, RISES_INDEX)[11] = (_code(program, RISES_INDEX)[11] & ~0xFFu) | _primary_code(opcode_t::add_int8);
+    _code(program, RISES_INDEX)[11] = (_code(program, RISES_INDEX)[11] & ~0xFFu) | _primary_code(opcode_t::add_int32);
 }
 
 // `loop`'s add an int8 row's, reading the int32 `n` with no conversion: a narrowing (R25).
 static void _narrowing_read(bytecode::program_t *program)
 {
-    _code(program, 0)[1] = (_code(program, 0)[1] & ~0xFFu) | _primary_code(opcode_t::add_immediate_int8);
+    _add_narrow(program, static_cast<uint32_t>(type_t::int8), 1);
 }
 
 // `main`'s 3 loaded as an int64 and passed to `loop`, whose parameter is an int32.
@@ -1067,7 +1103,7 @@ static void _some_made_into_a_value(bytecode::program_t *program)
 // main's make_case made an unpack of ?point's payload, the extended row's code its first word's top byte.
 static void _optional_unpacked(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 0)[16], 3, bytecode::code_of(opcode_t::unpack_case));
+    _set_row(&_code(program, 0)[16], opcode_t::unpack_case);
 }
 
 // The present constant's presence 2.
@@ -1219,7 +1255,7 @@ static void _byte_at_an_int64(bytecode::program_t *program)
 // drain's copy of its `&` parameter made a move, which leaves its source zero: a write through a read-only reference.
 static void _move_from_a_read_only_string(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 1)[2], 3, bytecode::code_of(opcode_t::move_record));
+    _set_row(&_code(program, 1)[2], opcode_t::move_record);
 }
 
 // main's address_of r7 of s4 at 8 made the reference of a program constant past the two (plans/006-abstraction 05 R16).
@@ -2202,7 +2238,7 @@ static void _vector_lanes_counted_where_no_swizzle(bytecode::program_t *program)
 // read before that address was held to a reference).
 static void _vector_swizzle_of(bytecode::program_t *program, opcode_t opcode, uint32_t other)
 {
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode));
+    _set_row(&_code(program, 0)[16], opcode);
     _set_byte(&_code(program, 0)[16], 2, other);
     _code(program, 0)[17] = 0x24u << 16 | 3u << 24;
 }
@@ -2259,14 +2295,14 @@ static void _vector_count_of_nine(bytecode::program_t *program)
 // The row made `vector_multiply`, which no matrix takes, of count 9: its encoding's.
 static void _vector_count_of_nine_where_no_matrix(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_multiply));
+    _set_row(&_code(program, 0)[16], opcode_t::vector_multiply);
     _set_byte(&_code(program, 0)[17], 1, 9);
 }
 
 // The row made a quaternion's product of count 3, whose count its opcode fixes at 4.
 static void _product_of_count_three(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::quaternion_multiply));
+    _set_row(&_code(program, 0)[16], opcode_t::quaternion_multiply);
 }
 
 // The same of count 4 over the row's vec3s: its records are no `quat`s.
@@ -2279,7 +2315,7 @@ static void _product_of_vectors(bytecode::program_t *program)
 // The row made a matrix's resize, which takes no `c`, its `c` kept.
 static void _resize_with_a_c(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::matrix_resize));
+    _set_row(&_code(program, 0)[16], opcode_t::matrix_resize);
 }
 
 // The vec3's record made a `quat` of three float32s, and a matrix of three float32s, not columns.
@@ -2297,13 +2333,13 @@ static void _matrix_of_scalars(bytecode::program_t *program)
 // source, with the base row's `c` kept, which is `vector_row`.
 static void _vector_math_past_its_functions(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_math));
+    _set_row(&_code(program, 0)[16], opcode_t::vector_math);
     _set_byte(&_code(program, 0)[17], 3, core::MATH_FUNCTION_COUNT);
 }
 
 static void _vector_math_of_one_with_a_c(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_math));
+    _set_row(&_code(program, 0)[16], opcode_t::vector_math);
     _set_byte(&_code(program, 0)[17], 3, static_cast<uint32_t>(core::math_function_t::floor));
 }
 
@@ -2313,7 +2349,7 @@ static void _vector_math_of_one_with_a_c(bytecode::program_t *program)
 // n 9 as it takes, whose records are no `mat3`s, `reference_record`.
 static void _matrix_row(bytecode::program_t *program, opcode_t opcode, core::matrix_function_t function, uint32_t count)
 {
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode));
+    _set_row(&_code(program, 0)[16], opcode);
     _set_byte(&_code(program, 0)[16], 2, 0);
     _code(program, 0)[17] = count << 8 | static_cast<uint32_t>(function) << 24;
 }
@@ -2350,7 +2386,7 @@ static void _s2_unwritten(bytecode::program_t *program)
 static void _vector_mix_of_an_unwritten_third(bytecode::program_t *program)
 {
     _s2_unwritten(program);
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_math));
+    _set_row(&_code(program, 0)[16], opcode_t::vector_math);
     _set_byte(&_code(program, 0)[16], 2, 1);
     _code(program, 0)[17] = 1u | 3u << 8 | 2u << 16 | static_cast<uint32_t>(core::math_function_t::mix) << 24;
 }
@@ -2359,7 +2395,7 @@ static void _vector_dot_over_a_reference(bytecode::program_t *program)
 {
     _s2_unwritten(program);
     _code(program, 0)[7] = 32;
-    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_dot));
+    _set_row(&_code(program, 0)[16], opcode_t::vector_dot);
     _set_byte(&_code(program, 0)[16], 1, 2);
     _set_byte(&_code(program, 0)[16], 2, 0);
     _code(program, 0)[17] = 1u | 3u << 8;
@@ -3021,6 +3057,9 @@ static const _rule_case_t CASES[] = {
     {"a constant past the pool", bytecode::rule_t::constant_index, 1, 2, true, _constant_past_the_pool},
     {"a bool's immediate of 7", bytecode::rule_t::immediate, 1, 6, true, _bool_of_seven},
     {"an int8 add's immediate of 200", bytecode::rule_t::immediate, 0, 1, true, _add_immediate_past_int8},
+    {"a row of 8 and 16 bits naming an int32 (008/01)", bytecode::rule_t::narrow_type, 0, 1, true, _narrow_row_of_int32},
+    {"a row of 8 and 16 bits naming no type (008/01)", bytecode::rule_t::narrow_type, 0, 1, true, _narrow_row_of_no_type},
+    {"a row of 8 and 16 bits with a bit past its type (008/01)", bytecode::rule_t::narrow_bits, 0, 1, true, _narrow_row_past_its_type},
     {"an int32 constant of 2^32", bytecode::rule_t::constant_bits, 1, 2, true, _constant_past_int32},
     {"a branch into a second word", bytecode::rule_t::target, 0, 3, true, _branch_into_a_second_word},
     {"a switch past the tables", bytecode::rule_t::table_index, 1, 0, true, _switch_past_the_tables},
@@ -3039,7 +3078,7 @@ static const _rule_case_t CASES[] = {
     {"a register one path leaves unset", bytecode::rule_t::read_unset, 1, 8, true, _load_into_r0},
     {"a register a call clobbered", bytecode::rule_t::read_unset, RESULTS_INDEX, 6, true, _read_past_a_calls_results},
     {"an int32 read by an int8 row", bytecode::rule_t::operand_type, 0, 1, true, _narrowing_read},
-    {"an int64 risen around a loop read as an int8", bytecode::rule_t::operand_type, RISES_INDEX, 11, true, _risen_read_as_int8},
+    {"an int64 risen around a loop read as an int32", bytecode::rule_t::operand_type, RISES_INDEX, 11, true, _risen_read_as_int32},
     {"an int64 passed as an int32", bytecode::rule_t::argument_type, 2, 2, true, _wider_argument},
     {"an int64 returned as an int32", bytecode::rule_t::return_type, 0, 5, true, _wider_return},
     {"debug entries swapped", bytecode::rule_t::debug_order, 0, 0, true, _entries_swapped},
@@ -6153,6 +6192,60 @@ void a_slot_let_go_of_is_a_counted_one_whole(test::context_t *context)
         bytecode::rejection_t rejection = {};
         const bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
         const bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::release_slot && rejection.offset == 0;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
+void a_narrow_row_is_of_the_type_it_names(test::context_t *context)
+{
+    // A row of 8 and 16 bits (plans/008-speed 01 L1) reads registers of the type it names and gives one of it: another
+    // type of the row's own is no other row's to refuse, so only the name does. An int8 is an int16 too, by its
+    // canonical bits, as a uint8 is a uint16, and a shift's count is any integer's.
+    using bytecode::instruction_t;
+    struct row_t
+    {
+        const char *name;
+        opcode_t opcode;
+        type_t first;
+        type_t second; // the other operand's, or the count's
+        type_t named;
+        type_t result; // the function's
+        bool accepted;
+        bytecode::rule_t rule;
+        uint32_t offset;
+    };
+    const row_t ROWS[] = {
+        {"two int8s added as int8s", opcode_t::add_narrow, type_t::int8, type_t::int8, type_t::int8, type_t::int8, true, {}, 0},
+        {"two int8s added as int16s", opcode_t::add_narrow, type_t::int8, type_t::int8, type_t::int16, type_t::int16, true, {}, 0},
+        {"two uint8s added as uint16s", opcode_t::add_narrow, type_t::uint8, type_t::uint8, type_t::uint16, type_t::uint16, true, {}, 0},
+        {"an int8 shifted by a uint64", opcode_t::shift_left_narrow, type_t::int8, type_t::uint64, type_t::int8, type_t::int8, true, {}, 0},
+        {"an int16 read as an int8", opcode_t::add_narrow, type_t::int16, type_t::int8, type_t::int8, type_t::int8, false, bytecode::rule_t::operand_type, 0},
+        {"an int16 read as an int8, the second", opcode_t::add_narrow, type_t::int8, type_t::int16, type_t::int8, type_t::int8, false, bytecode::rule_t::operand_type, 0},
+        {"a uint8 read as an int8", opcode_t::add_narrow, type_t::uint8, type_t::int8, type_t::int8, type_t::int8, false, bytecode::rule_t::operand_type, 0},
+        {"an int16 shifted as an int8", opcode_t::shift_left_narrow, type_t::int16, type_t::int8, type_t::int8, type_t::int8, false, bytecode::rule_t::operand_type, 0},
+        {"two int8s' int16 returned as an int8", opcode_t::add_narrow, type_t::int8, type_t::int8, type_t::int16, type_t::int8, false, bytecode::rule_t::return_type, 2},
+        {"two uint8s' uint16 returned as a uint8", opcode_t::add_narrow, type_t::uint8, type_t::uint8, type_t::uint16, type_t::uint8, false, bytecode::rule_t::return_type, 2},
+    };
+    for (const row_t &row : ROWS)
+    {
+        const type_t parameters[] = {row.first, row.second};
+        const instruction_t code[] = {
+            {.opcode = row.opcode, .a = 2, .b = 0, .c = 1, .d = 0, .word = bytecode::narrow_word(row.named)},
+            {.opcode = opcode_t::return_values, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0},
+        };
+        const hand_function_t function = {.name = "narrow", .parameters = {parameters, 2}, .results = {&row.result, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 2},
+                                          .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program));
+        bytecode::rejection_t rejection = {};
+        const bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        const bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == row.rule && rejection.offset == row.offset;
         if (!held)
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);

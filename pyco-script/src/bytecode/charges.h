@@ -16,6 +16,17 @@ namespace pyco_script
 {
     namespace bytecode
     {
+        // The rows of 8 and 16 bits (plans/008-speed 01 L1), one after another in the opcode table, each with four
+        // entries of `CHARGES.narrow`, by the type it names: int8, int16, uint8, uint16.
+        constexpr uint32_t NARROW_ROWS = static_cast<uint32_t>(opcode_t::shift_right_narrow) - static_cast<uint32_t>(opcode_t::add_narrow) + 1;
+        constexpr uint32_t NARROW_ENTRIES = 4 * NARROW_ROWS;
+        static_assert(NARROW_ROWS == 16, "the narrow rows stand together, `add_narrow` first and `shift_right_narrow` last");
+
+        constexpr uint32_t narrow_entry(opcode_t row, type_t type)
+        {
+            return 4 * (static_cast<uint32_t>(row) - static_cast<uint32_t>(opcode_t::add_narrow)) + (is_signed(type) ? 0u : 2u) + (type == type_t::int16 || type == type_t::uint16 ? 1u : 0u);
+        }
+
         struct charges_t
         {
             // The fixed charges (R30), in steps: a row whose own work costs more than 2 instructions at its worst
@@ -30,6 +41,7 @@ namespace pyco_script
             // for it but the insert, `map_find`'s a key's of a map's equality too (AQ517); an `equal_records`' is each
             // record pair's of a search as well.
             uint32_t rows[PYCO_SCRIPT_COUNT_OF(_PAGES)];
+            uint32_t narrow[NARROW_ENTRIES];                  // a row of 8 and 16 bits, by narrow_entry
             uint32_t math_float32[core::MATH_FUNCTION_COUNT]; // `math_float32`, by core::math_function_t
             uint32_t math_float64[core::MATH_FUNCTION_COUNT]; // `math_float64`, the same way
             uint32_t vector_math[core::MATH_FUNCTION_COUNT];  // `vector_math`, the same way

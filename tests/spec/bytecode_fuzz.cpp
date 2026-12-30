@@ -3818,11 +3818,15 @@ static _register_fields_t _register_fields(instruction_t *instruction)
     {
     case format_t::abc:
     case format_t::abc_count:
+    case format_t::narrow_abc:
+    case format_t::narrow_abc_count:
         return {.fields = {&instruction->a, &instruction->b, &instruction->c}, .count = 3, .reads_from = 1};
     case format_t::abcd:
         return {.fields = {&instruction->a, &instruction->b, &instruction->c, &instruction->d}, .count = 4, .reads_from = 1};
     case format_t::ab:
     case format_t::ab_immediate:
+    case format_t::narrow_ab:
+    case format_t::narrow_ab_immediate:
         return {.fields = {&instruction->a, &instruction->b}, .count = 2, .reads_from = 1};
     case format_t::a_type_immediate:
     case format_t::a_type_constant:
@@ -4081,7 +4085,7 @@ static bool _swap_independent(const bytecode::program_t *program, uint8_t *block
                 PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index + which], &pair[which], &words[which]));
                 bytecode::registers_of(pair[which], &registers[which]);
                 format_t format = bytecode::opcode_info(pair[which].opcode).format;
-                simple = simple && (format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab || format == format_t::ab_immediate || format == format_t::a_type_immediate || format == format_t::a_type_constant);
+                simple = simple && (bytecode::is_narrow(format) || format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab || format == format_t::ab_immediate || format == format_t::a_type_immediate || format == format_t::a_type_constant);
                 trapping += bytecode::opcode_info(pair[which].opcode).traps != 0 ? 1 : 0;
             }
             if (!simple || words[0] != words[1] || _is_target(program, function, &offsets, offsets.data[index + 1]))

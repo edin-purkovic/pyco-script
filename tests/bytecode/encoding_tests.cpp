@@ -289,6 +289,25 @@ static instruction_t _sample(opcode_t opcode)
         instruction.c = 253;
         instruction.word = 0x00A1B200;
         break;
+    // The rows of 8 and 16 bits (plans/008-speed 01 L1): `c` the second word's low byte, or an immediate's 16 bits
+    // there, and the type in its third byte.
+    case format_t::narrow_abc:
+    case format_t::narrow_abc_count:
+        instruction.a = 5;
+        instruction.b = 6;
+        instruction.c = 253;
+        instruction.word = 0x00050000;
+        break;
+    case format_t::narrow_ab:
+        instruction.a = 5;
+        instruction.b = 6;
+        instruction.word = 0x00010000;
+        break;
+    case format_t::narrow_ab_immediate:
+        instruction.a = 5;
+        instruction.b = 6;
+        instruction.word = 0x0002FEDC;
+        break;
     // A map's primary rows (005/07): a, b and c in the first word, the map's record above the second word's low byte,
     // a scalar part's type in it.
     case format_t::map_at:
@@ -475,6 +494,11 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::math_call:
     case format_t::integer_division:
         return {true, true, false, 2, 0x00FFFFFF}; // `c`, then `d` and the function, or the function and the kind (005/09)
+    case format_t::narrow_abc:
+    case format_t::narrow_abc_count:
+    case format_t::narrow_ab:
+    case format_t::narrow_ab_immediate:
+        return {true, true, false, 2, UINT32_MAX}; // the type, and `c` or an immediate; every other bit the verifier's (008/01 L1)
     case format_t::map_at:
         return {true, true, true, 2, UINT32_MAX}; // the map's record above a scalar part's type or 0 (005/07)
     }
@@ -761,9 +785,14 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::math_float64, .a = 1, .b = 2, .c = 3, .d = 0, .word = 9u << 16}, "23", "1", -1},
         {{.opcode = opcode_t::math_float32, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8 | 12u << 16}, "234", "1", -1},
         {{.opcode = opcode_t::integer_division, .a = 1, .b = 2, .c = 3, .d = 0, .word = 1u << 8 | 3u << 16}, "23", "1", -1},
+        // The rows of 8 and 16 bits (008/01 L1): `a` written; b, then `c`, its operand or its count.
+        {{.opcode = opcode_t::add_narrow, .a = 1, .b = 2, .c = 3, .d = 0, .word = bytecode::narrow_word(bytecode::type_t::int8)}, "23", "1", -1},
+        {{.opcode = opcode_t::shift_left_narrow, .a = 1, .b = 2, .c = 3, .d = 0, .word = bytecode::narrow_word(bytecode::type_t::uint16)}, "23", "1", -1},
+        {{.opcode = opcode_t::negate_narrow, .a = 1, .b = 2, .c = 0, .d = 0, .word = bytecode::narrow_word(bytecode::type_t::int16)}, "2", "1", -1},
+        {{.opcode = opcode_t::add_immediate_narrow, .a = 1, .b = 2, .c = 0, .d = 0, .word = bytecode::narrow_word(bytecode::type_t::uint8) | 7}, "2", "1", -1},
     };
-    // A slot for each format, the last a coded row's (005/09).
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::integer_division) + 1;
+    // A slot for each format, the last a narrow row's with an immediate (008/01 L1).
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::narrow_ab_immediate) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};

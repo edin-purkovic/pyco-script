@@ -89,6 +89,12 @@ namespace pyco_script
                 return is_integer(type) || type == type_t::boolean;
             case type_class_t::unsigned_or_bool:
                 return (is_integer(type) && !is_signed(type)) || type == type_t::boolean;
+            case type_class_t::narrow_integer:
+                return is_integer(type) && _width(type) <= 16;
+            case type_class_t::narrow_signed:
+                return is_signed(type) && _width(type) <= 16;
+            case type_class_t::narrow_unsigned:
+                return is_integer(type) && !is_signed(type) && _width(type) <= 16;
             case type_class_t::scalar:
                 return is_scalar(type);
             case type_class_t::address:
@@ -99,7 +105,7 @@ namespace pyco_script
             }
         }
 
-        static const char *const CLASS_NAMES[] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "integer", "signed integer", "unsigned integer", "integer or bool", "unsigned integer or bool", "scalar", "address"};
+        static const char *const CLASS_NAMES[] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "integer", "signed integer", "unsigned integer", "integer or bool", "unsigned integer or bool", "integer of 8 or 16 bits", "signed integer of 8 or 16 bits", "unsigned integer of 8 or 16 bits", "scalar", "address"};
         static_assert(PYCO_SCRIPT_COUNT_OF(CLASS_NAMES) == static_cast<uint32_t>(type_class_t::address) + 1, "a name for each type class (AQ470's class)");
 
         core::string_view_t class_name(type_class_t type_class)
@@ -175,7 +181,7 @@ namespace pyco_script
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
                    format == format_t::constant_address || format == format_t::element_at || format == format_t::optional_at || format == format_t::map_method || format == format_t::vector ||
-                   format == format_t::math_call || format == format_t::integer_division || format == format_t::function_make || format == format_t::function_make_captures ||
+                   format == format_t::math_call || format == format_t::integer_division || is_narrow(format) || format == format_t::function_make || format == format_t::function_make_captures ||
                    format == format_t::interface_make || format == format_t::interface_make_scalar;
         }
 
@@ -357,6 +363,10 @@ namespace pyco_script
             case format_t::vector: // a vector's components, uncounted (plans/005-data 08 R1)
             case format_t::math_call:
             case format_t::integer_division:
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:
@@ -664,12 +674,16 @@ namespace pyco_script
                 break;
             case format_t::abc:
             case format_t::abc_count:
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = instruction.c;
                 break;
             case format_t::ab:
             case format_t::ab_immediate:
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 break;

@@ -164,6 +164,8 @@ PYCO_SCRIPT_RULE(function_unmade, "a call passes or calls a function value's mem
 PYCO_SCRIPT_RULE(function_unconsumed, "a block ends with a function value's memory slot made and not consumed, or holds more made values than a call takes")
 PYCO_SCRIPT_RULE(function_remade, "a make writes a function value's memory slot that is made and not consumed")
 PYCO_SCRIPT_RULE(vector_row, "a vector row's count, lanes, or a byte its row does not read is not as its row takes them (plans/005-data 08 R23)")
+PYCO_SCRIPT_RULE(narrow_type, "a row of 8 and 16 bits names a type that is none of its own (plans/008-speed 01 L1)")
+PYCO_SCRIPT_RULE(narrow_bits, "a row of 8 and 16 bits has a bit in its second word that none of its fields holds (plans/008-speed 01 L1)")
 PYCO_SCRIPT_RULE(math_code, "a math row's function is none its routine has, a division's kind is no integer type, or an operand its function does not take is not register 0 (plans/005-data 09 R17)")
 
 // ---- each function's debug entries, with the block's flag (R12) -----------------------------------------------------

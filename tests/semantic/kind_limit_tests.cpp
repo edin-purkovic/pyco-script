@@ -275,6 +275,7 @@ void every_row_has_its_kind_or_its_reason(test::context_t *context)
     }
     PYCO_SCRIPT_CHECK(context, CONSTANT_OPCODE_COUNT == bytecode::opcode_count());
     uint32_t faults = _rows_faults("the rows", CONSTANT_OPCODE_ROWS, CONSTANT_OPCODE_COUNT, opcode_fixed, nullptr);
+    faults += _rows_faults("CHARGES.narrow", CONSTANT_NARROW_ROWS, bytecode::NARROW_ENTRIES, bytecode::CHARGES.narrow, bytecode::CHARGES.narrow);
     faults += _rows_faults("CHARGES.math_float32", CONSTANT_MATH_FLOAT32_ROWS, core::MATH_FUNCTION_COUNT, bytecode::CHARGES.math_float32, bytecode::CHARGES.math_float32);
     faults += _rows_faults("CHARGES.math_float64", CONSTANT_MATH_FLOAT64_ROWS, core::MATH_FUNCTION_COUNT, bytecode::CHARGES.math_float64, bytecode::CHARGES.math_float64);
     faults += _rows_faults("CHARGES.vector_math", CONSTANT_VECTOR_MATH_ROWS, core::MATH_FUNCTION_COUNT, bytecode::CHARGES.vector_math, bytecode::CHARGES.vector_math);
@@ -282,6 +283,6 @@ void every_row_has_its_kind_or_its_reason(test::context_t *context)
     faults += _rows_faults("CHARGES.strings", CONSTANT_STRINGS_ROWS, bytecode::BUILT_IN_COUNT, bytecode::CHARGES.strings, bytecode::CHARGES.strings);
     faults += _rows_faults("CHARGES.array", CONSTANT_ARRAY_ROWS, bytecode::ARRAY_METHOD_COUNT, bytecode::CHARGES.array, bytecode::CHARGES.array);
     printf("pyco-script-semantic-tests: R30's reading: %u rows and %u table entries, %u faults\n", CONSTANT_OPCODE_COUNT,
-           3 * core::MATH_FUNCTION_COUNT + core::MATRIX_FUNCTION_COUNT + bytecode::BUILT_IN_COUNT + bytecode::ARRAY_METHOD_COUNT, faults);
+           bytecode::NARROW_ENTRIES + 3 * core::MATH_FUNCTION_COUNT + core::MATRIX_FUNCTION_COUNT + bytecode::BUILT_IN_COUNT + bytecode::ARRAY_METHOD_COUNT, faults);
     PYCO_SCRIPT_CHECK(context, faults == 0);
 }

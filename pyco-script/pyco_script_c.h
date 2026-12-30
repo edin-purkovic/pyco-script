@@ -862,7 +862,8 @@ extern "C"
     // budget of its own; after a trap what it had cost by then. Asked by a function of the host's while an entry runs:
     // what that one has cost so far, in the counts it is held to. A host that sets a budget measures here what its
     // scripts need, and leaves room: a later version of Pyco Script may count work otherwise, and so may a program
-    // compiled otherwise.
+    // compiled otherwise. What ended an entry is counted with it: the step that its budget refused, so that `steps`
+    // reads one past the budget, or all of a refused `sort`'s, which are counted together.
     typedef struct PYCO_SCRIPT_MAY_ALIAS pyco_script_spent_t
     {
         uint64_t steps;

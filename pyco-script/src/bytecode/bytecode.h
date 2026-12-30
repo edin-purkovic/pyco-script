@@ -87,6 +87,9 @@ namespace pyco_script
             unsigned_integer, // any unsigned integer type
             integer_or_bool,  // any integer type, or bool: equality
             unsigned_or_bool, // any unsigned integer type, or bool: equality with a zero-extended immediate
+            narrow_integer,   // an integer type of 8 or 16 bits, which the row's second word names, as the next two
+            narrow_signed,    // int8 or int16
+            narrow_unsigned,  // uint8 or uint16
             scalar,           // any type: a move, and a load, whose type its `b` names
             address,          // a reference: a slot's address, which only `address_of` and an address parameter make
         };
@@ -312,7 +315,25 @@ namespace pyco_script
             // (scalar_kind_t) the third, which the operands' and the result's type is.
             math_call,
             integer_division,
+            // The rows of 8 and 16 bits (plans/008-speed 01 L1), each extended: `a` written, of the type the second
+            // word's third byte names; `b` read, of that type; then `c`, the low byte, of that type too or a count of
+            // any integer type, or an immediate of the type in the low 16 bits. Every other bit is zero (narrow_bits).
+            narrow_abc,
+            narrow_abc_count,
+            narrow_ab,
+            narrow_ab_immediate,
         };
+
+        constexpr bool is_narrow(format_t format)
+        {
+            return format == format_t::narrow_abc || format == format_t::narrow_abc_count || format == format_t::narrow_ab || format == format_t::narrow_ab_immediate;
+        }
+
+        // The bits of the second word that a narrow format's fields hold, which the verifier holds it to.
+        constexpr uint32_t narrow_bits(format_t format)
+        {
+            return format == format_t::narrow_ab ? 0x00FF0000u : format == format_t::narrow_ab_immediate ? 0x00FFFFFFu : 0x00FF00FFu;
+        }
 
         enum class page_t : uint8_t
         {
@@ -698,6 +719,24 @@ namespace pyco_script
             return (instruction.word >> 16) & 0xFF;
         }
 
+        // A narrow row's type (type_t), by its byte of the second word, and that word's byte for a type; and an
+        // immediate's value, its low 16 bits as the type extends them.
+        constexpr uint8_t narrow_type_of(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 16);
+        }
+
+        constexpr uint32_t narrow_word(type_t type)
+        {
+            return static_cast<uint32_t>(type) << 16;
+        }
+
+        constexpr uint64_t narrow_immediate(type_t type, uint32_t word)
+        {
+            uint16_t bits = static_cast<uint16_t>(word);
+            return is_signed(type) ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(bits))) : bits;
+        }
+
         // An `integer_division` row's traps by its function (09 R17, R5): `div_floor`'s and `div_euclid`'s both, the
         // remainders' division_by_zero alone, so the IR's operation and the row it runs as trap alike (G3). An unsigned
         // kind's quotient can't overflow either, which is a narrower set at run time; the IR's operations hold the set
@@ -874,7 +913,12 @@ namespace pyco_script
             case format_t::abcd:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = 0xFF, .second_is_c = false, .second_is_d = true};
             case format_t::vector:
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::math_call:
             case format_t::integer_division:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0x00FFFFFFu, .second_is_c = true, .second_is_d = false};
@@ -1091,6 +1135,55 @@ namespace pyco_script
         // A struct nests at most this deep (plans/005-data 01 R21): the checker's E9918 and the loader's record_depth,
         // so an access's descent, a constant's walk and a comparison's walk each take at most this many levels.
         constexpr uint32_t RECORD_DEPTH_MAXIMUM = 64;
+
+        // A scalar's size as a power of two, a register's for an address: two bits a type in one constant, so a row
+        // that names its type at run time has the size in place, no table read and nothing called (008/01).
+        constexpr uint32_t _size_shift(type_t type)
+        {
+            switch (type)
+            {
+            case type_t::boolean:
+            case type_t::int8:
+            case type_t::uint8:
+                return 0;
+            case type_t::int16:
+            case type_t::uint16:
+                return 1;
+            case type_t::int32:
+            case type_t::uint32:
+            case type_t::float32:
+                return 2;
+            case type_t::int64:
+            case type_t::uint64:
+            case type_t::float64:
+            case type_t::address: // a register's, never a field's
+                break;
+            }
+            return 3;
+        }
+
+        constexpr uint32_t _size_shifts()
+        {
+            uint32_t shifts = 0;
+            for (uint32_t type = 0; type <= static_cast<uint32_t>(type_t::address); type++)
+            {
+                shifts |= _size_shift(static_cast<type_t>(type)) << (2 * type);
+            }
+            return shifts;
+        }
+
+        constexpr uint32_t _SIZE_SHIFTS = _size_shifts();
+        static_assert(static_cast<uint32_t>(type_t::address) < 16, "two bits for each type");
+
+        constexpr uint32_t scalar_shift(type_t type)
+        {
+            return (_SIZE_SHIFTS >> (2 * static_cast<uint32_t>(type))) & 3;
+        }
+
+        constexpr uint64_t scalar_size(type_t type)
+        {
+            return uint64_t{1} << scalar_shift(type);
+        }
 
         layout_t scalar_layout(type_t type);
         // The struct of `fields`' layouts, in order: each one's offset into `offsets`, when it is not null.

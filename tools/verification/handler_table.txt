@@ -12,8 +12,8 @@
 # a kernel added or changed brings its rows here in the same cut.
 
 # The calls, the return and the step (dd85112: call 61 instructions to its dispatch, return_values 34, step 10).
-call 0 4 1 baked,counted,fib,shapes,sorted,sorted_by,states,tak  # adrp 1 since 1a6e633 (1d): table base rebuilt
-call_function 0 21 1 counted,sorted_by  # 006-01-2c: its entry `_enter_value` inline, Q1's form R2 was set on (out of line it cost 1 ns a call); 007-01, AQ673, AQ689: 19 before the frames stood on 64 bytes, so its local frame is past `stp`'s reach of sp and two pairs of words are four stores, its line one instruction shorter
+call 0 2 0 baked,counted,fib,shapes,sorted,sorted_by,states,tak  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 0 4 1 before
+call_function 0 17 1 counted,sorted_by  # 006-01-2c: its entry `_enter_value` inline, Q1's form R2 was set on (out of line it cost 1 ns a call); 007-01, AQ673, AQ689: 19 before the frames stood on 64 bytes, so its local frame is past `stp`'s reach of sp and two pairs of words are four stores, its line one instruction shorter, then 008/01-2: 0 21 1 before
 function_make 0 0 0 counted,hosted,sorted_by  # 006/01-2's calls_through: made once, outside the loop; listed because a function with no loop gives all its rows (AQ403); and in host_callback's loop (007/07), whose call of the host is most of it
 host_call 1 0 0 entries,hosted  # 007/02 B3: the call of a host's function is `call_host`, out of line; the frame and the registers found again after it
 member_call 1 5 0 hosted,shapes  # 006/02 R1 (Q1): a member's function found in the value's table and entered by `_enter_member`, out of line
@@ -68,13 +68,13 @@ add_int32 0 0 0 arrays,batches,boundary,constants,counted,entries,fib,hosted,loo
 add_int64 0 0 0 loops
 address_field 0 0 0 entries,matrices,nbody,particles,states
 address_of 0 0 0 arrays,baked,batches,built,constants,counted,entries,hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states,words
-array_element 1 0 0 hosted,nbody,particles,shapes,sorted,sorted_by,states,words  # adrp 0 since 1a6e633 (1d), better, held
+array_element 0 0 0 hosted,nbody,particles,shapes,sorted,sorted_by,states,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
 array_element_mutable 1 0 0 nbody,particles,shapes  # adrp 0 since 1a6e633 (1d), better, held
-array_load 1 0 0 arrays,sorted
-array_load_record 5 3 1 matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt
-array_push 4 3 0 arrays,sorted,sorted_by
-array_push_record 3 2 1 built,matrices,nbody,particles,shapes,sorted,sorted_by,states  # adrp 1 since 1a6e633 (1d): table base rebuilt
-array_store 4 1 0 arrays
+array_load 0 0 0 arrays,sorted  # 008/01-2: 1 0 0 before
+array_load_record 1 0 0 matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 5 3 1 before
+array_push 1 0 0 arrays,sorted,sorted_by  # 008/01-2: 4 3 0 before
+array_push_record 1 0 0 built,matrices,nbody,particles,shapes,sorted,sorted_by,states  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 3 2 1 before
+array_store 1 0 0 arrays  # 008/01-2: 4 1 0 before
 bit_and 0 0 0 baked,constants,hash,sorted_by
 bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles
 bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,words
@@ -84,8 +84,8 @@ convert_signed_to_float32 0 0 0 matrices,nbody,particles,shapes
 copy 3 0 1 entries,matrices,nbody,particles,states        # since 1a6e633 (1d): stack 0 (better, held), adrp 1
 copy_constant 3 0 0 batches,built,constants
 divide_int64 0 0 0 collatz
-fixed_load 1 0 0 arrays,baked
-fixed_store 3 1 0 arrays,baked
+fixed_load 0 0 0 arrays,baked  # 008/01-2: 1 0 0 before
+fixed_store 0 0 0 arrays,baked  # 008/01-2: 3 1 0 before
 less_equal_float64 0 0 0 mandelbrot
 less_signed 0 0 0 sorted
 load_frame 0 0 0 built,constants,nbody,particles,states,words
@@ -97,7 +97,7 @@ multiply_int32 0 0 0 built,loops,primes,sorted,states,words
 multiply_int64 0 0 0 collatz,sorted_by
 remainder_int32 0 0 0 arrays,built,hosted,loops,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,words
 remainder_int64 0 0 0 collatz
-store_frame 2 1 0 constants,hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states
+store_frame 0 0 0 constants,hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states  # 008/01-2: 2 1 0 before
 string_length 0 0 0 built,counted,entries
 subtract_float32 0 0 0 matrices,particles
 subtract_float64 0 0 0 mandelbrot
@@ -106,7 +106,7 @@ wrapping_add_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
 wrapping_multiply_uint32 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,words
-release 2 0 0 built,hosted                                  # 007/07-8: as `zero`, its record's one count let go of or walked, each out of line
+release 2 0 1 built,hosted                                  # 007/07-8: as `zero`, its record's one count let go of or walked, each out of line, then 008/01-2: adrp 1, the dispatch table's base rebuilt, two instructions, where `call` runs 7 fewer
 zero 2 0 0 matrices,nbody,particles,shapes,sorted,sorted_by,states
 
 # The vector rows: the eleven run in place (vm.cpp's `_vector_in_place`) and the matrix products out of line.
@@ -130,12 +130,12 @@ vector_subtract 0 0 0 nbody                               # absent at dd85112; l
 # gives kernels whose code has a case in the function has its `in` line (handler_check.py refuses one without). The
 # figures are 47967a8's release object, the base before 09-1's rows, never a later cut's unless better.
 out_of_line _vector_rows 112 8 14
-in _vector_rows matrix_multiply 1 0 0 15
-in _vector_rows matrix_vector 1 0 0 15
-in _vector_rows vector_add 0 0 0 30
-in _vector_rows vector_scale 0 0 0 30
-in _vector_rows vector_subtract 0 0 0 30
-in _vector_rows vector_dot 1 0 0 15
+in _vector_rows matrix_multiply 1 0 0 17  # 008/01-2: 2 more, a row of either page told by one place; a run of them begun on the first page costs `extended`'s 6 fewer
+in _vector_rows matrix_vector 1 0 0 17  # 008/01-2: 2 more, a row of either page told by one place; a run of them begun on the first page costs `extended`'s 6 fewer
+in _vector_rows vector_add 0 0 0 32  # 008/01-2: 2 more, a row of either page told by one place; a run of them begun on the first page costs `extended`'s 6 fewer
+in _vector_rows vector_scale 0 0 0 32  # 008/01-2: 2 more, a row of either page told by one place; a run of them begun on the first page costs `extended`'s 6 fewer
+in _vector_rows vector_subtract 0 0 0 32  # 008/01-2: 2 more, a row of either page told by one place; a run of them begun on the first page costs `extended`'s 6 fewer
+in _vector_rows vector_dot 1 0 0 17  # 008/01-2: 2 more, a row of either page told by one place; a run of them begun on the first page costs `extended`'s 6 fewer
 
 # Left out: a handler that holds a loop of its own, whose straight line from its label reaches no dispatch, so the
 # measure says nothing of it (AQ303). Its cost is its routine's. A second such row is when the measure gets its rule.
@@ -154,11 +154,11 @@ string_byte 0 0 0 words                                   # leaf code, first hel
 wrapping_add_uint32 0 0 0 baked,sorted,sorted_by  # leaf code, first held at 12-1
 array_call 1 1 0 sorted                                   # first held at 12-1: one call, the array's method (`sort`)
 jump_table 1 5 0 states                                   # first held at 12-1: a `match`'s table, 2b's figures
-make_case 9 9 1 states                                    # first held at 12-1: a payload laid out by calls; stack 9 since 006-02-1 (2026-11-23): its own path per row (v6), `states` 1.006 of 8e3bee0's and 1.023 of M4a's, alone
-unpack_case 9 7 1 states                                  # first held at 12-1: a payload read by calls
+make_case 7 7 1 states                                    # first held at 12-1: a payload laid out by calls; stack 9 since 006-02-1 (2026-11-23): its own path per row (v6), `states` 1.006 of 8e3bee0's and 1.023 of M4a's, alone, then 008/01-2: 9 9 1 before
+unpack_case 9 5 1 states                                  # first held at 12-1: a payload read by calls, then 008/01-2: 9 7 1 before
 map_insert 1 0 0 words                                    # first held at 12-1: one call, the map's insert
 map_lookup 1 0 0 words                                    # first held at 12-1: one call, the map's lookup
-store_through 2 1 0 batches,entries,shapes,states  # first held at 12-1: a record stored by calls
+store_through 0 0 0 batches,entries,shapes,states  # first held at 12-1: a record stored by calls, then 008/01-2: 2 1 0 before
 move_record 3 0 1 batches,entries,hosted                                  # first held at 007/02: a record moved by calls, its count with it
 vector_dot 1 0 0 nbody                                    # first held at 12-1: one call, `_vector_rows` (AQ285)
 left_out string_call batches,built                                # no dispatch on its straight line: a strings call's own body

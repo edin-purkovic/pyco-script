@@ -3913,6 +3913,28 @@ namespace pyco_script
                 }
                 break;
             }
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
+            {
+                // A type of the row's, no other bit, and an immediate that is one of the type's (008/01 L1).
+                uint8_t named = narrow_type_of(instruction);
+                if (named >= TYPE_COUNT || !in_class(info.operands, static_cast<type_t>(named)))
+                {
+                    return _rejected(verifier, rule_t::narrow_type, index, at);
+                }
+                if ((instruction.word & ~narrow_bits(info.format)) != 0)
+                {
+                    return _rejected(verifier, rule_t::narrow_bits, index, at);
+                }
+                type_t type = static_cast<type_t>(named);
+                if (info.format == format_t::narrow_ab_immediate && !is_canonical(type, narrow_immediate(type, instruction.word)))
+                {
+                    return _rejected(verifier, rule_t::immediate, index, at);
+                }
+                break;
+            }
             case format_t::integer_division:
             {
                 // One of the four functions, of an integer kind (09 R17).
@@ -4680,6 +4702,10 @@ namespace pyco_script
             case format_t::fixed_at:
             case format_t::math_call:
             case format_t::integer_division:
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
                 return true;
             default:
                 return false;
@@ -4709,7 +4735,7 @@ namespace pyco_script
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
                 info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at ||
                 info.format == format_t::array_call || info.format == format_t::fixed_method || info.format == format_t::map_at || info.format == format_t::map_method ||
-                info.format == format_t::integer_division || _one_type(info.result, &type))
+                info.format == format_t::integer_division || is_narrow(info.format) || _one_type(info.result, &type))
             {
                 return 0;
             }
@@ -4782,6 +4808,17 @@ namespace pyco_script
                     return false;
                 }
                 *result = type_set(static_cast<type_t>(kind));
+                return true;
+            }
+            if (is_narrow(info.format))
+            {
+                // The type it names, which its reads are held to (008/01 L1).
+                uint8_t named = narrow_type_of(instruction);
+                if (named >= TYPE_COUNT)
+                {
+                    return false;
+                }
+                *result = type_set(static_cast<type_t>(named));
                 return true;
             }
             if (instruction.opcode == opcode_t::map_key_at || instruction.opcode == opcode_t::map_value_at)
@@ -7258,13 +7295,19 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::reference_read, index, at);
                 }
                 type_set_t set = _set_of(state);
-                type_class_t type_class = info.format == format_t::abc_count && read == 1 ? type_class_t::integer : info.operands;
+                bool counts = (info.format == format_t::abc_count || info.format == format_t::narrow_abc_count) && read == 1;
+                type_class_t type_class = counts ? type_class_t::integer : info.operands;
                 if (!set_in_class(type_class, set))
                 {
                     return _rejected(verifier, rule_t::operand_type, index, at);
                 }
                 // An integer division's operands are of its kind (09 R17).
                 if (info.format == format_t::integer_division && !set_within(set, static_cast<type_t>(division_kind_of(instruction))))
+                {
+                    return _rejected(verifier, rule_t::operand_type, index, at);
+                }
+                // A narrow row's are of the type it names, a shift's count but (008/01 L1).
+                if (is_narrow(info.format) && !counts && !set_within(set, static_cast<type_t>(narrow_type_of(instruction))))
                 {
                     return _rejected(verifier, rule_t::operand_type, index, at);
                 }

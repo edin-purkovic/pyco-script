@@ -18,7 +18,7 @@ static const type_t INT32_[] = {type_t::int32};
 // `same`: its argument back.
 static const instruction_t SAME[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}};
 // `bump`: its argument plus 1.
-static const instruction_t BUMP[] = {{.opcode = opcode_t::add_immediate_int8, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1}, {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}};
+static const instruction_t BUMP[] = {{.opcode = opcode_t::add_immediate_narrow, .a = 0, .b = 0, .c = 0, .d = 0, .word = bytecode::narrow_word(type_t::int8) | 1}, {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}};
 static const hand_function_t FUNCTIONS[] = {
     {.name = "same", .parameters = {INT32_, 1}, .results = {INT32_, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {SAME, 1}, .name_range = {}},
     {.name = "bump", .parameters = {INT8_, 1}, .results = {INT8_, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {BUMP, 2}, .name_range = {}},
@@ -55,8 +55,8 @@ int deliberate_vm_assert(const char *what)
     }
     else if (strcmp(what, "noncanonical-immediate") == 0)
     {
-        // 0x100 is no int8 extended from 32 bits.
-        bump[1] = 0x100;
+        // 200 is no int8 extended from the row's 16 bits, its type kept beside it.
+        bump[1] = bytecode::narrow_word(type_t::int8) | 200;
         function = BUMP_FUNCTION;
         argument = 0;
     }

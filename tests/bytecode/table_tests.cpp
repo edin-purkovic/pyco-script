@@ -36,7 +36,7 @@ static uint32_t _types_of(type_class_t type_class, type_t *types)
 
 static bool _value_form(format_t format)
 {
-    return format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab;
+    return format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab || (bytecode::is_narrow(format) && format != format_t::narrow_ab_immediate);
 }
 
 // ---- traps against the evaluator ------------------------------------------------------------------------------------
@@ -49,10 +49,14 @@ struct _trap_check_t
     uint32_t evaluations;
 };
 
-static void _evaluate(_trap_check_t *check, const bytecode::opcode_info_t &info, const uint64_t *operands, uint32_t count)
+// `type` is the operands', which a narrow row names itself (plans/008-speed 01 L1), its count's bits an int64's.
+static void _evaluate(_trap_check_t *check, const bytecode::opcode_info_t &info, type_t type, const uint64_t *operands, uint32_t count)
 {
     uint64_t result = 0;
-    core::scalar_trap_t trap = core::evaluate(info.evaluation, info.kind, info.other, {.data = operands, .count = count}, &result);
+    bool narrow = bytecode::is_narrow(info.format);
+    core::scalar_kind_t kind = narrow ? static_cast<core::scalar_kind_t>(type) : info.kind;
+    core::scalar_kind_t other = narrow ? (info.format == format_t::narrow_abc_count ? core::scalar_kind_t::int64 : kind) : info.other;
+    core::scalar_trap_t trap = core::evaluate(info.evaluation, kind, other, {.data = operands, .count = count}, &result);
     check->evaluations++;
     if (trap != core::scalar_trap_t::none)
     {
@@ -77,14 +81,17 @@ static void _check_row(_trap_check_t *check, bytecode::opcode_t opcode)
         switch (info.format)
         {
         case format_t::ab:
+        case format_t::narrow_ab:
             for (uint32_t index = 0; index < count; index++)
             {
-                _evaluate(check, info, first + index, 1);
+                _evaluate(check, info, types[type_index], first + index, 1);
             }
             break;
         case format_t::abc:
         case format_t::abcd:
         case format_t::ab_immediate:
+        case format_t::narrow_abc:
+        case format_t::narrow_ab_immediate:
         case format_t::branch_registers:
         case format_t::branch_registers_unless:
             for (uint32_t left = 0; left < count; left++)
@@ -92,11 +99,12 @@ static void _check_row(_trap_check_t *check, bytecode::opcode_t opcode)
                 for (uint32_t right = 0; right < count; right++)
                 {
                     const uint64_t operands[3] = {first[left], first[right], first[right]};
-                    _evaluate(check, info, operands, info.format == format_t::abcd ? 3 : 2);
+                    _evaluate(check, info, types[type_index], operands, info.format == format_t::abcd ? 3 : 2);
                 }
             }
             break;
         case format_t::abc_count:
+        case format_t::narrow_abc_count:
             for (uint32_t count_index = static_cast<uint32_t>(type_t::int8); count_index <= static_cast<uint32_t>(type_t::uint64); count_index++)
             {
                 uint32_t counts = sample_values(static_cast<type_t>(count_index), &check->random, second);
@@ -105,7 +113,7 @@ static void _check_row(_trap_check_t *check, bytecode::opcode_t opcode)
                     for (uint32_t shifted = 0; shifted < counts; shifted++)
                     {
                         const uint64_t operands[2] = {first[value], second[shifted]};
-                        _evaluate(check, info, operands, 2);
+                        _evaluate(check, info, types[type_index], operands, 2);
                     }
                 }
             }
@@ -119,7 +127,7 @@ static void _check_row(_trap_check_t *check, bytecode::opcode_t opcode)
                 {
                     bytecode::instruction_t instruction = {.opcode = opcode, .a = 0, .b = static_cast<uint8_t>(bits), .c = static_cast<uint8_t>(bits >> 8), .d = 0, .word = 0};
                     const uint64_t operands[2] = {first[value], bytecode::short_immediate(instruction)};
-                    _evaluate(check, info, operands, 2);
+                    _evaluate(check, info, types[type_index], operands, 2);
                 }
             }
             break;
@@ -284,8 +292,8 @@ void the_pages_hold_their_rows(test::context_t *context)
     // Each row has a code on its page, the next in the table's order, and the page gives the row back; `extended` is
     // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, a memory row's
     // (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), a method's (06-2c), a
-    // program constant's reference (06 R41), a vector's (005/08 R19), a function value's make (006/01 R1), or an
-    // interface value's (006/02 R2).
+    // program constant's reference (06 R41), a vector's (005/08 R19), a function value's make (006/01 R1), an
+    // interface value's (006/02 R2), or a row's of 8 and 16 bits (008/01 L1).
     uint32_t counts[2] = {};
     bool held = true;
     for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
@@ -306,7 +314,7 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
                         info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::map_method ||
                         info.format == format_t::vector || info.format == format_t::math_call || info.format == format_t::integer_division || info.format == format_t::function_make ||
-                        info.format == format_t::function_make_captures || info.format == format_t::interface_make || info.format == format_t::interface_make_scalar);
+                        info.format == format_t::function_make_captures || info.format == format_t::interface_make || info.format == format_t::interface_make_scalar || bytecode::is_narrow(info.format));
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

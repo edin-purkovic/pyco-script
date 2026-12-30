@@ -9,26 +9,11 @@ namespace pyco_script
     {
         layout_t scalar_layout(type_t type)
         {
-            switch (type)
+            if (type > type_t::address)
             {
-            case type_t::boolean:
-            case type_t::int8:
-            case type_t::uint8:
-                return {.size = 1, .alignment = 1, .depth = 0};
-            case type_t::int16:
-            case type_t::uint16:
-                return {.size = 2, .alignment = 2, .depth = 0};
-            case type_t::int32:
-            case type_t::uint32:
-            case type_t::float32:
-                return {.size = 4, .alignment = 4, .depth = 0};
-            case type_t::int64:
-            case type_t::uint64:
-            case type_t::float64:
-            case type_t::address: // a register's, never a field's
-                return {.size = 8, .alignment = 8, .depth = 0};
+                return {.size = 0, .alignment = 1, .depth = 0}; // no type
             }
-            return {.size = 0, .alignment = 1, .depth = 0};
+            return {.size = scalar_size(type), .alignment = static_cast<uint32_t>(scalar_size(type)), .depth = 0};
         }
 
         static uint64_t _saturating_add(uint64_t first, uint64_t second)

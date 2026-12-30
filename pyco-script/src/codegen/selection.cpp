@@ -77,7 +77,8 @@ namespace pyco_script
 
         static bool _value_form(bytecode::format_t format)
         {
-            return format == bytecode::format_t::abc || format == bytecode::format_t::abc_count || format == bytecode::format_t::abcd || format == bytecode::format_t::ab;
+            return format == bytecode::format_t::abc || format == bytecode::format_t::abc_count || format == bytecode::format_t::abcd || format == bytecode::format_t::ab ||
+                   (bytecode::is_narrow(format) && format != bytecode::format_t::narrow_ab_immediate);
         }
 
         // The rows of `evaluation` in a value form, for the operand and result types: the first, and how many there
@@ -206,7 +207,7 @@ namespace pyco_script
             {
                 bytecode::opcode_t opcode = static_cast<bytecode::opcode_t>(index);
                 const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
-                if (info.format == bytecode::format_t::ab_immediate && info.evaluation == evaluation && bytecode::in_class(info.result, type_of(type)))
+                if ((info.format == bytecode::format_t::ab_immediate || info.format == bytecode::format_t::narrow_ab_immediate) && info.evaluation == evaluation && bytecode::in_class(info.result, type_of(type)))
                 {
                     *row = opcode;
                     return true;
@@ -379,7 +380,8 @@ namespace pyco_script
                 {
                     selection.shape = _shape_t::immediate;
                     selection.immediate_slot = slot;
-                    selection.immediate = word;
+                    // A narrow type's constant is held whole by 16 bits, beside the type (008/01 L1).
+                    selection.immediate = bytecode::is_narrow(bytecode::opcode_info(selection.opcode).format) ? (word & 0xFFFF) | bytecode::narrow_word(type_of(operand)) : word;
                     return selection;
                 }
             }

@@ -11,32 +11,16 @@ namespace pyco_script
         {
             switch (opcode)
             {
-            case opcode_t::add_int8:
-            case opcode_t::add_int16:
             case opcode_t::add_int32:
-            case opcode_t::subtract_int16:
             case opcode_t::subtract_int32:
             case opcode_t::divide_uint32:
-            case opcode_t::negate_int8:
-            case opcode_t::negate_int16:
-            case opcode_t::absolute_int16:
-            case opcode_t::add_immediate_int8:
-            case opcode_t::add_immediate_int16:
             case opcode_t::add_immediate_int32:
             case opcode_t::add_immediate_int64:
-            case opcode_t::add_immediate_uint8:
             case opcode_t::add_immediate_uint32:
-            case opcode_t::subtract_immediate_int8:
-            case opcode_t::subtract_immediate_int16:
             case opcode_t::subtract_immediate_int32:
             case opcode_t::subtract_immediate_int64:
-            case opcode_t::subtract_immediate_uint16:
-            case opcode_t::wrapping_multiply_int8:
-            case opcode_t::wrapping_multiply_int16:
             case opcode_t::wrapping_multiply_int32:
             case opcode_t::wrapping_multiply_int64:
-            case opcode_t::wrapping_multiply_uint8:
-            case opcode_t::wrapping_multiply_uint16:
             case opcode_t::wrapping_multiply_uint32:
             case opcode_t::wrapping_multiply_uint64:
             case opcode_t::saturating_add_uint64:
@@ -81,15 +65,11 @@ namespace pyco_script
             case opcode_t::ivector_minimum:
             case opcode_t::ivector_maximum:
                 return 2;
-            case opcode_t::add_uint8:
-            case opcode_t::add_uint16:
             case opcode_t::add_uint32:
-            case opcode_t::subtract_int8:
             case opcode_t::multiply_uint64:
             case opcode_t::divide_int32:
             case opcode_t::divide_int64:
             case opcode_t::divide_uint64:
-            case opcode_t::add_immediate_uint16:
             case opcode_t::saturating_add_int64:
             case opcode_t::saturating_subtract_int64:
             case opcode_t::saturating_multiply_int8:
@@ -134,18 +114,9 @@ namespace pyco_script
             case opcode_t::ivector_remainder_scalar:
             case opcode_t::ivector_absolute:
                 return 3;
-            case opcode_t::multiply_int8:
-            case opcode_t::multiply_int16:
             case opcode_t::multiply_int32:
             case opcode_t::multiply_int64:
-            case opcode_t::multiply_uint8:
-            case opcode_t::multiply_uint16:
             case opcode_t::multiply_uint32:
-            case opcode_t::divide_int8:
-            case opcode_t::divide_int16:
-            case opcode_t::divide_uint8:
-            case opcode_t::divide_uint16:
-            case opcode_t::remainder_int8:
             case opcode_t::remainder_int64:
             case opcode_t::remainder_uint32:
             case opcode_t::remainder_uint64:
@@ -170,10 +141,7 @@ namespace pyco_script
             case opcode_t::vector_add:
             case opcode_t::ivector_scalar_remainder:
                 return 4;
-            case opcode_t::remainder_int16:
             case opcode_t::remainder_int32:
-            case opcode_t::remainder_uint8:
-            case opcode_t::remainder_uint16:
             case opcode_t::saturating_add_int32:
             case opcode_t::saturating_add_uint8:
             case opcode_t::saturating_add_uint16:
@@ -359,6 +327,72 @@ namespace pyco_script
         {
             charges_t charges = {
                 .rows = {},
+                .narrow = {
+                    2,     // add_int8
+                    2,     // add_int16
+                    3,     // add_uint8
+                    3,     // add_uint16
+                    3,     // subtract_int8
+                    2,     // subtract_int16
+                    0,     // subtract_uint8
+                    0,     // subtract_uint16
+                    4,     // multiply_int8
+                    4,     // multiply_int16
+                    4,     // multiply_uint8
+                    4,     // multiply_uint16
+                    4,     // divide_int8
+                    4,     // divide_int16
+                    4,     // divide_uint8
+                    4,     // divide_uint16
+                    4,     // remainder_int8
+                    5,     // remainder_int16
+                    5,     // remainder_uint8
+                    5,     // remainder_uint16
+                    2,     // negate_int8
+                    2,     // negate_int16
+                    0,     // negate_uint8
+                    0,     // negate_uint16
+                    0,     // absolute_int8
+                    2,     // absolute_int16
+                    0,     // absolute_uint8
+                    0,     // absolute_uint16
+                    2,     // add_immediate_int8
+                    2,     // add_immediate_int16
+                    2,     // add_immediate_uint8
+                    3,     // add_immediate_uint16
+                    2,     // subtract_immediate_int8
+                    2,     // subtract_immediate_int16
+                    0,     // subtract_immediate_uint8
+                    2,     // subtract_immediate_uint16
+                    0,     // wrapping_add_int8
+                    0,     // wrapping_add_int16
+                    0,     // wrapping_add_uint8
+                    0,     // wrapping_add_uint16
+                    0,     // wrapping_subtract_int8
+                    0,     // wrapping_subtract_int16
+                    0,     // wrapping_subtract_uint8
+                    0,     // wrapping_subtract_uint16
+                    2,     // wrapping_multiply_int8
+                    2,     // wrapping_multiply_int16
+                    2,     // wrapping_multiply_uint8
+                    2,     // wrapping_multiply_uint16
+                    0,     // wrapping_negate_int8
+                    0,     // wrapping_negate_int16
+                    0,     // wrapping_negate_uint8
+                    0,     // wrapping_negate_uint16
+                    0,     // bit_not_int8
+                    0,     // bit_not_int16
+                    0,     // bit_not_uint8
+                    0,     // bit_not_uint16
+                    0,     // shift_left_int8
+                    0,     // shift_left_int16
+                    0,     // shift_left_uint8
+                    0,     // shift_left_uint16
+                    0,     // shift_right_int8
+                    0,     // shift_right_int16
+                    0,     // shift_right_uint8
+                    0,     // shift_right_uint16
+                },
                 .math_float32 = {
                     0,     // floor
                     0,     // ceil
@@ -591,6 +625,26 @@ namespace pyco_script
                 at = code[1] & 0xFF;
                 table = CHARGES.array;
                 count = ARRAY_METHOD_COUNT;
+                break;
+            case opcode_t::add_narrow:
+            case opcode_t::subtract_narrow:
+            case opcode_t::multiply_narrow:
+            case opcode_t::divide_narrow:
+            case opcode_t::remainder_narrow:
+            case opcode_t::negate_narrow:
+            case opcode_t::absolute_narrow:
+            case opcode_t::add_immediate_narrow:
+            case opcode_t::subtract_immediate_narrow:
+            case opcode_t::wrapping_add_narrow:
+            case opcode_t::wrapping_subtract_narrow:
+            case opcode_t::wrapping_multiply_narrow:
+            case opcode_t::wrapping_negate_narrow:
+            case opcode_t::bit_not_narrow:
+            case opcode_t::shift_left_narrow:
+            case opcode_t::shift_right_narrow:
+                at = narrow_entry(opcode, static_cast<type_t>((code[1] >> 16) & 0xFF));
+                table = CHARGES.narrow;
+                count = NARROW_ENTRIES;
                 break;
             default:
                 return CHARGES.rows + static_cast<uint32_t>(opcode);

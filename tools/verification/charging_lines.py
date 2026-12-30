@@ -31,6 +31,9 @@
 #     in the routines KEPT_ROUTINES names; and, in every file that defines a function vm.cpp hands the run's allocator
 #     to (an argument, or a string builder made on it), an allocation from the heap (`heap_allocator()`, a null
 #     allocator), which the counting allocator would not see;
+#   - and, no charge but a line of vm.cpp all the same (plans/008-speed 01 L3): a row's code on the second page read off
+#     its word anywhere but where a row is dispatched or its `c` read (ROW_CODE_READERS). A row moved to the first page
+#     has another byte there, so a body tells its row by `row_opcode`.
 # Usage: python3 -I tools/verification/charging_lines.py [--source <library's src>] <vm.cpp> [<header>...]
 #        python3 -I tools/verification/charging_lines.py --coverage <export.json> --reasons <file> <vm.cpp>
 #        python3 -I tools/verification/charging_lines.py --self-test [<tree>]
@@ -150,6 +153,8 @@ RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_ro
             '_kept_bytes', '_is_span', '_span_at', '_may_be_read', 'is_lent_on', '_is_in_place', '_kept_copy', '_take_own', '_take_values', '_give_scalars', '_give_kept', '_make_rows', 'enter', '_bound', '_is_elements', '_next_element', '_asks_program', '_flat_words', '_is_certain', '_give_plainly', '_bound_short', '_bound_plainly', '_next_plainly', '_kept_elements', '_own_text', '_take_element', 'elements_given', 'enter_batch', 'find_given', '_begin_standing', '_next_standing', '_next_listed', '_next_lent', '_keyed', '_listed_count', '_count_of', '_reach', '_meet', '_meet_held', '_read_waiting', 'is_reached', '_count_reach', '_is_anothers_block', 'is_anothers', 'is_given_anothers', '_held_as', '_held', 'held_by', 'string_held',
             'retain_value', 'release_value', 'write_constant', 'new_string', 'release_string', 'release_results', 'note_copy', 'hold_counted')
 LOCALS = re.compile(r'\bpyco_script_(charged_steps|settled_\w+)\b')
+ROW_CODE = re.compile(r'(?:\bword|\bpc\[0\]|\*pc)\)?\s*>>\s*24\b')
+ROW_CODE_READERS = {'_c', '_case_of', 'PYCO_SCRIPT_VM_EXTENDED'}
 HELPER = re.compile(r'^\s*static\s+uint64_t\s+(_charge_\w+)\s*\((.*)\)\s*$')
 FORM_USE = re.compile(r'\b(PYCO_SCRIPT_VM_[A-Z_]+)\b')
 # A function's head: a line at the namespace's indent, 8 columns, that is no statement, naming the function before its
@@ -295,6 +300,9 @@ class _Reader:
             # the forms' locals
             if LOCALS.search(code) and not (defining and defining in FORMS):
                 self.fail(number, f'a form\'s own local named outside the forms\' definitions: {LOCALS.search(code).group(0)}')
+            # a row's code read off its word
+            if ROW_CODE.search(code) and (defining or routine) not in ROW_CODE_READERS:
+                self.fail(number, f'a row\'s code read off its word in {defining or routine}, where `row_opcode` tells the row on either page')
             # helpers
             match = HELPER.match(code)
             if inside == 'on' and match:
@@ -790,6 +798,8 @@ def self_test(tree=None):
         plant(room_line, room_line + '\n            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_order(0, 0), 1), bytecode::trap_t::budget_exhausted)', 'a helper inside a charge (allowed)', None)
         plant('                bool appended = made == bytecode::text_written_t::written', '                uint64_t pyco_script_charged_steps = 0;\n                bool appended = made == bytecode::text_written_t::written', 'a form\'s local outside the forms', 'own local')
         plant('                bool appended = made == bytecode::text_written_t::written', '                uint64_t x = pyco_script_settled_probes;\n                bool appended = made == bytecode::text_written_t::written', 'a settled companion outside the forms', 'own local')
+        plant('if constexpr (row_opcode == opcode_t::move_record)', 'if ((word >> 24) == bytecode::CODE<opcode_t::move_record>)', 'a row told by its code, in a body', 'read off its word')
+        plant(room_line, room_line + '\n            uint32_t misused = pc[0] >> 24;', 'a row told by its code, in a routine', 'read off its word')
         # each form planted where it may not stand
         misplaced = [
             ('PYCO_SCRIPT_VM_CHARGE(1)', 'CHARGE in a routine'),

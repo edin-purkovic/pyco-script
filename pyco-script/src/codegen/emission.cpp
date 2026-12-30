@@ -2027,10 +2027,12 @@ namespace pyco_script
                 operands[0] = operands[1];
                 operands[1] = kept;
             }
-            uint32_t read_count = info.format == bytecode::format_t::ab ? 1 : (info.format == bytecode::format_t::abcd ? 3 : 2);
+            uint32_t read_count = info.format == bytecode::format_t::ab || info.format == bytecode::format_t::narrow_ab ? 1 : (info.format == bytecode::format_t::abcd ? 3 : 2);
             bytecode::instruction_t emitted = {.opcode = selection.opcode, .a = _register(state, result), .b = _register(state, operands[0]), .c = 0, .d = 0, .word = 0};
             emitted.c = read_count > 1 ? _register(state, operands[1]) : uint8_t{0};
             emitted.d = read_count > 2 ? _register(state, operands[2]) : uint8_t{0};
+            // A narrow row names its type, its first operand's and its result's (008/01 L1).
+            emitted.word = bytecode::is_narrow(info.format) ? bytecode::narrow_word(type_of(state->function->values.data[result].type)) : 0;
             if (!_put(state, emitted, row.range))
             {
                 return false;

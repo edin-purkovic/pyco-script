@@ -477,7 +477,7 @@ static bool _plant(const char *path, const char *text)
 }
 
 // A programs file to plant: its run's programs, a name left out (null for none, as the file writes it), whether it
-// holds the charging VM's names, and how many programs' constants dispatched `add_int8` there.
+// holds the charging VM's names, and how many programs' constants dispatched `add_int32` there.
 struct _planted_t
 {
     uint32_t programs;
@@ -487,7 +487,7 @@ struct _planted_t
 };
 
 // Writes a programs file naming every row, built-in and parser's type for each VM, but as `planted` says: on the run's
-// VM `add_int8` at 2 programs, `add_int16` at 9 and every other at 400; on the charging VM `add_int8` as `planted`
+// VM `add_int32` at 2 programs, `add_int64` at 9 and every other at 400; on the charging VM `add_int32` as `planted`
 // gives it and every other at 400. False when it can't.
 static bool _plant_programs(const char *path, const _planted_t &planted)
 {
@@ -508,7 +508,7 @@ static bool _plant_programs(const char *path, const _planted_t &planted)
             {
                 continue;
             }
-            uint32_t count = strcmp(known, "add_int8") == 0 ? (object == 1 ? planted.compiled : 2) : object == 0 && strcmp(known, "add_int16") == 0 ? 9 : 400;
+            uint32_t count = strcmp(known, "add_int32") == 0 ? (object == 1 ? planted.compiled : 2) : object == 0 && strcmp(known, "add_int64") == 0 ? 9 : 400;
             used += static_cast<size_t>(snprintf(text + used, sizeof(text) - used, "%s %u\n", name, count));
         }
     }
@@ -516,7 +516,7 @@ static bool _plant_programs(const char *path, const _planted_t &planted)
 }
 
 // One case of the self-test: a list held against a programs file, and whether the run must pass it. `dispatched` is
-// what every process of the run dispatched `add_int8` on the charging VM, every other name once.
+// what every process of the run dispatched `add_int32` on the charging VM, every other name once.
 struct _reach_case_t
 {
     const char *what;
@@ -541,22 +541,22 @@ static int _self_test()
     static uint64_t built_ins[bytecode::BUILT_IN_COUNT] = {};
     static uint64_t parses[2 * bytecode::TYPE_COUNT] = {};
     static uint64_t compiled[_PLACES] = {};
-    uint32_t add_int8 = _name_place("add_int8");
-    uint32_t add_int16 = _name_place("add_int16");
-    if (!_plant(planted, "add_int16 5\ncompile_time.add_int16 3\n") || !_add_file(planted, counts, built_ins, parses, compiled) || compiled[add_int16] != 3 || counts[add_int16] != 5 || compiled[add_int8] != 0)
+    uint32_t add_int32 = _name_place("add_int32");
+    uint32_t add_int64 = _name_place("add_int64");
+    if (!_plant(planted, "add_int64 5\ncompile_time.add_int64 3\n") || !_add_file(planted, counts, built_ins, parses, compiled) || compiled[add_int64] != 3 || counts[add_int64] != 5 || compiled[add_int32] != 0)
     {
         printf("pyco-script-coverage-codes self-test: FAILED: a `compile_time.` line must count for the charging VM alone\n");
         failed = 1;
     }
     const char *const none = "# nothing listed\n";
-    const char *const reason = "add_int8 a reason\n";
-    const char *const gap = "add_int8 gap: a reason\n";
-    const char *const out_of_reach = "add_int8 none: a reason\n";
+    const char *const reason = "add_int32 a reason\n";
+    const char *const gap = "add_int32 gap: a reason\n";
+    const char *const out_of_reach = "add_int32 none: a reason\n";
     const _reach_case_t cases[] = {
         {"a name at 2 of 3000 programs, unlisted", false, {3000, nullptr, true, 400}, 1, none, false},
         {"a name at 2 of 3000 programs, listed", false, {3000, nullptr, true, 400}, 1, reason, true},
         {"a run of 100 programs", false, {100, nullptr, true, 400}, 1, reason, false},
-        {"a list naming no row", false, {3000, nullptr, true, 400}, 1, "add_int8 a reason\nno_such_row a reason\n", false},
+        {"a list naming no row", false, {3000, nullptr, true, 400}, 1, "add_int32 a reason\nno_such_row a reason\n", false},
         {"a programs file short of its run VM's last name (AQ351)", false, {3000, "string_call.parse_float.float64", true, 400}, 1, reason, false},
         {"a programs file with no compile-time name", false, {3000, nullptr, false, 0}, 1, reason, false},
         {"a programs file short of one compile-time name", false, {3000, "compile_time.add_int32", true, 400}, 1, reason, false},
@@ -569,15 +569,15 @@ static int _self_test()
         {"a name out of reach that a process dispatched", true, {3000, nullptr, true, 0}, 7, out_of_reach, false},
         {"a gap no process dispatched", true, {3000, nullptr, true, 0}, 0, gap, false},
         {"a compile-time reason with no mark", true, {3000, nullptr, true, 4}, 7, reason, false},
-        {"a compile-time list naming no row", true, {3000, nullptr, true, 4}, 7, "add_int8 gap: a reason\nno_such_row gap: a reason\n", false},
-        {"a compile-time name listed twice", true, {3000, nullptr, true, 4}, 7, "add_int8 gap: a reason\nadd_int8 gap: another\n", false},
+        {"a compile-time list naming no row", true, {3000, nullptr, true, 4}, 7, "add_int32 gap: a reason\nno_such_row gap: a reason\n", false},
+        {"a compile-time name listed twice", true, {3000, nullptr, true, 4}, 7, "add_int32 gap: a reason\nadd_int32 gap: another\n", false},
     };
     static _programs_t programs;
     for (const _reach_case_t &one : cases)
     {
         for (uint32_t place = 0; place < _PLACES; place++)
         {
-            compiled[place] = place == add_int8 ? one.dispatched : 1;
+            compiled[place] = place == add_int32 ? one.dispatched : 1;
         }
         if (!_plant_programs(planted, one.planted) || !_plant(listed, one.list))
         {

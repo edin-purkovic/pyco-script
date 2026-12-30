@@ -429,11 +429,15 @@ namespace pyco_script
             {
             case format_t::abc:
             case format_t::abc_count:
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
                 return instruction.a < frame_size && instruction.b < frame_size && instruction.c < frame_size;
             case format_t::abcd:
                 return instruction.a < frame_size && instruction.b < frame_size && instruction.c < frame_size && instruction.d < frame_size;
             case format_t::ab:
             case format_t::ab_immediate:
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
                 return instruction.a < frame_size && instruction.b < frame_size;
@@ -568,7 +572,7 @@ namespace pyco_script
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
         // the type its row reads it as, as the verifier holds them: a call's arguments within its callee's parameters'
         // types, a return's values within its function's results', and every other read within the row's operand
-        // class, abc_count's count within `integer` (R1's 9).
+        // class, abc_count's count within `integer` (R1's 9), a narrow row's within the type it names (008/01 L1).
         static bool _reads_hold(_machine_t *machine, const uint8_t *shadows, const instruction_t &instruction, const bytecode::function_t &running)
         {
             bytecode::registers_t reads = {};
@@ -636,10 +640,11 @@ namespace pyco_script
             {
                 for (uint32_t read = 0; read < reads.read_count && held; read++)
                 {
-                    bool counted = info.format == format_t::abc_count && read == 1;
+                    bool counted = (info.format == format_t::abc_count || info.format == format_t::narrow_abc_count) && read == 1;
                     uint8_t shadow = shadows[reads.reads[read]];
                     // A move carries a reference as it is (plans/005-data 01 R17); every other read is a set.
                     held = (instruction.opcode == opcode_t::move && _is_reference(shadow)) || (_is_set(shadow) && bytecode::set_in_class(counted ? bytecode::type_class_t::integer : info.operands, _set_of(shadow)));
+                    held = held && (!bytecode::is_narrow(info.format) || counted || bytecode::set_within(_set_of(shadow), static_cast<bytecode::type_t>(bytecode::narrow_type_of(instruction))));
                 }
             }
             return _assumed(machine, assumption_t::types, held);
@@ -723,6 +728,26 @@ namespace pyco_script
                 core::operation_t operation = static_cast<core::operation_t>(static_cast<uint32_t>(core::operation_t::div_floor) + bytecode::division_function_of(instruction));
                 core::scalar_kind_t kind = static_cast<core::scalar_kind_t>(bytecode::division_kind_of(instruction));
                 return core::evaluate(operation, kind, kind, {.data = operands, .count = count}, result);
+            }
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
+            {
+                // Of the type it names (plans/008-speed 01 L1): its second operand of that type, or an immediate of
+                // it, or a count of any integer type, whose bits an int64 reads.
+                const bytecode::type_t type = static_cast<bytecode::type_t>(bytecode::narrow_type_of(instruction));
+                const core::scalar_kind_t kind = static_cast<core::scalar_kind_t>(type);
+                operands[count++] = registers[instruction.b];
+                if (info.format == format_t::narrow_ab_immediate)
+                {
+                    operands[count++] = bytecode::narrow_immediate(type, instruction.word);
+                }
+                else if (info.format != format_t::narrow_ab)
+                {
+                    operands[count++] = registers[instruction.c];
+                }
+                return core::evaluate(info.evaluation, kind, info.format == format_t::narrow_abc_count ? core::scalar_kind_t::int64 : kind, {.data = operands, .count = count}, result);
             }
             default:
                 break;
@@ -7608,6 +7633,12 @@ namespace pyco_script
                 const bytecode::opcode_info_t &info = bytecode::opcode_info(instruction.opcode);
                 bool loads = info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant;
                 bool known = !loads || _assumed(&machine, assumption_t::operands, instruction.b < bytecode::TYPE_COUNT && (info.format == format_t::a_type_immediate || instruction.word < running.constants.count));
+                // A narrow row's type, one of the row's, and no bit past its fields (008/01 L1).
+                if (bytecode::is_narrow(info.format))
+                {
+                    const uint8_t named = bytecode::narrow_type_of(instruction);
+                    known = _assumed(&machine, assumption_t::operands, named < bytecode::TYPE_COUNT && bytecode::in_class(info.operands, static_cast<bytecode::type_t>(named)) && (instruction.word & ~bytecode::narrow_bits(info.format)) == 0);
+                }
                 // A call's callee and counts, and a return's count, before what they read: R1's 8 before its 9.
                 bool callee_known = info.format != format_t::call || _assumed(&machine, assumption_t::calls, instruction.word < bytecode::function_count(program));
                 // A call through a function value's signature and counts (006/01 R1, R3); its callee is its value's.
@@ -7655,11 +7686,16 @@ namespace pyco_script
                 case format_t::ab_immediate:
                 case format_t::math_call:
                 case format_t::integer_division:
+                case format_t::narrow_abc:
+                case format_t::narrow_abc_count:
+                case format_t::narrow_ab:
+                case format_t::narrow_ab_immediate:
                 {
-                    if (info.format == format_t::ab_immediate)
+                    if (info.format == format_t::ab_immediate || info.format == format_t::narrow_ab_immediate)
                     {
-                        bytecode::type_t type = static_cast<bytecode::type_t>(static_cast<uint32_t>(info.result) - 1);
-                        if (!_assumed(&machine, assumption_t::immediates, bytecode::is_canonical(type, bytecode::extend(type, instruction.word))))
+                        const bool narrow = info.format == format_t::narrow_ab_immediate;
+                        bytecode::type_t type = narrow ? static_cast<bytecode::type_t>(bytecode::narrow_type_of(instruction)) : static_cast<bytecode::type_t>(static_cast<uint32_t>(info.result) - 1);
+                        if (!_assumed(&machine, assumption_t::immediates, bytecode::is_canonical(type, narrow ? bytecode::narrow_immediate(type, instruction.word) : bytecode::extend(type, instruction.word))))
                         {
                             break;
                         }
@@ -9029,6 +9065,10 @@ namespace pyco_script
             case format_t::vector: // at most sixteen components (005/08)
             case format_t::math_call:
             case format_t::integer_division:
+            case format_t::narrow_abc:
+            case format_t::narrow_abc_count:
+            case format_t::narrow_ab:
+            case format_t::narrow_ab_immediate:
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:

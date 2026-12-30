@@ -19,104 +19,56 @@
 //   mutable one; every other reference it takes it only reads. Each row states it, so no row writes by default.
 // - `semantics` is one line, in the disassembler's terms: registers a, b, c and d, the immediate, the offset.
 
-// Checked integer arithmetic (03), one opcode per type, since each traps at its own bounds.
-PYCO_SCRIPT_OPCODE(add_int8, abc, primary, int8, int8, TRAP_INTEGER_OVERFLOW, add, int8, int8, none, "a = b + c, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(add_int16, abc, primary, int16, int16, TRAP_INTEGER_OVERFLOW, add, int16, int16, none, "a = b + c, trapping when the sum does not fit")
+// Checked integer arithmetic (03) of 32 and 64 bits, one opcode per type, since each traps at its own bounds.
 PYCO_SCRIPT_OPCODE(add_int32, abc, primary, int32, int32, TRAP_INTEGER_OVERFLOW, add, int32, int32, none, "a = b + c, trapping when the sum does not fit")
 PYCO_SCRIPT_OPCODE(add_int64, abc, primary, int64, int64, TRAP_INTEGER_OVERFLOW, add, int64, int64, none, "a = b + c, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(add_uint8, abc, primary, uint8, uint8, TRAP_INTEGER_OVERFLOW, add, uint8, uint8, none, "a = b + c, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(add_uint16, abc, primary, uint16, uint16, TRAP_INTEGER_OVERFLOW, add, uint16, uint16, none, "a = b + c, trapping when the sum does not fit")
 PYCO_SCRIPT_OPCODE(add_uint32, abc, primary, uint32, uint32, TRAP_INTEGER_OVERFLOW, add, uint32, uint32, none, "a = b + c, trapping when the sum does not fit")
 PYCO_SCRIPT_OPCODE(add_uint64, abc, primary, uint64, uint64, TRAP_INTEGER_OVERFLOW, add, uint64, uint64, none, "a = b + c, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(subtract_int8, abc, primary, int8, int8, TRAP_INTEGER_OVERFLOW, subtract, int8, int8, none, "a = b - c, trapping when the difference does not fit")
-PYCO_SCRIPT_OPCODE(subtract_int16, abc, primary, int16, int16, TRAP_INTEGER_OVERFLOW, subtract, int16, int16, none, "a = b - c, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_int32, abc, primary, int32, int32, TRAP_INTEGER_OVERFLOW, subtract, int32, int32, none, "a = b - c, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_int64, abc, primary, int64, int64, TRAP_INTEGER_OVERFLOW, subtract, int64, int64, none, "a = b - c, trapping when the difference does not fit")
-PYCO_SCRIPT_OPCODE(subtract_uint8, abc, primary, uint8, uint8, TRAP_INTEGER_OVERFLOW, subtract, uint8, uint8, none, "a = b - c, trapping when the difference does not fit")
-PYCO_SCRIPT_OPCODE(subtract_uint16, abc, primary, uint16, uint16, TRAP_INTEGER_OVERFLOW, subtract, uint16, uint16, none, "a = b - c, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_uint32, abc, primary, uint32, uint32, TRAP_INTEGER_OVERFLOW, subtract, uint32, uint32, none, "a = b - c, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_uint64, abc, primary, uint64, uint64, TRAP_INTEGER_OVERFLOW, subtract, uint64, uint64, none, "a = b - c, trapping when the difference does not fit")
-PYCO_SCRIPT_OPCODE(multiply_int8, abc, primary, int8, int8, TRAP_INTEGER_OVERFLOW, multiply, int8, int8, none, "a = b * c, trapping when the product does not fit")
-PYCO_SCRIPT_OPCODE(multiply_int16, abc, primary, int16, int16, TRAP_INTEGER_OVERFLOW, multiply, int16, int16, none, "a = b * c, trapping when the product does not fit")
 PYCO_SCRIPT_OPCODE(multiply_int32, abc, primary, int32, int32, TRAP_INTEGER_OVERFLOW, multiply, int32, int32, none, "a = b * c, trapping when the product does not fit")
 PYCO_SCRIPT_OPCODE(multiply_int64, abc, primary, int64, int64, TRAP_INTEGER_OVERFLOW, multiply, int64, int64, none, "a = b * c, trapping when the product does not fit")
-PYCO_SCRIPT_OPCODE(multiply_uint8, abc, primary, uint8, uint8, TRAP_INTEGER_OVERFLOW, multiply, uint8, uint8, none, "a = b * c, trapping when the product does not fit")
-PYCO_SCRIPT_OPCODE(multiply_uint16, abc, primary, uint16, uint16, TRAP_INTEGER_OVERFLOW, multiply, uint16, uint16, none, "a = b * c, trapping when the product does not fit")
 PYCO_SCRIPT_OPCODE(multiply_uint32, abc, primary, uint32, uint32, TRAP_INTEGER_OVERFLOW, multiply, uint32, uint32, none, "a = b * c, trapping when the product does not fit")
 PYCO_SCRIPT_OPCODE(multiply_uint64, abc, primary, uint64, uint64, TRAP_INTEGER_OVERFLOW, multiply, uint64, uint64, none, "a = b * c, trapping when the product does not fit")
-PYCO_SCRIPT_OPCODE(divide_int8, abc, primary, int8, int8, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide, int8, int8, none, "a = b / c, truncated, trapping on a zero divisor and on the minimum by -1")
-PYCO_SCRIPT_OPCODE(divide_int16, abc, primary, int16, int16, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide, int16, int16, none, "a = b / c, truncated, trapping on a zero divisor and on the minimum by -1")
 PYCO_SCRIPT_OPCODE(divide_int32, abc, primary, int32, int32, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide, int32, int32, none, "a = b / c, truncated, trapping on a zero divisor and on the minimum by -1")
 PYCO_SCRIPT_OPCODE(divide_int64, abc, primary, int64, int64, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide, int64, int64, none, "a = b / c, truncated, trapping on a zero divisor and on the minimum by -1")
-PYCO_SCRIPT_OPCODE(divide_uint8, abc, primary, uint8, uint8, TRAP_DIVISION_BY_ZERO, divide, uint8, uint8, none, "a = b / c, truncated, trapping on a zero divisor")
-PYCO_SCRIPT_OPCODE(divide_uint16, abc, primary, uint16, uint16, TRAP_DIVISION_BY_ZERO, divide, uint16, uint16, none, "a = b / c, truncated, trapping on a zero divisor")
 PYCO_SCRIPT_OPCODE(divide_uint32, abc, primary, uint32, uint32, TRAP_DIVISION_BY_ZERO, divide, uint32, uint32, none, "a = b / c, truncated, trapping on a zero divisor")
 PYCO_SCRIPT_OPCODE(divide_uint64, abc, primary, uint64, uint64, TRAP_DIVISION_BY_ZERO, divide, uint64, uint64, none, "a = b / c, truncated, trapping on a zero divisor")
-PYCO_SCRIPT_OPCODE(remainder_int8, abc, primary, int8, int8, TRAP_DIVISION_BY_ZERO, remainder, int8, int8, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
-PYCO_SCRIPT_OPCODE(remainder_int16, abc, primary, int16, int16, TRAP_DIVISION_BY_ZERO, remainder, int16, int16, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
 PYCO_SCRIPT_OPCODE(remainder_int32, abc, primary, int32, int32, TRAP_DIVISION_BY_ZERO, remainder, int32, int32, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
 PYCO_SCRIPT_OPCODE(remainder_int64, abc, primary, int64, int64, TRAP_DIVISION_BY_ZERO, remainder, int64, int64, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
-PYCO_SCRIPT_OPCODE(remainder_uint8, abc, primary, uint8, uint8, TRAP_DIVISION_BY_ZERO, remainder, uint8, uint8, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
-PYCO_SCRIPT_OPCODE(remainder_uint16, abc, primary, uint16, uint16, TRAP_DIVISION_BY_ZERO, remainder, uint16, uint16, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
 PYCO_SCRIPT_OPCODE(remainder_uint32, abc, primary, uint32, uint32, TRAP_DIVISION_BY_ZERO, remainder, uint32, uint32, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
 PYCO_SCRIPT_OPCODE(remainder_uint64, abc, primary, uint64, uint64, TRAP_DIVISION_BY_ZERO, remainder, uint64, uint64, none, "a = b % c, of the dividend's sign, trapping on a zero divisor")
-PYCO_SCRIPT_OPCODE(negate_int8, ab, primary, int8, int8, TRAP_INTEGER_OVERFLOW, negate, int8, int8, none, "a = -b, trapping on the minimum")
-PYCO_SCRIPT_OPCODE(negate_int16, ab, primary, int16, int16, TRAP_INTEGER_OVERFLOW, negate, int16, int16, none, "a = -b, trapping on the minimum")
 PYCO_SCRIPT_OPCODE(negate_int32, ab, primary, int32, int32, TRAP_INTEGER_OVERFLOW, negate, int32, int32, none, "a = -b, trapping on the minimum")
 PYCO_SCRIPT_OPCODE(negate_int64, ab, primary, int64, int64, TRAP_INTEGER_OVERFLOW, negate, int64, int64, none, "a = -b, trapping on the minimum")
-PYCO_SCRIPT_OPCODE(absolute_int8, ab, primary, int8, int8, TRAP_INTEGER_OVERFLOW, absolute, int8, int8, none, "a = |b|, trapping on the minimum")
-PYCO_SCRIPT_OPCODE(absolute_int16, ab, primary, int16, int16, TRAP_INTEGER_OVERFLOW, absolute, int16, int16, none, "a = |b|, trapping on the minimum")
 PYCO_SCRIPT_OPCODE(absolute_int32, ab, primary, int32, int32, TRAP_INTEGER_OVERFLOW, absolute, int32, int32, none, "a = |b|, trapping on the minimum")
 PYCO_SCRIPT_OPCODE(absolute_int64, ab, primary, int64, int64, TRAP_INTEGER_OVERFLOW, absolute, int64, int64, none, "a = |b|, trapping on the minimum")
-PYCO_SCRIPT_OPCODE(add_immediate_int8, ab_immediate, primary, int8, int8, TRAP_INTEGER_OVERFLOW, add, int8, int8, none, "a = b + the immediate, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(add_immediate_int16, ab_immediate, primary, int16, int16, TRAP_INTEGER_OVERFLOW, add, int16, int16, none, "a = b + the immediate, trapping when the sum does not fit")
 PYCO_SCRIPT_OPCODE(add_immediate_int32, ab_immediate, primary, int32, int32, TRAP_INTEGER_OVERFLOW, add, int32, int32, none, "a = b + the immediate, trapping when the sum does not fit")
 PYCO_SCRIPT_OPCODE(add_immediate_int64, ab_immediate, primary, int64, int64, TRAP_INTEGER_OVERFLOW, add, int64, int64, none, "a = b + the immediate, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(add_immediate_uint8, ab_immediate, primary, uint8, uint8, TRAP_INTEGER_OVERFLOW, add, uint8, uint8, none, "a = b + the immediate, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(add_immediate_uint16, ab_immediate, primary, uint16, uint16, TRAP_INTEGER_OVERFLOW, add, uint16, uint16, none, "a = b + the immediate, trapping when the sum does not fit")
 PYCO_SCRIPT_OPCODE(add_immediate_uint32, ab_immediate, primary, uint32, uint32, TRAP_INTEGER_OVERFLOW, add, uint32, uint32, none, "a = b + the immediate, trapping when the sum does not fit")
 PYCO_SCRIPT_OPCODE(add_immediate_uint64, ab_immediate, primary, uint64, uint64, TRAP_INTEGER_OVERFLOW, add, uint64, uint64, none, "a = b + the immediate, trapping when the sum does not fit")
-PYCO_SCRIPT_OPCODE(subtract_immediate_int8, ab_immediate, primary, int8, int8, TRAP_INTEGER_OVERFLOW, subtract, int8, int8, none, "a = b - the immediate, trapping when the difference does not fit")
-PYCO_SCRIPT_OPCODE(subtract_immediate_int16, ab_immediate, primary, int16, int16, TRAP_INTEGER_OVERFLOW, subtract, int16, int16, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_immediate_int32, ab_immediate, primary, int32, int32, TRAP_INTEGER_OVERFLOW, subtract, int32, int32, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_immediate_int64, ab_immediate, primary, int64, int64, TRAP_INTEGER_OVERFLOW, subtract, int64, int64, none, "a = b - the immediate, trapping when the difference does not fit")
-PYCO_SCRIPT_OPCODE(subtract_immediate_uint8, ab_immediate, primary, uint8, uint8, TRAP_INTEGER_OVERFLOW, subtract, uint8, uint8, none, "a = b - the immediate, trapping when the difference does not fit")
-PYCO_SCRIPT_OPCODE(subtract_immediate_uint16, ab_immediate, primary, uint16, uint16, TRAP_INTEGER_OVERFLOW, subtract, uint16, uint16, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_immediate_uint32, ab_immediate, primary, uint32, uint32, TRAP_INTEGER_OVERFLOW, subtract, uint32, uint32, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_immediate_uint64, ab_immediate, primary, uint64, uint64, TRAP_INTEGER_OVERFLOW, subtract, uint64, uint64, none, "a = b - the immediate, trapping when the difference does not fit")
 
-// Wrapping and saturating arithmetic (03's built-in functions), one opcode per type. Saturating arithmetic on 8- and
-// 16-bit integers is rare, so it is on the extended page (R3).
-PYCO_SCRIPT_OPCODE(wrapping_add_int8, abc, primary, int8, int8, 0, wrapping_add, int8, int8, none, "a = b + c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_add_int16, abc, primary, int16, int16, 0, wrapping_add, int16, int16, none, "a = b + c, wrapped to the type")
+// Wrapping and saturating arithmetic (03's built-in functions), one opcode per type, the wrapping of 32 and 64 bits.
+// Saturating arithmetic on 8- and 16-bit integers is rare, so it is on the extended page (R3).
 PYCO_SCRIPT_OPCODE(wrapping_add_int32, abc, primary, int32, int32, 0, wrapping_add, int32, int32, none, "a = b + c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_add_int64, abc, primary, int64, int64, 0, wrapping_add, int64, int64, none, "a = b + c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_add_uint8, abc, primary, uint8, uint8, 0, wrapping_add, uint8, uint8, none, "a = b + c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_add_uint16, abc, primary, uint16, uint16, 0, wrapping_add, uint16, uint16, none, "a = b + c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_add_uint32, abc, primary, uint32, uint32, 0, wrapping_add, uint32, uint32, none, "a = b + c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_add_uint64, abc, primary, uint64, uint64, 0, wrapping_add, uint64, uint64, none, "a = b + c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_subtract_int8, abc, primary, int8, int8, 0, wrapping_subtract, int8, int8, none, "a = b - c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_subtract_int16, abc, primary, int16, int16, 0, wrapping_subtract, int16, int16, none, "a = b - c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_subtract_int32, abc, primary, int32, int32, 0, wrapping_subtract, int32, int32, none, "a = b - c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_subtract_int64, abc, primary, int64, int64, 0, wrapping_subtract, int64, int64, none, "a = b - c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_subtract_uint8, abc, primary, uint8, uint8, 0, wrapping_subtract, uint8, uint8, none, "a = b - c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_subtract_uint16, abc, primary, uint16, uint16, 0, wrapping_subtract, uint16, uint16, none, "a = b - c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_subtract_uint32, abc, primary, uint32, uint32, 0, wrapping_subtract, uint32, uint32, none, "a = b - c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_subtract_uint64, abc, primary, uint64, uint64, 0, wrapping_subtract, uint64, uint64, none, "a = b - c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_multiply_int8, abc, primary, int8, int8, 0, wrapping_multiply, int8, int8, none, "a = b * c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_multiply_int16, abc, primary, int16, int16, 0, wrapping_multiply, int16, int16, none, "a = b * c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_multiply_int32, abc, primary, int32, int32, 0, wrapping_multiply, int32, int32, none, "a = b * c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_multiply_int64, abc, primary, int64, int64, 0, wrapping_multiply, int64, int64, none, "a = b * c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_multiply_uint8, abc, primary, uint8, uint8, 0, wrapping_multiply, uint8, uint8, none, "a = b * c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_multiply_uint16, abc, primary, uint16, uint16, 0, wrapping_multiply, uint16, uint16, none, "a = b * c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_multiply_uint32, abc, primary, uint32, uint32, 0, wrapping_multiply, uint32, uint32, none, "a = b * c, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_multiply_uint64, abc, primary, uint64, uint64, 0, wrapping_multiply, uint64, uint64, none, "a = b * c, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_negate_int8, ab, primary, int8, int8, 0, wrapping_negate, int8, int8, none, "a = -b, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_negate_int16, ab, primary, int16, int16, 0, wrapping_negate, int16, int16, none, "a = -b, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_negate_int32, ab, primary, int32, int32, 0, wrapping_negate, int32, int32, none, "a = -b, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_negate_int64, ab, primary, int64, int64, 0, wrapping_negate, int64, int64, none, "a = -b, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_negate_uint8, ab, primary, uint8, uint8, 0, wrapping_negate, uint8, uint8, none, "a = -b, wrapped to the type")
-PYCO_SCRIPT_OPCODE(wrapping_negate_uint16, ab, primary, uint16, uint16, 0, wrapping_negate, uint16, uint16, none, "a = -b, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_negate_uint32, ab, primary, uint32, uint32, 0, wrapping_negate, uint32, uint32, none, "a = -b, wrapped to the type")
 PYCO_SCRIPT_OPCODE(wrapping_negate_uint64, ab, primary, uint64, uint64, 0, wrapping_negate, uint64, uint64, none, "a = -b, wrapped to the type")
 PYCO_SCRIPT_OPCODE(saturating_add_int8, abc, extended, int8, int8, 0, saturating_add, int8, int8, none, "a = b + c, clamped to the type")
@@ -154,34 +106,25 @@ PYCO_SCRIPT_OPCODE(saturating_negate_uint64, ab, primary, uint64, uint64, 0, sat
 
 // Bitwise operators and `!` (03). `and`, `or` and `xor` keep both extensions, so one opcode serves every integer type;
 // `bit_not` keeps the sign extension, so one serves the signed types, and the unsigned ones mask to their width.
+// `bit_not_narrow` is the unsigned ones' of 8 and 16 bits.
 PYCO_SCRIPT_OPCODE(bit_and, abc, primary, integer, integer, 0, bit_and, int64, int64, none, "a = b & c, of one integer type")
 PYCO_SCRIPT_OPCODE(bit_or, abc, primary, integer, integer, 0, bit_or, int64, int64, none, "a = b | c, of one integer type")
 PYCO_SCRIPT_OPCODE(bit_xor, abc, primary, integer, integer, 0, bit_xor, int64, int64, none, "a = b ^ c, of one integer type")
 PYCO_SCRIPT_OPCODE(bit_not_signed, ab, primary, signed_integer, signed_integer, 0, bit_not, int64, int64, none, "a = ~b, of one signed type")
-PYCO_SCRIPT_OPCODE(bit_not_uint8, ab, primary, uint8, uint8, 0, bit_not, uint8, uint8, none, "a = ~b")
-PYCO_SCRIPT_OPCODE(bit_not_uint16, ab, primary, uint16, uint16, 0, bit_not, uint16, uint16, none, "a = ~b")
 PYCO_SCRIPT_OPCODE(bit_not_uint32, ab, primary, uint32, uint32, 0, bit_not, uint32, uint32, none, "a = ~b")
 PYCO_SCRIPT_OPCODE(bit_not_uint64, ab, primary, uint64, uint64, 0, bit_not, uint64, uint64, none, "a = ~b")
 PYCO_SCRIPT_OPCODE(logic_not, ab, primary, boolean, boolean, 0, logic_not, boolean, boolean, none, "a = !b")
 
-// Shifts and rotations (03), one opcode per shifted type. The count is any integer type: its canonical bits read as an
-// int64 give its value whenever that is below 2^63, and a negative int64 otherwise, which a shift refuses as any count
-// past the width and a rotation reduces modulo the width, as the count itself would be. Rotations are on the
-// extended page.
-PYCO_SCRIPT_OPCODE(shift_left_int8, abc_count, primary, int8, int8, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int8, int64, none, "a = b << c, trapping on a count outside the width")
-PYCO_SCRIPT_OPCODE(shift_left_int16, abc_count, primary, int16, int16, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int16, int64, none, "a = b << c, trapping on a count outside the width")
+// Shifts and rotations (03), one opcode per shifted type, the shifts of 32 and 64 bits. The count is any integer
+// type: its canonical bits read as an int64 give its value whenever that is below 2^63, and a negative int64
+// otherwise, which a shift refuses as any count past the width and a rotation reduces modulo the width, as the count
+// itself would be. Rotations are on the extended page.
 PYCO_SCRIPT_OPCODE(shift_left_int32, abc_count, primary, int32, int32, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int32, int64, none, "a = b << c, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(shift_left_int64, abc_count, primary, int64, int64, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int64, int64, none, "a = b << c, trapping on a count outside the width")
-PYCO_SCRIPT_OPCODE(shift_left_uint8, abc_count, primary, uint8, uint8, TRAP_SHIFT_OUT_OF_RANGE, shift_left, uint8, int64, none, "a = b << c, trapping on a count outside the width")
-PYCO_SCRIPT_OPCODE(shift_left_uint16, abc_count, primary, uint16, uint16, TRAP_SHIFT_OUT_OF_RANGE, shift_left, uint16, int64, none, "a = b << c, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(shift_left_uint32, abc_count, primary, uint32, uint32, TRAP_SHIFT_OUT_OF_RANGE, shift_left, uint32, int64, none, "a = b << c, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(shift_left_uint64, abc_count, primary, uint64, uint64, TRAP_SHIFT_OUT_OF_RANGE, shift_left, uint64, int64, none, "a = b << c, trapping on a count outside the width")
-PYCO_SCRIPT_OPCODE(shift_right_int8, abc_count, primary, int8, int8, TRAP_SHIFT_OUT_OF_RANGE, shift_right, int8, int64, none, "a = b >> c, arithmetic for a signed type, trapping on a count outside the width")
-PYCO_SCRIPT_OPCODE(shift_right_int16, abc_count, primary, int16, int16, TRAP_SHIFT_OUT_OF_RANGE, shift_right, int16, int64, none, "a = b >> c, arithmetic for a signed type, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(shift_right_int32, abc_count, primary, int32, int32, TRAP_SHIFT_OUT_OF_RANGE, shift_right, int32, int64, none, "a = b >> c, arithmetic for a signed type, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(shift_right_int64, abc_count, primary, int64, int64, TRAP_SHIFT_OUT_OF_RANGE, shift_right, int64, int64, none, "a = b >> c, arithmetic for a signed type, trapping on a count outside the width")
-PYCO_SCRIPT_OPCODE(shift_right_uint8, abc_count, primary, uint8, uint8, TRAP_SHIFT_OUT_OF_RANGE, shift_right, uint8, int64, none, "a = b >> c, trapping on a count outside the width")
-PYCO_SCRIPT_OPCODE(shift_right_uint16, abc_count, primary, uint16, uint16, TRAP_SHIFT_OUT_OF_RANGE, shift_right, uint16, int64, none, "a = b >> c, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(shift_right_uint32, abc_count, primary, uint32, uint32, TRAP_SHIFT_OUT_OF_RANGE, shift_right, uint32, int64, none, "a = b >> c, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(shift_right_uint64, abc_count, primary, uint64, uint64, TRAP_SHIFT_OUT_OF_RANGE, shift_right, uint64, int64, none, "a = b >> c, trapping on a count outside the width")
 PYCO_SCRIPT_OPCODE(rotate_left_int8, abc_count, extended, int8, int8, 0, rotate_left, int8, int64, none, "a = b rotated left by c modulo the width")
@@ -200,6 +143,27 @@ PYCO_SCRIPT_OPCODE(rotate_right_uint8, abc_count, extended, uint8, uint8, 0, rot
 PYCO_SCRIPT_OPCODE(rotate_right_uint16, abc_count, extended, uint16, uint16, 0, rotate_right, uint16, int64, none, "a = b rotated right by c modulo the width")
 PYCO_SCRIPT_OPCODE(rotate_right_uint32, abc_count, extended, uint32, uint32, 0, rotate_right, uint32, int64, none, "a = b rotated right by c modulo the width")
 PYCO_SCRIPT_OPCODE(rotate_right_uint64, abc_count, extended, uint64, uint64, 0, rotate_right, uint64, int64, none, "a = b rotated right by c modulo the width")
+
+// The arithmetic, the bitwise not and the shifts of 8 and 16 bits (03; plans/008-speed 01 L1), one row for an
+// operation's two or four types: it names its type in the second word's third byte, its operands' and its result's but
+// for a shift's count, any integer's. Rare, so on the extended page. In this order, by which `CHARGES.narrow` holds
+// their charges.
+PYCO_SCRIPT_OPCODE(add_narrow, narrow_abc, extended, narrow_integer, narrow_integer, TRAP_INTEGER_OVERFLOW, add, none, none, none, "a = b + c, trapping when the sum does not fit, of its type")
+PYCO_SCRIPT_OPCODE(subtract_narrow, narrow_abc, extended, narrow_integer, narrow_integer, TRAP_INTEGER_OVERFLOW, subtract, none, none, none, "a = b - c, trapping when the difference does not fit, of its type")
+PYCO_SCRIPT_OPCODE(multiply_narrow, narrow_abc, extended, narrow_integer, narrow_integer, TRAP_INTEGER_OVERFLOW, multiply, none, none, none, "a = b * c, trapping when the product does not fit, of its type")
+PYCO_SCRIPT_OPCODE(divide_narrow, narrow_abc, extended, narrow_integer, narrow_integer, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide, none, none, none, "a = b / c, truncated, trapping on a zero divisor and on a signed minimum by -1, of its type")
+PYCO_SCRIPT_OPCODE(remainder_narrow, narrow_abc, extended, narrow_integer, narrow_integer, TRAP_DIVISION_BY_ZERO, remainder, none, none, none, "a = b % c, of the dividend's sign, trapping on a zero divisor, of its type")
+PYCO_SCRIPT_OPCODE(negate_narrow, narrow_ab, extended, narrow_signed, narrow_signed, TRAP_INTEGER_OVERFLOW, negate, none, none, none, "a = -b, trapping on the minimum, of its type")
+PYCO_SCRIPT_OPCODE(absolute_narrow, narrow_ab, extended, narrow_signed, narrow_signed, TRAP_INTEGER_OVERFLOW, absolute, none, none, none, "a = |b|, trapping on the minimum, of its type")
+PYCO_SCRIPT_OPCODE(add_immediate_narrow, narrow_ab_immediate, extended, narrow_integer, narrow_integer, TRAP_INTEGER_OVERFLOW, add, none, none, none, "a = b + the immediate, trapping when the sum does not fit, of its type")
+PYCO_SCRIPT_OPCODE(subtract_immediate_narrow, narrow_ab_immediate, extended, narrow_integer, narrow_integer, TRAP_INTEGER_OVERFLOW, subtract, none, none, none, "a = b - the immediate, trapping when the difference does not fit, of its type")
+PYCO_SCRIPT_OPCODE(wrapping_add_narrow, narrow_abc, extended, narrow_integer, narrow_integer, 0, wrapping_add, none, none, none, "a = b + c, wrapped to the type, of its type")
+PYCO_SCRIPT_OPCODE(wrapping_subtract_narrow, narrow_abc, extended, narrow_integer, narrow_integer, 0, wrapping_subtract, none, none, none, "a = b - c, wrapped to the type, of its type")
+PYCO_SCRIPT_OPCODE(wrapping_multiply_narrow, narrow_abc, extended, narrow_integer, narrow_integer, 0, wrapping_multiply, none, none, none, "a = b * c, wrapped to the type, of its type")
+PYCO_SCRIPT_OPCODE(wrapping_negate_narrow, narrow_ab, extended, narrow_integer, narrow_integer, 0, wrapping_negate, none, none, none, "a = -b, wrapped to the type, of its type")
+PYCO_SCRIPT_OPCODE(bit_not_narrow, narrow_ab, extended, narrow_unsigned, narrow_unsigned, 0, bit_not, none, none, none, "a = ~b, of its type")
+PYCO_SCRIPT_OPCODE(shift_left_narrow, narrow_abc_count, extended, narrow_integer, narrow_integer, TRAP_SHIFT_OUT_OF_RANGE, shift_left, none, none, none, "a = b << c, trapping on a count outside the width, of its type")
+PYCO_SCRIPT_OPCODE(shift_right_narrow, narrow_abc_count, extended, narrow_integer, narrow_integer, TRAP_SHIFT_OUT_OF_RANGE, shift_right, none, none, none, "a = b >> c, arithmetic for a signed type, trapping on a count outside the width, of its type")
 
 // Floats' arithmetic (03), which never traps.
 PYCO_SCRIPT_OPCODE(add_float32, abc, primary, float32, float32, 0, add, float32, float32, none, "a = b + c")
@@ -303,11 +267,11 @@ PYCO_SCRIPT_OPCODE(convert_checked_signed_to_int16, ab, extended, int16, signed_
 PYCO_SCRIPT_OPCODE(convert_checked_signed_to_int32, ab, primary, int32, signed_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, int32, int64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_signed_to_uint8, ab, extended, uint8, signed_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, uint8, int64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_signed_to_uint16, ab, extended, uint16, signed_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, uint16, int64, none, "a = b, trapping when the target can't hold it")
-PYCO_SCRIPT_OPCODE(convert_checked_signed_to_uint32, ab, extended, uint32, signed_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, uint32, int64, none, "a = b, trapping when the target can't hold it")
+PYCO_SCRIPT_OPCODE(convert_checked_signed_to_uint32, ab, primary, uint32, signed_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, uint32, int64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_signed_to_uint64, ab, extended, uint64, signed_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, uint64, int64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_unsigned_to_int8, ab, extended, int8, unsigned_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, int8, uint64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_unsigned_to_int16, ab, extended, int16, unsigned_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, int16, uint64, none, "a = b, trapping when the target can't hold it")
-PYCO_SCRIPT_OPCODE(convert_checked_unsigned_to_int32, ab, extended, int32, unsigned_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, int32, uint64, none, "a = b, trapping when the target can't hold it")
+PYCO_SCRIPT_OPCODE(convert_checked_unsigned_to_int32, ab, primary, int32, unsigned_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, int32, uint64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_unsigned_to_int64, ab, extended, int64, unsigned_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, int64, uint64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_unsigned_to_uint8, ab, extended, uint8, unsigned_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, uint8, uint64, none, "a = b, trapping when the target can't hold it")
 PYCO_SCRIPT_OPCODE(convert_checked_unsigned_to_uint16, ab, extended, uint16, unsigned_integer, TRAP_CONVERSION_OUT_OF_RANGE, convert, uint16, uint64, none, "a = b, trapping when the target can't hold it")
@@ -366,7 +330,7 @@ PYCO_SCRIPT_OPCODE(wrap_to_uint8, ab, extended, uint8, integer, 0, wrapping_conv
 PYCO_SCRIPT_OPCODE(wrap_to_uint16, ab, extended, uint16, integer, 0, wrapping_convert, uint16, int64, none, "a = b's low bits as the target, from any integer type")
 PYCO_SCRIPT_OPCODE(wrap_to_uint32, ab, extended, uint32, integer, 0, wrapping_convert, uint32, int64, none, "a = b's low bits as the target, from any integer type")
 PYCO_SCRIPT_OPCODE(bit_cast_float32_to_int32, ab, extended, int32, float32, 0, bit_cast, int32, float32, none, "a = b's bits as an int32, a NaN the canonical quiet NaN's")
-PYCO_SCRIPT_OPCODE(bit_cast_float32_to_uint32, ab, extended, uint32, float32, 0, bit_cast, uint32, float32, none, "a = b's bits as a uint32, a NaN the canonical quiet NaN's")
+PYCO_SCRIPT_OPCODE(bit_cast_float32_to_uint32, ab, primary, uint32, float32, 0, bit_cast, uint32, float32, none, "a = b's bits as a uint32, a NaN the canonical quiet NaN's")
 PYCO_SCRIPT_OPCODE(bit_cast_float64_to_int64, ab, extended, int64, float64, 0, bit_cast, int64, float64, none, "a = b's bits as an int64, a NaN the canonical quiet NaN's")
 PYCO_SCRIPT_OPCODE(bit_cast_float64_to_uint64, ab, extended, uint64, float64, 0, bit_cast, uint64, float64, none, "a = b's bits as a uint64, a NaN the canonical quiet NaN's")
 PYCO_SCRIPT_OPCODE(bit_cast_int32_to_float32, ab, extended, float32, int32, 0, bit_cast, float32, int32, none, "a = b's bits as a float32")
@@ -390,15 +354,15 @@ PYCO_SCRIPT_OPCODE(address_of, address_of, primary, address, none, 0, none, none
 // A counted slot let go of where its value ends (plans/007-boundary 07-8): what its record counts released, and the
 // slot zero, as `zero` leaves it, with no reference taken.
 PYCO_SCRIPT_OPCODE(release, frame_release, primary, none, none, 0, none, none, none, none, "the frame's counted slot at the offset, of the record in the first word = zeros, what it counts let go of")
-PYCO_SCRIPT_OPCODE(copy, memory_copy, extended, none, address, 0, none, none, none, a, "a's slot = b's slot, the record's bytes")
-PYCO_SCRIPT_OPCODE(copy_constant, memory_constant, extended, none, address, 0, none, none, none, a, "a's slot = the struct constant the second word names")
-PYCO_SCRIPT_OPCODE(zero, memory_zero, extended, none, address, 0, none, none, none, a, "a's slot = zeros, the record's bytes")
-PYCO_SCRIPT_OPCODE(equal_records, memory_compare, extended, boolean, address, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "a = b's slot == c's slot, field by field, a step a pair of array elements")
+PYCO_SCRIPT_OPCODE(copy, memory_copy, primary, none, address, 0, none, none, none, a, "a's slot = b's slot, the record's bytes")
+PYCO_SCRIPT_OPCODE(copy_constant, memory_constant, primary, none, address, 0, none, none, none, a, "a's slot = the struct constant the second word names")
+PYCO_SCRIPT_OPCODE(zero, memory_zero, primary, none, address, 0, none, none, none, a, "a's slot = zeros, the record's bytes")
+PYCO_SCRIPT_OPCODE(equal_records, memory_compare, primary, boolean, address, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "a = b's slot == c's slot, field by field, a step a pair of array elements")
 PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "a = b's slot != c's slot, field by field, a step a pair of array elements")
 // An enum with payloads (plans/005-data 03 R9, C6), each row naming a case by its payload's record: one slot is the
 // enum's, the other the payload's, and each writes its `a` whole.
-PYCO_SCRIPT_OPCODE(make_case, memory_case, extended, none, address, 0, none, none, none, a, "a's enum = the payload's case, its tag that case, its payload b's slot, the rest of its union zero")
-PYCO_SCRIPT_OPCODE(unpack_case, memory_case, extended, none, address, 0, none, none, none, a, "a's payload = b's enum's payload when its tag is the payload's case, else zeros")
+PYCO_SCRIPT_OPCODE(make_case, memory_case, primary, none, address, 0, none, none, none, a, "a's enum = the payload's case, its tag that case, its payload b's slot, the rest of its union zero")
+PYCO_SCRIPT_OPCODE(unpack_case, memory_case, primary, none, address, 0, none, none, none, a, "a's payload = b's enum's payload when its tag is the payload's case, else zeros")
 // Strings (plans/005-data 05 R1 to R6, R20, R21). Each reference is a string's, a record of kind `string`: a word that
 // points at a counted header and its bytes, or 0 for "". A write retains what it writes before it releases what it
 // overwrites, so `a = a` keeps its string; an append grows `a`'s own bytes in place when it holds the only count,
@@ -406,25 +370,25 @@ PYCO_SCRIPT_OPCODE(unpack_case, memory_case, extended, none, address, 0, none, n
 // bound, or the allocator's refusal, traps with `out_of_memory`. A slice's offsets are in range when 0 <= first <=
 // end <= length, its end one past `last` for `..=`, and each falls at a character's boundary. `move` takes any record,
 // counted or not: its counts move with its bytes, and its source is left zero.
-PYCO_SCRIPT_OPCODE(string_append, string_pair, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's string = a's string then b's")
+PYCO_SCRIPT_OPCODE(string_append, string_pair, primary, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's string = a's string then b's")
 PYCO_SCRIPT_OPCODE(string_join, string_join, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's string = b's string then c's")
 PYCO_SCRIPT_OPCODE(string_compare, string_compare, extended, boolean, address, 0, none, none, none, none, "a = b's string against c's in byte order, by the condition")
-PYCO_SCRIPT_OPCODE(string_length, string_measure, extended, int32, address, 0, none, none, none, none, "a = b's string's length in bytes")
-PYCO_SCRIPT_OPCODE(string_byte, string_at, extended, uint8, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = the byte at offset c of b's string, trapping outside it")
+PYCO_SCRIPT_OPCODE(string_length, string_measure, primary, int32, address, 0, none, none, none, none, "a = b's string's length in bytes")
+PYCO_SCRIPT_OPCODE(string_byte, string_at, primary, uint8, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = the byte at offset c of b's string, trapping outside it")
 PYCO_SCRIPT_OPCODE(string_slice, string_slice, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's string = b's bytes between the offsets, trapping outside it or inside a character")
 PYCO_SCRIPT_OPCODE(string_decode, string_at, extended, int32, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none, none, none, none, "a = the code point at offset c of b's string, trapping outside it or inside a character")
 PYCO_SCRIPT_OPCODE(string_next, string_at, extended, int32, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none, none, none, none, "a = the offset after the character at offset c of b's string, trapping as string_decode does")
-PYCO_SCRIPT_OPCODE(move_record, memory_copy, extended, none, address, 0, none, none, none, a_moving_b, "a's slot = b's slot, the record's bytes, and b's slot zeros, its counts moved")
+PYCO_SCRIPT_OPCODE(move_record, memory_copy, primary, none, address, 0, none, none, none, a_moving_b, "a's slot = b's slot, the record's bytes, and b's slot zeros, its counts moved")
 // A reference to a field of a reference's record (plans/005-data 01 R22, R22a): the field the offset begins, the
 // shallowest record there, its reference mutable only when b's is. It keeps b's slot, so the slot's written bit and its
 // dominance are as they were, and writing the field needs the slot written.
-PYCO_SCRIPT_OPCODE(address_field, memory_field, extended, address, address, 0, none, none, none, none, "a = the address of the field of b's record that the offset begins")
+PYCO_SCRIPT_OPCODE(address_field, memory_field, primary, address, address, 0, none, none, none, none, "a = the address of the field of b's record that the offset begins")
 // The built-in call (plans/005-data 05 R6, R27): the second word's low byte the built-in (bytecode.h's table), `text`
 // appending the text form of b to a's string by the format its upper 24 bits name, b a reference to its form's record
 // or a register of its scalar type, and 10's methods on two strings' references, c the second word's second byte; and
 // 22's `strings` functions (005-data 10 R5), each writing a whole, `repeat`'s count trapping `negative_count` and a
 // padding's fill `conversion_out_of_range`.
-PYCO_SCRIPT_OPCODE(string_call, string_call, extended, none, address, TRAP_NEGATIVE_COUNT | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_OUT_OF_MEMORY, none, none, none, built_in, "the built-in in the second word: `text` appends b's text form to a's string by a format; `contains`, `starts_with` and `ends_with` make a = whether b's string holds c's so; `find` makes a's ?int32 c's offset in b's; `trim` makes a's string b's without its blanks; 22's functions make a's string, ?string or []uint8 from b's and c's, c's count, or c's width and d's fill")
+PYCO_SCRIPT_OPCODE(string_call, string_call, primary, none, address, TRAP_NEGATIVE_COUNT | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_OUT_OF_MEMORY, none, none, none, built_in, "the built-in in the second word: `text` appends b's text form to a's string by a format; `contains`, `starts_with` and `ends_with` make a = whether b's string holds c's so; `find` makes a's ?int32 c's offset in b's; `trim` makes a's string b's without its blanks; 22's functions make a's string, ?string or []uint8 from b's and c's, c's count, or c's width and d's fill")
 // Dynamic arrays (plans/005-data 06 R1, R4, R5, R7, R16). Each array reference is an array slot's, a record of kind
 // `array`: a word that points at a header (count, length, capacity, its elements, its owner) or is 0 for the empty
 // array. An index is a register of any integer type, its canonical bits read as a uint64 against the length, so every
@@ -442,11 +406,11 @@ PYCO_SCRIPT_OPCODE(array_store, array_put, primary, none, scalar, TRAP_INDEX_OUT
 PYCO_SCRIPT_OPCODE(array_push, array_push, primary, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array gains b, of the type in c, as its last element")
 PYCO_SCRIPT_OPCODE(array_pop, array_pop, primary, scalar, address, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none, none, none, b, "a = b's array's last element, of the type in c, removed, trapping when it is empty")
 PYCO_SCRIPT_OPCODE(array_slice, array_slice, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array = b's elements between the indexes, sharing them, trapping outside it")
-PYCO_SCRIPT_OPCODE(array_load_record, array_record_at, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the element at index c of b's array, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_load_record, array_record_at, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the element at index c of b's array, trapping outside it")
 PYCO_SCRIPT_OPCODE(array_store_record, array_record_put, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, b, "the element at index c of b's array = a copy of a's slot, trapping outside it")
-PYCO_SCRIPT_OPCODE(array_push_record, array_record_push, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array gains a copy of b's slot as its last element")
+PYCO_SCRIPT_OPCODE(array_push_record, array_record_push, primary, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array gains a copy of b's slot as its last element")
 PYCO_SCRIPT_OPCODE(array_pop_record, array_record_pop, extended, none, address, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none, none, none, a_and_b, "a's slot = b's array's last element, removed, trapping when it is empty")
-PYCO_SCRIPT_OPCODE(array_split, array_split, extended, none, address, TRAP_EMPTY_SEPARATOR | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's []string = b's string's pieces between the occurrences of c's, trapping when c's is empty")
+PYCO_SCRIPT_OPCODE(array_split, array_split, primary, none, address, TRAP_EMPTY_SEPARATOR | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's []string = b's string's pieces between the occurrences of c's, trapping when c's is empty")
 // Fixed arrays (005/06 R2, R35). Each fixed reference is a reference to a fixed array's record, a slot's or a field's
 // (`address_of`, `address_field`), its elements in place, no header and no count. An index is a register of any
 // integer type, its canonical bits read as a uint64 against the record's length, so every integer type is compared in
@@ -464,10 +428,10 @@ PYCO_SCRIPT_OPCODE(fixed_fill_record, fixed_record_fill, extended, none, address
 // fixed array's five a row each, in fixed_record_at's form, its record above `c` (R7 ruled). A writing method makes its
 // array its own first; `contains` and `index_of` spend a step a pair they compare, `sort` its count before it starts
 // (R33); an index is compared in full, `insert`'s may equal the length.
-PYCO_SCRIPT_OPCODE(array_call, array_call, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY | TRAP_BUDGET_EXHAUSTED, none, none, none, method, "the array method in the second word, its registers by the method")
+PYCO_SCRIPT_OPCODE(array_call, array_call, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY | TRAP_BUDGET_EXHAUSTED, none, none, none, method, "the array method in the second word, its registers by the method")
 PYCO_SCRIPT_OPCODE(array_insert, array_insert, extended, none, scalar, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array gains b, of the second word's type, before index c, trapping past its length")
 PYCO_SCRIPT_OPCODE(array_insert_record, array_insert, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array gains a copy of b's slot before index c, trapping past its length")
-PYCO_SCRIPT_OPCODE(array_reserve, array_reserve, extended, none, scalar, TRAP_NEGATIVE_COUNT | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array of the second word's type made room for b elements in all")
+PYCO_SCRIPT_OPCODE(array_reserve, array_reserve, primary, none, scalar, TRAP_NEGATIVE_COUNT | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array of the second word's type made room for b elements in all")
 PYCO_SCRIPT_OPCODE(array_reserve_record, array_reserve, extended, none, address, TRAP_NEGATIVE_COUNT | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array of the second word's record made room for b elements in all")
 PYCO_SCRIPT_OPCODE(fixed_contains, fixed_method, extended, none, address, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "a = whether b's fixed array holds c, a register or a record's slot")
 PYCO_SCRIPT_OPCODE(fixed_index_of, fixed_method, extended, none, address, TRAP_BUDGET_EXHAUSTED, none, none, none, a, "a's ?int32 = the first index of c in b's fixed array, or none")
@@ -499,7 +463,7 @@ PYCO_SCRIPT_OPCODE(map_remove, map_method, extended, none, address, TRAP_OUT_OF_
 PYCO_SCRIPT_OPCODE(map_clear, map_method, extended, none, address, 0, none, none, none, a, "a's map emptied: let go of when shared, its entries released in place when its own")
 PYCO_SCRIPT_OPCODE(map_keys, map_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's []K = b's map's keys in order")
 PYCO_SCRIPT_OPCODE(map_values, map_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's []V = b's map's values in order")
-PYCO_SCRIPT_OPCODE(map_key_at_record, map_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the key of b's map's live entry at position c")
+PYCO_SCRIPT_OPCODE(map_key_at_record, map_method, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the key of b's map's live entry at position c")
 PYCO_SCRIPT_OPCODE(map_value_at_record, map_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the value of b's map's live entry at position c")
 // A reference loop over a map (005/07 R7): its map made its own before its first position (a copy compacts, so a
 // position taken on a shared block would name another entry), and a scalar value written back at a live position,
@@ -515,8 +479,8 @@ PYCO_SCRIPT_OPCODE(trap_message, trap_message, extended, none, address, TRAP_ASS
 // An element by reference (plans/005-data 06 R4, R43), a record element's: its index compared in full against the
 // length, outside it `index_out_of_bounds`; a `_mutable` row's dynamic array made its own after the bounds (R5), which
 // may run out of memory. A register of its element's address, where it stands, a reference of the element's record.
-PYCO_SCRIPT_OPCODE(array_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's array, trapping outside it")
-PYCO_SCRIPT_OPCODE(array_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, b, "a = a mutable reference to the element at index c of b's array, made its own, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_element, element_at, primary, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's array, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_element_mutable, element_at, primary, address, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, b, "a = a mutable reference to the element at index c of b's array, made its own, trapping outside it")
 PYCO_SCRIPT_OPCODE(fixed_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's fixed array, trapping outside it")
 PYCO_SCRIPT_OPCODE(fixed_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, b, "a = a mutable reference to the element at index c of b's fixed array, trapping outside it")
 // A map's record value by reference (005/07 R7): the value of the live entry at a position, a position that names no
@@ -543,17 +507,17 @@ PYCO_SCRIPT_OPCODE(span_length, string_measure, extended, int32, address, 0, non
 // A program constant read where the program holds it (005/06 R41, 006/05 R16): a's register the address of the place of
 // the constant the second word names, which holds it as a slot of its record would. A read-only reference: every row
 // reads it as it reads a slot, a call takes it for a `&` parameter, and none writes it or moves from it (the verifier).
-PYCO_SCRIPT_OPCODE(constant_address, constant_address, extended, address, none, 0, none, none, none, none, "a = the address of the program constant the second word names, read-only")
+PYCO_SCRIPT_OPCODE(constant_address, constant_address, primary, address, none, 0, none, none, none, none, "a = the address of the program constant the second word names, read-only")
 
 // Vectors (plans/005-data 08 R19, R23): one row a vector operation, each of the `vector` format, every vector an
 // address in a register, n the second word's, the routine core/vectors.h's fixed form for it. A float vector's rows
 // never trap; an int vector's trap per component in order, nothing written then (Q4). Its equality is
 // `equal_records`, its bytes (R1). All extended (R19).
-PYCO_SCRIPT_OPCODE(vector_add, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's + c's, component by component")
-PYCO_SCRIPT_OPCODE(vector_subtract, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's - c's")
+PYCO_SCRIPT_OPCODE(vector_add, vector, primary, none, address, 0, none, none, none, a, "a's vector = b's + c's, component by component")
+PYCO_SCRIPT_OPCODE(vector_subtract, vector, primary, none, address, 0, none, none, none, a, "a's vector = b's - c's")
 PYCO_SCRIPT_OPCODE(vector_multiply, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's * c's")
 PYCO_SCRIPT_OPCODE(vector_divide, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's / c's")
-PYCO_SCRIPT_OPCODE(vector_scale, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's * the scalar c")
+PYCO_SCRIPT_OPCODE(vector_scale, vector, primary, none, address, 0, none, none, none, a, "a's vector = b's * the scalar c")
 PYCO_SCRIPT_OPCODE(vector_divide_scalar, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's / the scalar c")
 PYCO_SCRIPT_OPCODE(vector_scalar_divide, vector, extended, none, address, 0, none, none, none, a, "a's vector = the scalar c / each of b's")
 PYCO_SCRIPT_OPCODE(vector_negate, vector, extended, none, address, 0, none, none, none, a, "a's vector = -b's")
@@ -586,8 +550,8 @@ PYCO_SCRIPT_OPCODE(swizzle_write, vector, extended, none, address, 0, none, none
 // and a matrix's other operations are the rows above over their 4, 9 or 16 components.
 PYCO_SCRIPT_OPCODE(quaternion_multiply, vector, extended, none, address, 0, none, none, none, a, "a's quat = b's * c's, the Hamilton product")
 PYCO_SCRIPT_OPCODE(quaternion_rotate, vector, extended, none, address, 0, none, none, none, a, "a's vec3 = b's quat * c's vec3, its rotation")
-PYCO_SCRIPT_OPCODE(matrix_vector, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's matrix * c's vector")
-PYCO_SCRIPT_OPCODE(matrix_multiply, vector, extended, none, address, 0, none, none, none, a, "a's matrix = b's * c's")
+PYCO_SCRIPT_OPCODE(matrix_vector, vector, primary, none, address, 0, none, none, none, a, "a's vector = b's matrix * c's vector")
+PYCO_SCRIPT_OPCODE(matrix_multiply, vector, primary, none, address, 0, none, none, none, a, "a's matrix = b's * c's")
 PYCO_SCRIPT_OPCODE(matrix_resize, vector, extended, none, address, 0, none, none, none, a, "a's matrix = b's of the other size, mat3(m4) or mat4(m3)")
 // 21's `math` (plans/005-data 09 R6, R15): the five functions that are one instruction where the target has it, each in
 // each float type, a row of its own (a call through a function code cost `sqrt` 6.8 times and `floor` 2.8 times its
@@ -598,7 +562,7 @@ PYCO_SCRIPT_OPCODE(matrix_resize, vector, extended, none, address, 0, none, none
 // `integer_division` the four integer functions by their code and kind, its traps by its code (R5);
 // `vector_dot`, `vector_length` and `vector_distance` a float32 written to a, of b's (and c's) vector. All extended
 // (R6, R17).
-PYCO_SCRIPT_OPCODE(sqrt_float32, ab, extended, float32, float32, 0, math_sqrt, float32, float32, none, "a = IEEE's square root of b, correctly rounded")
+PYCO_SCRIPT_OPCODE(sqrt_float32, ab, primary, float32, float32, 0, math_sqrt, float32, float32, none, "a = IEEE's square root of b, correctly rounded")
 PYCO_SCRIPT_OPCODE(sqrt_float64, ab, extended, float64, float64, 0, math_sqrt, float64, float64, none, "a = IEEE's square root of b, correctly rounded")
 PYCO_SCRIPT_OPCODE(floor_float32, ab, extended, float32, float32, 0, math_floor, float32, float32, none, "a = b rounded down, exactly")
 PYCO_SCRIPT_OPCODE(floor_float64, ab, extended, float64, float64, 0, math_floor, float64, float64, none, "a = b rounded down, exactly")
@@ -612,10 +576,10 @@ PYCO_SCRIPT_OPCODE(math_float32, math_call, extended, float32, float32, 0, none,
 PYCO_SCRIPT_OPCODE(math_float64, math_call, extended, float64, float64, 0, none, float64, float64, none, "a = the function in the second word's third byte of b, c and d, as it takes them")
 PYCO_SCRIPT_OPCODE(integer_division, integer_division, extended, integer, integer, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none, none, none, none, "a = the division in the second word's second byte of b by c, of its third byte's kind")
 PYCO_SCRIPT_OPCODE(vector_math, vector, extended, none, address, 0, none, none, none, a, "a's vector = the function in the second word's top byte of b's, c's and d's, per component")
-PYCO_SCRIPT_OPCODE(vector_normalize, vector, extended, none, address, 0, none, none, none, a, "a's vector = normalize(b's), b's itself where its length is zero")
+PYCO_SCRIPT_OPCODE(vector_normalize, vector, primary, none, address, 0, none, none, none, a, "a's vector = normalize(b's), b's itself where its length is zero")
 PYCO_SCRIPT_OPCODE(vector_cross, vector, extended, none, address, 0, none, none, none, a, "a's vec3 = cross(b's, c's)")
-PYCO_SCRIPT_OPCODE(vector_dot, vector, extended, float32, address, 0, none, none, none, none, "a = dot(b's vector, c's)")
-PYCO_SCRIPT_OPCODE(vector_length, vector, extended, float32, address, 0, none, none, none, none, "a = length(b's vector)")
+PYCO_SCRIPT_OPCODE(vector_dot, vector, primary, float32, address, 0, none, none, none, none, "a = dot(b's vector, c's)")
+PYCO_SCRIPT_OPCODE(vector_length, vector, primary, float32, address, 0, none, none, none, none, "a = length(b's vector)")
 PYCO_SCRIPT_OPCODE(vector_distance, vector, extended, float32, address, 0, none, none, none, none, "a = distance(b's vector, c's)")
 // 21's matrices' and quaternions' functions (plans/005-data 09-4, R26), each computed by core/math.h's one routine, the
 // function (core::matrix_function_t) in the second word's top byte: `matrix_math` a's place = the function of b's and
@@ -629,8 +593,8 @@ PYCO_SCRIPT_OPCODE(matrix_determinant, vector, extended, float32, address, 0, no
 // captures' address 0; `function_make_captures` an inline function's, its captures the slot `b` refers to, whose record
 // is its last parameter's. The verifier holds the function to the slot's signature and the captures to that parameter,
 // pins the captures slot from the make to the call that consumes the value, and lets no other row read the slot.
-PYCO_SCRIPT_OPCODE(function_make, function_make, extended, none, address, 0, none, none, none, a, "a's function value = the function the second word names, with no captures")
-PYCO_SCRIPT_OPCODE(function_make_captures, function_make_captures, extended, none, address, 0, none, none, none, a, "a's function value = the function the second word names, its captures b's slot")
+PYCO_SCRIPT_OPCODE(function_make, function_make, primary, none, address, 0, none, none, none, a, "a's function value = the function the second word names, with no captures")
+PYCO_SCRIPT_OPCODE(function_make_captures, function_make_captures, primary, none, address, 0, none, none, none, a, "a's function value = the function the second word names, its captures b's slot")
 // `sort_by` (09, plans/006-abstraction 01 R13) on a fixed array: a's fixed array sorted stably by b's keys, an array of
 // its length the compiler filled by calling the key on each element in index order; it calls nothing, compares the
 // keys as `sort` compares their type, and moves the elements by the order found, spending a step for each element
@@ -663,8 +627,8 @@ PYCO_SCRIPT_OPCODE(extended, extended, primary, none, none, 0, none, none, none,
 // `empty_interface`, as a program constant's always is, since none holds an interface value (`record_may_be_constant`,
 // 006/05 R16). `member_call_mutable` first makes the block its slot holds its own, copying it when another holds it too
 // (R6).
-PYCO_SCRIPT_OPCODE(interface_make, interface_make, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b's record and the method table the second word names")
-PYCO_SCRIPT_OPCODE(interface_make_scalar, interface_make_scalar, extended, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b and the method table the second word names")
+PYCO_SCRIPT_OPCODE(interface_make, interface_make, primary, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b's record and the method table the second word names")
+PYCO_SCRIPT_OPCODE(interface_make_scalar, interface_make_scalar, primary, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b and the method table the second word names")
 PYCO_SCRIPT_OPCODE(member_call, member_call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY | TRAP_EMPTY_INTERFACE, none, none, none, none, "call the member above d of the interface value d refers to, its window at a, its receiver into register a")
 PYCO_SCRIPT_OPCODE(member_call_mutable, member_call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY | TRAP_EMPTY_INTERFACE, none, none, none, d, "as member_call, the block d's slot holds made its own first")
 

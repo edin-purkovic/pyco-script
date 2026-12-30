@@ -49,6 +49,11 @@ static instruction_t _word(opcode_t opcode, uint8_t a, uint8_t b, uint32_t word)
     return {.opcode = opcode, .a = a, .b = b, .c = 0, .d = 0, .word = word};
 }
 
+static instruction_t _narrow(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, type_t type, uint32_t immediate)
+{
+    return {.opcode = opcode, .a = a, .b = b, .c = c, .d = 0, .word = bytecode::narrow_word(type) | immediate};
+}
+
 static uint8_t _type(type_t type)
 {
     return static_cast<uint8_t>(type);
@@ -114,8 +119,8 @@ void the_evaluator_runs_each_family(test::context_t *context)
     // 0: the sum, the product and a shift, all checked.
     static const instruction_t ARITHMETIC[] = {_op(opcode_t::add_int32, 2, 0, 1), _op(opcode_t::multiply_int32, 3, 0, 1), _op(opcode_t::shift_left_int32, 4, 0, 1), _op(opcode_t::return_values, 2, 3, 0)};
     // 1: immediates, each extended as its type: offsets 0, 2, 4, 6, 8.
-    static const instruction_t IMMEDIATE[] = {_word(opcode_t::add_immediate_int8, 1, 0, 0xFFFFFFFF), _word(opcode_t::load_immediate, 2, _type(type_t::uint16), 0xFFFF),
-                                              _word(opcode_t::load_immediate, 3, _type(type_t::float32), 0x3FC00000), _word(opcode_t::subtract_immediate_int8, 4, 0, 100), _op(opcode_t::return_values, 1, 4, 0)};
+    static const instruction_t IMMEDIATE[] = {_narrow(opcode_t::add_immediate_narrow, 1, 0, 0, type_t::int8, 0xFFFF), _word(opcode_t::load_immediate, 2, _type(type_t::uint16), 0xFFFF),
+                                              _word(opcode_t::load_immediate, 3, _type(type_t::float32), 0x3FC00000), _narrow(opcode_t::subtract_immediate_narrow, 4, 0, 0, type_t::int8, 100), _op(opcode_t::return_values, 1, 4, 0)};
     // 2: the pool and a move.
     static const instruction_t LOAD[] = {_word(opcode_t::load_constant, 0, _type(type_t::float64), 0), _word(opcode_t::load_constant, 1, _type(type_t::int64), 1), _op(opcode_t::move, 2, 1, 0), _op(opcode_t::return_values, 0, 3, 0)};
     static const uint64_t POOL[] = {0x4004000000000000ull, UINT64_MAX};
@@ -390,12 +395,12 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
     static const instruction_t FALLS_OFF[] = {_op(opcode_t::move, 0, 0, 0)};
     static const instruction_t BOOL_OF_SEVEN[] = {_word(opcode_t::load_immediate, 0, _type(type_t::boolean), 7), _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t UNWRITTEN[] = {_op(opcode_t::return_values, 1, 1, 0)};
-    static const instruction_t NARROWING[] = {_op(opcode_t::add_int8, 0, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t NARROWING[] = {_narrow(opcode_t::add_narrow, 0, 0, 0, type_t::int8, 0), _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t WRONG_TRAP[] = {_op(opcode_t::trap, static_cast<uint8_t>(bytecode::trap_t::budget_exhausted), 0, 0)};
     static const instruction_t STEPLESS[] = {_word(opcode_t::jump, 0, 0, static_cast<uint32_t>(-2))};
     static const instruction_t TRAPS_ADDING[] = {_op(opcode_t::add_int32, 0, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t PAST_THE_FUNCTIONS[] = {{.opcode = opcode_t::call, .a = 0, .b = 1, .c = 1, .d = 0, .word = 99}, _op(opcode_t::return_values, 0, 1, 0)};
-    static const instruction_t WIDE_IMMEDIATE[] = {_word(opcode_t::add_immediate_int8, 0, 0, 200), _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t WIDE_IMMEDIATE[] = {_narrow(opcode_t::add_immediate_narrow, 0, 0, 0, type_t::int8, 200), _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t RETURNING[] = {_op(opcode_t::return_values, 0, 0, 0)};
     static const type_t INT8[] = {type_t::int8};
     struct expected_t

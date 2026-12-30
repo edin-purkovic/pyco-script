@@ -63,7 +63,11 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   the primary page) each instruction was decoded by the table before it and encoded again by its name, every other byte
   but the version's as it was: `element_holder_unwritten.block`'s 62 with 26 recoded,
   `record_copied_over_its_holder.block`'s 75 with 30, each `wide_text_appended_whole` block's 43 with 15, and
-  `debug_paths_past_their_size.block`'s 17 with none.
+  `debug_paths_past_their_size.block`'s 17 with none. At version 27 (008/01-2: the rows of 8 and 16 bits typed, which
+  moved every primary code, and 37 rows moved to the primary page) each instruction was decoded and encoded again the
+  same way, every other byte but the version's as it was: the 62, 75, 43 and 43 rows of the four with 10, 22, 10 and 10
+  of them on the primary page now, and `debug_paths_past_their_size.block`'s 17 with 16 recoded, the word that a
+  mutation left zero reading `add_int32` where it read `add_int8`.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

@@ -651,7 +651,9 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
         "PYCO_SCRIPT_ASSERT failed: [^:]*containers.h:[0-9]+: index < array->count: an index inside the array" _deliberate_out_of_bounds)
     # The VM's debug net (plans/003 09 R12, AQ15): a verified block changed in place, so the assert for what changed
     # reports and traps in the VM's run, an impossible code in either dispatch, whichever the build has. A handler's
-    # assert is reported where its macro expands, in vm.cpp or opcodes.inc.
+    # assert is reported where its macro expands, in vm.cpp or opcodes.inc. The run has that one argument, so `_execute`
+    # under the assert, or under the check it called, says where it stopped; a debugger's walk past it is another
+    # matter (AQ796).
     function(pyco_script_add_vm_assert_row name what report)
         add_test(NAME ${name} ${PYCO_SCRIPT_ASSERT_CONFIGURATIONS}
             COMMAND "${CMAKE_COMMAND}"
@@ -660,7 +662,7 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
                 "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
                 "-DEXPECTED_OUTPUT_1=PYCO_SCRIPT_ASSERT failed: [^:]*(vm.cpp|opcodes.inc):[0-9]+: .*: ${report}"
                 "-DEXPECTED_OUTPUT_2=stop reason = "
-                "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*deliberate_vm_assert"
+                "-DEXPECTED_OUTPUT_3=frame #[12]: .*vm::_execute"
                 -DEXPECTED_EXIT=stopped
                 -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
         set_tests_properties(${name} PROPERTIES TIMEOUT 120)

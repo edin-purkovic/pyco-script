@@ -120,7 +120,7 @@ def object_digests(build_dir, objects):
             try:
                 _FINGERPRINTS[key] = compare_code.fingerprint(full, roots)
             except compare_code.Unmodelled as why:
-                raise Uncomparable(f"an unmodelled relocation in {path}: {why}")
+                raise Uncomparable(f"an object the comparison doesn't model, {path}: {why}")
         digests[path] = _FINGERPRINTS[key]
     return digests
 

@@ -177,9 +177,14 @@ extern "C"
         pyco_script::fuzzer::_compare(3, constant, variable);
     }
 
-    // A switch's value against each case: `cases[0]` is their count, `cases[1]` the value's width in bits.
+    // A switch's value against each case: `cases[0]` is their count, `cases[1]` the value's width in bits. Outside a
+    // traced run it ends before the walk, since a switch of the bytecode's opcodes has hundreds of cases (AQ797).
     void __sanitizer_cov_trace_switch(uint64_t value, uint64_t *cases)
     {
+        if (!pyco_script::fuzzer::_tracing)
+        {
+            return;
+        }
         uint32_t width_index = cases[1] <= 8 ? 0 : cases[1] <= 16 ? 1
                                                : cases[1] <= 32   ? 2
                                                                   : 3;

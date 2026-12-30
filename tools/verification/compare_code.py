@@ -175,7 +175,8 @@ _ARM64_RELOC_ADDEND = 10
 
 
 class Unmodelled(Exception):
-    # A relocation the comparison does not model: the object is not comparable, so nothing carries on it (AQ72).
+    # A relocation the comparison does not model, or an object that is no Mach-O one, as the bitcode that a link-time
+    # optimization's compile writes: the object is not comparable, so nothing carries on it (AQ72, AQ794).
     pass
 
 
@@ -195,9 +196,9 @@ def _private(name):
 def macho(data):
     # A 64-bit Mach-O object's sections, each with its bytes and relocations, and its symbols, by the format's own
     # structures (mach-o/loader.h, nlist.h, reloc.h).
-    magic, _, _, _, count, _, _, _ = struct.unpack_from("<IiiIIIII", data, 0)
-    if magic != _MH_MAGIC_64:
-        raise ValueError("not a 64-bit Mach-O object")
+    if len(data) < 32 or struct.unpack_from("<I", data, 0)[0] != _MH_MAGIC_64:
+        raise Unmodelled("not a 64-bit Mach-O object")
+    _, _, _, _, count, _, _, _ = struct.unpack_from("<IiiIIIII", data, 0)
     sections = []
     symbols = []
     at = 32

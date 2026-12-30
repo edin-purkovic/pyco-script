@@ -103,6 +103,17 @@ def at(l, i):
     return i
 
 
+def self_test():
+    """What `Case.typed` says of operands written out by hand; the faults found (answers.py --self-test)."""
+    case = Case.__new__(Case)
+    case.p = "s."
+    waits = ["(if (s.v == s.v) then -5 else 2)", "(if (if s.i > 1 then true else false) then 1 else 2)", "((if (s.i == s.i) then -5 else 2) << (s.i & 7))",
+             "(((if n1 > 2 then 1 else 2) >> 3) + 1)", "(match s.i {\n1 => 2\n_ => 3\n})", "(1 << (s.l[(s.i & 1)] & 7))", "(if (s.i << 2) > 3 then 1 else (2 << (n1 & 7)))"]
+    has = ["s.i", "(s.i << 2)", "(s.i + (if n1 > 1 then -5 else 2))", "(if n1 > 1 then -5 else s.i)", "((if n1 > 1 then 1 else 2) + n2)", "(match n1 {\n1 => 2\n_ => s.j\n})",
+           "((1 << (n1 & 7)) + s.l[(s.i & 1)])", "(if (s.i << 2) > 3 then (n1 >> (s.i & 7)) else 2)"]
+    return [f"typed({a!r}) is {case.typed(a)}" for a in waits + has if case.typed(a) != (a in has)]
+
+
 class Case:
     """One case: its integer type, whether its code stands in a generic's method, and what the text calls the state."""
     def __init__(self):
@@ -271,7 +282,7 @@ class Case:
                 if not low(n) <= v <= high(n):
                     raise Trap("conversion_out_of_range")
                 return v
-            return (f"{self.T}({a})", plain) if n != "int" else (a, f)
+            return (f"{self.T}({a if self.typed(a) else f'int({a})'})", plain) if n != "int" else (a, f)
         if k == "from T" and n == "int" and self.t != "int":
             a, f = self.moving("T", c, d - 1)
             return f"wrapping_convert[int]({a})", lambda s: wrap("int", f(s))
@@ -373,11 +384,31 @@ class Case:
             return f"({a} {w} ({b} & 7))", lambda s: OPS[w](n, f(s), g(s) & 7)
         b, g = self.moving(t, c, d - 1) if w in "/%" else e(t)
         return f"({a} {w} {b})", lambda s: OPS[w](n, f(s), g(s))
+    def moves(self, a):
+        return re.search(re.escape(self.p) + r"|\bn\d", a) is not None
+    def typed(self, a):
+        """Whether an int has its type from what moves outside a choice's condition and a shift's count. One that hasn't
+        waits for its type, and a conversion reaches its arms (03), where a constant that doesn't fit is an error (AQ795)."""
+        kept, at = "", 0
+        while at < len(a):
+            if a[at:at + 4] in (" << ", " >> "):
+                at, depth = at + 4, 0
+                while at < len(a) and (depth > 0 or a[at] not in ") "):
+                    depth += (a[at] in "([") - (a[at] in ")]")
+                    at += 1
+                continue
+            kept += a[at]
+            at += 1
+        depth, rest = 0, ""
+        for word in re.split(r"\b(if|then)\b", kept):
+            depth += {"if": 1, "then": -1}.get(word, 0)
+            rest += "" if depth else word
+        return self.moves(re.sub(r"\bmatch [^{]*\{", "", rest))
     def moving(self, t, c, d):
         """An expression that is no constant, so nothing of it is folded, or refused by its value."""
         for _ in range(12):
             a, f = self.exp(t, c, d)
-            if re.search(re.escape(self.p) + r"|\bn\d", a):
+            if self.moves(a):
                 return a, f
         p = self.scalars(t, c)
         if not p:

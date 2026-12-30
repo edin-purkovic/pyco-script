@@ -47,6 +47,9 @@ set(runs
     # The coverage-guided fuzzer's targets (plans/003 10 R20), plain mutators here, which has no coverage hooks.
     "pyco-script-spec-tests|sources_fuzzed_by_coverage blocks_fuzzed_by_coverage|"
     "pyco-script-generator-tests|generated_programs_run_alike|--iterations=5000"
+    # AQ798: generated programs called by a host, one by one and by batches, their work counted and their values kept,
+    # whose charge sites no constant runs.
+    "pyco-script-generator-tests|a_host_calls_every_program_alike|"
     "pyco-script-api-tests|api_operations_fuzzed|"
     # AQ330 (005-10-2): the cases that name the rows no fuzz is sure to draw, each dispatched on the VM, and every
     # parser by each type of its kind (R10), so a row undispatched fails the run instead of moving with the draws.
@@ -62,6 +65,7 @@ set(binaries "")
 set(code_files "")
 set(unbroken "")
 set(rejections "")
+set(generator_profiles "")
 foreach(run IN LISTS runs)
     string(REPLACE "|" ";" parts "${run}")
     list(GET parts 0 suite)
@@ -94,11 +98,14 @@ foreach(run IN LISTS runs)
         list(APPEND binaries "${program}")
     endif()
     list(APPEND code_files "${WORK}/codes${index}.txt")
-    # 005/11 R4: the generator's process writes each name's count of the programs that dispatched it beside its counts.
-    if(suite STREQUAL "pyco-script-generator-tests")
+    # 005/11 R4: the process whose programs meet each other's engines writes each name's count of the programs that
+    # dispatched it beside its counts, over which the floors are held.
+    if(cases STREQUAL "generated_programs_run_alike")
         set(generator_programs "${WORK}/codes${index}.txt.programs")
-        # 006/05 R2: its own profile and program, which the charge sites' coverage reads alone.
-        set(generator_profile "${WORK}/run${index}.profraw")
+    endif()
+    # 006/05 R2: the generator's own profiles and program, which the charge sites' coverage reads alone.
+    if(suite STREQUAL "pyco-script-generator-tests")
+        list(APPEND generator_profiles "${WORK}/run${index}.profraw")
         set(generator_program "${program}")
     endif()
     math(EXPR index "${index} + 1")
@@ -208,15 +215,16 @@ if(NOT run_RESULT STREQUAL "0")
 endif()
 string(APPEND report "${codes}")
 
-# R2 (006/05): the charging VM's charge sites over the generator's programs, each run by none named with its reason
-# in tests/coverage/charge_sites_unreached.txt, or the tool fails. The suites' cases reach more, so their profiles are
-# never merged in. The export goes to a file: its records hold every region of every function.
+# R2 (006/05): the charging VM's charge sites over the generator's programs, as constants and as a host calls them
+# (AQ798), each run by none named with its reason in tests/coverage/charge_sites_unreached.txt, or the tool fails. The
+# other suites' cases reach more, so their profiles are never merged in. The export goes to a file: its records hold
+# every region of every function.
 execute_process(
-    COMMAND "${PROFDATA}" merge -sparse "${generator_profile}" -o "${WORK}/generator.profdata"
+    COMMAND "${PROFDATA}" merge -sparse ${generator_profiles} -o "${WORK}/generator.profdata"
     RESULT_VARIABLE result
     ERROR_VARIABLE errors)
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "pyco_script coverage: llvm-profdata merge of the generator's profile failed: ${errors}")
+    message(FATAL_ERROR "pyco_script coverage: llvm-profdata merge of the generator's profiles failed: ${errors}")
 endif()
 execute_process(
     COMMAND "${COV}" export "-instr-profile=${WORK}/generator.profdata" "${generator_program}"

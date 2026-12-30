@@ -214,6 +214,8 @@ def self_test(options):
     for program in programs + gone:
         if os.path.exists(os.path.join(options.into, program.file())):
             os.remove(os.path.join(options.into, program.file()))
+    # What a set holds of its own making, where it says.
+    failures += [f"model: {failure}" for failure in importlib.import_module("model").self_test()]
     for failure in failures:
         print("answers self-test: FAILED: " + failure)
     print("answers self-test: " + (f"{len(failures)} failed" if failures else "passed"))

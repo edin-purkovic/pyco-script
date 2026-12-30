@@ -300,9 +300,12 @@ thin. The list shrinks only by a decision; at 11-1 it holds `trap_message` alone
 in the charging VM apart, and `tests/coverage/compile_time_unreached.txt` lists each name the charging VM
 dispatches for fewer than 5 programs, marked `none:` where no source reaches it at compile time, so no process of the
 run may dispatch it, or `gap:` where the generator doesn't draw it, so some process must. By charge site:
-`charging_lines.py --coverage` reads the merged profile's regions of the charging object's records alone, and
-fails on a charge form no process ran that `tests/coverage/charge_sites_unreached.txt` doesn't name with its reason. A
-listed name or site that is reached fails both, so the lists only shrink. **The coverage-guided fuzzer** (plans/003 10
+`charging_lines.py --coverage` reads the regions of the charging object's records alone, in the profile of the
+generator's two processes merged, the one of `generated_programs_run_alike`, whose charged runs are constants, and the
+one of `a_host_calls_every_program_alike`, whose host calls generated programs one by one and by batches with their work
+counted and keeps what they give (AQ798). It fails on a charge form neither ran that
+`tests/coverage/charge_sites_unreached.txt` doesn't name with its reason. A listed name or site that is reached fails
+both, so the lists only shrink. **The coverage-guided fuzzer** (plans/003 10
 R16-R25), our own, `tests/fuzzer/`. On `fuzz` every module of the library is instrumented, the tracking allocator
 excepted (its table is keyed by addresses, which the load address moves, and it is the harnesses' bookkeeping, not a
 target's behavior: AQ50): each edge's 8-bit counter, bucketed (1, 2, 3, 4-7, 8-15, 16-31, 32-127, 128+), is the feedback

@@ -108,7 +108,7 @@ def _path_part(path, build_dir, source_root, roots):
                 raise carry.Uncomparable(f"no link line for {binary}")
             return {"link": carry.link_digest(_tokened(line, roots)), "objects": carry.object_digests(build_dir, objects), "inputs": carry.run_inputs(build_dir, source_root, objects)}
         if real.endswith(".o"):
-            return {"object": compare_code.fingerprint(real, compare_code.build_roots(build_dir))}
+            return {"object": carry.object_digests(build_dir, [relative])[relative]}
         if os.path.isfile(real):
             return {"file": hashlib.sha256(_tokened(open(real, "rb").read().decode("latin-1"), roots).encode("latin-1")).hexdigest()}
         return {"directory made by the build": relative}
@@ -292,6 +292,20 @@ def self_test():
     finally:
         for name in os.listdir(planted):
             os.remove(os.path.join(planted, name))
+        os.rmdir(planted)
+    # AQ794: an object of a link-time optimization's bitcode, planted, runs its entry and stops no other's.
+    planted = os.path.realpath(tempfile.mkdtemp())
+    try:
+        with open(os.path.join(planted, "alias.o"), "wb") as out:
+            out.write(b"\xde\xc0\x17\x0b" + bytes(64))
+        try:
+            _path_part(os.path.join(planted, "alias.o"), planted, "/no/tree", [(planted, "@BUILD")])
+            failures.append("an object of bitcode must not be compared")
+        except carry.Uncomparable as why:
+            if "alias.o" not in str(why):
+                failures.append(f"an object of bitcode must be named ({why})")
+    finally:
+        os.remove(os.path.join(planted, "alias.o"))
         os.rmdir(planted)
     # AQ418: an entry's `-DWORK=` directory keyed alike absent (a fresh tree) and present (after a run).
     planted = os.path.realpath(tempfile.mkdtemp())

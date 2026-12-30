@@ -81,6 +81,8 @@ static const test::case_t CASES[] = {
     {"an_entry_inside_another_is_given_texts", an_entry_inside_another_is_given_texts},
     {"a_state_is_read_again_after_an_entry_inside", a_state_is_read_again_after_an_entry_inside},
     {"a_copy_kept_inside_an_entry_stands", a_copy_kept_inside_an_entry_stands},
+    {"what_a_host_takes_of_a_state_stays_as_it_was", what_a_host_takes_of_a_state_stays_as_it_was},
+    {"what_no_reference_was_made_into_is_shared", what_no_reference_was_made_into_is_shared},
     {"a_function_is_found_by_its_signature", a_function_is_found_by_its_signature},
     {"a_reasons_text_ends_in_a_nul", a_reasons_text_ends_in_a_nul},
     {"an_entry_takes_and_gives_every_kind_of_value", an_entry_takes_and_gives_every_kind_of_value},

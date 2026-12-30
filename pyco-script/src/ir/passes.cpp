@@ -249,6 +249,8 @@ namespace pyco_script
             core::destroy(&rewrite->into);
             core::destroy(&rewrite->stands);
             core::destroy(&rewrite->writes);
+            core::destroy(&rewrite->places);
+            core::destroy(&rewrite->steps);
         }
 
         // A rewrite that changes nothing.
@@ -270,16 +272,19 @@ namespace pyco_script
             {
                 rewrite->stands.data[slot] = slot;
             }
+            core::clear(&rewrite->places);
+            core::clear(&rewrite->steps);
             return kept;
         }
 
-        // Whether a rewrite leaves its function other than it found it.
+        // Whether a rewrite leaves its function other than it found it. A value that becomes another goes with its row
+        // or is a parameter that is dropped, so it is those that are asked for.
         static bool _changes(const function_t *function, const _rewrite_t *rewrite)
         {
             bool changes = false;
             for (uint32_t value = 0; value < function->values.count && !changes; value++)
             {
-                changes = rewrite->becomes.data[value].value != value || rewrite->becomes.data[value].constant || rewrite->dropped.data[value] != 0;
+                changes = rewrite->dropped.data[value] != 0;
             }
             for (uint32_t instruction = 0; instruction < function->instructions.count && !changes; instruction++)
             {
@@ -293,6 +298,12 @@ namespace pyco_script
             {
                 changes = rewrite->into.data[region] != region;
             }
+#if PYCO_SCRIPT_ASSERTS
+            for (uint32_t value = 0; value < function->values.count && !changes; value++)
+            {
+                PYCO_SCRIPT_ASSERT(rewrite->becomes.data[value].value == value && !rewrite->becomes.data[value].constant, "a value that becomes another goes with its row, or is a parameter that is dropped");
+            }
+#endif
             return changes;
         }
 
@@ -719,14 +730,14 @@ namespace pyco_script
                         // Its slot accesses, each with its path: slots are the function's, kept whole (005/01 R3).
                         for (uint32_t index = 0; index < emitted.access_count; index++)
                         {
-                            const access_t &access = old->accesses.data[kept.first_access + index];
-                            if (!core::push(&made->accesses, access_t{.slot = rewrite->stands.data[access.slot], .first_index = made->path.count, .index_count = access.index_count}))
+                            const access_t access = _place_of(old, rewrite, kept.first_access + index);
+                            if (!core::push(&made->accesses, access_t{.slot = access.slot, .first_index = made->path.count, .index_count = access.index_count}))
                             {
                                 return false;
                             }
                             for (uint32_t at = 0; at < access.index_count; at++)
                             {
-                                if (!core::push(&made->path, old->path.data[access.first_index + at]))
+                                if (!core::push(&made->path, _steps_of(old, rewrite)[access.first_index + at]))
                                 {
                                     return false;
                                 }
@@ -1629,7 +1640,7 @@ namespace pyco_script
 
         // ---- running ------------------------------------------------------------------------------------------------
 
-        static const char *const PASS_NAMES[] = {"constants", "control_flow", "copies", "numbering", "dead_code"};
+        static const char *const PASS_NAMES[] = {"constants", "control_flow", "copies", "numbering", "forwarding", "dead_code"};
         static_assert(PYCO_SCRIPT_COUNT_OF(PASS_NAMES) == PASS_COUNT, "a name for each pass (AQ470's class)");
 
         core::string_view_t pass_name(pass_t pass)
@@ -1663,6 +1674,8 @@ namespace pyco_script
                 .into = {.allocator = allocator},
                 .stands = {.allocator = allocator},
                 .writes = {.allocator = allocator},
+                .places = {.allocator = allocator},
+                .steps = {.allocator = allocator},
             };
             optimizer->rebuild = {
                 .old = nullptr,
@@ -1702,6 +1715,9 @@ namespace pyco_script
                 break;
             case pass_t::numbering:
                 kept = kept && _numbering(program, function, rewrite);
+                break;
+            case pass_t::forwarding:
+                kept = kept && _forwarding(program, function, rewrite);
                 break;
             case pass_t::dead_code:
                 kept = kept && _dead_code(program, function, rewrite);

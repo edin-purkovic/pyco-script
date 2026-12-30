@@ -100,6 +100,7 @@ void constants_are_read_in_place(pyco_script::test::context_t *context);
 void every_operation_has_a_slot_effect(pyco_script::test::context_t *context);
 void values_live_through_loops_keep_their_registers(pyco_script::test::context_t *context);
 void constants_are_hoisted_unless_that_passes_r254(pyco_script::test::context_t *context);
+void a_place_that_a_row_names_twice_has_one_reference(pyco_script::test::context_t *context);
 void addresses_are_hoisted_unless_that_passes_r254(pyco_script::test::context_t *context);
 void a_loops_header_is_written_again_where_it_may_be(pyco_script::test::context_t *context);
 void headers_written_again_pass_no_limit(pyco_script::test::context_t *context);

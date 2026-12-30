@@ -87,7 +87,7 @@ static bool _begin(test::context_t *context, context_t *running, const carried_t
     memset(pair->to, _UNTOUCHED, pair->new_layout.size);
     const argument_t making[] = {{.address = given, .size = pair->old_layout.size, .kind = argument_kind_t::value}};
     reason_t why = {};
-    const bool made = call(running, find(pair->old_program, "make", "function() main.state"), making, 1) == call_status_t::returned && copy(pair->old_program, pair->type, pair->from, given, pair->old_layout.size, &why);
+    const bool made = call(running, find(pair->old_program, "make", "function() main.state"), making, 1) == call_status_t::returned && copy(running, pair->old_program, pair->type, pair->from, given, pair->old_layout.size, &why);
     core::free(context->allocator, given, pair->old_layout.size, MAXIMUM_ALIGNMENT);
     if (!made)
     {

@@ -473,7 +473,7 @@ static bool _batches(crossing_t *crossing, const uint8_t *const *made, const tex
         {
             for (uint32_t of = 0; of < 3; of++)
             {
-                right = copy(crossing->program, type, lent[of] + element * size, made[_which(of, element)], size) && right;
+                right = copy(crossing->running, crossing->program, type, lent[of] + element * size, made[_which(of, element)], size) && right;
             }
         }
         memset(given, 0, sizeof(given));
@@ -559,7 +559,7 @@ static bool _crosses(crossing_t *crossing)
     // Its default over whatever stood there, a copy of it, and both given back.
     memset(own, 0xAB, sizeof(own));
     reason_t why = {};
-    right = right && initialize(crossing->program, type, first, crossing->size, &why) && copy(crossing->program, type, second, first, crossing->size, &why);
+    right = right && initialize(crossing->program, type, first, crossing->size, &why) && copy(crossing->running, crossing->program, type, second, first, crossing->size, &why);
     right = right && _reads(crossing, true, first, wanted[2]) && destroy(crossing->running, crossing->program, type, first, crossing->size, &why) && _reads(crossing, false, second, wanted[2]) &&
             destroy(crossing->running, crossing->program, type, second, crossing->size, &why);
     if (why.length > 0)
@@ -992,7 +992,7 @@ void an_optional_without_a_value_holds_nothing(test::context_t *context)
                 PYCO_SCRIPT_CHECK(context, right);
             }
             named_t other = {};
-            PYCO_SCRIPT_CHECK(context, !copy(program, type_spelled("main.named"), &other, &named, sizeof(named)) && !assign(running, program, type_spelled("main.named"), &other, &named, sizeof(named)) && other.name.held._block == nullptr);
+            PYCO_SCRIPT_CHECK(context, !copy(running, program, type_spelled("main.named"), &other, &named, sizeof(named)) && !assign(running, program, type_spelled("main.named"), &other, &named, sizeof(named)) && other.name.held._block == nullptr);
             if (left == 0)
             {
                 // `destroy` can't tell a string from bytes never written, so it takes what is held by its own type.

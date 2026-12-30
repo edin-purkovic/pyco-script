@@ -2675,8 +2675,7 @@ namespace pyco_script
                  (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
                 (form == form_t::map_call && _map_has_destination(held)) ||
                 (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) || form == form_t::function_make || form == form_t::interface_make ||
-                (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::reduce &&
-                 vector_shape(held.opcode) != vector_shape_t::swizzle_write))
+                (form == form_t::vector_call && vector_has_destination(held.opcode) && vector_shape(held.opcode) != vector_shape_t::swizzle_write))
             {
                 first_whole = 0; // the destination; a copy's source, its second, is read
             }
@@ -2850,7 +2849,7 @@ namespace pyco_script
                 return index == 0 ? touch_t::writes : touch_t::copies; // each retains what it reads (AQ209)
             case form_t::vector_call:
                 // Its destination, or a swizzle's target, written; its sources read, a vector counting nothing (R1).
-                return index == 0 && vector_shape(row.opcode) != vector_shape_t::equal && vector_shape(row.opcode) != vector_shape_t::reduce ? touch_t::writes : touch_t::reads;
+                return index == 0 && vector_has_destination(row.opcode) ? touch_t::writes : touch_t::reads;
             case form_t::function_make:
                 // Its value written whole; its captures read through `&`, pinned read-only until its call (006/01 R5).
                 return index == 0 ? touch_t::writes : touch_t::refers;
@@ -3271,6 +3270,34 @@ namespace pyco_script
                 }
             }
             _destroy(&pins);
+            return kept;
+        }
+
+        // ---- a row's destination (plans/008-speed 02 M6, S9) -------------------------------------------------------
+
+        // A row that makes a place whole, or writes a vector's lanes, writes none of the places it reads, but for the
+        // very place of an operand where its operation reads them all first (operations.inc's `shared`). Two elements
+        // may be one here unseen, as they may in the source; each is then the whole of the other.
+        static bool _check_destinations(_verifier_t *verifier)
+        {
+            const function_t *function = verifier->function;
+            bool kept = true;
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                const operation_info_t &info = operation_info(row.opcode);
+                if (row.access_count < 2 || is_call(info.form) || (_first_whole(verifier->program, function, row) != 0 && row.opcode != opcode_t::swizzle_write))
+                {
+                    continue;
+                }
+                const access_t &written = function->accesses.data[row.first_access];
+                for (uint32_t access = row.first_access + 1; access < row.first_access + row.access_count && kept; access++)
+                {
+                    const access_t &read = function->accesses.data[access];
+                    const bool shares = info.destination == destination_t::shared && read.index_count == written.index_count;
+                    kept = !_overlaps(function, written, read) || shares || _fail(verifier, row.block, instruction, info.destination == destination_t::shared ? "it writes a place that lies in one it reads, or holds it" : "it writes a place it reads, which its operation doesn't read first");
+                }
+            }
             return kept;
         }
 
@@ -3890,7 +3917,7 @@ namespace pyco_script
                     kept = _fail(&verifier, row.block, instruction, "an instruction that may trap has no range");
                 }
             }
-            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_slot_writes(&verifier) && _check_element_pins(&verifier) &&
+            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_slot_writes(&verifier) && _check_destinations(&verifier) && _check_element_pins(&verifier) &&
                    _check_call_places(&verifier) && _check_regions(&verifier);
             _destroy(&verifier);
             return kept ? verified_t::held : verifier.refused ? verified_t::refused

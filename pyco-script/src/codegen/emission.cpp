@@ -271,7 +271,12 @@ namespace pyco_script
             for (uint32_t access = 0; access < row.access_count; access++)
             {
                 uint32_t feed = state->access_feeds.data[row.first_access + access];
-                if (feed == _NONE || feed < values)
+                uint32_t before = ir::is_call(ir::operation_info(row.opcode).form) ? access : 0; // one that it shares is loaded
+                while (before < access && state->access_feeds.data[row.first_access + before] != feed)
+                {
+                    before++;
+                }
+                if (feed == _NONE || feed < values || before != access)
                 {
                     continue;
                 }

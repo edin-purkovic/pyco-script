@@ -245,7 +245,9 @@ pyco_script_add_module(ir
     pyco-script/src/ir/builder.cpp
     pyco-script/src/ir/ir_verifier.cpp
     pyco-script/src/ir/passes.cpp
+    pyco-script/src/ir/forwarding.cpp
     pyco-script/src/ir/numbering.cpp
+    pyco-script/src/ir/places.cpp
     pyco-script/src/ir/capabilities.cpp
     pyco-script/src/ir/ir_dump.cpp)
 pyco_script_add_module(codegen

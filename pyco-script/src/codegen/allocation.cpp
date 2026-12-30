@@ -1191,6 +1191,24 @@ namespace pyco_script
             return true;
         }
 
+        // The access of `row` before `access` that names the same place, or `access` itself: `v += w` reads what it
+        // writes (plans/008-speed 02 M6), by one reference. A call's go to its window, each by itself.
+        static uint32_t _named_before(const ir::function_t *function, const ir::instruction_t &row, uint32_t access)
+        {
+            const ir::access_t &taken = function->accesses.data[row.first_access + access];
+            const core::view_t<const uint32_t> path = {.data = function->path.data + taken.first_index, .count = taken.index_count};
+            uint32_t before = ir::is_call(ir::operation_info(row.opcode).form) ? access : 0;
+            for (; before < access; before++)
+            {
+                const ir::access_t &held = function->accesses.data[row.first_access + before];
+                if (held.index_count == taken.index_count && ir::paths_meet(held.slot, {.data = function->path.data + held.first_index, .count = held.index_count}, taken.slot, path))
+                {
+                    break;
+                }
+            }
+            return before;
+        }
+
         // An instruction's accesses' feeds: a memory slot's reference loaded right before it, when its operation takes
         // references, or a parameter's or result's address, or a constant's read in place, which a load of a scalar in
         // it reads through too.
@@ -1204,6 +1222,12 @@ namespace pyco_script
             {
                 const ir::access_t &taken = function->accesses.data[row.first_access + access];
                 uint32_t slot = taken.slot;
+                const uint32_t before = references ? _named_before(function, row, access) : access;
+                if (before != access)
+                {
+                    state->access_feeds.data[row.first_access + access] = state->access_feeds.data[row.first_access + before];
+                    continue;
+                }
                 uint32_t loop = references ? _hoisting_loop(state, row.block) : _NONE;
                 uint32_t number = _NONE;
                 if (loop != _NONE && !_path_number(state, taken, false, &number))

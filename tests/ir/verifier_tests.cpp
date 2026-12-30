@@ -1433,6 +1433,220 @@ void the_verifier_refuses_a_record_from_its_arrays_holder(test::context_t *conte
     }
 }
 
+void the_verifier_holds_a_row_onto_what_it_reads(test::context_t *context)
+{
+    // plans/008-speed 02 S12: `f` writes `s` with one row of `t`, and that row then reads `s` itself. An operation that
+    // reads each operand before it writes holds so; one that writes as it reads is refused, by the operations' table.
+    static const char RULE[] = "it writes a place it reads, which its operation doesn't read first";
+    struct row_t
+    {
+        const char *type;
+        const char *text;
+        const char *start;
+        ir::opcode_t opcode;
+        bool shared;
+    };
+    static const row_t ROWS[] = {
+        {"string", "t + \"cd\"", "\"ab\"", ir::opcode_t::string_join, true},
+        {"string", "t[1 ..< 2]", "\"ab\"", ir::opcode_t::string_slice, true},
+        {"string", "t", "\"ab\"", ir::opcode_t::copy, true},
+        {"vec3", "t * 2.0", "vec3(1.0, 2.0, 3.0)", ir::opcode_t::vector_scale, true},
+        {"vec3", "t.zyx", "vec3(1.0, 2.0, 3.0)", ir::opcode_t::swizzle_read, true},
+        {"[]int", "t[1 ..< 2]", "[1, 2]", ir::opcode_t::array_slice, true},
+        {"[]int", "t.reversed()", "[1, 2]", ir::opcode_t::array_reversed, false},
+    };
+    for (const row_t &row : ROWS)
+    {
+        char text[512] = {};
+        snprintf(text, sizeof(text), "f :: function(&mutable s %s, &t %s) {\n    s = %s\n}\n\nmain :: function() bool {\n    s := %s\n    t := %s\n    f(&mutable s, t)\n    return s == t\n}\n", row.type, row.type, row.text, row.start, row.start);
+        built_program_t built = {};
+        build_text(context->allocator, text, &built);
+        bool held = built.built && optimize_program(&built, 0);
+        ir::function_t *function = held ? &built.ir.functions.data[0] : nullptr;
+        const uint32_t at = held ? _find(function, row.opcode) : UINT32_MAX;
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = ir::verified_t::refused;
+        held = at != UINT32_MAX;
+        if (held)
+        {
+            const uint32_t first = function->instructions.data[at].first_access;
+            function->accesses.data[first + 1] = function->accesses.data[first];
+            verified = ir::verify(&built.ir, 0, &message);
+            uint32_t found = 0;
+            held = row.shared ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(RULE), &found);
+        }
+        if (!held)
+        {
+            printf("s = %s of a %s: built %d, at %u, verified %u: %.*s%.*s\n", row.text, row.type, built.built ? 1 : 0, at, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), reinterpret_cast<const char *>(message.bytes.data), static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+void a_row_that_gives_a_value_writes_nothing(test::context_t *context)
+{
+    // Each of a vector's and a matrix's rows that gives a value, over a slot that nothing writes: `n`, whose making is
+    // put in `m`'s slot instead. It reads that slot, so it is refused, and is no whole write of it.
+    static const char RULE[] = "it reads, or writes a field of, a slot no whole write of it dominates";
+    struct row_t
+    {
+        const char *type;
+        const char *start;
+        const char *row;
+        ir::opcode_t opcode;
+    };
+    static const row_t ROWS[] = {
+        {"mat3", "mat3(vec3(2.0, 0.0, 0.0), vec3(0.0, 3.0, 0.0), vec3(0.0, 0.0, 4.0))", "math.determinant(n)", ir::opcode_t::matrix_determinant},
+        {"vec3", "vec3(1.0, 2.0, 3.0)", "math.length(n)", ir::opcode_t::vector_length},
+        {"vec3", "vec3(1.0, 2.0, 3.0)", "math.dot(n, m)", ir::opcode_t::vector_dot},
+        {"vec3", "vec3(1.0, 2.0, 3.0)", "math.distance(n, m)", ir::opcode_t::vector_distance},
+        {"vec3", "vec3(1.0, 2.0, 3.0)", "if n == m then 1.0 else 0.0", ir::opcode_t::vector_equal},
+    };
+    for (const row_t &row : ROWS)
+    {
+        char text[512] = {};
+        snprintf(text, sizeof(text), "import math\n\nmain :: function() float {\n    m := %s\n    n := %s\n    return %s\n}\n", row.start, row.start, row.row);
+        built_program_t built = {};
+        build_text(context->allocator, text, &built);
+        ir::function_t *function = built.built ? &built.ir.functions.data[0] : nullptr;
+        const uint32_t reads = built.built ? _find(function, row.opcode) : UINT32_MAX;
+        const uint32_t made = built.built ? _find(function, ir::opcode_t::copy_constant) : UINT32_MAX;
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool held = reads != UINT32_MAX && made != UINT32_MAX && ir::verify(&built.ir, 0, &message) == ir::verified_t::held;
+        if (held)
+        {
+            const uint32_t unwritten = function->accesses.data[function->instructions.data[reads].first_access].slot;
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &making = function->instructions.data[instruction];
+                if (making.opcode == ir::opcode_t::copy_constant && function->accesses.data[making.first_access].slot == unwritten)
+                {
+                    function->accesses.data[making.first_access].slot = function->accesses.data[function->instructions.data[made].first_access].slot;
+                }
+            }
+            uint32_t found = 0;
+            held = ir::verify(&built.ir, 0, &message) == ir::verified_t::violated && core::find(core::view(&message), core::text(RULE), &found);
+        }
+        if (!held)
+        {
+            printf("%s of a %s: built %d, at %u: %.*s%.*s\n", row.row, row.type, built.built ? 1 : 0, reads, static_cast<int>(message.bytes.count), message.bytes.data, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+void a_row_that_gives_a_value_reads_what_is_bound_for_reading(test::context_t *context)
+{
+    // AQ819: the same five over what may be read alone: an element bound by `&`, a field of one, a span's
+    // element, and what an inline function captured, whole and a field of it. Each was refused where its first operand
+    // was taken for written.
+    struct row_t
+    {
+        const char *type;
+        const char *start;
+        const char *row;
+        const char *expected;
+    };
+    static const row_t ROWS[] = {
+        {"mat3", "mat3(vec3(2.0, 0.0, 0.0), vec3(0.0, 3.0, 0.0), vec3(0.0, 0.0, 4.0))", "math.determinant(n)", "returned 24.0, 24.0, 24.0, 24.0, 24.0"},
+        {"vec3", "vec3(2.0, 3.0, 6.0)", "math.length(n)", "returned 7.0, 7.0, 7.0, 7.0, 7.0"},
+        {"vec3", "vec3(2.0, 3.0, 6.0)", "math.dot(n, m)", "returned 49.0, 49.0, 49.0, 49.0, 49.0"},
+        {"vec3", "vec3(2.0, 3.0, 6.0)", "math.distance(n, m)", "returned 0.0, 0.0, 0.0, 0.0, 0.0"},
+        {"vec3", "vec3(2.0, 3.0, 6.0)", "if n == m then 1.0 else 0.0", "returned 1.0, 1.0, 1.0, 1.0, 1.0"},
+    };
+    static const char *const PLACES[] = {"one", "each.of", "n", "held.of"};
+    for (const row_t &row : ROWS)
+    {
+        // Each place's name in the row's stead of `n`: its letter is a whole word there.
+        char said[4][64] = {};
+        for (uint32_t place = 0; place < 4; place++)
+        {
+            const char *from = row.row;
+            for (uint32_t to = 0; *from != 0 && to + 8 < sizeof(said[place]); from++)
+            {
+                const bool named = *from == 'n' && (from == row.row || from[-1] == '(' || from[-1] == ' ') && (from[1] == ')' || from[1] == ',' || from[1] == ' ');
+                const char *put = named ? PLACES[place] : nullptr;
+                said[place][to++] = put == nullptr ? *from : *put;
+                for (put = put == nullptr ? "" : put + 1; *put != 0; put++)
+                {
+                    said[place][to++] = *put;
+                }
+            }
+        }
+        char whole[1024] = {};
+        snprintf(whole, sizeof(whole),
+                 "import math\n\ncell :: struct { id int, of %s }\n\ncall :: function(read function() float) float { return read() }\n\nover :: function(&list span[%s], m %s) float {\n    c := 0.0\n    for &one in list { c += %s }\n    return c\n}\n\nmain :: function() (float, float, float, float, float) {\n    m := %s\n    n := m\n    held := cell { .of = m }\n    all := [m]\n    cells := [held]\n"
+                 "    a := 0.0\n    b := 0.0\n    for &one in all { a += %s }\n    for &each in cells { b += %s }\n    return a, b, over(all, m), call(function() float { return %s }), call(function() float { return %s })\n}\n",
+                 row.type, row.type, row.type, said[0], row.start, said[0], said[1], said[2], said[3]);
+        PYCO_SCRIPT_CHECK(context, runs_as(context, whole, row.expected, row.row));
+    }
+}
+
+void an_element_converts_for_a_reference(test::context_t *context)
+{
+    // AQ820: an argument for a `&` parameter of `?T`, of `T or E` or of an interface, given an array's element, a fixed
+    // array's by a constant and by a variable, or a field of one: a value made of it, which the
+    // call reads. By a function, by a method and through a function's value.
+    static const char TEXT[] =
+        "pen :: struct { ink string, size int }\n"
+        "\n"
+        "pen.width :: function() int { return this.size }\n"
+        "\n"
+        "drawable :: interface { width :: function() int }\n"
+        "\n"
+        "bad :: enum { broken }\n"
+        "\n"
+        "box :: struct { id int, one pen, name string }\n"
+        "\n"
+        "number :: function(&item ?int) int { return item ?? 0 }\n"
+        "\n"
+        "text :: function(&item ?string) int {\n"
+        "    if got := item { return got.length() }\n"
+        "    return 0\n"
+        "}\n"
+        "\n"
+        "record :: function(&item ?pen) int {\n"
+        "    if got := item { return got.size }\n"
+        "    return 0\n"
+        "}\n"
+        "\n"
+        "either :: function(&item pen or bad) int {\n"
+        "    if got := item { return got.size }\n"
+        "    return 0\n"
+        "}\n"
+        "\n"
+        "drawn :: function(&item drawable) int { return item.width() }\n"
+        "\n"
+        "each :: function(&a ?int, &b ?string, &c ?pen, &d pen or bad, &e drawable) int {\n"
+        "    return number(a) * 10000 + text(b) * 1000 + record(c) * 100 + either(d) * 10 + drawn(e)\n"
+        "}\n"
+        "\n"
+        "pen.taken :: function(&a ?int, &b drawable) int { return this.size * 100 + (a ?? 0) * 10 + b.width() }\n"
+        "\n"
+        "through :: function(read function(&?int) int, &list []int, index int) int { return read(list[index]) }\n"
+        "\n"
+        "main :: function() (int, int, int, int, int) {\n"
+        "    i := 1\n"
+        "    ints := [4, 5]\n"
+        "    texts := [\"a\", \"bc\"]\n"
+        "    pens := [pen { .size = 6 }, pen { .ink = \"z\", .size = 7 }]\n"
+        "    fixed_ints := [2]int{}\n"
+        "    fixed_ints[i] = 3\n"
+        "    fixed_texts := [2]string{}\n"
+        "    fixed_texts[i] = \"four\"\n"
+        "    fixed_pens := [2]pen{}\n"
+        "    fixed_pens[i].size = 8\n"
+        "    boxes := [box { .id = 1, .one = pens[0], .name = \"abc\" }, box { .id = 2, .one = pens[1], .name = \"abcde\" }]\n"
+        "    return each(ints[i], texts[i], pens[i], pens[i], pens[i]), each(fixed_ints[i], fixed_texts[1], fixed_pens[i], fixed_pens[1], fixed_pens[i]),\n"
+        "        each(boxes[i].id, boxes[i].name, boxes[i].one, boxes[i].one, boxes[i].one), pens[0].taken(ints[i], pens[i]), through(number, ints, i)\n"
+        "}\n";
+    PYCO_SCRIPT_CHECK(context, runs_as(context, TEXT, "returned 52777, 34888, 25777, 657, 5", "elements that convert"));
+}
+
 void the_verifier_holds_a_span_to_its_rows(test::context_t *context)
 {
     // 005/07 R23, R27, AQ263: a span is written by its make and its slice alone, and only a span parameter's elements

@@ -87,6 +87,10 @@ void the_verifier_holds_an_elements_pin(pyco_script::test::context_t *context);
 void the_verifier_holds_a_calls_references_apart(pyco_script::test::context_t *context);
 void the_verifier_holds_an_optionals_value_in_place(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_record_from_its_arrays_holder(pyco_script::test::context_t *context);
+void the_verifier_holds_a_row_onto_what_it_reads(pyco_script::test::context_t *context);
+void a_row_that_gives_a_value_writes_nothing(pyco_script::test::context_t *context);
+void a_row_that_gives_a_value_reads_what_is_bound_for_reading(pyco_script::test::context_t *context);
+void an_element_converts_for_a_reference(pyco_script::test::context_t *context);
 void the_verifier_holds_a_span_to_its_rows(pyco_script::test::context_t *context);
 void the_verifier_holds_a_quaternion_to_its_rows(pyco_script::test::context_t *context);
 void the_verifier_holds_a_quaternion_to_mix_alone(pyco_script::test::context_t *context);
@@ -110,6 +114,9 @@ void the_optimized_dumps_hold(pyco_script::test::context_t *context);
 void optimize_verifies_after_each_pass(pyco_script::test::context_t *context);
 void a_refused_pass_leaves_the_function_as_it_was(pyco_script::test::context_t *context);
 void one_functions_passes_leave_nothing_to_the_next(pyco_script::test::context_t *context);
+
+// ir/forwarding_tests.cpp: which copies forwarding takes out.
+void forwarding_takes_copies_out(pyco_script::test::context_t *context);
 
 // ir/numbering_tests.cpp: what numbering takes away and what it leaves.
 void numbering_keeps_the_first_row(pyco_script::test::context_t *context);
@@ -139,6 +146,7 @@ void optimizing_an_else_if_chain_scales_linearly(pyco_script::test::context_t *c
 void optimizing_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_deciding_ifs_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_many_elements_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_a_chain_of_copies_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_what_is_repeated_far_away_scales_linearly(pyco_script::test::context_t *context);
 void building_and_verifying_compared_structs_scales_linearly(pyco_script::test::context_t *context);
 void a_types_text_in_a_program_scales_linearly(pyco_script::test::context_t *context);

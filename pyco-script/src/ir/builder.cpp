@@ -8265,7 +8265,10 @@ namespace pyco_script
                     _function_argument(builder, path, types[argument]);
                     continue;
                 }
-                bool element = modes[argument] != semantic::parameter_mode_t::value && _kind(builder, path) == node_kind_t::postfix && _element_path(builder, path, _count(builder, path));
+                // One that converts, to an optional, a result or an interface, is a value made anew, no element's
+                // place.
+                const bool converted = _wraps(builder, path) || _converts(builder, path);
+                bool element = modes[argument] != semantic::parameter_mode_t::value && !converted && _kind(builder, path) == node_kind_t::postfix && _element_path(builder, path, _count(builder, path));
                 if (element)
                 {
                     // An element by reference (06 R4.4): its indexes now, in order, its reference, or a scalar's value,

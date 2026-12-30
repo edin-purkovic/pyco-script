@@ -113,7 +113,7 @@ namespace pyco_script
         } // namespace _evaluations
 
         static const operation_info_t OPERATIONS[] = {
-#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated) {core::text(dump_name), form_t::form, operand_types_t::operand_types, traps, _evaluations::evaluated != _evaluations::none, _evaluations::evaluated},
+#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated, destination) {core::text(dump_name), form_t::form, operand_types_t::operand_types, traps, _evaluations::evaluated != _evaluations::none, _evaluations::evaluated, destination_t::destination},
 #include "operations.inc"
 #undef PYCO_SCRIPT_OPERATION
         };
@@ -763,6 +763,12 @@ namespace pyco_script
             default:
                 return vector_shape_t::binary;
             }
+        }
+
+        bool vector_has_destination(opcode_t opcode)
+        {
+            const vector_shape_t shape = vector_shape(opcode);
+            return shape != vector_shape_t::equal && shape != vector_shape_t::reduce && opcode != opcode_t::matrix_determinant;
         }
 
         core::product_t vector_product(const program_t *program, opcode_t opcode, type_t first)

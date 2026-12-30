@@ -281,7 +281,7 @@ static const _in_place_t IN_PLACE[] = {
      "f :: function(word string) int {\n    parts := [word, word]\n    parts[1] = \"cd\"\n    return parts[0].length() + parts[1].length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument too
     // Any record (006/05 R16): a fixed array of fixed arrays of structs, and a struct that holds one.
     {"an element of a fixed array's by two indexes", TILES LOOPED("        total += GRID[i % 2][i].height\n"), 1, 0, 1},
-    {"a struct's field, then an index into it", TILES "world :: struct { name string, tiles [2][3]tile }\n\nmade_world :: function() world {\n    return world { .name = \"north\", .tiles = made_of() }\n}\n\nWORLD :: made_world()\n\n" LOOPED("        total += WORLD.tiles[i % 2][i].height\n"), 2, 0, 2}, // and `made_world`'s name
+    {"a struct's field, then an index into it", TILES "world :: struct { name string, tiles [2][3]tile }\n\nmade_world :: function() world {\n    return world { .name = \"north\", .tiles = made_of() }\n}\n\nWORLD :: made_world()\n\n" LOOPED("        total += WORLD.tiles[i % 2][i].height\n"), 2, 1, 1}, // `made_world`'s name copied into its result
     // The field of a place inside a constant, its reference loaded where it is read and not before a loop: a step's
     // presence and its receiver.
     {"a method by a step from a constant's optional, outside a loop", "room :: struct { name string, tiles [3]int }\n\nroom.at :: function(index int) int {\n    return this.tiles[index] + this.name.length()\n}\n\nhouse :: struct { number int, room ?room }\n\n"
@@ -441,6 +441,35 @@ static uint32_t _addresses(test::context_t *context, uint32_t count, bool runs)
     }
     core::destroy(&text.bytes);
     return found;
+}
+
+void a_place_that_a_row_names_twice_has_one_reference(test::context_t *context)
+{
+    // plans/008-speed 02 M6: `v = v + w` is one row whose destination is its first operand, and the reference to `v` is
+    // loaded for it once: an `address_of` for each place that a row names, never one for each time it names one.
+    struct shape_t
+    {
+        const char *what;
+        const char *row;
+        uint32_t addresses; // of `main`, optimized: one for each call's result, and the row's
+    };
+    static const shape_t NAMED[] = {
+        {"three places", "u = v + w", 6},
+        {"a vector added to where it stands", "v = v + w", 5},
+        {"doubled where it stands", "v = v + v", 4},
+        {"held between two others", "v = clamp(v, w, w)", 5},
+    };
+    for (const shape_t &shape : NAMED)
+    {
+        char text[512] = {};
+        snprintf(text, sizeof(text), "made :: function(n int) vec3 {\n    return vec3(float(n), 1.0, 2.0)\n}\n\nmain :: function() (float, float, float) {\n    u := made(1)\n    v := made(2)\n    w := made(3)\n    if u.x < v.x {\n        %s\n    }\n    return u.x, v.x, w.x\n}\n", shape.row);
+        const uint32_t addresses = opcodes_in(context, text, true, bytecode::opcode_t::address_of);
+        if (addresses != shape.addresses)
+        {
+            printf("%s: %u `address_of`, not %u\n", shape.what, addresses, shape.addresses);
+        }
+        PYCO_SCRIPT_CHECK(context, addresses == shape.addresses && runs_alike(context, text, shape.what));
+    }
 }
 
 void addresses_are_hoisted_unless_that_passes_r254(test::context_t *context)
@@ -823,6 +852,7 @@ enum class counting_t : uint32_t
     with_its_end, // `<=`
     read_between, // `t`'s add after `i`'s, and of it
     given_twice,  // `i`'s new value `t`'s too
+    given_before, // the same, where `t` stands before `i` in the header, so `i` keeps its register
 };
 
 // The first instruction of `opcode`, or the count of them.
@@ -834,6 +864,15 @@ static uint32_t _first_of(const ir::function_t *function, ir::opcode_t opcode)
         instruction++;
     }
     return instruction;
+}
+
+// `first` and the value after it, each the other's.
+static void _swap(ir::value_t *value, uint32_t first)
+{
+    if (value->_value == first || value->_value == first + 1)
+    {
+        value->_value = 2 * first + 1 - value->_value;
+    }
 }
 
 static bool _recount(ir::function_t *function, counting_t counting)
@@ -911,6 +950,38 @@ static bool _recount(ir::function_t *function, counting_t counting)
         function->arguments.data[back.first_argument + 1] = ir::value_t{counts.first_result};
         return true;
     }
+    case counting_t::given_before:
+    {
+        // The header's two parameters change places, in every row that reads them and on every edge to it.
+        const ir::block_t &block = function->blocks.data[counts.block];
+        const ir::instruction_t &branch = function->instructions.data[block.first_instruction + block.instruction_count - 1];
+        const ir::edge_t &back = function->edges.data[branch.first_edge];
+        if (branch.opcode != ir::opcode_t::branch || back.argument_count != 2)
+        {
+            return false;
+        }
+        const uint32_t first = function->blocks.data[back.target].first_parameter;
+        for (uint32_t operand = 0; operand < function->operands.count; operand++)
+        {
+            _swap(&function->operands.data[operand], first);
+        }
+        for (uint32_t argument = 0; argument < function->arguments.count; argument++)
+        {
+            _swap(&function->arguments.data[argument], first);
+        }
+        for (uint32_t edge = 0; edge < function->edges.count; edge++)
+        {
+            const ir::edge_t &into = function->edges.data[edge];
+            if (into.target == back.target)
+            {
+                const ir::value_t passed = function->arguments.data[into.first_argument];
+                function->arguments.data[into.first_argument] = function->arguments.data[into.first_argument + 1];
+                function->arguments.data[into.first_argument + 1] = passed;
+            }
+        }
+        function->arguments.data[back.first_argument] = ir::value_t{counts.first_result};
+        return true;
+    }
     }
     return false;
 }
@@ -937,20 +1008,24 @@ void a_round_is_told_by_how_its_loop_counts(test::context_t *context)
     // wrapped add of 1, its last row before the branch and read by nothing between, and `<`. Each changed alone in the
     // loop's IR, and the program run on bytecode against the IR.
     static const char TEXT[] = "counted :: function(n int) int {\n    t := 0\n    for _ in 0 ..< n { t += 3 }\n    return t\n}\n\nmain :: function() (int, int, int) {\n    return counted(0), counted(1), counted(10)\n}\n";
+    // `t` is read in the loop and not after it, so the way back's moves may stand before the round (AQ815).
+    static const char PUSHED[] = "counted :: function(n int) int {\n    t := 0\n    all := []int{}\n    for _ in 0 ..< n {\n        all.push(t)\n        t += 3\n    }\n    return if n > 0 then all[n - 1] else 7\n}\n\nmain :: function() (int, int, int) {\n    return counted(0), counted(1), counted(10)\n}\n";
     struct counted_t
     {
         const char *name;
         counting_t counting;
         uint32_t rounds;
+        const char *text = TEXT;
     };
     const counted_t COUNTED[] = {
         {"as it was built", counting_t::as_built, 1}, {"1 + i", counting_t::one_first, 1}, {"by two", counting_t::by_two, 0}, {"a checked add", counting_t::checked, 0}, {"to its end and with it", counting_t::with_its_end, 0},
         {"read between the add and the compare", counting_t::read_between, 0}, {"given to a second value too", counting_t::given_twice, 0},
+        {"a total that the loop alone reads", counting_t::as_built, 1, PUSHED}, {"the counter given to that one", counting_t::given_twice, 0, PUSHED}, {"to one that stands before it", counting_t::given_before, 0, PUSHED},
     };
     for (const counted_t &counted : COUNTED)
     {
         built_program_t built = {};
-        build_text(context->allocator, TEXT, &built);
+        build_text(context->allocator, counted.text, &built);
         PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built));
         uint32_t index = 0;
         while (index < built.ir.functions.count && !core::equal(source::text(&built.registry, built.ir.functions.data[index].name), core::text("counted")))

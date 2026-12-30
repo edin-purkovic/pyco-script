@@ -1604,10 +1604,37 @@ namespace pyco_script
         constexpr uint32_t _PROGRAMS_COUNT = bytecode::STRING_PROGRAMS;
         static_assert(bytecode::ARRAY_PROGRAMS == _PROGRAMS_COUNT && bytecode::MAP_PROGRAMS == _PROGRAMS_COUNT, "one count says a program's block, whatever its kind");
 
+        // A block that a reference for writing was made into, an array's, a map's or an interface value's, has this bit
+        // beside its count (AQ816, plans/008-speed 02 S14). The script makes no copy of it while that reference lives
+        // (05-data R43), but a host's function that it calls may, and what is written next through the reference would
+        // show there: so what the host takes of a marked block while an entry runs is made anew (`_renewed`). Nothing
+        // clears the bit, since only making a reference tells that one may live; a block without it has none.
+        constexpr uint32_t _REFERRED = 1u << 31;
+
+        static PYCO_SCRIPT_INLINE uint32_t _holders(uint32_t count)
+        {
+            return count & ~_REFERRED;
+        }
+
+        // So a count has 31 bits, and stops far under them. From _KEPT_HOLDERS on none is lowered: such a block stays
+        // for good. From _MOST_HOLDERS on none is raised either. The room between the two is for threads that count at
+        // once: a holder left uncounted has seen the second, and one that lets go and hadn't seen the first yet can't
+        // take the count under it. A program's block is past both.
+        constexpr uint32_t _KEPT_HOLDERS = 1u << 29;
+        constexpr uint32_t _MOST_HOLDERS = 1u << 30;
+        static_assert((_PROGRAMS_COUNT & _MOST_HOLDERS) != 0, "a program's block is never counted");
+
+        // Whether a block's count says one holder: each counted block has one, so none of the bits that say more is
+        // set. Such a question of bits alone, as each here is, leaves the mark out at no cost.
+        static PYCO_SCRIPT_INLINE bool _is_one(uint32_t count)
+        {
+            return (count & (_REFERRED - 2)) == 0;
+        }
+
         // One holder more. It needs no order: who raises a count copies a value that holds the block already.
         static PYCO_SCRIPT_INLINE void _raise_count(uint32_t *count)
         {
-            if (core::load_relaxed(count) != _PROGRAMS_COUNT)
+            if ((core::load_relaxed(count) & _MOST_HOLDERS) == 0)
             {
                 PYCO_SCRIPT_UNUSED(core::add_relaxed(count, 1));
             }
@@ -1617,19 +1644,28 @@ namespace pyco_script
         // last holder writes no count, since no other thread has a value to raise or lower it by.
         static PYCO_SCRIPT_INLINE bool _drop_count(uint32_t *count)
         {
-            uint32_t holders = core::load_acquire(count);
-            if (holders == _PROGRAMS_COUNT)
+            const uint32_t held = core::load_acquire(count);
+            if (_is_one(held))
             {
-                return false;
+                return true;
             }
-            return holders == 1 || core::subtract_ordered(count, 1) == 1;
+            return (held & (_KEPT_HOLDERS | _MOST_HOLDERS)) == 0 && _is_one(core::subtract_ordered(count, 1));
         }
 
         // Whether one value alone holds the block, which may then be written in place: what every other holder read of
         // it before it let go comes before that write.
         static PYCO_SCRIPT_INLINE bool _held_alone(const uint32_t *count)
         {
-            return core::load_acquire(count) == 1;
+            return _is_one(core::load_acquire(count));
+        }
+
+        // A reference for writing is made into the block, which one value alone holds.
+        static PYCO_SCRIPT_INLINE void _refer(uint32_t *count)
+        {
+            if (core::load_relaxed(count) != (_REFERRED | 1))
+            {
+                core::store_relaxed(count, _REFERRED | 1);
+            }
         }
 
         static void _retain_text(uint64_t word)
@@ -1666,6 +1702,7 @@ namespace pyco_script
             retain,
             release,
             translate, // a struct constant's string and array indexes to the program's headers
+            renew,     // a value counted already: each marked block that another holds too made anew, with all in it
         };
 
         // ---- arrays (plans/005-data 06 R1, R3, R5) ------------------------------------------------------------------
@@ -1715,12 +1752,23 @@ namespace pyco_script
             case _counting_t::release:
                 _release_text(context, word);
                 break;
+            case _counting_t::renew:
+                break; // no reference is made into a string
             case _counting_t::translate:
                 // A constant's word: 0 the empty string, as a run's is, else its index plus 1 (rule 1, 06-2b).
                 _set_word(at, word == 0 ? 0 : reinterpret_cast<uintptr_t>(bytecode::string(context->program, static_cast<uint32_t>(word - 1))));
                 break;
             }
         }
+
+        // Whether a block is made anew for the value that holds it: marked, and another's too.
+        static bool _is_renewed(const uint32_t *count)
+        {
+            const uint32_t held = core::load_acquire(count);
+            return (held & _REFERRED) != 0 && !_is_one(held) && held != _PROGRAMS_COUNT;
+        }
+
+        static bytecode::array_header_t *_renewed_array(const context_t *context, uint8_t *at);
 
         // An array's word at `at`, counted as `counting` says (06 R3): a program's array, or the empty one, never; a
         // slice released to 0 frees its header and releases its owner (owners never chain). A storage released to 0
@@ -1745,6 +1793,10 @@ namespace pyco_script
             {
                 _raise_count(&header->count);
                 return nullptr;
+            }
+            if (counting == _counting_t::renew)
+            {
+                return _is_renewed(&header->count) ? _renewed_array(context, at) : nullptr;
             }
             if (!_drop_count(&header->count))
             {
@@ -1820,6 +1872,8 @@ namespace pyco_script
             _counted_free(context, bytes, block, static_cast<size_t>(bytes));
         }
 
+        static bytecode::interface_block_t *_renewed_interface(const context_t *context, uint8_t *at);
+
         // An interface slot's block word at `at`, the slot's first, counted as `counting` says (R2, R7): a zero slot's
         // never; a block released to 0 whose held value is counted is returned, its value still to release, then it to
         // free; any other is freed here. Null otherwise. A constant's interface slot is zero, as an absent optional's
@@ -1837,6 +1891,10 @@ namespace pyco_script
             {
                 _raise_count(&block->count);
                 return nullptr;
+            }
+            if (counting == _counting_t::renew)
+            {
+                return _is_renewed(&block->count) ? _renewed_interface(context, at) : nullptr;
             }
             if (!_drop_count(&block->count))
             {
@@ -1864,6 +1922,8 @@ namespace pyco_script
             return _element_counted(verified, header->key) || _element_counted(verified, header->value);
         }
 
+        static bytecode::map_header_t *_renewed_map(const context_t *context, uint8_t *at);
+
         // A map's word at `at`, counted as `counting` says: a program's map, or the empty one, never; a block released
         // to 0 whose keys or values are counted and that has live entries is returned, its entries still to release,
         // then it to free; any other is freed here. Null otherwise.
@@ -1885,6 +1945,10 @@ namespace pyco_script
             {
                 _raise_count(&header->count);
                 return nullptr;
+            }
+            if (counting == _counting_t::renew)
+            {
+                return _is_renewed(&header->count) ? _renewed_map(context, at) : nullptr;
             }
             if (!_drop_count(&header->count))
             {
@@ -2271,6 +2335,18 @@ namespace pyco_script
         constexpr uint32_t _COUNT_WALK = 2 * bytecode::RECORD_DEPTH_MAXIMUM + 1; // the equality walk's fixed entries
         static_assert(sizeof(_count_entry_t) == 16, "a walk entry of 16 bytes");
 
+        // The map queued after this one, by its header's spare words, 0 but in the walk's queue, and what stands there
+        // now.
+        static bytecode::map_header_t *_next_queued(bytecode::map_header_t *map, const bytecode::map_header_t *next)
+        {
+            static_assert(sizeof(map->reserved) == sizeof(uint64_t), "a block's address");
+            uint64_t queued = 0;
+            const uint64_t put = reinterpret_cast<uintptr_t>(next);
+            memcpy(&queued, map->reserved, sizeof(queued));
+            memcpy(map->reserved, &put, sizeof(put));
+            return reinterpret_cast<bytecode::map_header_t *>(static_cast<uintptr_t>(queued));
+        }
+
         // The counts a record holds, walked from `first`: its counted fields as `==` walks a record, an optional's
         // value whatever its presence, an empty one's holding none, an enum's case's payload by its tag, and a
         // storage's elements when its last count is released. A storage whose last count a walk releases is not walked
@@ -2278,6 +2354,9 @@ namespace pyco_script
         // record's walk, its elements each walked as a record and the storage then freed (06 R25): so the stack holds
         // one record's nesting, a dynamic array a leaf word, and a tree of any depth is released flat, in time its
         // storages bound.
+        //
+        // A value renewed is walked the same way: each block made anew is queued as one released is, by the same words,
+        // which are its own until it is walked, and stays once it is.
         //
         // The charging VM owes each turn at a record that is not one counted word itself (AQ517): an optional's, an
         // enum's, and each field's of a struct or a fixed array, the uncounted ones passed too, and the turn that ends
@@ -2292,7 +2371,7 @@ namespace pyco_script
             bytecode::array_header_t *queue = nullptr;   // the storages released, each to walk and free
             bytecode::array_header_t *storage = nullptr; // the one whose elements are being walked
             uint32_t next = 0;                           // its next element
-            // The maps released likewise (005/07), queued through their `seed` word, free then; the one whose
+            // The maps released likewise (005/07), queued through their spare words (`_next_queued`); the one whose
             // entries are being walked, and its next part, twice an entry plus 1 for its value.
             bytecode::map_header_t *map_queue = nullptr;
             bytecode::map_header_t *map = nullptr;
@@ -2329,11 +2408,11 @@ namespace pyco_script
                         walk[depth++] = {.at = storage->elements + which * _stride(verified, storage->element), .type = storage->element - bytecode::RECORD_BASE, .next = 0};
                         continue;
                     }
-                    if (storage != nullptr)
+                    if (storage != nullptr && counting == _counting_t::release)
                     {
                         _free_storage(context, storage); // its `owner` null again, as a storage's is
-                        storage = nullptr;
                     }
+                    storage = nullptr;
                     if (queue != nullptr)
                     {
                         storage = queue;
@@ -2358,11 +2437,11 @@ namespace pyco_script
                     {
                         continue;
                     }
-                    if (map != nullptr)
+                    if (map != nullptr && counting == _counting_t::release)
                     {
                         _free_map(context, map);
-                        map = nullptr;
                     }
+                    map = nullptr;
                     // A block's held value, walked once as a record, then the block freed; then the next queued.
                     if (block != nullptr && !block_walked)
                     {
@@ -2370,15 +2449,16 @@ namespace pyco_script
                         walk[depth++] = {.at = reinterpret_cast<uint8_t *>(block) + bytecode::INTERFACE_VALUE_OFFSET, .type = block->held - bytecode::RECORD_BASE, .next = 0};
                         continue;
                     }
-                    if (block != nullptr)
+                    if (block != nullptr && counting == _counting_t::release)
                     {
                         _free_interface(context, block);
-                        block = nullptr;
                     }
+                    block = nullptr;
                     if (block_queue != nullptr)
                     {
                         block = block_queue;
                         block_queue = block->next;
+                        block->next = nullptr;
                         block_walked = false;
                         continue;
                     }
@@ -2388,7 +2468,7 @@ namespace pyco_script
                         return;
                     }
                     map = map_queue;
-                    map_queue = reinterpret_cast<bytecode::map_header_t *>(static_cast<uintptr_t>(map->seed));
+                    map_queue = _next_queued(map, nullptr);
                     part = 0;
                     continue;
                 }
@@ -2427,12 +2507,12 @@ namespace pyco_script
                 }
                 case bytecode::record_kind_t::map:
                 {
-                    // A block released to 0 with counted entries, queued through its seed word; `_count_map` has freed
-                    // any other.
+                    // A block released to 0 with counted entries, queued through its spare words; `_count_map` has
+                    // freed any other.
                     bytecode::map_header_t *released = _count_map(context, top.at, counting);
                     if (released != nullptr)
                     {
-                        released->seed = reinterpret_cast<uintptr_t>(map_queue);
+                        PYCO_SCRIPT_UNUSED(_next_queued(released, map_queue));
                         map_queue = released;
                     }
                     depth--;
@@ -2758,6 +2838,92 @@ namespace pyco_script
             _release_array(context, slot);
             _set_word(slot, reinterpret_cast<uintptr_t>(made));
             return made;
+        }
+
+        // ---- what a host's function takes of a marked block (AQ816) -------------------------------------------------
+        //
+        // Each makes the block that the slot at `at` holds anew, whole, with a count of its own for all in it, and lets
+        // go of the old one: the walk goes on in what it returns, null where nothing in it is counted. An allocator
+        // that refuses leaves the slot as it was, counted, and says so in the context's `refused`.
+
+        static bool _is_refused(const context_t *context, const void *made)
+        {
+            *context->refused = *context->refused || made == nullptr;
+            return made == nullptr;
+        }
+
+        static bytecode::array_header_t *_renewed_array(const context_t *context, uint8_t *at)
+        {
+            const bytecode::array_header_t *header = _array(_word_at(at)); // a storage of its own, as every marked one is
+            const uint32_t element = header->element;
+            const uint32_t length = header->length;
+            bytecode::array_header_t *made = _new_storage(context, element, length, length);
+            if (_is_refused(context, made))
+            {
+                return nullptr;
+            }
+            memcpy(made->elements, header->elements, static_cast<size_t>(length * _stride(context->program, element)));
+            _count_elements(context, element, made->elements, length, _counting_t::retain);
+            _release_array(context, at);
+            _set_word(at, reinterpret_cast<uintptr_t>(made));
+            return _element_counted(context->program, element) && length > 0 ? made : nullptr;
+        }
+
+        static bytecode::map_header_t *_renewed_map(const context_t *context, uint8_t *at)
+        {
+            const bytecode::map_header_t *header = _map(_word_at(at));
+            const uint64_t bytes = _map_block_bytes(header->capacity, header->entry_bytes, header->index_bits);
+            auto *made = static_cast<bytecode::map_header_t *>(_counted_allocate(context, PYCO_SCRIPT_VM_MAP_COUNT(header->capacity, header->key, header->value), static_cast<size_t>(bytes)));
+            if (_is_refused(context, made))
+            {
+                return nullptr;
+            }
+            // Its entries and its index as they stand; its count alone may be another thread's to change meanwhile.
+            memcpy(reinterpret_cast<uint8_t *>(made) + sizeof(made->count), reinterpret_cast<const uint8_t *>(header) + sizeof(header->count), static_cast<size_t>(bytes - sizeof(made->count)));
+            made->count = 1;
+            made->made_at = 0;
+            const bool counted = _map_parts_counted(context->program, made) && made->length > 0;
+            for (uint32_t which = 0; which < made->used && counted; which++)
+            {
+                uint8_t *entry = _map_entry(made, which);
+                if (_stored_hash(entry) != bytecode::MAP_DEAD)
+                {
+                    _count_elements(context, made->key, _entry_key(entry), 1, _counting_t::retain);
+                    _count_elements(context, made->value, _entry_value(made, entry), 1, _counting_t::retain);
+                }
+            }
+            _release_map(context, at);
+            _set_word(at, reinterpret_cast<uintptr_t>(made));
+            return counted ? made : nullptr;
+        }
+
+        static bytecode::interface_block_t *_renewed_interface(const context_t *context, uint8_t *at)
+        {
+            if (_is_refused(context, _unique_interface(context, at) ? at : nullptr))
+            {
+                return nullptr;
+            }
+            auto *made = reinterpret_cast<bytecode::interface_block_t *>(static_cast<uintptr_t>(_word_at(at)));
+            return _element_counted(context->program, made->held) ? made : nullptr;
+        }
+
+        // The `count` values of `type` at `at`, each counted already, held apart from what the script may write through
+        // a reference that it has (AQ816). False when the context's allocator refuses, each then still a whole value
+        // that is counted once. Outside every entry no reference lives, and nothing is asked. What is made anew is
+        // `allocator`'s, the one that the value will go back to.
+        static bool _renew(context_t *context, uint32_t type, uint8_t *at, uint32_t count, const allocator_t *allocator)
+        {
+            bool refused = false;
+            if (context->entry != nullptr && _element_counted(context->program, type))
+            {
+                const allocator_t *standing = context->run_allocator;
+                context->run_allocator = allocator;
+                context->refused = &refused;
+                _count_elements(context, type, at, count, _counting_t::renew);
+                context->refused = nullptr;
+                context->run_allocator = standing;
+            }
+            return !refused;
         }
 
 #if PYCO_SCRIPT_VM_CHARGING
@@ -3632,6 +3798,10 @@ namespace pyco_script
                 {
                     return bytecode::trap_t::index_out_of_bounds;
                 }
+                if (row == opcode_t::map_value_element_mutable)
+                {
+                    _refer(&_map(word)->count);
+                }
                 *place = reinterpret_cast<uint64_t>(_entry_value(_map(word), entry));
                 return bytecode::trap_t::none;
             }
@@ -3663,6 +3833,7 @@ namespace pyco_script
                 {
                     return bytecode::trap_t::out_of_memory;
                 }
+                _refer(&header->count);
                 PYCO_SCRIPT_VM_FAR_ELEMENT(header, size, header->elements + index * size)
                 *place = reinterpret_cast<uint64_t>(header->elements + index * size);
                 return bytecode::trap_t::none;
@@ -3704,6 +3875,10 @@ namespace pyco_script
                     if (header == nullptr)
                     {
                         return false;
+                    }
+                    if (writable)
+                    {
+                        _refer(&header->count);
                     }
                     made.address = header->elements;
                 }
@@ -7848,6 +8023,10 @@ namespace pyco_script
                 }
                 memcpy(&held, slot, sizeof(held));
             }
+            if (writes)
+            {
+                _refer(&held.block->count); // `this` is a reference into it until the member returns
+            }
             uint32_t entered = held.table[(pc[1] >> 8) & 0xFF];
             const bytecode::callee_t &callee = bytecode::callee(context->program, entered);
             PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(callee.counted_bytes / 8, CHARGES.frame_word), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
@@ -8955,15 +9134,18 @@ namespace pyco_script
             return room;
         }
 
-        bool hold_counted(context_t *context, const bytecode::verified_program_t *program, uint32_t record, const uint8_t *at)
+        bool hold_counted(context_t *context, const bytecode::verified_program_t *program, uint32_t record, const uint8_t *at, uint8_t *to)
         {
             const _making_t standing = _begin_making(context, program);
             uint8_t *held = _kept_bytes(context, record);
             if (held != nullptr)
             {
-                memcpy(held, at, static_cast<size_t>(bytecode::record_layout(program, record).size));
+                const size_t size = static_cast<size_t>(bytecode::record_layout(program, record).size);
+                memcpy(held, at, size);
                 _count_record(context, record, held, _counting_t::retain);
                 context->made[context->made_count - 1].allocator = context->allocator; // the host's own values', which may go before it
+                held = _renew(context, bytecode::RECORD_BASE + record, held, 1, context->allocator) ? held : nullptr;
+                memmove(to, held == nullptr ? to : held, size);
             }
             _end_making(context, standing);
             return held != nullptr;
@@ -9009,6 +9191,7 @@ namespace pyco_script
                 {
                     memcpy(made, value.address, value.size);
                     _count_record(context, place.record, made, _counting_t::retain);
+                    made = _renew(context, bytecode::RECORD_BASE + place.record, made, 1, PYCO_SCRIPT_VM_RUN_ALLOCATOR) ? made : nullptr;
                 }
                 return made;
             }
@@ -9023,6 +9206,7 @@ namespace pyco_script
                 PYCO_SCRIPT_VM_OWED_BEFORE(owed)
                 _count_elements(context, element, made, span.length, _counting_t::retain);
                 PYCO_SCRIPT_VM_OWED_CHARGED(owed, element)
+                made = _renew(context, element, made, span.length, PYCO_SCRIPT_VM_RUN_ALLOCATOR) ? made : nullptr;
             }
             return made;
         }
@@ -9085,7 +9269,7 @@ namespace pyco_script
             }
             memcpy(own, at, row.size);
             _count_record(context, row.record, own, _counting_t::retain);
-            return true;
+            return _renew(context, bytecode::RECORD_BASE + row.record, own, 1, context->allocator);
         }
 
         // The entry's own copies, at `own`, below its frame's memory until it ends: each struct, string, array and map
@@ -9144,6 +9328,10 @@ namespace pyco_script
                         // Its last count may be this one, of a block the context's allocator gave the host (T1).
                         _count_record(context, place.record, own, _counting_t::retain);
                         context->made[context->made_count++] = {.word = reinterpret_cast<uintptr_t>(own), .kind = made_kind_t::value, .holds = false, .size = place.record, .program = verified, .allocator = context->allocator};
+                        if (!_renew(context, bytecode::RECORD_BASE + place.record, own, 1, context->allocator))
+                        {
+                            return false;
+                        }
                     }
                     *from = reinterpret_cast<uintptr_t>(own);
                 }
@@ -10040,7 +10228,7 @@ namespace pyco_script
         {
             uint32_t count = 0;
             memcpy(&count, reinterpret_cast<const void *>(static_cast<uintptr_t>(word)), sizeof(count));
-            return count;
+            return count == _PROGRAMS_COUNT ? count : _holders(count);
         }
 
         // A block entered once, however many hold it, where it may hold others. False when an allocator refuses.
@@ -10423,6 +10611,15 @@ namespace pyco_script
             _count_record(&standing, record, at, _counting_t::retain);
         }
 
+        bool renew_value(context_t *context, const bytecode::verified_program_t *program, uint32_t record, uint8_t *at)
+        {
+            const bytecode::verified_program_t *standing = context->program;
+            context->program = program;
+            const bool made = _renew(context, bytecode::RECORD_BASE + record, at, 1, context->allocator);
+            context->program = standing;
+            return made;
+        }
+
         void release_value(context_t *context, const bytecode::verified_program_t *program, uint32_t record, uint8_t *at)
         {
             const _making_t standing = {.program = context->program, .run_allocator = context->run_allocator};
@@ -10602,7 +10799,7 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(bytecode::settle_value(verified, element, made->elements + index * size)); // found whole above
             }
             _count_elements(context, type, made->elements, static_cast<uint32_t>(count), _counting_t::retain);
-            if (!_hold_made(context, standing, reinterpret_cast<uintptr_t>(made), made_kind_t::array))
+            if (!_hold_made(context, standing, reinterpret_cast<uintptr_t>(made), made_kind_t::array) || !_renew(context, type, made->elements, static_cast<uint32_t>(count), PYCO_SCRIPT_VM_RUN_ALLOCATOR))
             {
                 return false;
             }
@@ -10623,6 +10820,25 @@ namespace pyco_script
         static uint64_t _part_operand(uint32_t type, const uint8_t *at)
         {
             return type < bytecode::TYPE_COUNT ? _load_field(at, static_cast<uint8_t>(type)) : reinterpret_cast<uintptr_t>(at);
+        }
+
+        // What a map that a host makes has taken: its entry of `key`, or where it is a copy of another map, null, each.
+        static bool _renew_entries(context_t *context, bytecode::map_header_t *header, const uint8_t *key)
+        {
+            if (context->entry == nullptr || !_element_counted(context->program, header->value))
+            {
+                return true; // a key is of a type with an order or a hash, which none that is written by reference has
+            }
+            const uint64_t word = reinterpret_cast<uintptr_t>(header);
+            const uint32_t first = key == nullptr ? 0 : _map_entry_of(context, word, header->key, key);
+            const uint32_t end = key == nullptr ? header->used : first + 1;
+            bool made = true;
+            for (uint32_t which = first; which < end && made; which++)
+            {
+                uint8_t *entry = _map_entry(header, which);
+                made = _stored_hash(entry) == bytecode::MAP_DEAD || _renew(context, header->value, _entry_value(header, entry), 1, PYCO_SCRIPT_VM_RUN_ALLOCATOR);
+            }
+            return made;
         }
 
         static bool _inserted_entry(context_t *context, const _making_t &standing, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word)
@@ -10670,7 +10886,7 @@ namespace pyco_script
             }
             _map(slot)->made_at = own ? held : context->made_count; // a map no one else holds yet
             *word = slot;
-            return true;
+            return _renew_entries(context, _map(slot), own ? key : nullptr);
         }
 
         bool insert_entry(context_t *context, const bytecode::verified_program_t *program, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word)
@@ -10712,7 +10928,13 @@ namespace pyco_script
             {
                 return;
             }
-            if (!store_value(call->context, place->form, reinterpret_cast<uint8_t *>(arguments_of(call)[place->at]), value))
+            const stored_t stored = store_value(call->context, place->form, reinterpret_cast<uint8_t *>(arguments_of(call)[place->at]), value);
+            if (stored == stored_t::refused)
+            {
+                call->raised = call->raised == 0 ? RAISED_OUT_OF_MEMORY : call->raised;
+                return;
+            }
+            if (stored == stored_t::wrong)
             {
                 breach(call->context, bytecode::value_holds(call->context->program, place->form, value) ? breach_t::anothers_result : breach_t::wrong_result, index);
                 return;
@@ -10720,18 +10942,18 @@ namespace pyco_script
             call->given[index / 64] |= uint64_t{1} << (index % 64);
         }
 
-        bool store_value(context_t *context, uint32_t form, uint8_t *to, const uint8_t *value)
+        stored_t store_value(context_t *context, uint32_t form, uint8_t *to, const uint8_t *value)
         {
             // Held to its form before a count of it is taken: a tag picks what is counted.
             uint32_t type = bytecode::form_type(bytecode::program(context->program), form);
             bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
             if (!bytecode::value_holds(context->program, form, value) || is_anothers(context->program, type, value, &kind))
             {
-                return false;
+                return stored_t::wrong;
             }
             _put_part(context, type, to, value, true);
             PYCO_SCRIPT_UNUSED(bytecode::settle_value(context->program, form, to));
-            return true;
+            return _renew(context, type, to, 1, PYCO_SCRIPT_VM_RUN_ALLOCATOR) ? stored_t::stored : stored_t::refused;
         }
 
         bool own_elements(context_t *context, uint32_t form, uint8_t *slot, uint8_t **elements)
@@ -10740,6 +10962,10 @@ namespace pyco_script
             uint32_t length = _array_length(_word_at(slot));
             uint32_t element = bytecode::record(program, bytecode::form_type(program, form) - bytecode::RECORD_BASE).fields.data[0];
             bytecode::array_header_t *own = length == 0 ? nullptr : _unique(context, slot, element, length);
+            if (own != nullptr)
+            {
+                _refer(&own->count); // the host's function writes through it until it returns
+            }
             *elements = own == nullptr ? nullptr : own->elements;
             return length == 0 || own != nullptr;
         }

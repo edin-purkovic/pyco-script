@@ -358,6 +358,7 @@ namespace pyco_script
             // the scratch of its sorts, equality walks and text writer; the entry's own, or the context's. The stacks,
             // the frames' memory and a trap's message stay the context's.
             const allocator_t *run_allocator;
+            bool *refused; // of what a host's function takes being made anew (`renew_value`): one was refused; else null
             uint32_t recursion_limit;
             uint64_t step_budget;
             bool relocate_at_every_call;
@@ -515,10 +516,11 @@ namespace pyco_script
         // any depth; false too when the context's allocator gives no memory to look.
         bool is_reached(const context_t *context, const bytecode::verified_program_t *program, const elements_t &elements, const uint8_t *from, const uint8_t *to);
         // The function in progress has its own copy, `size` bytes at `at` until it returns, of a value it was lent,
-        // whose counts are the script's; and one count more of all that stands in a value of `record`, given back once
-        // that function has returned. False when the context's allocator refuses.
+        // whose counts are the script's; and one count more of all that stands in the value of `record` at `at`, which
+        // is written at `to` as it is then held, given back once that function has returned. False when the context's
+        // allocator refuses, nothing then written.
         [[nodiscard]] bool note_copy(context_t *context, const void *at, uint32_t size);
-        [[nodiscard]] bool hold_counted(context_t *context, const bytecode::verified_program_t *program, uint32_t record, const uint8_t *at);
+        [[nodiscard]] bool hold_counted(context_t *context, const bytecode::verified_program_t *program, uint32_t record, const uint8_t *at, uint8_t *to);
         // How each string, array, map and interface value in what an entry is lent for writing is held, by what its
         // host says of it: `right`, or how the first that isn't is, its argument in `*index` and what it is in `*kind`.
         held_t held_by(const context_t *context, const bytecode::verified_program_t *program, const bytecode::entry_callee_t &callee, const given_t &given, uint32_t *index, bytecode::record_kind_t *kind);
@@ -527,6 +529,10 @@ namespace pyco_script
         // A value of `record` of the host's own: each block that stands in it counted once more, or let go to the
         // context's allocator, whichever entry runs, its bytes then zero (03-3).
         void retain_value(const bytecode::verified_program_t *program, uint32_t record, uint8_t *at);
+        // The same value held apart from what the script that runs may still write (AQ816): an array, a map or an
+        // interface's value that it has a reference for writing into, with all that stands in it, is made anew, by the
+        // context's allocator. Outside every entry nothing is. False when the allocator refuses, the value whole still.
+        [[nodiscard]] bool renew_value(context_t *context, const bytecode::verified_program_t *program, uint32_t record, uint8_t *at);
         void release_value(context_t *context, const bytecode::verified_program_t *program, uint32_t record, uint8_t *at);
         // A struct constant written at `at`, whose strings, arrays and maps are the program's and count nothing.
         void write_constant(const bytecode::verified_program_t *program, uint32_t constant, uint8_t *at);
@@ -591,8 +597,15 @@ namespace pyco_script
         void give_scalar(host_call_t *call, uint32_t index, uint64_t bits);
         void give_record(host_call_t *call, uint32_t index, const uint8_t *value);
         // A value of `form` written over the one at `to`, lent for writing: what it holds counted, then what `to` held
-        // released. False, and nothing written, for one its type does not hold.
-        [[nodiscard]] bool store_value(context_t *context, uint32_t form, uint8_t *to, const uint8_t *value);
+        // released: `wrong`, and nothing written, for one its type does not hold; `refused` where the run's allocator
+        // gives no memory to hold it apart from what the script may write (`renew_value`).
+        enum class stored_t : uint8_t
+        {
+            stored = 0,
+            wrong,
+            refused,
+        };
+        [[nodiscard]] stored_t store_value(context_t *context, uint32_t form, uint8_t *to, const uint8_t *value);
         // The array at `slot`, lent for writing, its elements its own, so a write reaches no other holder: `*elements`
         // their address, null for an empty array. False when the allocator refuses, the array as it was.
         [[nodiscard]] bool own_elements(context_t *context, uint32_t form, uint8_t *slot, uint8_t **elements);

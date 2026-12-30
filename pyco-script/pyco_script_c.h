@@ -912,8 +912,8 @@ extern "C"
     // **What an entry was lent by `&` or `&mutable` stays as it is until it has returned.** So where a script calls a
     // function of the host's, `despawn`, on the very state it runs on, those three refuse there, and the host lets the
     // state go once the entry has ended. What the script lent to that function by `&mutable` is written by its
-    // argument. `pyco_script_initialize_value`, `pyco_script_take` and what `pyco_script_copy` writes ask for no
-    // context, so there the host sees to it itself.
+    // argument. `pyco_script_initialize_value`, `pyco_script_take` and `pyco_script_copy` don't ask what stands where
+    // they write, so there the host sees to it itself.
     //
     // Each answers false, with the reason in `*why`, where the program has no such type, where `size` isn't its size,
     // or where a value holds a byte its type has no value for; nothing is written then. Nor does one take a value of
@@ -937,8 +937,10 @@ extern "C"
     bool pyco_script_initialize_value(const pyco_script_program_t *program, pyco_script_host_type_t type, void *value, uint32_t size, pyco_script_reason_t *why);
     // A value of the host's own beside another, **for memory that holds nothing yet:** what a result or a value made
     // for an entry gives is kept by it, past the entry that ends their time. No string or array in it is made again:
-    // the two share each until one is written.
-    bool pyco_script_copy(const pyco_script_program_t *program, pyco_script_host_type_t type, void *to, const void *from, uint32_t size, pyco_script_reason_t *why);
+    // the two share each until one is written. In a function that a script calls, an array, a map or an interface's
+    // value that the script may be writing in just then is made anew, so what is kept of a state that runs stays as it
+    // is; `context` is the one it runs on. False as well where that context's allocator refuses.
+    bool pyco_script_copy(pyco_script_context_t *context, const pyco_script_program_t *program, pyco_script_host_type_t type, void *to, const void *from, uint32_t size, pyco_script_reason_t *why);
     // The same over a value of the host's own, whose strings, arrays and maps go back; right too where `from` is `to`
     // or stands in what it holds. False as well where the context's allocator refuses.
     bool pyco_script_assign_value(pyco_script_context_t *context, const pyco_script_program_t *program, pyco_script_host_type_t type, void *to, const void *from, uint32_t size, pyco_script_reason_t *why);

@@ -64,6 +64,23 @@ static bool _write_elements(core::string_builder_t *out, uint32_t count)
     return written && core::append(out, core::text("    return t\n}\n")) && core::append_byte(out, '\0');
 }
 
+// `count` variables of a struct, each a copy of the one before it, and one of its fields swapped with it by a third: a
+// copy's source is where the copy before it stands, and each is asked of every write between (008/02 M9).
+static bool _write_chain(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("spot :: struct { u int, v int }\n\npair :: struct { a spot, b spot }\n\nmoved :: function(&mutable first pair) int {\n    p0 := first\n"));
+    for (uint32_t index = 1; index < count && written; index++)
+    {
+        const char *const parts[] = {"    p", " := p", "\n    k", " := p", ".a\n    p", ".a = p", ".b\n    p", ".b = k", "\n"};
+        const uint32_t numbers[] = {index, index - 1, index, index, index, index, index, index};
+        for (uint32_t part = 0; part < PYCO_SCRIPT_COUNT_OF(parts) && written; part++)
+        {
+            written = core::append(out, core::text(parts[part])) && (part == PYCO_SCRIPT_COUNT_OF(numbers) || core::append_unsigned(out, numbers[part]));
+        }
+    }
+    return written && core::append(out, core::text("    first = p")) && core::append_unsigned(out, count - 1) && core::append(out, core::text("\n    return first.a.u\n}\n")) && core::append_byte(out, '\0');
+}
+
 // `count` products of a parameter, and then the same again: more than the registers hold would be kept (008/02 S7).
 static bool _write_repeated(core::string_builder_t *out, uint32_t count)
 {
@@ -180,35 +197,42 @@ void verifying_a_loop_of_breaks_scales_linearly(test::context_t *context)
 
 void optimizing_an_else_if_chain_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on an else if chain", "the control_flow pass on an else if chain", "the copies pass on an else if chain", "the numbering pass on an else if chain", "the dead_code pass on an else if chain"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on an else if chain", "the control_flow pass on an else if chain", "the copies pass on an else if chain", "the numbering pass on an else if chain", "the forwarding pass on an else if chain", "the dead_code pass on an else if chain"};
     _measured_t measured = {.write = _write_else_ifs, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 
 void optimizing_a_loop_of_breaks_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on a loop of breaks", "the control_flow pass on a loop of breaks", "the copies pass on a loop of breaks", "the numbering pass on a loop of breaks", "the dead_code pass on a loop of breaks"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on a loop of breaks", "the control_flow pass on a loop of breaks", "the copies pass on a loop of breaks", "the numbering pass on a loop of breaks", "the forwarding pass on a loop of breaks", "the dead_code pass on a loop of breaks"};
     _measured_t measured = {.write = _write_breaks, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 
 void optimizing_deciding_ifs_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on deciding ifs", "the control_flow pass on deciding ifs", "the copies pass on deciding ifs", "the numbering pass on deciding ifs", "the dead_code pass on deciding ifs"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on deciding ifs", "the control_flow pass on deciding ifs", "the copies pass on deciding ifs", "the numbering pass on deciding ifs", "the forwarding pass on deciding ifs", "the dead_code pass on deciding ifs"};
     _measured_t measured = {.write = _write_deciding_ifs, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 
 void optimizing_many_elements_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on many elements", "the control_flow pass on many elements", "the copies pass on many elements", "the numbering pass on many elements", "the dead_code pass on many elements"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on many elements", "the control_flow pass on many elements", "the copies pass on many elements", "the numbering pass on many elements", "the forwarding pass on many elements", "the dead_code pass on many elements"};
     _measured_t measured = {.write = _write_elements, .passes = true};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 40000));
+}
+
+void optimizing_a_chain_of_copies_scales_linearly(test::context_t *context)
+{
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on a chain of copies", "the control_flow pass on a chain of copies", "the copies pass on a chain of copies", "the numbering pass on a chain of copies", "the forwarding pass on a chain of copies", "the dead_code pass on a chain of copies"};
+    _measured_t measured = {.write = _write_chain, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 40000));
 }
 
 void optimizing_what_is_repeated_far_away_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on what is repeated far away", "the control_flow pass on what is repeated far away", "the copies pass on what is repeated far away", "the numbering pass on what is repeated far away", "the dead_code pass on what is repeated far away"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on what is repeated far away", "the control_flow pass on what is repeated far away", "the copies pass on what is repeated far away", "the numbering pass on what is repeated far away", "the forwarding pass on what is repeated far away", "the dead_code pass on what is repeated far away"};
     _measured_t measured = {.write = _write_repeated, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }

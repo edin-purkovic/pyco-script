@@ -392,6 +392,63 @@ core::view_t<const ir::function_t> plain_forms(const built_program_t *built)
     return {.data = whole ? built->plain.data : nullptr, .count = whole ? built->plain_count : 0};
 }
 
+uint32_t count_operations(const built_program_t *built, const char *name, ir::opcode_t opcode)
+{
+    uint32_t found = 0;
+    for (uint32_t index = 0; index < built->ir.functions.count; index++)
+    {
+        const ir::function_t &function = built->ir.functions.data[index];
+        for (uint32_t instruction = 0; instruction < function.instructions.count && core::equal(source::text(&built->registry, function.name), core::text(name)); instruction++)
+        {
+            found += function.instructions.data[instruction].opcode == opcode ? 1 : 0;
+        }
+    }
+    return found;
+}
+
+void check_shapes(test::context_t *context, const shaped_program_t &program, core::view_t<const pass_shape_t> shapes, ir::pass_t pass)
+{
+    for (uint32_t index = 0; index < shapes.count; index++)
+    {
+        const pass_shape_t &shape = shapes.data[index];
+        const bool own = shape.function[0] == 'o';
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        const char *const parts[] = {program.head, own ? program.lent : shape.body, program.middle, own ? shape.body : program.own, program.end};
+        bool written = true;
+        for (const char *part : parts)
+        {
+            written = written && core::append(&text, core::text(part));
+        }
+        PYCO_SCRIPT_REQUIRE(context, written && core::append_byte(&text, '\0'));
+        for (uint32_t without = 0; without < 2; without++)
+        {
+            built_program_t built = {};
+            build_text(context->allocator, text.bytes.data, &built);
+            const uint32_t found = built.built && optimize_program(&built, without << static_cast<uint32_t>(pass)) ? count_operations(&built, shape.function, shape.counted) : UINT32_MAX;
+            const uint32_t expected = without == 0 ? shape.with : shape.without;
+            if (found != expected)
+            {
+                const core::string_view_t name = ir::pass_name(pass);
+                printf("%s, %s the %.*s pass: %u, not %u: %.*s\n", shape.what, without == 0 ? "with" : "without", static_cast<int>(name.length), name.data, found, expected, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+            }
+            PYCO_SCRIPT_CHECK_EQUAL(context, found, expected);
+            destroy(&built);
+        }
+        built_program_t built = {};
+        core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+        build_text(context->allocator, text.bytes.data, &built);
+        const bool alike = built.built && optimizes_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference);
+        if (!alike)
+        {
+            printf("%s: %.*s\n", shape.what, static_cast<int>(difference.bytes.count), difference.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, alike);
+        core::destroy(&difference);
+        destroy(&built);
+        core::destroy(&text);
+    }
+}
+
 bool run_pass_on(built_program_t *built, ir::pass_t pass)
 {
     for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)

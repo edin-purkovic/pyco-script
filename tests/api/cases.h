@@ -113,6 +113,10 @@ void an_entry_stands_inside_another(pyco_script::test::context_t *context);
 void a_state_is_read_again_after_an_entry_inside(pyco_script::test::context_t *context);
 void a_copy_kept_inside_an_entry_stands(pyco_script::test::context_t *context);
 
+// taken_tests.cpp: what a host's function takes out of a state that its script is writing.
+void what_a_host_takes_of_a_state_stays_as_it_was(pyco_script::test::context_t *context);
+void what_no_reference_was_made_into_is_shared(pyco_script::test::context_t *context);
+
 // work_tests.cpp: an entry's work budget, what `spent` says, and whose budget holds what.
 void a_work_budget_ends_an_entry_where_its_work_passes_it(pyco_script::test::context_t *context);
 void a_budget_says_which_ran_out(pyco_script::test::context_t *context);

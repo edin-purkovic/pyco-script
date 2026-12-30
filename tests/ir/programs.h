@@ -69,6 +69,33 @@ bool optimize_program(built_program_t *built, uint32_t without = 0);
 // The plain forms an optimized program is generated with, as the compiler gives them (AQ286): every function's, or
 // none at O0.
 pyco_script::core::view_t<const pyco_script::ir::function_t> plain_forms(const built_program_t *built);
+// How many instructions of `opcode` the program's function `name` has.
+uint32_t count_operations(const built_program_t *built, const char *name, pyco_script::ir::opcode_t opcode);
+
+// A reason that a pass has to change a function, or to leave it: a body for one of a program's two functions, `own` or
+// `lent`, and how many of an operation stand in that function optimized, and optimized without the pass.
+struct pass_shape_t
+{
+    const char *what;
+    const char *function;
+    const char *body;
+    pyco_script::ir::opcode_t counted;
+    uint32_t with;
+    uint32_t without;
+};
+
+// The program that the bodies stand in: `head`, `lent`'s, `middle`, `own`'s, `end`; and what each has when the other's
+// is asked of.
+struct shaped_program_t
+{
+    const char *head;
+    const char *middle;
+    const char *end;
+    const char *own;
+    const char *lent;
+};
+// Each shape counted with `pass` and without it, and its program run alike at both levels.
+void check_shapes(pyco_script::test::context_t *context, const shaped_program_t &program, pyco_script::core::view_t<const pass_shape_t> shapes, pyco_script::ir::pass_t pass);
 // One pass on every built function, then the verifier.
 bool run_pass_on(built_program_t *built, pyco_script::ir::pass_t pass);
 // Whether `main` runs alike at O0 and optimized (V5, R10): run, then optimized in place, then run again, the two

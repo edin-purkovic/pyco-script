@@ -241,7 +241,7 @@ template <typename type> static void _called(calling_t *calling)
     for (uint32_t which = 0; which < 2; which++)
     {
         type given = {};
-        _held(calling, _returned(call(running, _entry<type()>(calling, which == 0 ? "make_0" : "make_1"), &given)) && copy(calling->program, type_of<type>(calling->program), &own[which], &given, sizeof(type)), "a result");
+        _held(calling, _returned(call(running, _entry<type()>(calling, which == 0 ? "make_0" : "make_1"), &given)) && copy(calling->running, calling->program, type_of<type>(calling->program), &own[which], &given, sizeof(type)), "a result");
         _held(calling, _reads(calling, own[which], texts[which]), "a result read");
     }
     // Written by `&mutable`: the host's own where it stands, and what the context holds.
@@ -413,7 +413,7 @@ void a_hosts_own_values_are_lent_as_its_types_say(test::context_t *context)
     // A result kept as the host's own, beside another and over it, by the types alone.
     mover_t given = {};
     own_mover_t kept = {};
-    PYCO_SCRIPT_CHECK(context, _returned(call(running, find_entry<mover_t(int32_t)>(program, "ana"), &given, 7)) && copy(program, &kept, given, &why) && assign(running, program, &kept, own) && assign(running, program, &kept, given));
+    PYCO_SCRIPT_CHECK(context, _returned(call(running, find_entry<mover_t(int32_t)>(program, "ana"), &given, 7)) && copy(running, program, &kept, given, &why) && assign(running, program, &kept, own) && assign(running, program, &kept, given));
     release_results(running);
     PYCO_SCRIPT_CHECK(context, same_text(text_of(kept.name.value()), "ana 7") && elements_of(kept.targets.value()).count == 2 && destroy(running, program, &kept) && text_of(kept.name.value()).length == 0);
     PYCO_SCRIPT_CHECK(context, is_one_type(program, type_spelled("mover"), type_spelled("main.mover")) && !is_one_type(program, type, type_spelled("[]mover")) && !is_one_type(program, type_spelled("nowhere"), type_spelled("nowhere")) && !is_one_type(nullptr, type, type));

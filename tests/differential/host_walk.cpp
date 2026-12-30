@@ -719,7 +719,7 @@ namespace pyco_script
                     walk->past_room = true;
                     return nullptr;
                 }
-                if (!copy(walk->sides[side].program, type, to, from, layout.size, &why))
+                if (!copy(walk->sides[side].context, walk->sides[side].program, type, to, from, layout.size, &why))
                 {
                     PYCO_SCRIPT_UNUSED(_differs(walk, "a value was not copied: ", why.text));
                     return nullptr;
@@ -936,7 +936,7 @@ namespace pyco_script
                         break;
                     }
                     memset(kept.bytes[side], 0, place.layout.size);
-                    copied = copy(walk->sides[side].program, place.types[side], kept.bytes[side], bytes[side], place.layout.size, &why) || _differs(walk, "a result was not kept: ", why.text);
+                    copied = copy(walk->sides[side].context, walk->sides[side].program, place.types[side], kept.bytes[side], bytes[side], place.layout.size, &why) || _differs(walk, "a result was not kept: ", why.text);
                 }
                 walk->kept[walk->kept_count++] = kept;
                 walk->report->kept += copied ? 1 : 0;

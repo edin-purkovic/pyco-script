@@ -1466,8 +1466,8 @@ namespace pyco_script
     // **What an entry was lent by `&` or `&mutable` stays as it is until it has returned.** So where a script calls a
     // function of the host's, `despawn`, on the very state it runs on, `destroy` and `assign` refuse there, and the
     // host lets the state go once the entry has ended. What the script lent to that function by `&mutable` is written
-    // by its argument. `initialize`, `take` and what `copy` writes ask for no context, so there the host sees to it
-    // itself.
+    // by its argument. `initialize`, `take` and `copy` don't ask what stands where they write, so there the host sees
+    // to it itself.
     //
     // Each answers false, with the reason in `*why`, where the program has no such type, where `size` isn't its size,
     // or where a value holds a byte its type has no value for; nothing is written then. Nor does one take a value of
@@ -1492,8 +1492,10 @@ namespace pyco_script
     [[nodiscard]] bool initialize(const program_t *program, host_type_t type, void *value, uint32_t size, reason_t *why = nullptr);
     // A value of the host's own beside another, **for memory that holds nothing yet:** what a result or a value made
     // for an entry gives is kept by it, past the entry that ends their time. No string or array in it is made again:
-    // the two share each until one is written.
-    [[nodiscard]] bool copy(const program_t *program, host_type_t type, void *to, const void *from, uint32_t size, reason_t *why = nullptr);
+    // the two share each until one is written. In a function that a script calls, an array, a map or an interface's
+    // value that the script may be writing in just then is made anew, so what is kept of a state that runs stays as it
+    // is; `context` is the one it runs on. False as well where that context's allocator refuses.
+    [[nodiscard]] bool copy(context_t *context, const program_t *program, host_type_t type, void *to, const void *from, uint32_t size, reason_t *why = nullptr);
     // The same over a value of the host's own, whose strings, arrays and maps go back; right too where `from` is `to`
     // or stands in what it holds. False as well where the context's allocator refuses.
     [[nodiscard]] bool assign(context_t *context, const program_t *program, host_type_t type, void *to, const void *from, uint32_t size, reason_t *why = nullptr);
@@ -1559,10 +1561,10 @@ namespace pyco_script
         return type_of(program, &typed::shared_t<type>::TYPE, why);
     }
     // A member copied into, written over, given back and moved: `assign(context, program, &mover.targets, items)`.
-    template <typename type> [[nodiscard]] bool copy(const program_t *program, owned_t<type> *to, const type &from, reason_t *why = nullptr)
+    template <typename type> [[nodiscard]] bool copy(context_t *context, const program_t *program, owned_t<type> *to, const type &from, reason_t *why = nullptr)
     {
         const host_type_t own = type_of<type>(program, why);
-        return own._name != 0 && copy(program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
+        return own._name != 0 && copy(context, program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
     }
     template <typename type> [[nodiscard]] bool assign(context_t *context, const program_t *program, owned_t<type> *to, const type &from, reason_t *why = nullptr)
     {
@@ -1586,11 +1588,11 @@ namespace pyco_script
         const host_type_t own = type_of<type>(program, why);
         return own._name != 0 && initialize(program, own, value, static_cast<uint32_t>(sizeof(type)), why);
     }
-    template <typed::scripted type, typed::scripted given> [[nodiscard]] bool copy(const program_t *program, type *to, const given &from, reason_t *why = nullptr)
+    template <typed::scripted type, typed::scripted given> [[nodiscard]] bool copy(context_t *context, const program_t *program, type *to, const given &from, reason_t *why = nullptr)
     {
         static_assert(sizeof(type) == sizeof(given), "the two stand for one struct of the script's");
         const host_type_t own = type_of<type>(program, why);
-        return own._name != 0 && is_one_type(program, own, type_of<given>(program, why)) && copy(program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
+        return own._name != 0 && is_one_type(program, own, type_of<given>(program, why)) && copy(context, program, own, to, __builtin_addressof(from), static_cast<uint32_t>(sizeof(type)), why);
     }
     template <typed::scripted type, typed::scripted given> [[nodiscard]] bool assign(context_t *context, const program_t *program, type *to, const given &from, reason_t *why = nullptr)
     {

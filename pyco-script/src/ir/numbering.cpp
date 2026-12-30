@@ -8,9 +8,10 @@
 //   one only where that is the next one's only way in, and forgotten at a join and at a loop's header (S1). A block's
 //   facts are at most `_FACTS`, so a row looks through no more, and the pass costs the function's rows.
 // - **What a row writes ends what it may meet** (M1), by `touch_of` and the places' paths: a slot's fields are told
-//   apart exactly, two elements of one array by their numbers alone. What the caller lent is forgotten at every call,
-//   which may start an entry that is lent it too (S2, M2). A span made for writing ends what is known of its source,
-//   and lives for the one call it is made for, so nothing is learnt of the source while it stands.
+//   apart exactly, two elements of one array by their numbers alone. What the caller lent is written by no
+//   call but what is lent it (S13), and an element of it bound for writing is bound again after one. A span made for
+//   writing ends what is known of its source, and lives for the one call it is made for, so nothing is learnt of the
+//   source while it stands.
 // - **An array of the function's own** (S3) has one holder always: a local's or a temporary's that no copy reads or
 //   writes, no call takes and nothing captures or spans. A writing binding of it moves nothing and asks for no memory,
 //   so a reading one before it may stand for it, bound for writing from the start.
@@ -90,8 +91,7 @@ namespace pyco_script
             core::array_t<uint32_t> loop;         // each region's innermost loop, itself where it is one, or 0
             core::array_t<uint32_t> entered;      // each region's numbers as the regions' tree is entered and left
             core::array_t<uint32_t> left;
-            core::array_t<uint32_t> binding;      // each element slot's `element_reference`, or UINT32_MAX
-            core::array_t<uint32_t> root;         // each slot's: the slot that holds what it is bound in, itself for none
+            _bound_t bound;
             core::array_t<uint8_t> own;           // each slot: an array of the function's own
             core::array_t<uint8_t> bound_writing; // each slot: an array of the function's own whose bindings all write now
             core::hash_map_t<_made_key_t, uint32_t> made; // the last row that made each value
@@ -106,8 +106,7 @@ namespace pyco_script
             core::destroy(&pass->loop);
             core::destroy(&pass->entered);
             core::destroy(&pass->left);
-            core::destroy(&pass->binding);
-            core::destroy(&pass->root);
+            _destroy(&pass->bound);
             core::destroy(&pass->own);
             core::destroy(&pass->bound_writing);
             core::destroy(&pass->made);
@@ -120,87 +119,21 @@ namespace pyco_script
             return pass->rewrite->becomes.data[value].value;
         }
 
-        // The slot an access names, the element slot that stands for it where one does.
-        static uint32_t _slot_of(const _numbering_t *pass, uint32_t access)
+        // An access as the rows before have it.
+        static access_t _place(const _numbering_t *pass, uint32_t access)
         {
-            return pass->rewrite->stands.data[pass->function->accesses.data[access].slot];
+            return _place_of(pass->function, pass->rewrite, access);
         }
 
-        static core::view_t<const uint32_t> _path_of(const _numbering_t *pass, uint32_t access)
+        // Whether what is done at the place of `access` bears on the place of `kept`, and how.
+        static bears_t _bearing(const _numbering_t *pass, uint32_t access, uint32_t kept)
         {
-            const access_t &row = pass->function->accesses.data[access];
-            return {.data = pass->function->path.data + row.first_index, .count = row.index_count};
+            return _bears(&pass->bound, _place(pass, access), _place(pass, kept));
         }
 
-        static bool _is_place(const _numbering_t *pass, uint32_t first, uint32_t second)
+        static bool _is_held(bears_t bears)
         {
-            const core::view_t<const uint32_t> one = _path_of(pass, first);
-            const core::view_t<const uint32_t> other = _path_of(pass, second);
-            bool same = _slot_of(pass, first) == _slot_of(pass, second) && one.count == other.count;
-            for (uint32_t step = 0; step < one.count && same; step++)
-            {
-                same = one.data[step] == other.data[step];
-            }
-            return same;
-        }
-
-        static bool _paths_meet(const _numbering_t *pass, uint32_t first, uint32_t second)
-        {
-            return paths_meet(0, _path_of(pass, first), 0, _path_of(pass, second));
-        }
-
-        // The access that binds an element slot: its container's place.
-        static uint32_t _container(const _numbering_t *pass, uint32_t slot)
-        {
-            return pass->function->instructions.data[pass->binding.data[slot]].first_access + 1;
-        }
-
-        // How what a row does to one place bears on another.
-        enum class _bears_t : uint32_t
-        {
-            nothing = 0,
-            within, // it is in an element that the other place, a container's or one that holds it, leads to
-            meets,
-        };
-
-        // Whether what is done to the place of `access` bears on the place of `kept`. Places in different slots meet
-        // through elements alone: the one is in an element that is bound in the other, or both are in elements that
-        // may be one, whatever their numbers.
-        static _bears_t _bears(const _numbering_t *pass, uint32_t access, uint32_t kept)
-        {
-            const uint32_t slot = _slot_of(pass, access);
-            const uint32_t other = _slot_of(pass, kept);
-            if (pass->root.data[slot] != pass->root.data[other])
-            {
-                return _bears_t::nothing;
-            }
-            if (slot == other)
-            {
-                return _paths_meet(pass, access, kept) ? _bears_t::meets : _bears_t::nothing;
-            }
-            // `kept` in an element, however deep, that is bound in the slot of `access`.
-            for (uint32_t at = other; pass->binding.data[at] != UINT32_MAX;)
-            {
-                const uint32_t container = _container(pass, at);
-                at = _slot_of(pass, container);
-                if (at == slot)
-                {
-                    return _paths_meet(pass, access, container) ? _bears_t::meets : _bears_t::nothing;
-                }
-            }
-            for (uint32_t at = slot; pass->binding.data[at] != UINT32_MAX;)
-            {
-                const uint32_t container = _container(pass, at);
-                at = _slot_of(pass, container);
-                if (at == other)
-                {
-                    return _paths_meet(pass, container, kept) ? _bears_t::within : _bears_t::nothing;
-                }
-            }
-            // Two elements of one place, which may be one element: by the paths in them. Any others by nothing.
-            const uint32_t first = pass->binding.data[slot] != UINT32_MAX ? _container(pass, slot) : UINT32_MAX;
-            const uint32_t second = pass->binding.data[other] != UINT32_MAX ? _container(pass, other) : UINT32_MAX;
-            return first == UINT32_MAX || second == UINT32_MAX || !_is_place(pass, first, second) || _paths_meet(pass, access, kept) ? _bears_t::meets : _bears_t::nothing;
+            return bears == bears_t::meets || bears == bears_t::leads;
         }
 
         // Whether a row's fact stands however an element of its container changes: an array's or a map's length, and
@@ -239,8 +172,8 @@ namespace pyco_script
                 bool ends = false;
                 for (uint32_t place = fact.access; place < fact.access + fact.access_count && !ends; place++)
                 {
-                    const _bears_t bears = _bears(pass, access, place);
-                    ends = bears == _bears_t::meets || (bears == _bears_t::within && !_is_of_the_container(fact));
+                    const bears_t bears = _bearing(pass, access, place);
+                    ends = _is_held(bears) || (bears == bears_t::within && !_is_of_the_container(fact));
                 }
                 if (ends)
                 {
@@ -257,7 +190,7 @@ namespace pyco_script
             for (uint32_t index = known->count; index > 0; index--)
             {
                 const _fact_t &fact = known->facts[index - 1];
-                if (fact.writable && _bears(pass, access, fact.access) == _bears_t::meets)
+                if (fact.writable && _is_held(_bearing(pass, access, fact.access)))
                 {
                     _forget(known, index - 1);
                 }
@@ -272,7 +205,7 @@ namespace pyco_script
             for (uint32_t index = known->count; index > 0; index--)
             {
                 _fact_t *fact = &known->facts[index - 1];
-                if (operation_info(fact->opcode).form != form_t::element_reference || fact->writable || _bears(pass, access, fact->access) != _bears_t::meets)
+                if (operation_info(fact->opcode).form != form_t::element_reference || fact->writable || !_is_held(_bearing(pass, access, fact->access)))
                 {
                     continue;
                 }
@@ -287,7 +220,8 @@ namespace pyco_script
             }
         }
 
-        // A call may start an entry that is lent what this function was (S2): nothing is known of it after.
+        // No call writes what this function's caller lent but by its own arguments (S13). A host's function may copy
+        // it, and the copy shares its storage: so an element bound for writing in it is bound again after.
         static void _forget_lent(const _numbering_t *pass, _known_t *known)
         {
             for (uint32_t index = known->count; index > 0; index--)
@@ -296,10 +230,10 @@ namespace pyco_script
                 bool lent = false;
                 for (uint32_t place = fact.access; place < fact.access + fact.access_count; place++)
                 {
-                    const slot_kind_t kind = pass->function->slots.data[pass->root.data[_slot_of(pass, place)]].kind;
+                    const slot_kind_t kind = pass->function->slots.data[pass->bound.root.data[_place(pass, place).slot]].kind;
                     lent = lent || (kind != slot_kind_t::local && kind != slot_kind_t::temporary);
                 }
-                if (lent)
+                if (lent && fact.writable)
                 {
                     _forget(known, index - 1);
                 }
@@ -428,7 +362,7 @@ namespace pyco_script
                 }
                 for (uint32_t place = 0; place < fact.access_count && same; place++)
                 {
-                    same = _is_place(pass, held->access + place, fact.access + place);
+                    same = _is_place(&pass->bound, _place(pass, held->access + place), _place(pass, fact.access + place));
                 }
                 if (same)
                 {
@@ -447,14 +381,14 @@ namespace pyco_script
             const uint32_t slot = pass->function->accesses.data[row.first_access].slot;
             const uint32_t container = row.first_access + 1;
             const bool writing = row.immediate != 0;
-            const bool own = pass->own.data[_slot_of(pass, container)] != 0;
+            const bool own = pass->own.data[_place(pass, container).slot] != 0;
             _fact_t fact = _fact_of(pass, row, container, slot);
             _fact_t *held = _known_as(pass, known, fact);
             if (held != nullptr && (held->writable || !writing || own))
             {
                 if (own && (held->crossed || (writing && !held->writable)))
                 {
-                    pass->bound_writing.data[_slot_of(pass, container)] = 1;
+                    pass->bound_writing.data[_place(pass, container).slot] = 1;
                 }
                 held->writable = held->writable || writing;
                 pass->rewrite->stands.data[slot] = held->result;
@@ -531,32 +465,24 @@ namespace pyco_script
 
         // ---- the pass -----------------------------------------------------------------------------------------------
 
-        // Each element slot's binding and what holds it, and the arrays that are the function's own (S3).
+        // The arrays that are the function's own (S3).
         static bool _read_slots(_numbering_t *pass)
         {
             const function_t *function = pass->function;
             const uint32_t slots = function->slots.count;
-            if (!_fill(&pass->binding, slots, UINT32_MAX) || !core::resize(&pass->root, slots) || !_fill(&pass->own, slots, uint8_t{0}) || !_fill(&pass->bound_writing, slots, uint8_t{0}))
+            if (!_read_bound(function, &pass->bound) || !_fill(&pass->own, slots, uint8_t{0}) || !_fill(&pass->bound_writing, slots, uint8_t{0}))
             {
                 return false;
             }
             for (uint32_t slot = 0; slot < slots; slot++)
             {
                 const slot_t &row = function->slots.data[slot];
-                pass->root.data[slot] = slot;
                 pass->own.data[slot] = (row.kind == slot_kind_t::local || row.kind == slot_kind_t::temporary) && (is_array(pass->program, row.type) || is_fixed(pass->program, row.type)) ? 1 : 0;
             }
-            // A binding stands before what is bound in it in the blocks' order, so its container's root is known.
             for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
             {
                 const instruction_t &row = function->instructions.data[instruction];
                 const form_t form = operation_info(row.opcode).form;
-                if (form == form_t::element_reference)
-                {
-                    const uint32_t slot = function->accesses.data[row.first_access].slot;
-                    pass->binding.data[slot] = instruction;
-                    pass->root.data[slot] = pass->root.data[function->accesses.data[row.first_access + 1].slot];
-                }
                 for (uint32_t index = 0; index < row.access_count; index++)
                 {
                     const access_t &access = function->accesses.data[row.first_access + index];
@@ -832,8 +758,7 @@ namespace pyco_script
                 .loop = {.allocator = allocator},
                 .entered = {.allocator = allocator},
                 .left = {.allocator = allocator},
-                .binding = {.allocator = allocator},
-                .root = {.allocator = allocator},
+                .bound = {.function = function, .rewrite = rewrite, .binding = {.allocator = allocator}, .root = {.allocator = allocator}},
                 .own = {.allocator = allocator},
                 .bound_writing = {.allocator = allocator},
                 .made = {.allocator = allocator, .seed = function->_constants.seed},

@@ -174,7 +174,7 @@ void the_check_finds_wrong_code(test::context_t *context)
 void every_operation_has_a_slot_effect(test::context_t *context)
 {
     static const ir::opcode_t OPERATIONS[] = {
-#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated) ir::opcode_t::name,
+#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated, destination) ir::opcode_t::name,
 #include <pyco-script/src/ir/operations.inc>
 #undef PYCO_SCRIPT_OPERATION
     };

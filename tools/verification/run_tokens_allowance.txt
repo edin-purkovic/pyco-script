@@ -1,17 +1,48 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-01-3 (plans/008-speed 01 C1): the two rows of a loop's round, their formats, their rule and their handler; _narrow and
-# _vector_rows, whose switches name the two (neither runs one), and _branch, the declaration before _round_end
-cut 008-01-3
-_PAGES
-_branch
-_check
-_check_places
-_execute
-_fields
-_narrow
-_round_end
-_vector_rows
-format_t
-opcode_t
-rule_t
+# 008-02-2 (plans/008-speed 02 S14, AQ816, AQ817): a block's count, its mark and where it stops, each place that a reference
+# for writing is made into, and each where a host takes a value while an entry runs
+cut 008-02-2
+_KEPT_HOLDERS
+_MOST_HOLDERS
+_is_one
+_REFERRED
+_count_array
+_count_interface
+_count_map
+_count_of
+_count_text
+_counting_t
+_drop_count
+_element_place
+_enter_member
+_held_alone
+_holders
+_inserted_entry
+_is_refused
+_is_renewed
+_kept_copy
+_made_array
+_make_span
+_next_queued
+_part_operand
+_raise_count
+_refer
+_renew
+_renew_entries
+_renewed_array
+_renewed_interface
+_renewed_map
+_take_element
+_take_own
+_unique
+_walk_counts
+context_t
+copy
+give_record
+hold_counted
+own_elements
+renew_value
+static_assert
+store_value
+stored_t

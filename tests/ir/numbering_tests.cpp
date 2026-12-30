@@ -7,34 +7,11 @@
 
 using namespace pyco_script;
 
-static uint32_t _count_of(const built_program_t *built, const char *name, ir::opcode_t opcode)
-{
-    uint32_t found = 0;
-    for (uint32_t index = 0; index < built->ir.functions.count; index++)
-    {
-        const ir::function_t &function = built->ir.functions.data[index];
-        for (uint32_t instruction = 0; instruction < function.instructions.count && core::equal(source::text(&built->registry, function.name), core::text(name)); instruction++)
-        {
-            found += function.instructions.data[instruction].opcode == opcode ? 1 : 0;
-        }
-    }
-    return found;
-}
-
 void numbering_keeps_the_first_row(test::context_t *context)
 {
     // S1 to S3, M1 to M5. `own` has an array that nothing else ever holds, `c`, and a struct, `s`; `lent` an array and
     // an element of it that its caller lent.
-    struct shape_t
-    {
-        const char *what;
-        const char *function;
-        const char *body;
-        ir::opcode_t counted;
-        uint32_t with;
-        uint32_t without;
-    };
-    const shape_t SHAPES[] = {
+    const pass_shape_t SHAPES[] = {
         {"an element read twice", "own", "    return c[i].x * c[i].y + j + s.x", ir::opcode_t::element_reference, 1, 2},
         {"an element read and then written in an array of the function's own", "own", "    c[i].x = c[i].x + j + s.x\n    return c[0].x", ir::opcode_t::element_reference, 2, 3},
         {"the same in an array that was copied", "own", "    d := c\n    c[i].x = c[i].x + j + s.x\n    return d[0].x", ir::opcode_t::element_reference, 3, 3},
@@ -60,50 +37,25 @@ void numbering_keeps_the_first_row(test::context_t *context)
         {"a sum the other way round", "own", "    return (i + j) * (j + i) + s.x + c.length()", ir::opcode_t::add, 3, 4},
         {"a difference the other way round", "own", "    return (i - j) * (j - i) + s.x + c.length()", ir::opcode_t::subtract, 2, 2},
         {"a quotient that may trap", "own", "    return s.x / i + s.y / j + s.x / i + c.length()", ir::opcode_t::divide, 2, 3},
-        {"what a caller lent, after a call", "lent", "    first := at.x\n    return first + look(all[i]) + at.x + j", ir::opcode_t::load, 2, 2},
+        {"what a caller lent, after a call", "lent", "    first := at.x\n    return first + look(all[i]) + at.x + j", ir::opcode_t::load, 1, 2},
+        {"what a caller lent, after a call that writes it", "lent", "    first := all[i].x\n    n := more(&mutable all[i])\n    return first + n + all[i].x + j", ir::opcode_t::load, 2, 2},
+        {"an element that a caller lent, read again after a call", "lent", "    first := all[i].x\n    n := look(at)\n    return first + n + all[i].y + j", ir::opcode_t::element_reference, 1, 2},
+        {"an element that a caller lent, written again after a call", "lent", "    all[i].x = j\n    n := look(at)\n    all[i].y = n\n    return n", ir::opcode_t::element_reference, 2, 2},
+        {"an element of the function's own, written again after a call", "own", "    c[i].x = j\n    n := look(s)\n    c[i].y = n\n    return n", ir::opcode_t::element_reference, 1, 2},
         {"what is the function's own, after a call", "own", "    first := s.x\n    return first + look(c[i]) + s.x + j", ir::opcode_t::load, 1, 2},
         {"in the one way from a branch", "own", "    n := s.x\n    if i < j { return s.x + 1 }\n    return n + c.length()", ir::opcode_t::load, 1, 2},
         {"past the loop that read it", "own", "    n := 0\n    while {\n        n += s.x + i + 1\n        if n > 9 { break }\n    }\n    return n + s.x + j + c.length()", ir::opcode_t::load, 2, 2},
         {"past a join", "own", "    n := s.x\n    if i < j { n = n + 1 }\n    return n + s.x + c.length()", ir::opcode_t::load, 2, 2},
         {"in a loop after what stands before it", "own", "    n := s.x\n    for k in i ..< 3 { n += s.x + k }\n    return n + j + c.length()", ir::opcode_t::load, 2, 2},
     };
-    for (const shape_t &shape : SHAPES)
-    {
-        const bool own = shape.function[0] == 'o';
-        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-        const bool written = core::append(&text, core::text("part :: struct { x int, y int, items []int }\n\nmade :: function(n int) part {\n    return part { .x = n, .y = n + 1, .items = [n] }\n}\n\nlook :: function(at part) int {\n    return at.x + at.items.length()\n}\n\nmany :: function(&all span[part]) int {\n    return all.length()\n}\n\nlent :: function(&mutable all []part, at part, i int, j int) int {\n")) &&
-                             core::append(&text, core::text(own ? "    return all.length() + at.x + i + j" : shape.body)) &&
-                             core::append(&text, core::text("\n}\n\nown :: function(i int, j int) int {\n    c := []part{}\n    for k in 0 ..< 3 { c.push(made(k)) }\n    s := made(4)\n")) &&
-                             core::append(&text, core::text(own ? shape.body : "    return i + j + s.x + c.length()")) &&
-                             core::append(&text, core::text("\n}\n\nmain :: function() (int, int, int, int) {\n    given := [made(1), made(2), made(3)]\n    return own(1, 2), own(1, 1), lent(&mutable given, given[0], 1, 2), lent(&mutable given, given[1], 1, 1)\n}\n")) &&
-                             core::append_byte(&text, '\0');
-        PYCO_SCRIPT_REQUIRE(context, written);
-        for (uint32_t without = 0; without < 2; without++)
-        {
-            built_program_t built = {};
-            build_text(context->allocator, text.bytes.data, &built);
-            const uint32_t found = built.built && optimize_program(&built, without << static_cast<uint32_t>(ir::pass_t::numbering)) ? _count_of(&built, shape.function, shape.counted) : UINT32_MAX;
-            const uint32_t expected = without == 0 ? shape.with : shape.without;
-            if (found != expected)
-            {
-                printf("%s, %s numbering: %u, not %u: %.*s\n", shape.what, without == 0 ? "with" : "without", found, expected, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
-            }
-            PYCO_SCRIPT_CHECK_EQUAL(context, found, expected);
-            destroy(&built);
-        }
-        built_program_t built = {};
-        core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
-        build_text(context->allocator, text.bytes.data, &built);
-        const bool alike = built.built && optimizes_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference);
-        if (!alike)
-        {
-            printf("%s: %.*s\n", shape.what, static_cast<int>(difference.bytes.count), difference.bytes.data);
-        }
-        PYCO_SCRIPT_CHECK(context, alike);
-        core::destroy(&difference);
-        destroy(&built);
-        core::destroy(&text);
-    }
+    const shaped_program_t program = {
+        .head = "part :: struct { x int, y int, items []int }\n\nmade :: function(n int) part {\n    return part { .x = n, .y = n + 1, .items = [n] }\n}\n\nlook :: function(at part) int {\n    return at.x + at.items.length()\n}\n\nmore :: function(&mutable at part) int {\n    at.x += 1\n    return at.x\n}\n\nmany :: function(&all span[part]) int {\n    return all.length()\n}\n\nlent :: function(&mutable all []part, at part, i int, j int) int {\n",
+        .middle = "\n}\n\nown :: function(i int, j int) int {\n    c := []part{}\n    for k in 0 ..< 3 { c.push(made(k)) }\n    s := made(4)\n",
+        .end = "\n}\n\nmain :: function() (int, int, int, int) {\n    given := [made(1), made(2), made(3)]\n    return own(1, 2), own(1, 1), lent(&mutable given, given[0], 1, 2), lent(&mutable given, given[1], 1, 1)\n}\n",
+        .own = "    return i + j + s.x + c.length()",
+        .lent = "    return all.length() + at.x + i + j",
+    };
+    check_shapes(context, program, {SHAPES, PYCO_SCRIPT_COUNT_OF(SHAPES)}, ir::pass_t::numbering);
 }
 
 void numbering_leaves_the_registers_room(test::context_t *context)
@@ -122,7 +74,7 @@ void numbering_leaves_the_registers_room(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, written);
         built_program_t built = {};
         build_text(context->allocator, text.bytes.data, &built);
-        const uint32_t made = built.built && optimize_program(&built, 0) ? _count_of(&built, "kept", ir::opcode_t::wrapping_multiply) : UINT32_MAX;
+        const uint32_t made = built.built && optimize_program(&built, 0) ? count_operations(&built, "kept", ir::opcode_t::wrapping_multiply) : UINT32_MAX;
         const bool room = count < 192;
         if (room ? made != count : made <= count || made > 2 * count)
         {
@@ -147,6 +99,8 @@ void a_pass_that_changes_nothing_is_passed_over(test::context_t *context)
         "both :: function(&mutable all []int) int {\n    c := [1, 2, 3]\n    n := c[1]\n    c[1] = n + all[0]\n    return c[1]\n}\n\nmain :: function() int {\n    given := [4]\n    return both(&mutable given)\n}\n",
         "one :: struct { x int }\n\nread :: function(i int) int {\n    c := [one{ .x = 1 }, one{ .x = 2 }]\n    n := c[i].x\n    c[i].x = n + 1\n    return c[0].x\n}\n\nmain :: function() int { return read(1) }\n",
         "unread :: function(n int) int {\n    t := n + 1\n    u := t\n    for i in 0 ..< n { u = wrapping_add(u, i) }\n    _ = u\n    return 3\n}\n\nmain :: function() int { return unread(4) }\n",
+        // A conversion that can't fail: its branch is a jump as it is built, so only the region goes.
+        "either :: function(&mutable s [2]int) int {\n    return checked_convert[int](s[0]) ?? s[1]\n}\n\nmain :: function() int {\n    s := [2]int{}\n    s[1] = 4\n    return either(&mutable s)\n}\n",
     };
     for (const char *text : PROGRAMS)
     {

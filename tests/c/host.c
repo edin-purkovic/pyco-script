@@ -970,7 +970,7 @@ static void states(pyco_script_context_t *context, const pyco_script_allocator_t
     CHECK(one.at.x == 1.5f && same(pyco_script_text_of(one.name), "ada"));
 
     // A second beside it, which goes on alone; one written over by the other; and one moved into a gap.
-    CHECK(pyco_script_copy(program, mover, &other, &one, sizeof(one), &why));
+    CHECK(pyco_script_copy(context, program, mover, &other, &one, sizeof(one), &why));
     values[0].address = &other;
     CHECK(pyco_script_call(context, update, values, 3, NULL) == PYCO_SCRIPT_CALL_STATUS_RETURNED && gave == 3);
     {

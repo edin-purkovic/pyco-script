@@ -553,7 +553,7 @@ namespace
 static void _keep(host_call_t *call)
 {
     kept_t *kept = static_cast<kept_t *>(user_data(call));
-    kept->count += kept->count < 2 && copy(kept->program, type_spelled("main.state"), &kept->copies[kept->count], kept->state, sizeof(state_t)) ? 1 : 0;
+    kept->count += kept->count < 2 && copy(context_of(call), kept->program, type_spelled("main.state"), &kept->copies[kept->count], kept->state, sizeof(state_t)) ? 1 : 0;
 }
 
 void a_copy_kept_inside_an_entry_stands(test::context_t *context)
@@ -579,7 +579,7 @@ void a_copy_kept_inside_an_entry_stands(test::context_t *context)
         int32_t gave = 0;
         const argument_t making[] = {_of(&made)};
         const argument_t values[] = {_of(&state, argument_kind_t::owned), _of(&gave)};
-        PYCO_SCRIPT_CHECK(context, call(running, find(program, "make", "function() main.state"), making, 1) == call_status_t::returned && copy(program, type, &state, &made, sizeof(state)));
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "make", "function() main.state"), making, 1) == call_status_t::returned && copy(running, program, type, &state, &made, sizeof(state)));
         PYCO_SCRIPT_CHECK(context, call(running, find(program, "written", "function(&mutable s main.state) int"), values, 2) == call_status_t::returned && kept.count == 2);
         PYCO_SCRIPT_CHECK_EQUAL(context, gave, 111 * 1000 + 22);
         for (uint32_t copied = 0; copied < kept.count; copied++)

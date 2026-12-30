@@ -158,7 +158,7 @@ static void _hold(test::context_t *context, const char *what, const side_t sides
             uint8_t *own = values[side][1];
             uint8_t *held = values[side][2];
             HOLDS(initialize(of.program, of.types[type], made, size, &reasons[side]));
-            HOLDS(copy(of.program, of.types[type], own, made, size, &reasons[side]) && copy(of.program, of.types[type], held, own, size, &reasons[side]));
+            HOLDS(copy(of.context, of.program, of.types[type], own, made, size, &reasons[side]) && copy(of.context, of.program, of.types[type], held, own, size, &reasons[side]));
             HOLDS(assign(of.context, of.program, of.types[type], held, made, size, &reasons[side]));
         }
         HOLDS(infos[0].kind == infos[1].kind && infos[0].alignment == infos[1].alignment && _alike(reasons));
@@ -198,15 +198,15 @@ static void _hold(test::context_t *context, const char *what, const side_t sides
         reason_t why = {};
         const one_t given = {.a = true, .b = -9};
         one_t taken = {};
-        HOLDS(copy(of.program, of.types[0], &taken, &given, sizeof(given), &why) && taken.a && taken.b == -9);
+        HOLDS(copy(of.context, of.program, of.types[0], &taken, &given, sizeof(given), &why) && taken.a && taken.b == -9);
         three_t some = {.tag = 1, .some = given};
         three_t kept = {};
-        HOLDS(copy(of.program, of.types[2], &kept, &some, sizeof(some), &why) && kept.tag == 1 && kept.some.a && kept.some.b == -9);
+        HOLDS(copy(of.context, of.program, of.types[2], &kept, &some, sizeof(some), &why) && kept.tag == 1 && kept.some.a && kept.some.b == -9);
         two_t two = {};
         HOLDS(initialize(of.program, of.types[TWO], &two, sizeof(two), &why) && _is_two(two, "ab", 4, false, 0));
         two.held = {.held = given, .present = true};
         two_t again = {};
-        HOLDS(assign(of.context, &two.name, {.data = "zebra", .length = 5}, &why) && copy(of.program, of.types[TWO], &again, &two, sizeof(two), &why) && _is_two(again, "zebra", 4, true, 0));
+        HOLDS(assign(of.context, &two.name, {.data = "zebra", .length = 5}, &why) && copy(of.context, of.program, of.types[TWO], &again, &two, sizeof(two), &why) && _is_two(again, "zebra", 4, true, 0));
         two.kind = 5;
         HOLDS(!assign(of.context, of.program, of.types[TWO], &again, &two, sizeof(two), &refused[side]) && refused[side].length > 0 && _is_two(again, "zebra", 4, true, 0));
         two.kind = 3;

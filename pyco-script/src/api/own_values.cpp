@@ -569,7 +569,7 @@ namespace pyco_script
         return _find(program, type, &own, &said) ? layout_t{.size = static_cast<uint32_t>(own.layout.size), .alignment = static_cast<uint32_t>(own.layout.alignment)} : layout_t{};
     }
 
-    bool copy(const program_t *program, host_type_t type, void *to, const void *from, uint32_t size, reason_t *why)
+    bool copy(context_t *context, const program_t *program, host_type_t type, void *to, const void *from, uint32_t size, reason_t *why)
     {
         core::clipped_t said = api::room_for(why);
         _own_t own = {};
@@ -580,7 +580,14 @@ namespace pyco_script
         }
         if (copied && _is_counted(own))
         {
-            vm::retain_value(own.program, own.type - bytecode::RECORD_BASE, static_cast<uint8_t *>(to));
+            const uint32_t record = own.type - bytecode::RECORD_BASE;
+            vm::retain_value(own.program, record, static_cast<uint8_t *>(to));
+            copied = vm::renew_value(&context->machine, own.program, record, static_cast<uint8_t *>(to));
+            if (!copied)
+            {
+                vm::release_value(&context->machine, own.program, record, static_cast<uint8_t *>(to));
+                core::append(&said, api::NO_MEMORY);
+            }
         }
         api::end_reason(why, &said);
         return copied;
@@ -595,9 +602,9 @@ namespace pyco_script
         if (assigned && copied == _copied_t::here)
         {
             // Written back once the function returns, with counts then; held until it does, whatever becomes of `from`.
-            assigned = !_is_counted(own) || vm::hold_counted(&context->machine, own.program, own.type - bytecode::RECORD_BASE, static_cast<const uint8_t *>(from));
+            assigned = !_is_counted(own) || vm::hold_counted(&context->machine, own.program, own.type - bytecode::RECORD_BASE, static_cast<const uint8_t *>(from), static_cast<uint8_t *>(to));
             core::append(&said, assigned ? "" : api::NO_MEMORY);
-            if (assigned)
+            if (assigned && !_is_counted(own))
             {
                 memmove(to, from, size);
             }
@@ -618,10 +625,17 @@ namespace pyco_script
             core::append(&said, assigned ? "" : api::NO_MEMORY);
             if (assigned)
             {
+                const uint32_t record = own.type - bytecode::RECORD_BASE;
                 memcpy(old, to, size);
                 memmove(to, from, size);
-                vm::retain_value(own.program, own.type - bytecode::RECORD_BASE, static_cast<uint8_t *>(to));
-                vm::release_value(&context->machine, own.program, own.type - bytecode::RECORD_BASE, old);
+                vm::retain_value(own.program, record, static_cast<uint8_t *>(to));
+                assigned = vm::renew_value(&context->machine, own.program, record, static_cast<uint8_t *>(to));
+                vm::release_value(&context->machine, own.program, record, assigned ? old : static_cast<uint8_t *>(to));
+                if (!assigned)
+                {
+                    memcpy(to, old, size);
+                    core::append(&said, api::NO_MEMORY);
+                }
             }
             if (old != small)
             {

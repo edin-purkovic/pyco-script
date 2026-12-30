@@ -35,6 +35,7 @@ void struct_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t
 void function_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void interface_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void a_released_block_releases_what_it_holds(pyco_script::test::context_t *context);
+void a_count_stops_far_under_its_mark(pyco_script::test::context_t *context);
 // The bytecode suite's `sort_by` program (006/01 R13): (20, 10, 20), the VM's and the evaluator's alike.
 void sort_by_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void enum_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
@@ -198,3 +199,7 @@ int deliberate_past_a_frame();
 // What `--deliberate-past-a-constants-place` runs (R16's ruling 9, memory_tests.cpp): a struct constant's place read
 // one byte past the constant, where the block holds the next one's.
 int deliberate_past_a_constants_place();
+
+// vm/destination_tests.cpp: rows whose destination is one of their operands.
+void a_row_writes_what_it_reads(pyco_script::test::context_t *context);
+void a_vectors_row_writes_what_it_reads(pyco_script::test::context_t *context);

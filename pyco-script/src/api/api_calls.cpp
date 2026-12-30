@@ -256,8 +256,16 @@ namespace pyco_script
     }
 
     // What a function would have left in argument `index` is no value of its type, or one of another program's.
-    static void _left_wrong(host_call_t *call, uint32_t index, uint32_t form, const void *value)
+    static void _stored(host_call_t *call, uint32_t index, uint32_t form, const void *value, vm::stored_t stored)
     {
+        if (stored == vm::stored_t::refused)
+        {
+            raise_out_of_memory(call);
+        }
+        if (stored != vm::stored_t::wrong)
+        {
+            return;
+        }
         bool held = bytecode::value_holds(call->context->program, form, static_cast<const uint8_t *>(value));
         vm::breach(call->context, held ? vm::breach_t::anothers_value : vm::breach_t::wrong_value, index);
     }
@@ -281,9 +289,9 @@ namespace pyco_script
         {
             memcpy(to, value, size);
         }
-        else if (!vm::store_value(call->context, lent.form, to, static_cast<const uint8_t *>(value)))
+        else
         {
-            _left_wrong(call, index, lent.form, value);
+            _stored(call, index, lent.form, value, vm::store_value(call->context, lent.form, to, static_cast<const uint8_t *>(value)));
         }
     }
 
@@ -400,10 +408,7 @@ namespace pyco_script
             return;
         }
         uint32_t form = bytecode::text_child(block, bytecode::text_form(block, place->form).first_child).form;
-        if (!vm::store_value(call->context, form, first + uint64_t{element} * size, static_cast<const uint8_t *>(value)))
-        {
-            _left_wrong(call, index, form, value);
-        }
+        _stored(call, index, form, value, vm::store_value(call->context, form, first + uint64_t{element} * size, static_cast<const uint8_t *>(value)));
     }
 
     bool make_text(host_call_t *call, text_t text, string_t *string)

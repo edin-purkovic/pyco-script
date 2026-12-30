@@ -947,7 +947,8 @@ void what_a_host_makes_lasts_as_long_as_its_call(test::context_t *context)
         _array_at(levels)->count = 2;
         PYCO_SCRIPT_CHECK(context, _makes(&machine, &relays, ELEMENT, values, &held) == returned && held != levels && _array_at(held)->elements[0] == 2 && _array_at(levels)->elements[0] == 5 && _array_at(levels)->count == 1);
         uint64_t own = held;
-        PYCO_SCRIPT_CHECK(context, _makes(&machine, &relays, ELEMENT, values, &held) == returned && held == own && _array_at(held)->count == 1);
+        // Beside its count, the mark of what a reference was made into (plans/008-speed 02 AQ816).
+        PYCO_SCRIPT_CHECK(context, _makes(&machine, &relays, ELEMENT, values, &held) == returned && held == own && _array_at(held)->count == (1u << 31 | 1));
         _release(&machine, LEVELS, &held);
         _release(&machine, LEVELS, &levels);
 

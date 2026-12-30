@@ -1361,15 +1361,20 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
             _fail(report, oracle_check_t::holds, core::text("an assertion trapped, and the program planted no assertion trap"));
         }
         core::string_builder_t difference = {.bytes = {.allocator = allocator}};
-        // One program in four without a pass of 008/02's (Z4), told by its bytes: where one is wrong, what fails with
-        // it left out isn't its work.
-        const uint32_t without = program->bytes.count % 4 == 1 ? 1u << static_cast<uint32_t>(ir::pass_t::numbering) : 0;
+        // Three programs in eight without one of 008/02's passes or both (Z4), told by its bytes: where one is wrong,
+        // what fails with it left out isn't its work.
+        constexpr uint32_t NUMBERING = 1u << static_cast<uint32_t>(ir::pass_t::numbering);
+        constexpr uint32_t FORWARDING = 1u << static_cast<uint32_t>(ir::pass_t::forwarding);
+        static const char *const FORMS[] = {"optimized", "optimized, without numbering", "optimized, without forwarding", "optimized, without numbering and forwarding"};
+        const uint32_t left = program->bytes.count % 8;
+        const uint32_t masked = left % 2 == 1 && left < 7 ? left / 2 + 1 : 0; // the text's place, a bit for each pass
+        const uint32_t without = ((masked & 1) != 0 ? NUMBERING : 0) | ((masked & 2) != 0 ? FORWARDING : 0);
         report->left_out = without != 0;
         if (!optimize_program(&built, without))
         {
             _fail(report, oracle_check_t::passes, core::view(&built.violation));
         }
-        else if (_level(allocator, program, &built, without != 0 ? "optimized, without numbering" : "optimized", &optimized_run, report, fault, offered.hosted, false))
+        else if (_level(allocator, program, &built, FORMS[masked], &optimized_run, report, fault, offered.hosted, false))
         {
             if (fault == oracle_fault_t::optimized_results)
             {

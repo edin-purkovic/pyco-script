@@ -211,7 +211,8 @@ void a_constant_splat_costs_no_row(test::context_t *context)
     // `clamp(color, 0.0, 1.0)` is its row and the two addresses, optimized: no zero and no component stores.
     const char *const TEXT = "shade :: function(color vec3) vec3 {\n    return clamp(color, 0.0, 1.0)\n}\n\nmain :: function() (float, float, float) {\n"
                              "    c := shade(vec3(2.0, -1.0, 0.5))\n    return c.x, c.y, c.z\n}\n";
-    // `shade`: the two bounds' addresses, read in place, and the clamp; `main`'s constant argument read in place too.
+    // `shade`: the two bounds' addresses, read in place, and the clamp into its result; `main`'s constant argument read
+    // in place too.
     const char *const LISTING = R"text(record 0: vector of float32, float32, float32
 struct constant 0: record 0, 00 00 00 00 00 00 00 00 00 00 00 00
 struct constant 1: record 0, 00 00 80 3f 00 00 80 3f 00 00 80 3f
@@ -220,17 +221,13 @@ text form 0: scalar, float32
 text form 1: vector vec3, record 0: form 0, form 0, form 0
 callable main: forms 0, 0, 0
 callable shade: forms 1, 1
-function 0 shade (address, address) -> (), frame 5, memory 12
-  slot 0: memory, record 0 at 0
-  slot 1: parameter 0, record 0
-  slot 2: result 0, record 0
-     0  address_of r2, [frame + 0]
-     2  constant_address r3, struct constant 0 in place
-     4  constant_address r4, struct constant 1 in place
-     6  vector_clamp r2, r0, r3, r4, n 3
-     8  address_of r2, [frame + 0]
-    10  copy r1, r2, record 0
-    12  return_values r0, 0
+function 0 shade (address, address) -> (), frame 4
+  slot 0: parameter 0, record 0
+  slot 1: result 0, record 0
+     0  constant_address r2, struct constant 0 in place
+     2  constant_address r3, struct constant 1 in place
+     4  vector_clamp r1, r0, r2, r3, n 3
+     6  return_values r0, 0
 function 1 main () -> (float32, float32, float32), frame 3, memory 12
   slot 0: memory, record 0 at 0
      0  constant_address r0, struct constant 2 in place

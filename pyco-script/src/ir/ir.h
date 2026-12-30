@@ -129,7 +129,7 @@ namespace pyco_script
 
         enum class opcode_t : uint32_t
         {
-#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated) name,
+#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated, destination) name,
 #include "operations.inc"
 #undef PYCO_SCRIPT_OPERATION
         };
@@ -251,6 +251,13 @@ namespace pyco_script
             bools,
         };
 
+        // Whether the place an operation writes whole may be one that it reads (operations.inc).
+        enum class destination_t : uint32_t
+        {
+            apart = 0,
+            shared,
+        };
+
         struct operation_info_t
         {
             core::string_view_t name; // as the dump writes it
@@ -259,6 +266,7 @@ namespace pyco_script
             uint32_t traps; // TRAP_* bits
             bool evaluated; // core's evaluator computes it, as `evaluation`
             core::operation_t evaluation;
+            destination_t destination;
         };
 
         const operation_info_t &operation_info(opcode_t opcode);
@@ -1089,6 +1097,9 @@ namespace pyco_script
                            // `matrix_determinant`: its matrix and a `float` (09-4, R26)
         };
         vector_shape_t vector_shape(opcode_t opcode);
+        // Whether the first access of a row on vectors, quaternions or matrices is its destination: one that gives a
+        // value, a comparison, a reduction or a determinant, has none and reads them all (AQ819).
+        bool vector_has_destination(opcode_t opcode);
         // Whether an operation is one of 21's `math` operations, which the capability `math` covers (09 R15).
         bool is_math_operation(opcode_t opcode);
         // A product's or a resize's routine (core/vectors.h, 08-2), by its opcode and its first source's type.
@@ -1218,7 +1229,8 @@ namespace pyco_script
         // M3's passes (R7), in the order `optimize` runs them, each once and each linear in the function's IR. None
         // changes a result (D6): folding computes what an instruction computes, through the evaluator the VM's handlers
         // instantiate; CFG simplification removes only edges no execution takes; copy propagation replaces a value with
-        // its equal; numbering keeps the first of the rows that give one value or bind one element; and DCE removes
+        // its equal; numbering keeps the first of the rows that give one value or bind one element; forwarding takes
+        // copies out, each row then naming the place it copied from or to; and DCE removes
         // only what has no effect and no use. Each keeps every remaining instruction's
         // range, the regions (R2) and the counts (R5).
         enum class pass_t : uint32_t
@@ -1227,6 +1239,7 @@ namespace pyco_script
             control_flow,  // CFG simplification by R2's rules
             copies,        // copy propagation of block parameters
             numbering,     // what is known already not worked out again (plans/008-speed 02 N, numbering.cpp)
+            forwarding,    // a copy's source read where it stands, or made where it goes (F, forwarding.cpp)
             dead_code,     // dead code elimination, rooted in every effect the table gives
         };
 

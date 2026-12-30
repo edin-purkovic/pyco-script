@@ -325,9 +325,9 @@ bool pyco_script_initialize_value(const pyco_script_program_t *program, pyco_scr
     return pyco_script::initialize(reinterpret_cast<const program_t *>(program), _same<host_type_t>(type), value, size, reinterpret_cast<reason_t *>(why));
 }
 
-bool pyco_script_copy(const pyco_script_program_t *program, pyco_script_host_type_t type, void *to, const void *from, uint32_t size, pyco_script_reason_t *why)
+bool pyco_script_copy(pyco_script_context_t *context, const pyco_script_program_t *program, pyco_script_host_type_t type, void *to, const void *from, uint32_t size, pyco_script_reason_t *why)
 {
-    return pyco_script::copy(reinterpret_cast<const program_t *>(program), _same<host_type_t>(type), to, from, size, reinterpret_cast<reason_t *>(why));
+    return pyco_script::copy(reinterpret_cast<context_t *>(context), reinterpret_cast<const program_t *>(program), _same<host_type_t>(type), to, from, size, reinterpret_cast<reason_t *>(why));
 }
 
 bool pyco_script_assign_value(pyco_script_context_t *context, const pyco_script_program_t *program, pyco_script_host_type_t type, void *to, const void *from, uint32_t size, pyco_script_reason_t *why)

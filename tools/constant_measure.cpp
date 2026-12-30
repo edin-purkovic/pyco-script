@@ -356,7 +356,7 @@ namespace
             array_t<int32_t> made = {};
             reason_t why = {};
             const bool kept = make_array(entries->context, entries->program, ints, _chain_followed(), CHAIN_PAGES * PAGE_INTS, sizeof(int32_t), &made, &why) &&
-                              copy(entries->program, ints, &_chain_kept, &made, sizeof(made), &why);
+                              copy(entries->context, entries->program, ints, &_chain_kept, &made, sizeof(made), &why);
             if (!kept)
             {
                 printf("%s: no chain: %.*s\n", kind.name, static_cast<int>(why.length), why.text);

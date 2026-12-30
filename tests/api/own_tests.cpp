@@ -180,7 +180,7 @@ void a_hosts_own_values_are_what_was_done_to_them(test::context_t *context)
                 {
                     next = histories[other];
                     next.steps[next.count++] = n;
-                    right = copy(program, type, &own[at], &given, sizeof(kept_t));
+                    right = copy(running, program, type, &own[at], &given, sizeof(kept_t));
                 }
                 done = true;
                 break;
@@ -383,7 +383,7 @@ void a_hosts_own_value_is_written_over_by_its_own_part(test::context_t *context)
     tree_t own = {};
     const int32_t three = 3;
     const argument_t growing[] = {_of(&three), _of(&given)};
-    PYCO_SCRIPT_CHECK(context, call(running, find(program, "grown", "function(depth int) tree"), growing, 2) == call_status_t::returned && copy(program, type, &own, &given, sizeof(tree_t)));
+    PYCO_SCRIPT_CHECK(context, call(running, find(program, "grown", "function(depth int) tree"), growing, 2) == call_status_t::returned && copy(running, program, type, &own, &given, sizeof(tree_t)));
     release_results(running);
     string_t names = {};
     const argument_t naming[] = {_of(&own), _of(&names)};
@@ -422,7 +422,7 @@ void a_hosts_own_value_is_held_to_its_type(test::context_t *context)
     for (const refused_t &row : REFUSED)
     {
         reason_t why = {};
-        bool right = !copy(program, type_spelled(row.type), to, from, row.size, &why) && same_text(_said(why), row.why) && to[0] == 9;
+        bool right = !copy(running, program, type_spelled(row.type), to, from, row.size, &why) && same_text(_said(why), row.why) && to[0] == 9;
         why = {};
         right = right && !destroy(running, program, type_spelled(row.type), from, row.size, &why) && same_text(_said(why), row.why) && from[4] == 2;
         if (!right)
@@ -435,7 +435,7 @@ void a_hosts_own_value_is_held_to_its_type(test::context_t *context)
     alignas(8) uint8_t zero[64] = {};
     PYCO_SCRIPT_CHECK(context, !assign(running, program, type_spelled("spot"), from, zero, 8, &why) && same_text(_said(why), "the value written over, its field `on` holds 2, and a `bool` is 0 or 1"));
     PYCO_SCRIPT_CHECK(context, !assign(running, program, type_spelled("spot"), zero, from, 8, &why) && same_text(_said(why), "the value given, its field `on` holds 2, and a `bool` is 0 or 1"));
-    PYCO_SCRIPT_CHECK(context, !copy(nullptr, type_spelled("spot"), to, zero, 8, &why) && same_text(_said(why), "there is no program: the compile gave none"));
+    PYCO_SCRIPT_CHECK(context, !copy(running, nullptr, type_spelled("spot"), to, zero, 8, &why) && same_text(_said(why), "there is no program: the compile gave none"));
     PYCO_SCRIPT_CHECK(context, layout_of(program, type_spelled("other.spot")).size == 0 && layout_of(nullptr, type_spelled("spot")).size == 0 && layout_of(program, type_spelled("?string")).size == 16);
     PYCO_SCRIPT_CHECK(context, !assign(running, reinterpret_cast<string_t *>(zero), {.data = "\xFF", .length = 1}, &why) && same_text(_said(why), "the text is no UTF-8"));
     destroy(running);
@@ -518,7 +518,7 @@ void a_hosts_struct_stands_for_a_scripts(test::context_t *context)
         const argument_t showing[] = {_of(&movers[1]), _of(&text)};
         PYCO_SCRIPT_CHECK(context, call(running, find(program, "shown", "function(&m mover) string"), showing, 2) == call_status_t::returned);
         PYCO_SCRIPT_CHECK(context, same_text(text_of(text), "mover { .speed = 4.0, .name = \"named\", .targets = [9, 9, 9], .at = vec3(2.0, 0.0, 0.0), .seen = [string: int]{}, .maybe = none, .awake = true }"));
-        PYCO_SCRIPT_CHECK(context, text_of(movers[0].name).length == 0 && !movers[0].awake && copy(program, &movers[2].targets, movers[1].targets.value()) && destroy(running, program, &movers[2].targets));
+        PYCO_SCRIPT_CHECK(context, text_of(movers[0].name).length == 0 && !movers[0].awake && copy(running, program, &movers[2].targets, movers[1].targets.value()) && destroy(running, program, &movers[2].targets));
         for (mover_t &mover : movers)
         {
             PYCO_SCRIPT_CHECK(context, destroy(running, program, type, &mover, sizeof(mover_t)));
@@ -682,7 +682,7 @@ void a_hosts_own_value_is_its_programs_and_its_contexts(test::context_t *context
     reason_t why = {};
     static const char ANOTHERS[] = " is of another program's, or holds what is: make it one of this program's";
     array_t<string_t> kept = {};
-    PYCO_SCRIPT_CHECK(context, !copy(programs[0], type, &kept, &words, sizeof(words), &why) && why.length > 9 && same_text({.data = why.text + 9, .length = why.length - 9}, ANOTHERS) && elements_of(kept).count == 0);
+    PYCO_SCRIPT_CHECK(context, !copy(running, programs[0], type, &kept, &words, sizeof(words), &why) && why.length > 9 && same_text({.data = why.text + 9, .length = why.length - 9}, ANOTHERS) && elements_of(kept).count == 0);
     PYCO_SCRIPT_CHECK(context, !assign(running, programs[0], type, &keeping.own, &words, sizeof(words), &why) && elements_of(keeping.own).count == 2);
     string_t remade[2] = {};
     for (uint32_t index = 0; index < 2; index++)
@@ -690,7 +690,7 @@ void a_hosts_own_value_is_its_programs_and_its_contexts(test::context_t *context
         PYCO_SCRIPT_CHECK(context, make_text(running, text_of(elements_of(words).first[index]), &remade[index]));
     }
     array_t<string_t> made = {};
-    PYCO_SCRIPT_CHECK(context, make_array(running, programs[0], type, remade, 2, sizeof(string_t), &made) && copy(programs[0], type, &kept, &made, sizeof(made), &why));
+    PYCO_SCRIPT_CHECK(context, make_array(running, programs[0], type, remade, 2, sizeof(string_t), &made) && copy(running, programs[0], type, &kept, &made, sizeof(made), &why));
     release_results(running);
     destroy(programs[1]);
     PYCO_SCRIPT_CHECK(context, elements_of(kept).count == 2 && same_text(text_of(elements_of(kept).first[1]), "second"));
@@ -830,7 +830,7 @@ void a_state_that_an_entry_was_lent_stays_until_it_returns(test::context_t *cont
         {
             state_t made = {};
             const argument_t making[] = {_of(&index), _of(&made)};
-            right = right && call(running, find(program, "made", "function(n int) main.state"), making, 2) == call_status_t::returned && copy(program, type, &states[index], &made, sizeof(made));
+            right = right && call(running, find(program, "made", "function(n int) main.state"), making, 2) == call_status_t::returned && copy(running, program, type, &states[index], &made, sizeof(made));
         }
         release_results(running);
         acting.state = place == place_t::another ? &states[1] : &states[0];
@@ -1016,7 +1016,7 @@ void a_functions_own_copy_is_written_as_its_hosts_values_are(test::context_t *co
             pack_t made = {};
             const int32_t n = index + 1;
             const argument_t filling[] = {_of(&n), _of(&made)};
-            right = right && call(running, find(program, "filled", "function(n int) scene.pack"), filling, 2) == call_status_t::returned && copy(program, type, &writing.own[index], &made, sizeof(made));
+            right = right && call(running, find(program, "filled", "function(n int) scene.pack"), filling, 2) == call_status_t::returned && copy(running, program, type, &writing.own[index], &made, sizeof(made));
         }
         release_results(running); // so the host's own values alone hold what the function may let go
         string_t text = {};
@@ -1064,7 +1064,7 @@ void what_the_context_holds_is_not_its_hosts_to_let_go(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, PYCO_SCRIPT_ASSERTS == 0 || (!destroy(running, program, string, &word, sizeof(word), &why) && same_text(_said(why), HOLDS)));
     PYCO_SCRIPT_CHECK(context, PYCO_SCRIPT_ASSERTS == 0 || (!assign(running, &word, {.data = "mine", .length = 4}, &why) && same_text(_said(why), HOLDS)));
     array_t<string_t> own[2] = {};
-    PYCO_SCRIPT_CHECK(context, copy(program, list, &own[0], &names, sizeof(names)) && copy(program, list, &own[1], &names, sizeof(names)) && destroy(running, program, list, &own[0], sizeof(names), &why) && why.length == 0);
+    PYCO_SCRIPT_CHECK(context, copy(running, program, list, &own[0], &names, sizeof(names)) && copy(running, program, list, &own[1], &names, sizeof(names)) && destroy(running, program, list, &own[0], sizeof(names), &why) && why.length == 0);
     const argument_t saying[] = {_of(&three), _of(&one)};
     PYCO_SCRIPT_REQUIRE(context, call(running, find(program, "one", "function(n int) string"), saying, 2) == call_status_t::returned);
     PYCO_SCRIPT_CHECK(context, !assign(running, &one, {.data = "mine", .length = 4}, &why) && same_text(_said(why), HOLDS) && same_text(text_of(one), "one of 3"));

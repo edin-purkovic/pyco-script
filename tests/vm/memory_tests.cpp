@@ -202,6 +202,72 @@ void a_released_block_releases_what_it_holds(test::context_t *context)
     bytecode::destroy(&program);
 }
 
+void a_count_stops_far_under_its_mark(test::context_t *context)
+{
+    // plans/008-speed 02, AQ817: the top bit of a block's count is a mark of its own, so a count is neither lowered
+    // from 2^29 holders on nor raised from 2^30 on, and never comes to carry the mark by itself. Each count set by
+    // hand, marked and not: what one holder more makes of it, and then what two fewer do.
+    struct row_t
+    {
+        uint32_t count;
+        uint32_t raised;
+        uint32_t lowered;
+    };
+    constexpr uint32_t KEPT = 1u << 29;
+    constexpr uint32_t MOST = 1u << 30;
+    constexpr uint32_t MARK = 1u << 31;
+    static const row_t ROWS[] = {
+        {3, 4, 2}, {KEPT - 2, KEPT - 1, KEPT - 3}, {KEPT - 1, KEPT, KEPT}, {KEPT, KEPT + 1, KEPT + 1}, {MOST - 1, MOST, MOST}, {MOST, MOST, MOST}, {MOST + 1, MOST + 1, MOST + 1},
+    };
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, "start :: function(&mutable s []int) {\n    s = []int{}\n    s.push(3)\n}\n\nmain :: function() int {\n    s := [1]\n    start(&mutable s)\n    return s.length()\n}\n", true, false, &built, &program));
+    uint32_t record = 0;
+    while (record < bytecode::record_count(bytecode::program(&program)) && bytecode::record(bytecode::program(&program), record).kind != bytecode::record_kind_t::array)
+    {
+        record++;
+    }
+    core::tracking_allocator_t tracking = {.parent = context->allocator};
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, record < bytecode::record_count(bytecode::program(&program)) && vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    uint64_t slot = 0;
+    uint8_t *at = reinterpret_cast<uint8_t *>(&slot);
+    const uint64_t arguments[] = {reinterpret_cast<uintptr_t>(at)};
+    uint64_t gave = 0;
+    PYCO_SCRIPT_REQUIRE(context, vm::run(&machine, &program, function_named(&program, "start"), {arguments, 1}, &gave) == vm::ran_t::returned && slot != 0);
+    const uint64_t word = slot; // which a release takes out of its slot
+    uint32_t *count = &reinterpret_cast<bytecode::array_header_t *>(static_cast<uintptr_t>(word))->count;
+    PYCO_SCRIPT_CHECK_EQUAL(context, *count, 1);
+    for (const row_t &row : ROWS)
+    {
+        for (uint32_t marked = 0; marked < 2; marked++)
+        {
+            const uint32_t mark = marked == 0 ? 0 : MARK;
+            *count = row.count | mark;
+            vm::retain_value(&program, record, at);
+            PYCO_SCRIPT_CHECK_EQUAL(context, *count, row.raised | mark);
+            for (uint32_t fewer = 0; fewer < 2; fewer++)
+            {
+                vm::release_value(&machine, &program, record, at);
+                slot = word;
+            }
+            PYCO_SCRIPT_CHECK_EQUAL(context, *count, row.lowered | mark);
+        }
+    }
+    *count = bytecode::ARRAY_PROGRAMS;
+    vm::retain_value(&program, record, at);
+    vm::release_value(&machine, &program, record, at);
+    slot = word;
+    PYCO_SCRIPT_CHECK_EQUAL(context, *count, bytecode::ARRAY_PROGRAMS);
+    *count = MARK | 1;
+    vm::release_value(&machine, &program, record, at);
+    vm::destroy(&machine);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0);
+    core::destroy(&tracking);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
 void sort_by_programs_run_as_the_evaluator_runs_them(test::context_t *context)
 {
     // plans/006-abstraction 01 R13: a dynamic and a fixed array each sorted by a keys' array by core's one routine,

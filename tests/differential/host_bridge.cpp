@@ -358,7 +358,7 @@ namespace pyco_script
                     if (kept)
                     {
                         memset(raw.data, 0, raw.count);
-                        kept = _raw(bridge, form, raw.data, &from) && vm::store_value(machine, form, area.bytes + which * area.stride, raw.data);
+                        kept = _raw(bridge, form, raw.data, &from) && vm::store_value(machine, form, area.bytes + which * area.stride, raw.data) == vm::stored_t::stored;
                     }
                     core::destroy(&raw);
                 }

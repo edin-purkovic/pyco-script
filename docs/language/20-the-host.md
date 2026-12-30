@@ -765,6 +765,12 @@ entry has ended, and a destroy or a write before that is refused. A program is i
 its state is just memory: a thousand enemies are one program and a thousand structs, and a batch over them is a batch
 over a span of the struct.
 
+*Pending user review (plans/008-speed 02):* **what a host function takes of a value that its script is writing stays as
+it was at that moment.** A game that saves its world from a script's call copies the state that the script runs on, and
+nothing the script writes afterwards shows in the copy, through whatever reference it writes, nor in what the function
+gave back of that state or put into a value of its own. The copy is asked of the context whose entry runs, and takes
+memory there: of each array, each map and each interface's value that the script has made a `&mutable` reference into.
+
 ### A state in another program
 
 A state belongs to the program that made it. When its script has been compiled again, a host may ask for a value of the

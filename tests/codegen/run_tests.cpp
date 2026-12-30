@@ -113,6 +113,7 @@ static const test::case_t CASES[] = {
     {"every_operation_has_a_slot_effect", every_operation_has_a_slot_effect},
     {"values_live_through_loops_keep_their_registers", values_live_through_loops_keep_their_registers},
     {"constants_are_hoisted_unless_that_passes_r254", constants_are_hoisted_unless_that_passes_r254},
+    {"a_place_that_a_row_names_twice_has_one_reference", a_place_that_a_row_names_twice_has_one_reference},
     {"addresses_are_hoisted_unless_that_passes_r254", addresses_are_hoisted_unless_that_passes_r254},
     {"a_loops_header_is_written_again_where_it_may_be", a_loops_header_is_written_again_where_it_may_be},
     {"headers_written_again_pass_no_limit", headers_written_again_pass_no_limit},

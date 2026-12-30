@@ -109,6 +109,12 @@ void the_passes_change_nothing_that_runs(pyco_script::test::context_t *context);
 void the_optimized_dumps_hold(pyco_script::test::context_t *context);
 void optimize_verifies_after_each_pass(pyco_script::test::context_t *context);
 void a_refused_pass_leaves_the_function_as_it_was(pyco_script::test::context_t *context);
+void one_functions_passes_leave_nothing_to_the_next(pyco_script::test::context_t *context);
+
+// ir/numbering_tests.cpp: what numbering takes away and what it leaves.
+void numbering_keeps_the_first_row(pyco_script::test::context_t *context);
+void numbering_leaves_the_registers_room(pyco_script::test::context_t *context);
+void a_pass_that_changes_nothing_is_passed_over(pyco_script::test::context_t *context);
 
 // ir/table_tests.cpp: the operation table's trap kinds against core's evaluator.
 void the_table_traps_as_the_evaluator_does(pyco_script::test::context_t *context);
@@ -132,6 +138,8 @@ void verifying_returned_structs_scales_linearly(pyco_script::test::context_t *co
 void optimizing_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_deciding_ifs_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_many_elements_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_what_is_repeated_far_away_scales_linearly(pyco_script::test::context_t *context);
 void building_and_verifying_compared_structs_scales_linearly(pyco_script::test::context_t *context);
 void a_types_text_in_a_program_scales_linearly(pyco_script::test::context_t *context);
 

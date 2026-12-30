@@ -88,48 +88,66 @@ static bool _says(core::string_view_t said, const char *what)
 
 void the_walk_sees_each_difference(test::context_t *context)
 {
-    // Two texts of one shape, as if they were one program at two levels, and the words the walk has for what differs.
+    // Two texts of one shape, as if they were one program at two levels, and the words the walk has for what differs. A
+    // walk ends at the first difference, a call's or a batch's as its seed draws them, so what both look for is walked
+    // by one seed after another until each has said it.
+    constexpr uint32_t SEEDS = 64;
     static const struct
     {
         const char *what;
         const char *one;
         const char *other;
-        const char *said; // null where nothing does
+        const char *said;    // null where nothing does
+        const char *batched; // the same as a batch's comparison says it, where it makes one of its own (AQ813)
     } PLANTED[] = {
-        {"one program", "go :: function(a int) int { return a }\n", "go :: function(a int) int { return a }\n", nullptr},
-        {"a result", "go :: function(a int) int { return wrapping_add(a, 1) }\n", "go :: function(a int) int { return wrapping_add(a, 2) }\n", "give or write another value: "},
+        {"one program", "go :: function(a int) int { return a }\n", "go :: function(a int) int { return a }\n", nullptr, nullptr},
+        {"a result", "go :: function(a int) int { return wrapping_add(a, 1) }\n", "go :: function(a int) int { return wrapping_add(a, 2) }\n", "the two levels give or write another value: ", "a batch and its calls give or write another value: "},
         {"a string in a struct in an array", "s :: struct { n int, t string }\n\ngo :: function() []s { return [s { .t = \"a\" }] }\n",
-         "s :: struct { n int, t string }\n\ngo :: function() []s { return [s { .t = \"b\" }] }\n", "give or write another value: "},
-        {"a map's value", "go :: function() [int: ?string] { return [1: \"a\"] }\n", "go :: function() [int: ?string] { return [1: none] }\n", "give or write another value: "},
-        {"what is written", "go :: function(&mutable a int) { a = 5 }\n", "go :: function(&mutable a int) { a = 6 }\n", "give or write another value: "},
+         "s :: struct { n int, t string }\n\ngo :: function() []s { return [s { .t = \"b\" }] }\n", "the two levels give or write another value: ", "a batch and its calls give or write another value: "},
+        {"a map's value", "go :: function() [int: ?string] { return [1: \"a\"] }\n", "go :: function() [int: ?string] { return [1: none] }\n", "the two levels give or write another value: ", "a batch and its calls give or write another value: "},
+        {"what is written", "go :: function(&mutable a int) { a = 5 }\n", "go :: function(&mutable a int) { a = 6 }\n", "the two levels give or write another value: ", "a batch and its calls give or write another value: "},
         {"what is written into a span", "go :: function(&mutable a span[int]) {\n    for index in 0 ..< a.length() { a[index] = 5 }\n}\n",
-         "go :: function(&mutable a span[int]) {\n    for index in 0 ..< a.length() { a[index] = 6 }\n}\n", "give or write another value: "},
-        {"a trap for a return", "go :: function(a int) int {\n    assert(false)\n    return a\n}\n", "go :: function(a int) int { return a }\n", "it ends unlike: "},
-        {"another trap", "go :: function() int {\n    assert(false)\n    return 1\n}\n", "go :: function() int { return must(?int{}) }\n", "it traps unlike"},
-        {"what the test host is told", "import test\n\ngo :: function() { test.log(\"a\") }\n", "import test\n\ngo :: function() { test.log(\"b\") }\n", "the test host was told otherwise"},
-        {"how many steps it takes", "go :: function() {\n    for index in 0 ..< 5 { _ = index }\n}\n", "go :: function() {\n    for index in 0 ..< 50 { _ = index }\n}\n", "the two levels count other steps: "},
+         "go :: function(&mutable a span[int]) {\n    for index in 0 ..< a.length() { a[index] = 6 }\n}\n", "the two levels give or write another value: ", "a batch and its calls give or write another value: "},
+        {"a trap for a return", "go :: function(a int) int {\n    assert(false)\n    return a\n}\n", "go :: function(a int) int { return a }\n", "it ends unlike: ", nullptr},
+        {"another trap", "go :: function() int {\n    assert(false)\n    return 1\n}\n", "go :: function() int { return must(?int{}) }\n", "it traps unlike", nullptr},
+        {"what the test host is told", "import test\n\ngo :: function() { test.log(\"a\") }\n", "import test\n\ngo :: function() { test.log(\"b\") }\n", "the test host was told otherwise", nullptr},
+        {"how many steps it takes", "go :: function() {\n    for index in 0 ..< 5 { _ = index }\n}\n", "go :: function() {\n    for index in 0 ..< 50 { _ = index }\n}\n", "the two levels count other steps: ", nullptr},
         {"an echo of a value", "walk_given_0 :: function(value int) int { return if value == 7 then 8 else value }\n", "walk_given_0 :: function(value int) int { return if value == 7 then 8 else value }\n",
-         "what it was given isn't what came back"},
+         "what it was given isn't what came back", "what a batch was given isn't what came back"},
         {"an echo of what is written", "walk_put_0 :: function(&mutable to string, value string) { to = value + \".\" }\n", "walk_put_0 :: function(&mutable to string, value string) { to = value + \".\" }\n",
-         "what it was given isn't what came back"},
+         "what it was given isn't what came back", "what a batch was given isn't what came back"},
         {"an interface's value under what can be without one", "meter :: interface { read :: function() int }\nspot :: struct { x int }\nrec :: struct { p0 spot, p1 ?[]meter, p2 spot }\n\ngo :: function(value rec) int { return value.p0.x }\n",
-         "meter :: interface { read :: function() int }\nspot :: struct { x int }\nrec :: struct { p0 spot, p1 ?[]meter, p2 spot }\n\ngo :: function(value rec) int { return value.p0.x }\n", nullptr},
-        {"another name", "go :: function() {}\n", "gone :: function() {}\n", "the two levels declare unlike"},
+         "meter :: interface { read :: function() int }\nspot :: struct { x int }\nrec :: struct { p0 spot, p1 ?[]meter, p2 spot }\n\ngo :: function(value rec) int { return value.p0.x }\n", nullptr, nullptr},
+        {"another name", "go :: function() {}\n", "gone :: function() {}\n", "the two levels declare unlike", nullptr},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PLANTED); index++)
     {
         program_t *programs[2] = {_compiled(context, PLANTED[index].one), _compiled(context, PLANTED[index].other)};
         PYCO_SCRIPT_REQUIRE(context, programs[0] != nullptr && programs[1] != nullptr);
-        differential::walk_report_t report = {};
-        const bool whole = differential::walk(context->allocator, programs[0], programs[1], 200, 1 + index, &report);
-        const core::string_view_t said = core::view(&report.difference);
-        const bool right = PLANTED[index].said == nullptr ? whole && said.length == 0 : !whole && _says(said, PLANTED[index].said);
-        if (!right)
+        const char *const words[2] = {PLANTED[index].said, PLANTED[index].batched};
+        bool told[2] = {words[0] == nullptr, words[1] == nullptr};
+        bool right = true;
+        for (uint32_t seed = 1; right && seed <= SEEDS && (seed == 1 || !told[0] || !told[1]); seed++)
         {
-            printf("%s: %s, `%.*s`\n", PLANTED[index].what, whole ? "whole" : "it differs", static_cast<int>(said.length), said.data);
+            differential::walk_report_t report = {};
+            const bool whole = differential::walk(context->allocator, programs[0], programs[1], 200, seed, &report);
+            const core::string_view_t said = core::view(&report.difference);
+            const bool by_call = words[0] != nullptr && _says(said, words[0]);
+            const bool by_batch = words[1] != nullptr && _says(said, words[1]);
+            right = words[0] == nullptr ? whole && said.length == 0 : !whole && (by_call || by_batch);
+            told[0] = told[0] || by_call;
+            told[1] = told[1] || by_batch;
+            if (!right)
+            {
+                printf("%s, seed %u: %s, `%.*s`\n", PLANTED[index].what, seed, whole ? "whole" : "it differs", static_cast<int>(said.length), said.data);
+            }
+            differential::destroy(&report);
         }
-        PYCO_SCRIPT_CHECK(context, right);
-        differential::destroy(&report);
+        if (right && (!told[0] || !told[1]))
+        {
+            printf("%s: never told by %s in %u walks\n", PLANTED[index].what, told[0] ? "a batch" : "a call", SEEDS);
+        }
+        PYCO_SCRIPT_CHECK(context, right && told[0] && told[1]);
         destroy(programs[0]);
         destroy(programs[1]);
     }

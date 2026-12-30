@@ -65,6 +65,7 @@ struct oracle_report_t
     pyco_script::core::array_t<uint32_t> codes;   // for `diagnostic`, each of those errors' codes once
     pyco_script::core::array_t<error_place_t> places; // and where each of them stands
     bool pressure_limited;                        // E9909 at a pressure function, which passes
+    bool left_out;                                // optimized without one of 008/02's passes (Z4)
     pyco_script::ir::trap_t trap;                 // the O0 run's trap, `none` when it returned
     uint64_t steps;                               // the O0 run's
     uint32_t deepest;                             // the O0 run's

@@ -33,7 +33,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .codes = {.allocator = allocator}, .places = {.allocator = allocator}, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .constants_unrun = 0, .constants_limited = 0, .constant_steps = 0, .made = 0, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .codes = {.allocator = allocator}, .places = {.allocator = allocator}, .pressure_limited = false, .left_out = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .constants_unrun = 0, .constants_limited = 0, .constant_steps = 0, .made = 0, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -1361,11 +1361,15 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
             _fail(report, oracle_check_t::holds, core::text("an assertion trapped, and the program planted no assertion trap"));
         }
         core::string_builder_t difference = {.bytes = {.allocator = allocator}};
-        if (!optimize_program(&built))
+        // One program in four without a pass of 008/02's (Z4), told by its bytes: where one is wrong, what fails with
+        // it left out isn't its work.
+        const uint32_t without = program->bytes.count % 4 == 1 ? 1u << static_cast<uint32_t>(ir::pass_t::numbering) : 0;
+        report->left_out = without != 0;
+        if (!optimize_program(&built, without))
         {
             _fail(report, oracle_check_t::passes, core::view(&built.violation));
         }
-        else if (_level(allocator, program, &built, "optimized", &optimized_run, report, fault, offered.hosted, false))
+        else if (_level(allocator, program, &built, without != 0 ? "optimized, without numbering" : "optimized", &optimized_run, report, fault, offered.hosted, false))
         {
             if (fault == oracle_fault_t::optimized_results)
             {

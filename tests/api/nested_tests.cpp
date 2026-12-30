@@ -470,3 +470,127 @@ void an_entry_inside_another_is_given_texts(test::context_t *context)
     }
     destroy(host);
 }
+
+namespace
+{
+    struct unit_t
+    {
+        int32_t life;
+        int32_t hits;
+    };
+
+    // What the entry inside is started with, on the state that the script lends.
+    struct struck_t
+    {
+        const program_t *program;
+        int32_t many;
+        call_status_t ended;
+    };
+} // namespace
+
+// `strike(&mutable at scene.unit)`: `hit` entered with the state that the script lent.
+static void _strike(host_call_t *call, void *)
+{
+    struck_t *struck = static_cast<struck_t *>(user_data(call));
+    const argument_t values[] = {{.address = lent_bytes(call, 0, sizeof(unit_t)), .size = sizeof(unit_t), .kind = argument_kind_t::value}, _of(&struck->many)};
+    struck->ended = pyco_script::call(context_of(call), find(struck->program, "hit", "function(&mutable at scene.unit, many int)"), values, 2);
+}
+
+void a_state_is_read_again_after_an_entry_inside(test::context_t *context)
+{
+    // 008/02 M2: the one way that an entry inside another writes what that one holds is by the state that a script
+    // lends to a host's function, here or in a function that it calls, so the state's fields are read again after
+    // either.
+    static const char *const SCRIPT = "import scene\n\nexport hit :: function(&mutable at scene.unit, many int) {\n    at.life -= many\n    at.hits += 1\n}\n\n"
+                                      "through :: function(&mutable at scene.unit) {\n    scene.strike(&mutable at)\n}\n\n"
+                                      "export turn :: function(&mutable at scene.unit) int {\n    before := at.life\n    scene.strike(&mutable at)\n    between := at.life\n    through(&mutable at)\n"
+                                      "    return before * 1000000 + between * 1000 + at.life + at.hits * 100000000\n}\n";
+    host_t *host = create_host(context->allocator);
+    module_t scene = add_module(host, "scene");
+    const function_row_t strike = {.name = "strike", .signature = "function(&mutable at scene.unit)", .parameters = nullptr, .parameter_count = 0, .results = nullptr, .result_count = 0, .called = _strike, .function_data = nullptr, .effect = effect_t::may_call_script, .traps = nullptr, .trap_count = 0};
+    PYCO_SCRIPT_CHECK(context, add_type(scene, "unit", {field("life", &unit_t::life), field("hits", &unit_t::hits)}) && add_function(scene, &strike) && is_valid(host));
+    for (uint32_t unoptimized = 0; unoptimized < 2; unoptimized++)
+    {
+        program_t *program = _compiled(context, host, SCRIPT, unoptimized != 0);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        struck_t struck = {.program = program, .many = 3, .ended = call_status_t::trapped};
+        context_t *running = create_context({.allocator = context->allocator, .user_data = &struck});
+        unit_t unit = {.life = 100, .hits = 0};
+        int32_t gave = 0;
+        const argument_t values[] = {_of(&unit), _of(&gave)};
+        const call_status_t ended = call(running, find(program, "turn", "function(&mutable at scene.unit) int"), values, 2);
+        PYCO_SCRIPT_CHECK(context, ended == call_status_t::returned && struck.ended == call_status_t::returned && unit.life == 94 && unit.hits == 2);
+        PYCO_SCRIPT_CHECK_EQUAL(context, gave, 100 * 1000000 + 97 * 1000 + 94 + 2 * 100000000);
+        destroy(running);
+        destroy(program);
+    }
+    destroy(host);
+}
+
+namespace
+{
+    // `main.state` as its host has it, and the copies that `keep` makes of it while the script runs on it.
+    struct item_t
+    {
+        int32_t n;
+    };
+
+    struct state_t
+    {
+        array_t<item_t> items;
+        array_t<int32_t> numbers;
+    };
+
+    struct kept_t
+    {
+        const program_t *program;
+        const state_t *state;
+        state_t copies[2];
+        uint32_t count;
+    };
+} // namespace
+
+static void _keep(host_call_t *call)
+{
+    kept_t *kept = static_cast<kept_t *>(user_data(call));
+    kept->count += kept->count < 2 && copy(kept->program, type_spelled("main.state"), &kept->copies[kept->count], kept->state, sizeof(state_t)) ? 1 : 0;
+}
+
+void a_copy_kept_inside_an_entry_stands(test::context_t *context)
+{
+    // 008/02 S2: a host's function may copy the state that its script holds, and the copy shares the state's arrays
+    // until one is written. So an element written before the call is found again after it, and the write makes the
+    // state's array its own.
+    static const char *const SCRIPT = "import scene\n\nexport item :: struct { n int }\n\nexport state :: struct { items []item, numbers []int }\n\n"
+                                      "export make :: function() state {\n    return state { .items = [item { .n = 0 }], .numbers = [0] }\n}\n\n"
+                                      "export written :: function(&mutable s state) int {\n    s.items[0].n += 1\n    s.numbers[0] += 2\n    scene.keep()\n    s.items[0].n += 10\n    s.numbers[0] += 20\n    scene.keep()\n"
+                                      "    s.items[0].n += 100\n    return s.items[0].n * 1000 + s.numbers[0]\n}\n";
+    host_t *host = create_host(context->allocator);
+    PYCO_SCRIPT_CHECK(context, add_function(add_module(host, "scene"), "keep", _keep) && is_valid(host));
+    const host_type_t type = type_spelled("main.state");
+    for (uint32_t unoptimized = 0; unoptimized < 2; unoptimized++)
+    {
+        program_t *program = _compiled(context, host, SCRIPT, unoptimized != 0);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        state_t state = {};
+        kept_t kept = {.program = program, .state = &state, .copies = {}, .count = 0};
+        context_t *running = create_context({.allocator = context->allocator, .user_data = &kept});
+        state_t made = {};
+        int32_t gave = 0;
+        const argument_t making[] = {_of(&made)};
+        const argument_t values[] = {_of(&state, argument_kind_t::owned), _of(&gave)};
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "make", "function() main.state"), making, 1) == call_status_t::returned && copy(program, type, &state, &made, sizeof(state)));
+        PYCO_SCRIPT_CHECK(context, call(running, find(program, "written", "function(&mutable s main.state) int"), values, 2) == call_status_t::returned && kept.count == 2);
+        PYCO_SCRIPT_CHECK_EQUAL(context, gave, 111 * 1000 + 22);
+        for (uint32_t copied = 0; copied < kept.count; copied++)
+        {
+            PYCO_SCRIPT_CHECK_EQUAL(context, elements_of(kept.copies[copied].items).first[0].n, copied == 0 ? 1 : 11);
+            PYCO_SCRIPT_CHECK_EQUAL(context, elements_of(kept.copies[copied].numbers).first[0], copied == 0 ? 2 : 22);
+            PYCO_SCRIPT_CHECK(context, destroy(running, program, type, &kept.copies[copied], sizeof(state_t)));
+        }
+        PYCO_SCRIPT_CHECK(context, destroy(running, program, type, &state, sizeof(state)));
+        destroy(running);
+        destroy(program);
+    }
+    destroy(host);
+}

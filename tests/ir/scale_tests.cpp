@@ -52,6 +52,29 @@ static bool _write_deciding_ifs(core::string_builder_t *out, uint32_t count)
     return written && core::append(out, core::text("    return x\n}\n")) && core::append_byte(out, '\0');
 }
 
+// `count` elements of one array read, and one of another's fields written, in turn: each write is asked of what is
+// known of every element before it (008/02 M9).
+static bool _write_elements(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("point :: struct { x int, y int }\n\nread :: function(&mutable all []point, n int) int {\n    t := 0\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("    t = wrapping_add(t, all[")) && core::append_unsigned(out, index) && core::append(out, core::text("].x)\n    all[n].y = t\n"));
+    }
+    return written && core::append(out, core::text("    return t\n}\n")) && core::append_byte(out, '\0');
+}
+
+// `count` products of a parameter, and then the same again: more than the registers hold would be kept (008/02 S7).
+static bool _write_repeated(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("again :: function(n int64) int64 {\n    t := n\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("    t = wrapping_add(t, wrapping_mul(n, ")) && core::append_unsigned(out, index % (count / 2) + 2) && core::append(out, core::text("))\n"));
+    }
+    return written && core::append(out, core::text("    return t\n}\n")) && core::append_byte(out, '\0');
+}
+
 // `count` struct locals, each returned under its own `if`: as many slots as returns, so a return checking every slot
 // for an unwritten result is `count` times `count` (plans/005-data 01 R18).
 static bool _write_returned_structs(core::string_builder_t *out, uint32_t count)
@@ -157,22 +180,36 @@ void verifying_a_loop_of_breaks_scales_linearly(test::context_t *context)
 
 void optimizing_an_else_if_chain_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on an else if chain", "the control_flow pass on an else if chain", "the copies pass on an else if chain", "the dead_code pass on an else if chain"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on an else if chain", "the control_flow pass on an else if chain", "the copies pass on an else if chain", "the numbering pass on an else if chain", "the dead_code pass on an else if chain"};
     _measured_t measured = {.write = _write_else_ifs, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 
 void optimizing_a_loop_of_breaks_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on a loop of breaks", "the control_flow pass on a loop of breaks", "the copies pass on a loop of breaks", "the dead_code pass on a loop of breaks"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on a loop of breaks", "the control_flow pass on a loop of breaks", "the copies pass on a loop of breaks", "the numbering pass on a loop of breaks", "the dead_code pass on a loop of breaks"};
     _measured_t measured = {.write = _write_breaks, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 
 void optimizing_deciding_ifs_scales_linearly(test::context_t *context)
 {
-    const char *const names[ir::PASS_COUNT] = {"the constants pass on deciding ifs", "the control_flow pass on deciding ifs", "the copies pass on deciding ifs", "the dead_code pass on deciding ifs"};
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on deciding ifs", "the control_flow pass on deciding ifs", "the copies pass on deciding ifs", "the numbering pass on deciding ifs", "the dead_code pass on deciding ifs"};
     _measured_t measured = {.write = _write_deciding_ifs, .passes = true};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
+}
+
+void optimizing_many_elements_scales_linearly(test::context_t *context)
+{
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on many elements", "the control_flow pass on many elements", "the copies pass on many elements", "the numbering pass on many elements", "the dead_code pass on many elements"};
+    _measured_t measured = {.write = _write_elements, .passes = true};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 40000));
+}
+
+void optimizing_what_is_repeated_far_away_scales_linearly(test::context_t *context)
+{
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on what is repeated far away", "the control_flow pass on what is repeated far away", "the copies pass on what is repeated far away", "the numbering pass on what is repeated far away", "the dead_code pass on what is repeated far away"};
+    _measured_t measured = {.write = _write_repeated, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 

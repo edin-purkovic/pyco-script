@@ -158,47 +158,46 @@ function 1 held (int32) -> (int32), frame 9, memory 40
     10  copy_constant r1, struct constant 2
     12  address_of r1, [frame + 24]
     14  copy_constant r1, struct constant 3
-    16  branch_less_equal_signed_short r0, 0 -> 69
+    16  branch_less_equal_signed_short r0, 0 -> 67
     18  load_immediate r1, int32 0
     20  address_of r2, [frame + 0]
     22  address_of r3, [frame + 24]
-    24  load_immediate r5, int32 1
-    26  address_field r4, r3 + 0
-    28  address_field r3, r3 + 8
-    30  step
-    31  move r6, r2
-    32  move r7, r1
-    33  call 0 lend, r6, 2 in, 0 out
-    35  branch_less_equal_signed_short r1, 0 -> 51
-    37  load_immediate r6, int32 0
-    39  step
-    40  move r7, r3
-    41  move r8, r6
-    42  call 0 lend, r7, 2 in, 0 out
-    44  move r7, r4
-    45  load_immediate r8, int32 1
-    47  call 0 lend, r7, 2 in, 0 out
-    49  round_less_int32 r6, r1 -> 39
-    51  branch_not_equal_signed_short r1, 3 -> 58
-    53  address_of r6, [frame + 8]
-    55  move r7, r1
-    56  call 0 lend, r6, 2 in, 0 out
-    58  branch_not_equal_signed_short r1, 5 -> 62
-    60  jump -> 67
-    62  address_of r6, [frame + 16]
-    64  move r7, r1
-    65  call 0 lend, r6, 2 in, 0 out
-    67  round_less_int32 r1, r0 -> 30
-    69  load_frame r0, int32 [frame + 0]
-    71  load_frame r1, int32 [frame + 8]
-    73  add_int32 r0, r0, r1
-    74  load_frame r1, int32 [frame + 16]
-    76  add_int32 r0, r0, r1
-    77  load_frame r1, int32 [frame + 24]
-    79  add_int32 r0, r0, r1
-    80  load_frame r1, int32 [frame + 32]
-    82  add_int32 r0, r0, r1
-    83  return_values r0, 1
+    24  address_field r4, r3 + 0
+    26  address_field r3, r3 + 8
+    28  step
+    29  move r6, r2
+    30  move r7, r1
+    31  call 0 lend, r6, 2 in, 0 out
+    33  branch_less_equal_signed_short r1, 0 -> 49
+    35  load_immediate r6, int32 0
+    37  step
+    38  move r7, r3
+    39  move r8, r6
+    40  call 0 lend, r7, 2 in, 0 out
+    42  move r7, r4
+    43  load_immediate r8, int32 1
+    45  call 0 lend, r7, 2 in, 0 out
+    47  round_less_int32 r6, r1 -> 37
+    49  branch_not_equal_signed_short r1, 3 -> 56
+    51  address_of r6, [frame + 8]
+    53  move r7, r1
+    54  call 0 lend, r6, 2 in, 0 out
+    56  branch_not_equal_signed_short r1, 5 -> 60
+    58  jump -> 65
+    60  address_of r6, [frame + 16]
+    62  move r7, r1
+    63  call 0 lend, r6, 2 in, 0 out
+    65  round_less_int32 r1, r0 -> 28
+    67  load_frame r0, int32 [frame + 0]
+    69  load_frame r1, int32 [frame + 8]
+    71  add_int32 r0, r0, r1
+    72  load_frame r1, int32 [frame + 16]
+    74  add_int32 r0, r0, r1
+    75  load_frame r1, int32 [frame + 24]
+    77  add_int32 r0, r0, r1
+    78  load_frame r1, int32 [frame + 32]
+    80  add_int32 r0, r0, r1
+    81  return_values r0, 1
 function 2 skips (int32) -> (int32), frame 5, memory 16
   slot 0: memory, record 0 at 0
   slot 1: memory, record 0 at 8
@@ -446,17 +445,16 @@ function 1 main () -> (int32), frame 1
      R"text(text form 0: scalar, int32
 callable main: forms 0
 callable sum: forms 0, 0
-function 0 sum (int32) -> (int32), frame 4
-     0  branch_less_equal_signed_short r0, 0 -> 13
+function 0 sum (int32) -> (int32), frame 3
+     0  branch_less_equal_signed_short r0, 0 -> 11
      2  load_immediate r1, int32 0
      4  load_immediate r2, int32 0
-     6  load_immediate r3, int32 1
-     8  step
-     9  add_int32 r2, r2, r1
-    10  round_less_int32 r1, r0 -> 8
-    12  return_values r2, 1
-    13  load_immediate r2, int32 0
-    15  jump -> 12
+     6  step
+     7  add_int32 r2, r2, r1
+     8  round_less_int32 r1, r0 -> 6
+    10  return_values r2, 1
+    11  load_immediate r2, int32 0
+    13  jump -> 10
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 sum, r0, 1 in, 1 out
@@ -493,23 +491,22 @@ function 1 main () -> (int32, int32), frame 3
      R"text(text form 0: scalar, int32
 callable main: forms 0, 0
 callable swap: forms 0, 0, 0, 0, 0
-function 0 swap (int32, int32, int32) -> (int32, int32), frame 6
-     0  branch_less_equal_signed_short r2, 0 -> 17
+function 0 swap (int32, int32, int32) -> (int32, int32), frame 5
+     0  branch_less_equal_signed_short r2, 0 -> 15
      2  move r3, r1
      3  move r1, r0
      4  load_immediate r0, int32 0
-     6  load_immediate r4, int32 1
-     8  step
-     9  move r5, r3
-    10  move r3, r1
-    11  move r1, r5
-    12  round_less_int32 r0, r2 -> 8
-    14  move r0, r1
-    15  move r1, r3
-    16  return_values r0, 2
-    17  move r3, r1
-    18  move r1, r0
-    19  jump -> 14
+     6  step
+     7  move r4, r3
+     8  move r3, r1
+     9  move r1, r4
+    10  round_less_int32 r0, r2 -> 6
+    12  move r0, r1
+    13  move r1, r3
+    14  return_values r0, 2
+    15  move r3, r1
+    16  move r1, r0
+    17  jump -> 12
 function 1 main () -> (int32, int32), frame 3
      0  load_immediate r0, int32 1
      2  load_immediate r1, int32 2
@@ -565,29 +562,28 @@ callable find: forms 0, 0
 callable main: forms 0
 function 0 find (int32) -> (int32), frame 6
   table 0: from 0, default 0, entries 0 4
-     0  branch_less_equal_signed_short r0, 0 -> 37
+     0  branch_less_equal_signed_short r0, 0 -> 35
      2  load_immediate r1, int32 0
      4  load_immediate r2, int32 0
      6  load_immediate r3, int32 0
-     8  load_immediate r4, int32 1
-    10  step
-    11  branch_not_equal_signed_short r1, 3 -> 18
-    13  add_int32 r2, r1, r3
-    14  load_immediate r5, uint32 1
-    16  jump -> 27
-    18  branch_not_equal_signed_short r1, 1 -> 24
-    20  load_immediate r5, uint32 3
-    22  jump -> 27
-    24  add_int32 r3, r3, r1
-    25  load_immediate r5, uint32 0
-    27  add_immediate_int32 r3, r3, 100
-    29  jump_table r5, table 0
-    31  round_less_int32 r1, r0 -> 10
-    33  jump -> 36
-    35  return_values r2, 1
-    36  return_values r3, 1
-    37  load_immediate r3, int32 0
-    39  jump -> 36
+     8  step
+     9  branch_not_equal_signed_short r1, 3 -> 16
+    11  add_int32 r2, r1, r3
+    12  load_immediate r5, uint32 1
+    14  jump -> 25
+    16  branch_not_equal_signed_short r1, 1 -> 22
+    18  load_immediate r5, uint32 3
+    20  jump -> 25
+    22  add_int32 r3, r3, r1
+    23  load_immediate r5, uint32 0
+    25  add_immediate_int32 r3, r3, 100
+    27  jump_table r5, table 0
+    29  round_less_int32 r1, r0 -> 8
+    31  jump -> 34
+    33  return_values r2, 1
+    34  return_values r3, 1
+    35  load_immediate r3, int32 0
+    37  jump -> 34
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 find, r0, 1 in, 1 out

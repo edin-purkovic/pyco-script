@@ -25,6 +25,7 @@
 //   Each parameter's value is found optimistically, as SCCP finds constants: unknown, one value, or itself, so each is
 //   lowered at most twice. The value then dominates every use of the parameter, given what the verifier checks: SSA
 //   whose every use its definition dominates, and every block reachable.
+// - **Numbering:** numbering.cpp's own header says it.
 // - **Dead code:** marking from the roots, every terminator and every instruction the table gives an effect
 //   (has_effect: every opcode with a trap kind, `step` and `call`) but a call of a host's function whose own effect
 //   lets it go (`_may_go`), with the spans made for it, through what each marked instruction uses and each marked
@@ -32,7 +33,7 @@
 //
 // Nothing recurses: the worklists, the walks and the resolution of replacements use explicit stacks.
 
-#include "ir.h"
+#include "rewrite.h"
 
 namespace pyco_script
 {
@@ -40,43 +41,14 @@ namespace pyco_script
     {
         // ---- scratch ------------------------------------------------------------------------------------------------
 
-        template <typename T>
-        static bool _fill(core::array_t<T> *array, uint32_t count, const T &value)
-        {
-            if (!core::resize(array, count))
-            {
-                return false;
-            }
-            for (uint32_t index = 0; index < count; index++)
-            {
-                array->data[index] = value;
-            }
-            return true;
-        }
-
-        static uint32_t _terminator(const function_t *function, uint32_t block)
-        {
-            const block_t &row = function->blocks.data[block];
-            return row.first_instruction + row.instruction_count - 1;
-        }
-
-        // The function's graph as the passes read it: each edge's terminator, and each block's incoming edges in CSR
-        // form, in the order of their terminators' blocks.
-        struct _graph_t
-        {
-            core::array_t<uint32_t> owner;          // each edge's terminator; UINT32_MAX for an edge no block holds
-            core::array_t<uint32_t> first_incoming; // each block's first in `incoming`, and one entry past the last
-            core::array_t<uint32_t> incoming;       // edges
-        };
-
-        static void _destroy(_graph_t *graph)
+        void _destroy(_graph_t *graph)
         {
             core::destroy(&graph->owner);
             core::destroy(&graph->first_incoming);
             core::destroy(&graph->incoming);
         }
 
-        static bool _read_graph(const function_t *function, _graph_t *graph)
+        bool _read_graph(const function_t *function, _graph_t *graph)
         {
             uint32_t blocks = function->blocks.count;
             if (!_fill(&graph->owner, function->edges.count, UINT32_MAX) || !_fill(&graph->first_incoming, blocks + 1, 0u))
@@ -109,6 +81,101 @@ namespace pyco_script
                 }
             }
             core::destroy(&placed);
+            return kept;
+        }
+
+        void _destroy(_dominance_t *dominance)
+        {
+            core::destroy(&dominance->order);
+            core::destroy(&dominance->entered);
+            core::destroy(&dominance->left);
+        }
+
+        // Core's Lengauer and Tarjan over a depth-first walk that takes a terminator's edges last to first, as the
+        // rebuild's does, then the tree's numbers by a walk of its own (core/dominators.h, plans/005-data 01 R18).
+        bool _read_dominance(const function_t *function, const _graph_t *graph, _dominance_t *dominance)
+        {
+            const allocator_t *allocator = dominance->order.allocator;
+            const uint32_t blocks = function->blocks.count;
+            // One allocation for the work: thirteen arrays of a block's or an edge's numbers, each of blocks + 1.
+            core::array_t<uint32_t> work = {.allocator = allocator};
+            core::array_t<uint32_t> predecessors = {.allocator = allocator};
+            core::array_t<uint32_t> stack = {.allocator = allocator};
+            const uint32_t stride = blocks + 1;
+            bool kept = _fill(&work, stride * 13, 0u) && _fill(&predecessors, graph->incoming.count, 0u) && _fill(&dominance->entered, blocks, 0u) && _fill(&dominance->left, blocks, 0u) && core::reserve(&stack, 2 * stride) &&
+                        core::resize(&dominance->order, blocks);
+            if (kept)
+            {
+                uint32_t *preorder = work.data;
+                uint32_t *vertex = work.data + stride;
+                uint32_t *parent = work.data + 2 * stride;
+                uint32_t *dominator = work.data + 3 * stride;
+                uint32_t *first_child = work.data + 4 * stride;
+                uint32_t *children = work.data + 5 * stride;
+                uint32_t *rest = work.data + 6 * stride;
+                for (uint32_t edge = 0; edge < graph->incoming.count; edge++)
+                {
+                    predecessors.data[edge] = function->instructions.data[graph->owner.data[graph->incoming.data[edge]]].block;
+                }
+                // Each block pushed once, with the edge it goes along next, so the stack holds what was reserved.
+                uint32_t reached = 1;
+                uint32_t left = blocks;
+                preorder[0] = 1;
+                vertex[1] = 0;
+                stack.count = 2;
+                stack.data[0] = 0;
+                stack.data[1] = 0;
+                while (stack.count > 0)
+                {
+                    const uint32_t block = stack.data[stack.count - 2];
+                    const uint32_t next = stack.data[stack.count - 1];
+                    const instruction_t &terminator = function->instructions.data[_terminator(function, block)];
+                    if (next == terminator.edge_count)
+                    {
+                        dominance->order.data[--left] = block;
+                        stack.count -= 2;
+                        continue;
+                    }
+                    stack.data[stack.count - 1]++;
+                    const uint32_t target = function->edges.data[terminator.first_edge + terminator.edge_count - 1 - next].target;
+                    if (preorder[target] == 0)
+                    {
+                        preorder[target] = ++reached;
+                        vertex[reached] = target;
+                        parent[reached] = preorder[block];
+                        stack.data[stack.count++] = target;
+                        stack.data[stack.count++] = 0;
+                    }
+                }
+                PYCO_SCRIPT_ASSERT(reached == blocks && left == 0, "every block reached, which the verifier holds");
+                const core::flow_graph_t flow = {.count = blocks, .first_predecessor = graph->first_incoming.data, .predecessors = predecessors.data, .preorder = preorder, .vertex = vertex, .parent = parent, .reached = reached};
+                const core::dominator_work_t used = {.semi = rest, .immediate = rest + stride, .ancestor = rest + 2 * stride, .label = rest + 3 * stride, .bucket = rest + 4 * stride, .bucket_next = rest + 5 * stride, .stack = rest + 6 * stride};
+                core::dominators(flow, used, dominator);
+                core::dominator_children(blocks, dominator, first_child, children, rest);
+                uint32_t clock = 0;
+                stack.count = 2;
+                stack.data[0] = 0;
+                stack.data[1] = 0;
+                dominance->entered.data[0] = clock++;
+                while (stack.count > 0)
+                {
+                    const uint32_t block = stack.data[stack.count - 2];
+                    const uint32_t child = first_child[block] + stack.data[stack.count - 1];
+                    if (child == first_child[block + 1])
+                    {
+                        dominance->left.data[block] = clock++;
+                        stack.count -= 2;
+                        continue;
+                    }
+                    stack.data[stack.count - 1]++;
+                    dominance->entered.data[children[child]] = clock++;
+                    stack.data[stack.count++] = children[child];
+                    stack.data[stack.count++] = 0;
+                }
+            }
+            core::destroy(&work);
+            core::destroy(&predecessors);
+            core::destroy(&stack);
             return kept;
         }
 
@@ -171,25 +238,6 @@ namespace pyco_script
 
         // ---- the rewrite --------------------------------------------------------------------------------------------
 
-        // What a value becomes where it is used: itself, another value, or a constant of its type.
-        struct _becomes_t
-        {
-            uint32_t value;
-            bool constant;
-            uint64_t bits;
-        };
-
-        struct _rewrite_t
-        {
-            core::array_t<_becomes_t> becomes; // each value's
-            core::array_t<uint8_t> dropped;    // each value: a block parameter that goes, and its arguments with it
-            core::array_t<uint8_t> removed;    // each instruction: it goes
-            core::array_t<uint32_t> taken;     // each instruction: the edge a terminator becomes a jump along, or UINT32_MAX
-            core::array_t<uint8_t> unreached;  // each block: it goes, since no edge reaches it
-            core::array_t<uint32_t> appended;  // each block: the block merged into its end, its terminator gone, or NO_BLOCK
-            core::array_t<uint32_t> into;      // each region: itself when kept, or the kept region it is dissolved into
-        };
-
         static void _destroy(_rewrite_t *rewrite)
         {
             core::destroy(&rewrite->becomes);
@@ -199,6 +247,8 @@ namespace pyco_script
             core::destroy(&rewrite->unreached);
             core::destroy(&rewrite->appended);
             core::destroy(&rewrite->into);
+            core::destroy(&rewrite->stands);
+            core::destroy(&rewrite->writes);
         }
 
         // A rewrite that changes nothing.
@@ -207,7 +257,7 @@ namespace pyco_script
             bool kept = core::resize(&rewrite->becomes, function->values.count) && _fill(&rewrite->dropped, function->values.count, uint8_t{0}) &&
                         _fill(&rewrite->removed, function->instructions.count, uint8_t{0}) && _fill(&rewrite->taken, function->instructions.count, UINT32_MAX) &&
                         _fill(&rewrite->unreached, function->blocks.count, uint8_t{0}) && _fill(&rewrite->appended, function->blocks.count, NO_BLOCK) &&
-                        core::resize(&rewrite->into, function->regions.count);
+                        core::resize(&rewrite->into, function->regions.count) && core::resize(&rewrite->stands, function->slots.count) && _fill(&rewrite->writes, function->instructions.count, uint8_t{0});
             for (uint32_t value = 0; value < function->values.count && kept; value++)
             {
                 rewrite->becomes.data[value] = {.value = value, .constant = false, .bits = 0};
@@ -216,7 +266,34 @@ namespace pyco_script
             {
                 rewrite->into.data[region] = region;
             }
+            for (uint32_t slot = 0; slot < function->slots.count && kept; slot++)
+            {
+                rewrite->stands.data[slot] = slot;
+            }
             return kept;
+        }
+
+        // Whether a rewrite leaves its function other than it found it.
+        static bool _changes(const function_t *function, const _rewrite_t *rewrite)
+        {
+            bool changes = false;
+            for (uint32_t value = 0; value < function->values.count && !changes; value++)
+            {
+                changes = rewrite->becomes.data[value].value != value || rewrite->becomes.data[value].constant || rewrite->dropped.data[value] != 0;
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count && !changes; instruction++)
+            {
+                changes = rewrite->removed.data[instruction] != 0 || rewrite->taken.data[instruction] != UINT32_MAX || (rewrite->writes.data[instruction] != 0 && function->instructions.data[instruction].immediate != 1);
+            }
+            for (uint32_t block = 0; block < function->blocks.count && !changes; block++)
+            {
+                changes = rewrite->unreached.data[block] != 0 || rewrite->appended.data[block] != NO_BLOCK;
+            }
+            for (uint32_t region = 0; region < function->regions.count && !changes; region++)
+            {
+                changes = rewrite->into.data[region] != region;
+            }
+            return changes;
         }
 
         // A terminator's edges after the rewrite: the one it jumps along, or all of them.
@@ -254,6 +331,7 @@ namespace pyco_script
             core::array_t<uint32_t> region; // each old region's new one: its own, or the one it is dissolved into
             core::array_t<uint32_t> value;  // each old parameter's and result's new value; 0 for none
             core::array_t<uint8_t> visited;
+            function_t spare; // the body that the last rebuild left, whose memory the next one takes
         };
 
         static void _destroy(_rebuild_t *rebuild)
@@ -268,6 +346,38 @@ namespace pyco_script
             core::destroy(&rebuild->region);
             core::destroy(&rebuild->value);
             core::destroy(&rebuild->visited);
+            _destroy_body(&rebuild->spare);
+        }
+
+        // `to` is all that it was, with the body of `from`.
+        static void _take_body(function_t *to, const function_t &from)
+        {
+            to->values = from.values;
+            to->blocks = from.blocks;
+            to->instructions = from.instructions;
+            to->operands = from.operands;
+            to->edges = from.edges;
+            to->arguments = from.arguments;
+            to->regions = from.regions;
+            to->slots = from.slots;
+            to->accesses = from.accesses;
+            to->path = from.path;
+            to->_constants = from._constants;
+        }
+
+        static void _clear_body(function_t *function)
+        {
+            core::clear(&function->values);
+            core::clear(&function->blocks);
+            core::clear(&function->instructions);
+            core::clear(&function->operands);
+            core::clear(&function->edges);
+            core::clear(&function->arguments);
+            core::clear(&function->regions);
+            core::clear(&function->slots);
+            core::clear(&function->accesses);
+            core::clear(&function->path);
+            core::clear(&function->_constants);
         }
 
         // Each value's end, through what each replacement is replaced by. A pass replaces a value only by one whose
@@ -600,7 +710,7 @@ namespace pyco_script
                             .result_count = kept.result_count,
                             .first_edge = made->edges.count,
                             .edge_count = 0,
-                            .immediate = folded ? 0 : kept.immediate,
+                            .immediate = folded ? 0 : rewrite->writes.data[instruction] ? 1 : kept.immediate,
                             .range = kept.range,
                             .first_access = made->accesses.count,
                             .access_count = folded ? 0 : kept.access_count,
@@ -610,7 +720,7 @@ namespace pyco_script
                         for (uint32_t index = 0; index < emitted.access_count; index++)
                         {
                             const access_t &access = old->accesses.data[kept.first_access + index];
-                            if (!core::push(&made->accesses, access_t{.slot = access.slot, .first_index = made->path.count, .index_count = access.index_count}))
+                            if (!core::push(&made->accesses, access_t{.slot = rewrite->stands.data[access.slot], .first_index = made->path.count, .index_count = access.index_count}))
                             {
                                 return false;
                             }
@@ -675,49 +785,31 @@ namespace pyco_script
 
         // The function made anew from the rewrite (R9), then swapped in: the old one copied whole, with a body of its
         // own, so it keeps all that the old one is (AQ10). False when an allocator refused, the function as it was.
-        static bool _rebuild(program_t *program, uint32_t index, const _rewrite_t *rewrite)
+        static bool _rebuild(function_t *function, const _rewrite_t *rewrite, _rebuild_t *rebuild)
         {
-            const allocator_t *allocator = program->allocator;
-            function_t *function = &program->functions.data[index];
-            _rebuild_t rebuild = {
-                .old = function,
-                .rewrite = rewrite,
-                .made = *function,
-                .resolved = {.allocator = allocator},
-                .state = {.allocator = allocator},
-                .stack = {.allocator = allocator},
-                .merged = {.allocator = allocator},
-                .last = {.allocator = allocator},
-                .order = {.allocator = allocator},
-                .block = {.allocator = allocator},
-                .region = {.allocator = allocator},
-                .value = {.allocator = allocator},
-                .visited = {.allocator = allocator},
-            };
-            _empty_body(&rebuild.made, allocator, function->_constants.seed);
+            rebuild->old = function;
+            rebuild->rewrite = rewrite;
+            rebuild->made = *function;
+            _clear_body(&rebuild->spare);
+            _take_body(&rebuild->made, rebuild->spare);
             // The regions kept, in their order, so each still comes after its parent; a dissolved one's blocks and
             // children are its kept ancestor's.
-            bool kept = core::resize(&rebuild.region, function->regions.count);
+            bool kept = core::resize(&rebuild->region, function->regions.count);
             uint32_t regions = 0;
             for (uint32_t region = 0; region < function->regions.count && kept; region++)
             {
-                rebuild.region.data[region] = rewrite->into.data[region] == region ? regions++ : rebuild.region.data[rewrite->into.data[region]];
+                rebuild->region.data[region] = rewrite->into.data[region] == region ? regions++ : rebuild->region.data[rewrite->into.data[region]];
             }
             for (uint32_t slot = 0; slot < function->slots.count && kept; slot++)
             {
-                kept = core::push(&rebuild.made.slots, function->slots.data[slot]);
+                kept = core::push(&rebuild->made.slots, function->slots.data[slot]);
             }
-            kept = kept && _resolve(&rebuild) && _order(&rebuild) && _number(&rebuild) && _emit(&rebuild);
+            kept = kept && _resolve(rebuild) && _order(rebuild) && _number(rebuild) && _emit(rebuild);
+            _take_body(&rebuild->spare, kept ? *function : rebuild->made);
             if (kept)
             {
-                _destroy_body(function);
-                *function = rebuild.made;
+                *function = rebuild->made;
             }
-            else
-            {
-                _destroy_body(&rebuild.made);
-            }
-            _destroy(&rebuild);
             return kept;
         }
 
@@ -1537,7 +1629,7 @@ namespace pyco_script
 
         // ---- running ------------------------------------------------------------------------------------------------
 
-        static const char *const PASS_NAMES[] = {"constants", "control_flow", "copies", "dead_code"};
+        static const char *const PASS_NAMES[] = {"constants", "control_flow", "copies", "numbering", "dead_code"};
         static_assert(PYCO_SCRIPT_COUNT_OF(PASS_NAMES) == PASS_COUNT, "a name for each pass (AQ470's class)");
 
         core::string_view_t pass_name(pass_t pass)
@@ -1546,11 +1638,22 @@ namespace pyco_script
             return core::text(index < PASS_COUNT ? PASS_NAMES[index] : "?");
         }
 
-        bool run_pass(program_t *program, uint32_t function, pass_t pass)
+        // What the passes over one function share: the rewrite each leaves, and the rebuild's scratch.
+        struct _optimizer_t
         {
-            const allocator_t *allocator = program->allocator;
-            const function_t *read = &program->functions.data[function];
-            _rewrite_t rewrite = {
+            _rewrite_t rewrite;
+            _rebuild_t rebuild;
+        };
+
+        static void _destroy(_optimizer_t *optimizer)
+        {
+            _destroy(&optimizer->rewrite);
+            _destroy(&optimizer->rebuild);
+        }
+
+        static void _begin(_optimizer_t *optimizer, const allocator_t *allocator, uint64_t map_seed)
+        {
+            optimizer->rewrite = {
                 .becomes = {.allocator = allocator},
                 .dropped = {.allocator = allocator},
                 .removed = {.allocator = allocator},
@@ -1558,43 +1661,98 @@ namespace pyco_script
                 .unreached = {.allocator = allocator},
                 .appended = {.allocator = allocator},
                 .into = {.allocator = allocator},
+                .stands = {.allocator = allocator},
+                .writes = {.allocator = allocator},
             };
-            bool kept = _start_rewrite(read, &rewrite);
+            optimizer->rebuild = {
+                .old = nullptr,
+                .rewrite = nullptr,
+                .made = {},
+                .resolved = {.allocator = allocator},
+                .state = {.allocator = allocator},
+                .stack = {.allocator = allocator},
+                .merged = {.allocator = allocator},
+                .last = {.allocator = allocator},
+                .order = {.allocator = allocator},
+                .block = {.allocator = allocator},
+                .region = {.allocator = allocator},
+                .value = {.allocator = allocator},
+                .visited = {.allocator = allocator},
+                .spare = {},
+            };
+            _empty_body(&optimizer->rebuild.spare, allocator, map_seed);
+        }
+
+        // One pass, and the function made anew where it `anew` is or the pass changes it, which `anew` then says.
+        static bool _run(program_t *program, uint32_t index, pass_t pass, _optimizer_t *optimizer, bool *anew)
+        {
+            function_t *function = &program->functions.data[index];
+            _rewrite_t *rewrite = &optimizer->rewrite;
+            bool kept = _start_rewrite(function, rewrite);
             switch (pass)
             {
             case pass_t::constants:
-                kept = kept && _constants(read, &rewrite);
+                kept = kept && _constants(function, rewrite);
                 break;
             case pass_t::control_flow:
-                kept = kept && _control_flow(read, &rewrite);
+                kept = kept && _control_flow(function, rewrite);
                 break;
             case pass_t::copies:
-                kept = kept && _copies(read, &rewrite);
+                kept = kept && _copies(function, rewrite);
+                break;
+            case pass_t::numbering:
+                kept = kept && _numbering(program, function, rewrite);
                 break;
             case pass_t::dead_code:
-                kept = kept && _dead_code(program, read, &rewrite);
+                kept = kept && _dead_code(program, function, rewrite);
                 break;
             }
-            kept = kept && _rebuild(program, function, &rewrite);
-            _destroy(&rewrite);
+            *anew = kept && (*anew || _changes(function, rewrite));
+            return kept && (!*anew || _rebuild(function, rewrite, &optimizer->rebuild));
+        }
+
+        bool run_pass(program_t *program, uint32_t function, pass_t pass)
+        {
+            _optimizer_t optimizer;
+            _begin(&optimizer, program->allocator, program->functions.data[function]._constants.seed);
+            bool anew = true;
+            const bool kept = _run(program, function, pass, &optimizer, &anew);
+            _destroy(&optimizer);
             return kept;
         }
 
-        verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message)
+        verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message, uint32_t without)
         {
             if (!program->functions.data[function].built)
             {
                 PYCO_SCRIPT_UNUSED(core::append(message, core::text("function ")) && core::append_unsigned(message, function) && core::append(message, core::text(" was not built")));
                 return verified_t::violated;
             }
-            for (uint32_t index = 0; index < PASS_COUNT; index++)
+            _optimizer_t optimizer;
+            _begin(&optimizer, program->allocator, program->functions.data[function]._constants.seed);
+            verified_t held = verified_t::held;
+            bool anew = true; // the first pass's, whose function is compacted by it (R9)
+            for (uint32_t index = 0; index < PASS_COUNT && held == verified_t::held; index++)
             {
                 pass_t pass = static_cast<pass_t>(index);
-                if (!run_pass(program, function, pass))
+                if ((without & 1u << index) != 0)
                 {
-                    return verified_t::refused;
+                    continue;
                 }
-                // The verifier after each pass (R6), its text after the pass's name when it finds a violation. The text
+                if (!_run(program, function, pass, &optimizer, &anew))
+                {
+                    held = verified_t::refused;
+                    break;
+                }
+                // One that a pass leaves as it was held already, so it is checked again only where asserts are on,
+                // which holds the pass to its word (008/02 S11).
+                const bool checked = anew || PYCO_SCRIPT_ASSERTS != 0;
+                anew = false;
+                if (!checked)
+                {
+                    continue;
+                }
+                // The verifier after the pass (R6), its text after the pass's name when it finds a violation. The text
                 // goes to a builder of its own, which allocates only for a violation, so a sound function's check
                 // writes nothing a refusal could be lost in.
                 core::string_builder_t found = {.bytes = {.allocator = message->bytes.allocator}};
@@ -1605,12 +1763,10 @@ namespace pyco_script
                                        core::append(message, core::view(&found)));
                 }
                 core::destroy(&found);
-                if (verified != verified_t::held)
-                {
-                    return verified;
-                }
+                held = verified;
             }
-            return verified_t::held;
+            _destroy(&optimizer);
+            return held;
         }
     } // namespace ir
 } // namespace pyco_script

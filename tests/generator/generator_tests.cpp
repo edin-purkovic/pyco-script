@@ -291,6 +291,7 @@ struct _census_t
     uint64_t planted[ir::TRAP_COUNT];
     uint64_t trapped[ir::TRAP_COUNT]; // by the O0 run's trap, none its returns
     uint32_t pressure_limited;
+    uint32_t left_out; // optimized without one of 008/02's passes
     uint32_t pressure_values[3]; // the pressure functions keeping 1 to 128 values live, 129 to 254, and more (AQ25)
     uint32_t refusals[5];        // R7: no compiler, the compile refused, no context, out_of_memory, a trap's message lost (AQ156)
     uint32_t most_live;
@@ -356,6 +357,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     }
     _add_pairs(program, census->pairs, census->cycles);
     census->pressure_limited += report->pressure_limited ? 1 : 0;
+    census->left_out += report->left_out ? 1 : 0;
     if (program->most_live > 0)
     {
         census->pressure_values[program->most_live <= 128 ? 0 : program->most_live <= 254 ? 1
@@ -483,8 +485,8 @@ static bool _print_pairs(const char *program_name, const uint64_t (*pairs)[gener
 
 static void _print_census(const char *program_name, const _census_t *census)
 {
-    printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms (input %u), the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
-           static_cast<unsigned long long>(census->runs), static_cast<unsigned long long>(census->slowest), census->slowest_input, static_cast<unsigned long long>(census->steps_most), census->most_live, census->frame_most, census->pressure_limited);
+    printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms (input %u), the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u, optimized without a pass %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
+           static_cast<unsigned long long>(census->runs), static_cast<unsigned long long>(census->slowest), census->slowest_input, static_cast<unsigned long long>(census->steps_most), census->most_live, census->frame_most, census->pressure_limited, census->left_out);
     printf("%s: the generator's census, the pressure functions by the values they keep live: 1 to 128 %u, 129 to 254 %u, past 254 %u\n", program_name, census->pressure_values[0], census->pressure_values[1], census->pressure_values[2]);
     printf("%s: the generator's census, the most of codegen's bounds taken (AQ136): registers %.3f, words %.3f, bytes %.3f\n", program_name, census->bound_most[0], census->bound_most[1], census->bound_most[2]);
     printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u, a trap's message lost %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3], census->refusals[4]);
@@ -905,6 +907,7 @@ void generated_programs_run_alike(test::context_t *context)
     }
     core::destroy(&ratios);
     PYCO_SCRIPT_CHECK(context, sound && census.programs > 0);
+    PYCO_SCRIPT_CHECK(context, !sound || census.programs < 100 || census.left_out > 0);
     // The mix, over a sample: one input alone (`--input=K`), the run a failure says repeats it, may well trap.
     PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::returns));
     PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::refusals));

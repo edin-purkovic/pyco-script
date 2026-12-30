@@ -79,6 +79,8 @@ static const test::case_t CASES[] = {
     {"a_text_of_separators_ends_within_a_piece", a_text_of_separators_ends_within_a_piece},
     {"a_refused_table_of_pages_ends_what_it_is_for", a_refused_table_of_pages_ends_what_it_is_for},
     {"an_entry_inside_another_is_given_texts", an_entry_inside_another_is_given_texts},
+    {"a_state_is_read_again_after_an_entry_inside", a_state_is_read_again_after_an_entry_inside},
+    {"a_copy_kept_inside_an_entry_stands", a_copy_kept_inside_an_entry_stands},
     {"a_function_is_found_by_its_signature", a_function_is_found_by_its_signature},
     {"a_reasons_text_ends_in_a_nul", a_reasons_text_ends_in_a_nul},
     {"an_entry_takes_and_gives_every_kind_of_value", an_entry_takes_and_gives_every_kind_of_value},

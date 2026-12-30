@@ -511,7 +511,7 @@ void a_step_finds_its_place_again_only_after_a_write(test::context_t *context)
     // write (006/05, AQ626): with none, or with arguments that only read, the test and the call use one reference. A
     // call counts as one that may write, whatever it takes. A map's key is looked up once in any case: its entry's
     // position stands, since 11 refuses an argument that writes the map. The rows that find a place are counted, at O0
-    // and optimized.
+    // and optimized, where numbering finds both places one, since no argument here writes what holds it (008/02).
     static const char HEAD[] = "bag :: struct { count int = 3, xs []int = [1, 2, 3] }\n\nbag.at :: function(i int) int { return this.xs[i] }\n\nbag.add :: mutable function(x int) { this.xs.push(x) }\n\nbox :: struct { o ?bag = bag{} }\n\n"
                                "grow :: function(&mutable xs []int) int {\n    xs.push(1)\n    return 1\n}\n\nlooked :: function(&xs []int) int { return xs.length() }\n\n";
     using bytecode::opcode_t;
@@ -520,23 +520,23 @@ void a_step_finds_its_place_again_only_after_a_write(test::context_t *context)
         const char *made;
         const char *body;
         opcode_t opcode;
-        uint32_t rows;
+        uint32_t rows[2]; // as built, and optimized
     };
     static const char MAP[] = "m := [\"a\": bag{}]";
     static const char ARRAY[] = "xs := [box{}]";
     static const counted_t COUNTED[] = {
-        {MAP, "return m[\"a\"]?.count ?? 0", opcode_t::map_find, 1},
-        {MAP, "return m[\"a\"]?.count ?? 0", opcode_t::map_value_element, 1},
-        {MAP, "n := 1\n    return m[\"a\"]?.at(n + 1) ?? 0", opcode_t::map_find, 1},
-        {MAP, "n := 1\n    return m[\"a\"]?.at(n + 1) ?? 0", opcode_t::map_value_element, 1},
-        {MAP, "other := [1]\n    return m[\"a\"]?.at(grow(&mutable other)) ?? 0", opcode_t::map_find, 1},
-        {MAP, "other := [1]\n    return m[\"a\"]?.at(grow(&mutable other)) ?? 0", opcode_t::map_value_element, 2},
-        {ARRAY, "return xs[0].o?.count ?? 0", opcode_t::array_element, 1},
-        {ARRAY, "n := 1\n    return xs[0].o?.at(n + 1) ?? 0", opcode_t::array_element, 1},
-        {ARRAY, "other := [1]\n    return xs[0].o?.at(looked(other)) ?? 0", opcode_t::array_element, 2},
-        {ARRAY, "other := [1]\n    return xs[0].o?.at(grow(&mutable other)) ?? 0", opcode_t::array_element, 2},
-        {ARRAY, "xs[0].o?.add(1)\n    return 0", opcode_t::optional_value_mutable, 1},
-        {ARRAY, "xs[0].o?.add(1)\n    return 0", opcode_t::array_element_mutable, 1},
+        {MAP, "return m[\"a\"]?.count ?? 0", opcode_t::map_find, {1, 1}},
+        {MAP, "return m[\"a\"]?.count ?? 0", opcode_t::map_value_element, {1, 1}},
+        {MAP, "n := 1\n    return m[\"a\"]?.at(n + 1) ?? 0", opcode_t::map_find, {1, 1}},
+        {MAP, "n := 1\n    return m[\"a\"]?.at(n + 1) ?? 0", opcode_t::map_value_element, {1, 1}},
+        {MAP, "other := [1]\n    return m[\"a\"]?.at(grow(&mutable other)) ?? 0", opcode_t::map_find, {1, 1}},
+        {MAP, "other := [1]\n    return m[\"a\"]?.at(grow(&mutable other)) ?? 0", opcode_t::map_value_element, {2, 1}},
+        {ARRAY, "return xs[0].o?.count ?? 0", opcode_t::array_element, {1, 1}},
+        {ARRAY, "n := 1\n    return xs[0].o?.at(n + 1) ?? 0", opcode_t::array_element, {1, 1}},
+        {ARRAY, "other := [1]\n    return xs[0].o?.at(looked(other)) ?? 0", opcode_t::array_element, {2, 1}},
+        {ARRAY, "other := [1]\n    return xs[0].o?.at(grow(&mutable other)) ?? 0", opcode_t::array_element, {2, 1}},
+        {ARRAY, "xs[0].o?.add(1)\n    return 0", opcode_t::optional_value_mutable, {1, 1}},
+        {ARRAY, "xs[0].o?.add(1)\n    return 0", opcode_t::array_element_mutable, {1, 1}},
     };
     for (const counted_t &counted : COUNTED)
     {
@@ -548,11 +548,11 @@ void a_step_finds_its_place_again_only_after_a_write(test::context_t *context)
             bytecode::verified_program_t program = {};
             PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, optimized == 1, true, &built, &program));
             uint32_t rows = _rows_of(&program, counted.opcode);
-            if (rows != counted.rows)
+            if (rows != counted.rows[optimized])
             {
-                printf("%s at O%u: %u rows that find the place, not %u\n", counted.body, optimized, rows, counted.rows);
+                printf("%s at O%u: %u rows that find the place, not %u\n", counted.body, optimized, rows, counted.rows[optimized]);
             }
-            PYCO_SCRIPT_CHECK(context, rows == counted.rows);
+            PYCO_SCRIPT_CHECK(context, rows == counted.rows[optimized]);
             bytecode::destroy(&program);
             destroy(&built);
         }

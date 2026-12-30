@@ -64,8 +64,8 @@ bool dumps_as(pyco_script::test::context_t *context, const built_program_t *buil
 bool run_text(pyco_script::test::context_t *context, const built_program_t *built, const pyco_script::interpreter::limits_t &limits, pyco_script::core::string_builder_t *out);
 // R7's passes on every built function, the verifier after each; false with its text in `violation`.
 // Optimizes every built function, each copied first as it was built (`plain`), as the compiler does. False when a pass
-// failed or an allocator refused.
-bool optimize_program(built_program_t *built);
+// failed or an allocator refused. `without` leaves passes out, as `ir::optimize` does (008 Z4).
+bool optimize_program(built_program_t *built, uint32_t without = 0);
 // The plain forms an optimized program is generated with, as the compiler gives them (AQ286): every function's, or
 // none at O0.
 pyco_script::core::view_t<const pyco_script::ir::function_t> plain_forms(const built_program_t *built);

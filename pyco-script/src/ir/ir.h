@@ -1171,10 +1171,11 @@ namespace pyco_script
 
         // Whether a built function keeps the IR's invariants (R6): its structure, SSA dominance, reachability, types,
         // positions, regions and counts. It is the compiler's check on itself, run after the builder and after every
-        // pass in every build. On a violation it appends the first one's text to `message`, naming the function, the
-        // block, the instruction and the rule. It needs no recursion. Refused when its scratch can't grow. It presumes
-        // the program's own tables, which `verify_program` holds once before any function's check: the method tables,
-        // the struct constants and the equality marks (AQ447).
+        // pass that changed it, in every build, and after every pass where asserts are on. On a violation it appends
+        // the first one's text to `message`, naming the function, the block, the instruction and the rule. It needs no
+        // recursion. Refused when its scratch can't grow. It presumes the program's own tables, which `verify_program`
+        // holds once before any function's check: the method tables, the struct constants and the equality marks
+        // (AQ447).
         [[nodiscard]] verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message);
         // Whether `row`'s access `index` writes its slot whole (005/01 R18, the verifier's rule): a copy's, a
         // zeroing's, a move's and an operation's destination, its first access, or a call's struct result, never a
@@ -1202,7 +1203,7 @@ namespace pyco_script
                             // copy's or a case's source, a record stored, pushed, inserted or filled, a struct passed
                             // by value, a slice's source, a record element loaded out, `last` and `reversed` (AQ209)
             writes,         // writes it, whole or in part, moves from it, or is the element slot a binding binds
-            refers,         // passes it by `&`
+            refers,         // passes it by `&`, or makes a span of it for reading, which a call takes
             refers_mutable, // passes it by `&mutable`
             binds,          // holds an element bound for reading
             binds_mutable,  // holds an element bound for writing, which makes a dynamic array its own
@@ -1217,13 +1218,15 @@ namespace pyco_script
         // M3's passes (R7), in the order `optimize` runs them, each once and each linear in the function's IR. None
         // changes a result (D6): folding computes what an instruction computes, through the evaluator the VM's handlers
         // instantiate; CFG simplification removes only edges no execution takes; copy propagation replaces a value with
-        // its equal; and DCE removes only what has no effect and no use. Each keeps every remaining instruction's
+        // its equal; numbering keeps the first of the rows that give one value or bind one element; and DCE removes
+        // only what has no effect and no use. Each keeps every remaining instruction's
         // range, the regions (R2) and the counts (R5).
         enum class pass_t : uint32_t
         {
             constants = 0, // sparse conditional constant propagation, folding through core's evaluator
             control_flow,  // CFG simplification by R2's rules
             copies,        // copy propagation of block parameters
+            numbering,     // what is known already not worked out again (plans/008-speed 02 N, numbering.cpp)
             dead_code,     // dead code elimination, rooted in every effect the table gives
         };
 
@@ -1234,10 +1237,12 @@ namespace pyco_script
         // postorder from the entry, a block's successors in its edges' order, and its values in that walk, each
         // constant at its first use. False when an allocator refused, the function then as it was.
         [[nodiscard]] bool run_pass(program_t *program, uint32_t function, pass_t pass);
-        // Runs R7's passes in order on a built function, verifying it after each (R6). On a violation it appends the
-        // pass's name and the verifier's text to `message`; a function not built is one too. Refused when a pass or
-        // the verifier was, the function then as the passes before it left it, which still verifies.
-        [[nodiscard]] verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message);
+        // Runs R7's passes in order on a built function, made anew after each that changes it and verified then (R6).
+        // On a violation it appends the pass's name and the verifier's text to `message`; a function not built is one
+        // too. Refused when a pass or the verifier was, the function then as the passes before it left it, which still
+        // verifies. `without` leaves passes out, a bit each by pass_t, for a test that asks which one gave what it
+        // found (008 Z4).
+        [[nodiscard]] verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message, uint32_t without = 0);
 
         // ---- capabilities (capabilities.cpp) ------------------------------------------------------------------------
 

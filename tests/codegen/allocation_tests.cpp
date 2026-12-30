@@ -498,6 +498,7 @@ void calls_take_what_stands_in_their_windows(test::context_t *context)
         {"a value changed on the way round", "    a := 1\n    for i in 0 ..< n {\n        if a % 3 == 2 { continue }\n        a = (a * 5 + i) % 1009\n    }\n    return a", {3, 2, 1}, {3, 2, 1}},
         {"values that come home past an inner loop", "    a := n\n    b := 7\n    c := 9\n    d := 8\n    out: for i in 0 ..< n {\n        if d % 3 == 0 { continue out }\n        a = (i * 5 + a) & 1023\n        for _ in 0 ..< n {\n            a = (d + c) & 1023\n            b = (i * 5 + c) & 1023\n            d = (6 + b) & 1023\n        }\n        c = (i + a) & 1023\n    }\n    b, a = both(c, b)\n    return a * 1000 + b * 100 + c * 10 + d", {10, 3, 1}, {11, 3, 1}},
         {"a join that a call takes", "    goal := 60\n    if n % 3 == 0 { goal = n * 2 + 1 }\n    return added(n, goal) + n", {4, 1, 0}, {4, 1, 0}},
+        {"a value that ends beside one that lives over the call", "    a := n * 2\n    b := n + 1\n    c := a * b\n    return added(c, n) + b", {4, 0, 0}, {4, 0, 0}},
         {"the same in every round", "    t := 0\n    for i in 0 ..< n {\n        goal := 60\n        if i % 3 == 0 { goal = i * 2 + 1 }\n        t += added(i, goal)\n    }\n    return t", {4, 2, 1}, {4, 2, 1}},
     };
     const codegen::placing_t WAYS[] = {codegen::placing_t::cheaper, codegen::placing_t::in_one, codegen::placing_t::in_two};
@@ -572,31 +573,32 @@ void a_window_known_first_backs_off(test::context_t *context)
 
 void moves_in_deep_loops_cost_no_less(test::context_t *context)
 {
-    // L20: a loop's moves cost eight times what those around it do, which 64 bits hold for 21 loops, so past ten the
-    // cost stays. `turned` holds the shape whose moves one scan makes fewer of, in `around` loops of one round each:
-    // its moves, jumps and rounds are the cheaper way's however deep it stands.
+    // L20: a loop's moves cost eight times what those around it do, which 64 bits hold for 21 loops, so the ten
+    // innermost of a function's deepest nest weigh and what is around them doesn't. `turned` holds a shape where one
+    // way of allocating makes fewer moves in its inner loop and more around it, in `around` loops of one round each:
+    // its moves, jumps and rounds are those it has in one such loop, however deep it stands.
     uint32_t shallow[3] = {};
-    for (uint32_t around = 0; around < 48; around += around < 18 || around > 25 ? 6 : 1)
+    for (uint32_t around = 1; around < 48; around += around < 19 || around > 25 ? 6 : 1)
     {
         core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-        bool written = core::append(&text, core::text("both :: function(a int, b int) (int, int) {\n    return b, a + 1\n}\n\nturned :: function(n int) int {\n    a := n\n    b := 7\n    c := 9\n    d := 8\n"));
+        bool written = core::append(&text, core::text("turned :: function(n int) int {\n    a := n\n    b := 7\n"));
         for (uint32_t loop = 0; loop < around && written; loop++)
         {
             written = core::append(&text, core::text("for _ in 0 ..< 1 {\n"));
         }
-        written = written && core::append(&text, core::text("    out: for i in 0 ..< n {\n        if d % 3 == 0 { continue out }\n        a = (i * 5 + a) & 1023\n        for _ in 0 ..< n {\n            a = (d + c) & 1023\n            b = (i * 5 + c) & 1023\n"
-                                                            "            d = (6 + b) & 1023\n        }\n        c = (i + a) & 1023\n    }\n"));
+        written = written && core::append(&text, core::text("    for i in 0 ..< n {\n        b = (i * 3 + i) & 1023\n        a, b = b, (a + 5) & 1023\n        for _ in 0 ..< n {\n            b = (b + 3 * 5) & 1023\n"
+                                                            "            a, b = b, (a + 3) & 1023\n        }\n    }\n"));
         for (uint32_t loop = 0; loop < around && written; loop++)
         {
             written = core::append(&text, core::text("}\n"));
         }
-        written = written && core::append(&text, core::text("    b, a = both(c, b)\n    return a * 1000 + b * 100 + c * 10 + d\n}\n\nmain :: function() (int, int) {\n    return turned(1), turned(4)\n}\n")) && core::append_byte(&text, '\0');
+        written = written && core::append(&text, core::text("    return a * 1000 + b\n}\n\nmain :: function() (int, int) {\n    return turned(1), turned(4)\n}\n")) && core::append_byte(&text, '\0');
         PYCO_SCRIPT_REQUIRE(context, written);
         const bytecode::opcode_t ROWS[] = {bytecode::opcode_t::move, bytecode::opcode_t::jump, bytecode::opcode_t::round_less_int32};
         for (uint32_t row = 0; row < 3; row++)
         {
             const uint32_t found = opcodes_in(context, text.bytes.data, true, ROWS[row]);
-            shallow[row] = around == 0 ? found : shallow[row];
+            shallow[row] = around == 1 ? found : shallow[row];
             if (found != shallow[row])
             {
                 printf("in %u loops: %u of row %u, not %u\n", around, found, row, shallow[row]);
@@ -820,6 +822,7 @@ enum class counting_t : uint32_t
     checked,      // `add`, which traps
     with_its_end, // `<=`
     read_between, // `t`'s add after `i`'s, and of it
+    given_twice,  // `i`'s new value `t`'s too
 };
 
 // The first instruction of `opcode`, or the count of them.
@@ -894,6 +897,20 @@ static bool _recount(ir::function_t *function, counting_t counting)
         function->values.data[adds.first_result].owner = counter;
         return true;
     }
+    case counting_t::given_twice:
+    {
+        // The way back's edge, of the block that counts, passes `i` and `t`.
+        const ir::block_t &block = function->blocks.data[counts.block];
+        const ir::instruction_t &branch = function->instructions.data[block.first_instruction + block.instruction_count - 1];
+        const ir::edge_t &back = function->edges.data[branch.first_edge];
+        if (branch.opcode != ir::opcode_t::branch || back.argument_count != 2)
+        {
+            return false;
+        }
+        function->arguments.data[back.first_argument] = ir::value_t{counts.first_result};
+        function->arguments.data[back.first_argument + 1] = ir::value_t{counts.first_result};
+        return true;
+    }
     }
     return false;
 }
@@ -928,7 +945,7 @@ void a_round_is_told_by_how_its_loop_counts(test::context_t *context)
     };
     const counted_t COUNTED[] = {
         {"as it was built", counting_t::as_built, 1}, {"1 + i", counting_t::one_first, 1}, {"by two", counting_t::by_two, 0}, {"a checked add", counting_t::checked, 0}, {"to its end and with it", counting_t::with_its_end, 0},
-        {"read between the add and the compare", counting_t::read_between, 0},
+        {"read between the add and the compare", counting_t::read_between, 0}, {"given to a second value too", counting_t::given_twice, 0},
     };
     for (const counted_t &counted : COUNTED)
     {
@@ -955,6 +972,25 @@ void a_round_is_told_by_how_its_loop_counts(test::context_t *context)
         core::destroy(&message);
         destroy(&built);
     }
+}
+
+void a_rounds_step_is_not_loaded(test::context_t *context)
+{
+    // 008/02: a round adds its 1 itself, so the constant is loaded before a loop only where something else in it reads
+    // it: the counter's 0 and the total's, and the 1 of a loop that adds it to its total.
+    const char *const COUNTED = "counted :: function(n int) int {\n    t := 0\n    for i in 0 ..< n { t += i }\n    return t\n}\n\nmain :: function() int {\n    return counted(4)\n}\n";
+    const char *const ADDED = "ones :: function(n int) int {\n    t := 0\n    for _ in 0 ..< n { t = wrapping_add(t, 1) }\n    return t\n}\n\nmain :: function() int {\n    return ones(4)\n}\n";
+    // Nothing is above the constant there but the window of a call that takes nothing and gives nothing.
+    const char *const QUIET = "quiet :: function() {\n    assert(true)\n}\n\ntwice :: function() int {\n    for _ in 0 ..< 2 { quiet() }\n    return 3\n}\n\nmain :: function() int {\n    return twice()\n}\n";
+    const uint32_t counted = opcodes_in(context, COUNTED, true, bytecode::opcode_t::load_immediate);
+    const uint32_t added = opcodes_in(context, ADDED, true, bytecode::opcode_t::load_immediate);
+    printf("pyco-script-codegen-tests: a counted loop loads %u constants, and %u where it reads its step's too\n", counted, added);
+    PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, COUNTED, true, bytecode::opcode_t::round_less_int32), 1u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, ADDED, true, bytecode::opcode_t::round_less_int32), 1u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, counted, 4u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, added, 5u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, QUIET, true, bytecode::opcode_t::round_less_int32_short), 1u);
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, COUNTED, "a counted loop") && runs_alike(context, ADDED, "one that reads its step's constant") && runs_alike(context, QUIET, "one around a call of nothing"));
 }
 
 void headers_written_again_pass_no_limit(test::context_t *context)

@@ -2203,18 +2203,29 @@ namespace pyco_script
         static void _place(_function_state_t *state, _placed_t which, _held_t *held);
         static bool _place_in_two(_function_state_t *state);
 
-        // How often what is in a loop runs against what stands around it: 1 << _ROUNDS times, to _ROUNDS_DEEP loops.
+        // How often what is in a loop runs against what stands around it: 1 << _ROUNDS times, for the _ROUNDS_DEEP
+        // innermost loops of the function's deepest nest. What stands around those weighs as what stands in none.
         constexpr uint32_t _ROUNDS = 3;
         constexpr uint32_t _ROUNDS_DEEP = 10;
 
-        static uint64_t _weight(const _function_state_t *state, uint32_t loop)
+        // How many loops hold what is in `loop`, itself among them.
+        static uint32_t _loops_around(const _function_state_t *state, uint32_t loop)
         {
             uint32_t depth = 0;
-            for (; loop != _NONE && depth < _ROUNDS_DEEP; depth++)
+            for (; loop != _NONE; depth++)
             {
                 loop = state->innermost_loop.data[state->function->blocks.count + loop];
             }
-            return uint64_t{1} << (depth * _ROUNDS);
+            return depth;
+        }
+
+        static uint64_t _weight(const _function_state_t *state, uint32_t deepest, uint32_t loop)
+        {
+            const uint32_t depth = _loops_around(state, loop);
+            const uint32_t light = deepest > _ROUNDS_DEEP ? deepest - _ROUNDS_DEEP : 0;
+            const uint32_t shift = depth > light ? (depth - light) * _ROUNDS : 0;
+            PYCO_SCRIPT_ASSERT(shift <= _ROUNDS_DEEP * _ROUNDS, "a weight that leaves its word room for every move");
+            return uint64_t{1} << shift;
         }
 
         // What an allocation's moves cost, each as often as it runs: one for an argument that does not stand in its
@@ -2224,6 +2235,12 @@ namespace pyco_script
         {
             const ir::function_t *function = state->function;
             uint64_t cost = 0;
+            uint32_t deepest = 0;
+            for (uint32_t loop = 0; loop < function->regions.count; loop++)
+            {
+                const uint32_t depth = function->regions.data[loop].kind == ir::region_kind_t::loop ? _loops_around(state, loop) : 0;
+                deepest = depth > deepest ? depth : deepest;
+            }
             for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
             {
                 if (state->windows.data[instruction] == _NONE)
@@ -2238,7 +2255,7 @@ namespace pyco_script
                 {
                     moves += _has_register(state, values[slot]) && state->registers.data[values[slot]] != state->windows.data[instruction] + slot ? 1 : 0;
                 }
-                cost += moves > 0 ? moves * _weight(state, state->innermost_loop.data[row.block]) : 0;
+                cost += moves > 0 ? moves * _weight(state, deepest, state->innermost_loop.data[row.block]) : 0;
             }
             for (uint32_t place = 0; place < state->order.count; place++)
             {
@@ -2257,7 +2274,7 @@ namespace pyco_script
                     if (moves > 0)
                     {
                         bool comes_back = false;
-                        cost += (moves + (terminator.edge_count > 1 ? 1 : 0)) * _weight(state, _edge_loop(state, block, row.target, &comes_back));
+                        cost += (moves + (terminator.edge_count > 1 ? 1 : 0)) * _weight(state, deepest, _edge_loop(state, block, row.target, &comes_back));
                     }
                 }
             }

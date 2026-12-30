@@ -1,5 +1,6 @@
 // ir/ir_verifier.cpp - the IR's consistency verifier (ir.h, plans/003 06 R6): the compiler's check on itself, after the
-// builder and after every pass, in every build. It is not the bytecode verifier (V7), which checks what a host loads.
+// builder and after every pass that changed it, in every build, and after every pass where asserts are on. It is not
+// the bytecode verifier (V7), which checks what a host loads.
 //
 // It checks, in this order, and stops at the first violation:
 // - structure: each block's instructions, the last its only terminator; every index in range; each value defined once,
@@ -2833,11 +2834,13 @@ namespace pyco_script
             case form_t::element_reference:
                 return index == 0 ? touch_t::writes : row.immediate != 0 ? touch_t::binds_mutable : touch_t::binds;
             case form_t::span_call:
-                // A span made binds its source as an element's reference does, for writing when it is writable, so its
-                // storage stays while the span lives (R23); a store writes through the span, the rest read it.
+                // A span made for writing binds its source as an element's reference does, so its storage stays while
+                // the span lives (R23). One made for reading passes it by `&` to the call it is made for, so it isn't
+                // made while an element of its source is bound for writing, which the bytecode's pins hold too. A store
+                // writes through the span, the rest read it.
                 if (row.opcode == opcode_t::span_make || row.opcode == opcode_t::span_slice)
                 {
-                    return index == 0 ? touch_t::writes : row.immediate != 0 ? touch_t::binds_mutable : touch_t::binds;
+                    return index == 0 ? touch_t::writes : row.immediate != 0 ? touch_t::binds_mutable : touch_t::refers;
                 }
                 return row.opcode == opcode_t::span_store ? touch_t::writes : touch_t::reads;
             case form_t::array_slice:

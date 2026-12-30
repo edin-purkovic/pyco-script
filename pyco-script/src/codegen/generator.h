@@ -350,6 +350,11 @@ namespace pyco_script
             uint64_t words_left;
             core::array_t<uint32_t> again_words;
             uint32_t round; // the add of the block being emitted that its terminator's round takes in, or _NONE (008/01 C1)
+            // Each block's round, known before the first is emitted, and each hoisted load that nothing reads by then:
+            // a constant whose every reader is an add that a round takes in (008/02-1).
+            core::array_t<uint32_t> rounds;
+            core::array_t<uint8_t> unread;
+            core::array_t<uint8_t> lets_go; // each block that lets go of a slot before its first row
             core::array_t<uint32_t> loop_loads;           // a loop's first hoisted load, linked by `next_loop_load`
             core::array_t<uint32_t> next_loop_load;
             // Live ranges, for the IR's values and then the loads', from one backward pass over the layout (R15).

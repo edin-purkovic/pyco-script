@@ -116,6 +116,7 @@ static const test::case_t CASES[] = {
     {"addresses_are_hoisted_unless_that_passes_r254", addresses_are_hoisted_unless_that_passes_r254},
     {"a_loops_header_is_written_again_where_it_may_be", a_loops_header_is_written_again_where_it_may_be},
     {"headers_written_again_pass_no_limit", headers_written_again_pass_no_limit},
+    {"a_rounds_step_is_not_loaded", a_rounds_step_is_not_loaded},
     {"a_loops_round_is_one_row_where_it_counts_by_one", a_loops_round_is_one_row_where_it_counts_by_one},
     {"a_round_is_told_by_how_its_loop_counts", a_round_is_told_by_how_its_loop_counts},
     {"calls_take_what_stands_in_their_windows", calls_take_what_stands_in_their_windows},

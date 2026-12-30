@@ -73,7 +73,7 @@ add_int32 0 0 0 arrays,batches,boundary,constants,counted,entries,fib,hosted,loo
 add_int64 0 0 0 loops
 address_field 0 0 0 entries,nbody,particles,states
 address_of 0 0 0 batches,counted,entries,shapes,states
-array_element 0 0 0 hosted,nbody,particles,shapes,sorted,sorted_by,states,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
+array_element 0 0 0 hosted,shapes,sorted,sorted_by,states,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
 array_element_mutable 1 0 0 nbody,particles,shapes  # adrp 0 since 1a6e633 (1d), better, held
 array_load 0 0 0 arrays,sorted  # 008/01-2: 1 0 0 before
 array_load_record 1 0 0 matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 5 3 1 before

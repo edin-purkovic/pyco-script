@@ -865,7 +865,7 @@ namespace pyco_script
 
             // Whether an echo gave back what it was given, part by part, on each side by itself: two levels that agree
             // may both be wrong.
-            bool _echoes(walk_t *walk, const entry_shape_t &shape, const lent_t *lents, uint32_t element)
+            bool _echoes(walk_t *walk, const entry_shape_t &shape, const lent_t *lents, uint32_t element, bool batched)
             {
                 const uint32_t came = shape.echo == echo_t::given ? shape.parameter_count : 0;
                 const uint32_t gave = shape.echo == echo_t::given ? 0 : 1;
@@ -891,7 +891,7 @@ namespace pyco_script
                     }
                 }
                 walk->report->echoed += same ? 1 : 0;
-                return same || _differs(walk, "what it was given isn't what came back");
+                return same || _differs(walk, batched ? "what a batch was given isn't what came back" : "what it was given isn't what came back");
             }
 
             // Whether both sides ended alike: by one status, one trap, and what the test host was told.
@@ -1251,7 +1251,7 @@ namespace pyco_script
                         return false;
                     }
                 }
-                return shape.echo == echo_t::none || statuses[0] != call_status_t::returned || _echoes(walk, shape, lents, 0);
+                return shape.echo == echo_t::none || statuses[0] != call_status_t::returned || _echoes(walk, shape, lents, 0, false);
             }
 
             // `count` elements by `run_batch` on one side, and by as many calls on the other, one after another.
@@ -1375,7 +1375,7 @@ namespace pyco_script
                 const bool one = shape.echo == echo_t::put && lents[0].stride == 0;
                 for (uint32_t element = one && done > 0 ? done - 1 : 0; element < done && shape.echo != echo_t::none; element++)
                 {
-                    if (!_echoes(walk, shape, lents, element))
+                    if (!_echoes(walk, shape, lents, element, true))
                     {
                         return false;
                     }

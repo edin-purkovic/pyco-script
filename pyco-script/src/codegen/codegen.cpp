@@ -65,6 +65,9 @@ namespace pyco_script
             core::destroy(&state->whole_windows);
             core::destroy(&state->header_registers);
             core::destroy(&state->edge_sunk);
+            core::destroy(&state->rounds);
+            core::destroy(&state->unread);
+            core::destroy(&state->lets_go);
             core::destroy(&state->windows);
             core::destroy(&state->starting);
             core::destroy(&state->next_start);
@@ -187,6 +190,9 @@ namespace pyco_script
                     .words_left = 0,
                     .again_words = {.allocator = allocator},
                     .round = _NONE,
+                    .rounds = {.allocator = allocator},
+                    .unread = {.allocator = allocator},
+                    .lets_go = {.allocator = allocator},
                     .loop_loads = {.allocator = allocator},
                     .next_loop_load = {.allocator = allocator},
                     .ranges = {.allocator = allocator},

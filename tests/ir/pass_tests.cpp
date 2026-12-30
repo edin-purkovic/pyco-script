@@ -597,3 +597,45 @@ void a_refused_pass_leaves_the_function_as_it_was(test::context_t *context)
         }
     }
 }
+
+void one_functions_passes_leave_nothing_to_the_next(test::context_t *context)
+{
+    // The passes over one function share their scratch and a body to make it anew in (008/02 S11): a smaller function
+    // optimized after a larger one, whose optimizing was refused at each request in turn, or at none, gives what it
+    // gives alone, and the larger one still verifies.
+    static const char *const WIDE = "wide :: function(n int) int {\n    t := n\n    for i in 0 ..< n {\n        if i % 3 == 0 { t += i * n } else { t -= i * n + 1 }\n        t = t * 3 + n * 5 + i * 7\n        t = wrapping_add(t, i * n)\n    }\n    return t\n}\n\n"
+                                    "main :: function() int {\n    small := 3\n    if small > 10 { return 7 }\n    return wide(small)\n}\n";
+    core::string_builder_t alone = {.bytes = {.allocator = context->allocator}};
+    built_program_t built = {};
+    build_text(context->allocator, WIDE, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built && ir::optimize(&built.ir, 1, &built.violation) == ir::verified_t::held && ir::dump_function(&built.ir, &built.model, &built.interner, &built.registry, 1, &alone));
+    destroy(&built);
+    uint64_t refused = 0;
+    bool clean = true;
+    bool whole = false;
+    for (; refused < 4000 && clean && !whole; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        core::string_builder_t now = {.bytes = {.allocator = context->allocator}};
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        build_text(core::allocator_of(&tracking), WIDE, &built);
+        clean = built.built && built.ir.functions.data[0].instructions.count > built.ir.functions.data[1].instructions.count;
+        tracking.fail_at = refused == 0 ? 0 : core::allocation_count(&tracking) + refused;
+        const ir::verified_t larger = clean ? ir::optimize(&built.ir, 0, &message) : ir::verified_t::violated;
+        tracking.fail_at = 0;
+        whole = refused > 0 && larger == ir::verified_t::held;
+        clean = clean && larger != ir::verified_t::violated && ir::verify(&built.ir, 0, &message) == ir::verified_t::held && ir::optimize(&built.ir, 1, &message) == ir::verified_t::held &&
+                ir::dump_function(&built.ir, &built.model, &built.interner, &built.registry, 1, &now) && core::equal(core::view(&now), core::view(&alone));
+        core::destroy(&message.bytes);
+        core::destroy(&now.bytes);
+        destroy(&built);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+    }
+    if (!clean || !whole)
+    {
+        printf("after %llu refusals: %s\n", static_cast<unsigned long long>(refused), clean ? "never whole" : "not clean");
+    }
+    PYCO_SCRIPT_CHECK(context, clean && whole);
+    core::destroy(&alone.bytes);
+}

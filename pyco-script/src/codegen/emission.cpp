@@ -528,6 +528,10 @@ namespace pyco_script
             {
                 for (uint32_t load = state->loop_loads.data[loop]; load != _NONE; load = state->next_loop_load.data[load])
                 {
+                    if (state->unread.data[load] != 0)
+                    {
+                        continue;
+                    }
                     moves->loads[moves->load_count++] = {.to = state->registers.data[values + load], .constant = state->loads.data[load].constant, .to_value = values + load, .place = state->loads.data[load].kind == _load_kind_t::constant_address, .address = state->loads.data[load].kind == _load_kind_t::address};
                 }
             }
@@ -653,6 +657,9 @@ namespace pyco_script
             const ir::instruction_t &row = _instruction(state, instruction);
             uint32_t window = state->windows.data[instruction];
             uint32_t arguments = row.operand_count + row.access_count;
+            // A window of nothing starts no higher than the frame ends, where it was placed over a constant that no row
+            // loads any more.
+            window = arguments + row.result_count == 0 && window > state->temporary ? state->temporary : window;
             // The arguments into the window by one parallel move: an argument dying at the call may sit in the window
             // already, or in another's slot (Q2). A struct's is its reference, loaded before the call, or its own
             // parameter's address.
@@ -2139,14 +2146,6 @@ namespace pyco_script
 
         // ---- terminators --------------------------------------------------------------------------------------------
 
-        // The code byte of the row written at `offset` of the function.
-        static uint32_t _written_at(const _function_state_t *state, uint32_t offset)
-        {
-            const bytecode::builder_t *builder = state->builder;
-            PYCO_SCRIPT_ASSERT(offset < bytecode::here(builder), "a row that is written already");
-            return builder->code.data[builder->functions.data[builder->functions.count - 1].code_first + offset] & 0xFF;
-        }
-
         // What an add of 1 adds to, a value in a register, or _NONE where it adds something else.
         static uint32_t _round_from(const _function_state_t *state, uint32_t add)
         {
@@ -2287,7 +2286,7 @@ namespace pyco_script
             uint32_t edge = branch.first_edge + (when_holds ? 0 : 1);
             uint32_t target = when_holds ? true_target : false_target;
             if (true_target == false_target || state->header_loop.data[target] == _NONE || state->rank.data[target] >= state->rank.data[block] || _edge_needs_moves(state, block, edge) ||
-                _written_at(state, state->labels.data[target]) != bytecode::CODE<bytecode::opcode_t::step>)
+                _instruction(state, function->blocks.data[target].first_instruction).opcode != ir::opcode_t::step || state->lets_go.data[target] != 0)
             {
                 return _NONE;
             }
@@ -2696,6 +2695,89 @@ namespace pyco_script
             return true;
         }
 
+        // Which blocks end in a round, once each way back's moves stand where they will, and which constants nothing
+        // then reads.
+        static bool _find_rounds(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            const uint32_t values = function->values.count;
+            if (!_fill(&state->rounds, function->blocks.count, _NONE) || !_fill(&state->unread, state->loads.count, uint8_t{0}) || !_fill(&state->lets_go, function->blocks.count, uint8_t{0}))
+            {
+                return false;
+            }
+            for (uint32_t release = 0; release < state->releases.count; release++)
+            {
+                const _release_t &row = state->releases.data[release];
+                if (row.leads)
+                {
+                    state->lets_go.data[_instruction(state, row.instruction).block] = 1;
+                }
+            }
+            for (uint32_t place = 0; place < state->order.count && state->shapes_loops; place++)
+            {
+                const uint32_t block = state->order.data[place];
+                _bind_elements(state, block);
+                _sink(state, block);
+                state->rounds.data[block] = _round_of(state, block, place + 1 < state->order.count ? state->order.data[place + 1] : _NONE);
+            }
+            for (uint32_t load = 0; load < state->loads.count; load++)
+            {
+                state->unread.data[load] = state->loads.data[load].kind == _load_kind_t::constant && state->loads.data[load].loop != _NONE ? 1 : 0;
+            }
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                const uint32_t block = state->order.data[place];
+                const ir::block_t &row = function->blocks.data[block];
+                // A header's rows may be written again at a jump back to it, and there its add is a row as any other.
+                const uint32_t round = state->header_loop.data[block] == _NONE ? state->rounds.data[block] : _NONE;
+                for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count; instruction++)
+                {
+                    const ir::instruction_t &reads = _instruction(state, instruction);
+                    for (uint32_t operand = reads.first_operand; operand < reads.first_operand + reads.operand_count && instruction != round; operand++)
+                    {
+                        const uint32_t feed = state->feeds.data[operand];
+                        if (feed != _IMMEDIATE && feed != _NONE && feed >= values)
+                        {
+                            state->unread.data[feed - values] = 0;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        // The highest register the function's rows name, or _NONE: the allocation's, but for a constant's that nothing
+        // reads.
+        static uint32_t _highest_named(const _function_state_t *state)
+        {
+            const uint32_t values = state->function->values.count;
+            bool stands = true;
+            for (uint32_t load = 0; load < state->loads.count && stands; load++)
+            {
+                stands = state->unread.data[load] == 0 || state->registers.data[values + load] != state->highest;
+            }
+            if (stands)
+            {
+                return state->highest;
+            }
+            uint32_t highest = _NONE;
+            for (uint32_t value = 0; value < values + state->loads.count; value++)
+            {
+                const uint32_t held = state->registers.data[value];
+                const bool named = held != _NONE && (value < values || state->unread.data[value - values] == 0);
+                highest = named && (highest == _NONE || held > highest) ? held : highest;
+            }
+            for (uint32_t instruction = 0; instruction < state->function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &row = _instruction(state, instruction);
+                const uint32_t arguments = row.operand_count + row.access_count;
+                const uint32_t width = arguments > row.result_count ? arguments : row.result_count;
+                const uint32_t top = state->windows.data[instruction] == _NONE || width == 0 ? _NONE : state->windows.data[instruction] + width - 1;
+                highest = top != _NONE && (highest == _NONE || top > highest) ? top : highest;
+            }
+            return highest;
+        }
+
         bool _emit(_function_state_t *state)
         {
             state->release_next = 0;
@@ -2709,7 +2791,7 @@ namespace pyco_script
             {
                 state->moves->element_until[index] = 0;
             }
-            if (!_fill(&state->edge_sunk, function->edges.count, _NONE) || !_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->again_words, function->blocks.count, uint32_t{0}) || !_fill(&state->aliases, count, uint32_t{0}))
+            if (!_fill(&state->edge_sunk, function->edges.count, _NONE) || !_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->again_words, function->blocks.count, uint32_t{0}) || !_find_rounds(state) || !_fill(&state->aliases, count, uint32_t{0}))
             {
                 return false;
             }
@@ -2719,7 +2801,7 @@ namespace pyco_script
             }
             // The temporary is one past the highest register the function uses: its values, its calls' windows and its
             // returns' r0 up (R13).
-            uint32_t highest = state->highest;
+            uint32_t highest = _highest_named(state);
             for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
             {
                 const ir::instruction_t &row = _instruction(state, instruction);
@@ -2741,9 +2823,7 @@ namespace pyco_script
                 {
                     return false;
                 }
-                _bind_elements(state, block);
-                _sink(state, block);
-                state->round = _round_of(state, block, next);
+                state->round = state->rounds.data[block];
                 for (uint32_t index = 0; index + 1 < row.instruction_count; index++)
                 {
                     uint32_t instruction = row.first_instruction + index;

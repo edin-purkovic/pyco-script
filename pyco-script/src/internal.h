@@ -158,7 +158,8 @@ namespace pyco_script
         // not thread-safe, and like an arena it is neither moved nor copied once allocator_of has been called.
         //
         // The guard after a block shows a write there once the block is checked. In a build with the address sanitizer
-        // it is poisoned too, so a read there, or a write, stops the program where it is made.
+        // it is poisoned too, so a read there, or a write, stops the program where it is made. What nothing wrote yet
+        // is filled, a new block and what a growth adds, so a read of it is no zero by chance.
         enum class tracking_error_kind_t : uint32_t
         {
             none = 0,

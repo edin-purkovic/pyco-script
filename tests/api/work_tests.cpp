@@ -287,11 +287,13 @@ void an_entry_inside_another_spends_its_work(test::context_t *context)
     int32_t wanted = 0;
     PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &wanted) == call_status_t::returned && !work.before.work_counted && !work.within.work_counted && work.within.steps > work.before.steps);
     int32_t alone[3] = {};
-    uint64_t inner = 0; // what the three cost on their own
+    uint64_t inner = 0;   // what the three cost on their own
+    uint64_t dearest = 0; // and the dearest of them
     for (int32_t index = 0; index < 3; index++)
     {
         PYCO_SCRIPT_CHECK(context, _call(running, program, "counted", 20 + index, &alone[index], {.work_budget = _PLENTY}) == call_status_t::returned);
         inner += spent(running).work;
+        dearest = spent(running).work > dearest ? spent(running).work : dearest;
     }
     PYCO_SCRIPT_CHECK(context, wanted == alone[0] + alone[1] + alone[2]);
     // With none of its own it counts on in the other's, which it is held to.
@@ -307,6 +309,12 @@ void an_entry_inside_another_spends_its_work(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == wanted);
     const uint64_t apart = spent(running).work;
     PYCO_SCRIPT_CHECK(context, apart < 2000 && work.within.work == work.before.work);
+    // And counted from none, whatever the other has done by then: what the dearest costs alone is enough for each, and
+    // one less for all but it.
+    work.given = {.work_budget = dearest};
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave == wanted);
+    work.given = {.work_budget = dearest - 1};
+    PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = _PLENTY}) == call_status_t::returned && gave != wanted);
     work.given = {.work_budget = 10};
     PYCO_SCRIPT_CHECK(context, _call(running, program, "outer", 3, &gave, {.work_budget = apart}) == call_status_t::returned && gave == -3 && strcmp(work.said, "its work budget of 10 ran out") == 0);
     // Inside one whose work isn't counted it is counted from none, and that one's isn't afterwards either.

@@ -1114,7 +1114,7 @@ void reads_far_apart_are_told_by_their_pages(test::context_t *context)
                        "beside :: function(count int) int {\n    one := made(count)\n    two := made(count)\n    sum := 0\n    for at in 0 ..< count by 256 { sum += int(one[at]) + int(two[at]) }\n    return sum\n}\n\n"
                        // one after another, each let go: every array is a new block, wherever it is put
                        "again :: function(count int) int {\n    sum := 0\n    for turn in 0 ..< 3 {\n        cells := made(count)\n        for near in 0 ..< 1024 { sum += int(cells[near * 28 + turn]) }\n    }\n    return sum\n}\n\n"
-                       // the last of one array and the first of another, which an arena puts right after it
+                       // the last of one array and the first of another
                        "edges :: function(count int) int {\n    one := made(count)\n    two := made(count)\n    sum := 0\n    for _ in 0 ..< 10 { sum += int(one[count - 1]) + int(two[0]) }\n    return sum\n}\n\n"
                        // a list of structs read by its elements' places, and written
                        "spots :: function(count int) int {\n    held := []spot{}\n    held.reserve(count)\n    for at in 0 ..< count { held.push(spot { .x = int64(at) }) }\n    sum := 0\n    for at in 0 ..< count {\n        held[at].y = 1\n        sum = (sum + int(held[at].x + held[at].y)) & 0xFFFF\n    }\n    return sum\n}\n\n"
@@ -1125,7 +1125,14 @@ void reads_far_apart_are_told_by_their_pages(test::context_t *context)
                        "        sum += int(one[end]) + int(two[end]) + last(one) + last(two)\n    }\n    return sum\n}\n\n"
                        // slices of one, each beginning a page before the last, and spans of the same
                        "slid :: function(count int) int {\n    cells := made(count)\n    sum := 0\n    for turn in 0 ..< 64 {\n        part := cells[count - 1 - turn * 4096 ..< count]\n        sum += int(part[0]) + last(part)\n    }\n    return sum\n}\n\n"
-                       "main :: function() int {\n    return walked(8) + chased(8) + beside(8) + again(28672) + edges(8) + spots(8) + grown(8) + slid(262144)\n}\n";
+                       // two reserved, the first full to its end, which stands inside a page. An arena puts the
+                       // second's start where the rest of that page would be (AQ799)
+                       "touching :: function(count int) int {\n    one := []spot{}\n    one.reserve(count)\n    two := []spot{}\n    two.reserve(count)\n    for at in 0 ..< count { one.push(spot { .x = int64(at) }) }\n    two.push(spot { .x = 3 })\n"
+                       "    sum := 0\n    for _ in 0 ..< 10 { sum += int(one[count - 1].x & 7) + int(two[0].x) }\n    return sum\n}\n\n"
+                       // one array, seen through spans alone, each from four bytes before the last to its end (AQ799)
+                       "first :: function(&view span[uint8]) int { return int(view[0]) }\n\n"
+                       "crept :: function(count int) int {\n    cells := made(count)\n    sum := 0\n    for turn in 0 ..< 512 { sum += first(cells[count / 4 - turn * 4 ..< count]) }\n    return sum\n}\n\n"
+                       "main :: function() int {\n    return walked(8) + chased(8) + beside(8) + again(28672) + edges(8) + spots(8) + grown(8) + slid(262144) + touching(8) + crept(8192)\n}\n";
     built_program_t built = {};
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
@@ -1149,6 +1156,8 @@ void reads_far_apart_are_told_by_their_pages(test::context_t *context)
         {"spots", 40960, 1280, 1280},        // 5 MB, 32 to a page
         {"grown", LARGE, 2 * 5, 2 * 6},      // 20 KB more of each
         {"slid", LARGE, 64, 64},
+        {"touching", 40961, 2, 2},           // 1,280 pages and 128 bytes: the last page, and the second's first
+        {"crept", LARGE, 2, 2},              // the page of the first span's start and the one before it
     };
     constexpr size_t ROOM = size_t{128} << 20;
     uint8_t *room = static_cast<uint8_t *>(core::allocate(context->allocator, ROOM, 64));

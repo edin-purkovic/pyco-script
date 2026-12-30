@@ -734,11 +734,12 @@ hush :: function(&mutable at pair) {
 over :: function(&numbers span[int], &mutable total int) { total += numbers[0] }
 idle :: function() {
 }
-# Frames of 80,000 and of 40,000 bytes: past a chunk of the frames' memory, and two of them past one.
+# Frames of 80,000 and of 40,000 bytes: past a chunk of the frames' memory, and two of them past one. What `half`
+# writes in its own is read by `vast` in its own, where nothing was written (AQ801).
 vast :: function(&mutable value int) {
     held := [20000]int{}
     held[value] = value
-    value = held[value] + half(value) + held[value + 1]
+    value = held[value] + half(value) + held[value + 5]
 }
 
 half :: function(value int) int {

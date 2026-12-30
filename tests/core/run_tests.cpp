@@ -323,6 +323,7 @@ static const test::case_t CASES[] = {
     {"tracking_limit_bytes_refuses_past_it", tracking_limit_bytes_refuses_past_it},
     {"tracking_survives_churn", tracking_survives_churn},
     {"tracking_fills_freed_memory", tracking_fills_freed_memory},
+    {"tracking_fills_what_nothing_wrote", tracking_fills_what_nothing_wrote},
     {"room_past_a_count_is_closed", room_past_a_count_is_closed},
     {"asking_for_room_grows_linearly", asking_for_room_grows_linearly, true},
     {"a_guard_is_poisoned_to_the_byte", a_guard_is_poisoned_to_the_byte},

@@ -418,23 +418,6 @@ static bool _is_named_once(const crossing_t *crossing)
     return right && known > 0;
 }
 
-// An allocator whose freed blocks read as nothing a value holds.
-static void *_scribbling_allocate(void *user_data, size_t size, size_t alignment)
-{
-    const allocator_t *parent = static_cast<const allocator_t *>(user_data);
-    return parent->allocate(parent->user_data, size, alignment);
-}
-
-static void _scribbling_free(void *user_data, void *block, size_t size, size_t alignment)
-{
-    const allocator_t *parent = static_cast<const allocator_t *>(user_data);
-    if (block != nullptr)
-    {
-        memset(block, 0xDD, size);
-    }
-    parent->free(parent->user_data, block, size, alignment);
-}
-
 // The host's function that `stays` calls: the host's own value, which that entry was given by value, written over by
 // an entry inside it.
 static void _write_over(host_call_t *call, void *function_data)
@@ -662,8 +645,10 @@ static bool _crossed(test::context_t *context, const char *declared, const cross
             printf("%.*s%.*s", static_cast<int>(listed.length), listed.data, static_cast<int>(broken.length), broken.data);
         }
         destroy(compiler);
-        allocator_t scribbling = {.allocate = _scribbling_allocate, .reallocate = nullptr, .free = _scribbling_free, .user_data = const_cast<allocator_t *>(context->allocator)};
-        core::tracking_allocator_t tracking = {.parent = &scribbling};
+        // With no `reallocate` a growth always moves, and what it moved from is freed, which fills it.
+        allocator_t moving = *context->allocator;
+        moving.reallocate = nullptr;
+        core::tracking_allocator_t tracking = {.parent = &moving};
         crossing_t crossing = {.crossed = &crossed, .program = program, .running = create_context({.allocator = core::allocator_of(&tracking), .work_budget = counted ? UINT64_MAX : 0}), .size = 0, .signature = {.bytes = {.allocator = context->allocator}}};
         standing = &crossing;
         right = compiled == compiled_t::compiled && crossing.running != nullptr;

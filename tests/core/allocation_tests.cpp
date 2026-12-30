@@ -511,6 +511,26 @@ void tracking_fills_freed_memory(test::context_t *context)
     core::destroy(&arena);
 }
 
+void tracking_fills_what_nothing_wrote(test::context_t *context)
+{
+    // A new block, and what a growth adds, which starts where the block's guard stood; what was written stays.
+    core::tracking_allocator_t tracking = {};
+    const allocator_t *view = core::allocator_of(&tracking);
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(view, 24));
+    PYCO_SCRIPT_REQUIRE(context, block != nullptr);
+    PYCO_SCRIPT_CHECK(context, _all_bytes(block, 24, 0xCD));
+    _fill(block, 24, 4);
+    uint8_t *grown = static_cast<uint8_t *>(core::reallocate(view, block, 24, 100));
+    PYCO_SCRIPT_REQUIRE(context, grown != nullptr);
+    PYCO_SCRIPT_CHECK(context, _filled(grown, 24, 4) && _all_bytes(grown + 24, 76, 0xCD));
+    uint8_t *shrunk = static_cast<uint8_t *>(core::reallocate(view, grown, 100, 10));
+    PYCO_SCRIPT_REQUIRE(context, shrunk != nullptr);
+    PYCO_SCRIPT_CHECK(context, _filled(shrunk, 10, 4));
+    core::free(view, shrunk, 10);
+    PYCO_SCRIPT_CHECK(context, core::error_count(&tracking) == 0 && core::live_count(&tracking) == 0);
+    core::destroy(&tracking);
+}
+
 // AQ586: a read past a block of a tracker's landed in its guard, which is the parent's block's own memory, so the
 // address sanitizer let it pass on every suite. The guard is poisoned from the byte after the block on, at every size,
 // after each of a block's changes, and the parent has all of it back.

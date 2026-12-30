@@ -2,7 +2,9 @@
 // recorded with its size, alignment and allocation number, guarded by 16 bytes after it, and checked when it is freed
 // or reallocated. Misuse is recorded as an error and refused, never trapped on, so the test that misused memory reports
 // it and the suite goes on. With the address sanitizer the guard is poisoned but while it is checked: the parent's
-// block ends after the guard, so the sanitizer alone would let an access there pass (AQ586).
+// block ends after the guard, so the sanitizer alone would let an access there pass (AQ586). What nothing wrote yet, a
+// new block and what a growth adds, is filled, and so is a freed block: a system's memory is often zeros, which most
+// defaults are, so a read of either could pass for right (AQ800).
 //
 // The records are an open-addressing table keyed by address, with linear probing and backward-shift removal, allocated
 // from the parent and not tracked itself. It can't be core's hash map: the containers are built on this allocator.
@@ -25,6 +27,7 @@ namespace pyco_script
         };
 
         constexpr uint8_t _GUARD_FILL = 0xA5;
+        constexpr uint8_t _NEW_FILL = 0xCD; // no address, count or length that a holder could take for right
         constexpr uint8_t _FREED_FILL = 0xDD;
         constexpr uint32_t _FIRST_CAPACITY = 64;
 
@@ -215,6 +218,7 @@ namespace pyco_script
             {
                 return _refusal(tracking, limited);
             }
+            memset(block, _NEW_FILL, size);
             _set_guard(block, size);
             _place(tracking, {._pointer = block, ._size = size, ._alignment = alignment, ._sequence = sequence});
             tracking->_live++;
@@ -285,6 +289,10 @@ namespace pyco_script
             {
                 core::poison(old_guard, TRACKING_GUARD_SIZE); // the block stays as it was
                 return _refusal(tracking, limited);
+            }
+            if (new_size > old_size)
+            {
+                memset(static_cast<uint8_t *>(moved) + old_size, _NEW_FILL, new_size - old_size);
             }
             _set_guard(moved, new_size);
             // The block keeps the number of the allocation that made it, which is what break_at finds it by.

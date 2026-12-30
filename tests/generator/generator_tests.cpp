@@ -2313,6 +2313,19 @@ static oracle_check_t _judged(test::context_t *context, const generator::program
     return check;
 }
 
+// A host's module of one function, `game.f_0() int`, which gives 3.
+static void _offer_three(drawn_module::table_t *table)
+{
+    *table = {};
+    table->types[table->type_count++] = {.kind = drawn_module::kind_t::int32, .index = 0, .length = 0, .element = 0, .key = 0};
+    table->expressions[table->expression_count++] = {.node = drawn_module::node_t::literal, .type = 0, .count = 0, .parts = {}, .bits = 3};
+    drawn_module::function_t &function = table->functions[table->function_count++];
+    function.role = drawn_module::role_t::function;
+    function.effect = effect_t::reads;
+    function.named = true;
+    function.result_count = 1; // the type 0, by the expression 0
+}
+
 void the_oracle_reports_each_fault(test::context_t *context)
 {
     // Each of the oracle's checks against what it is there to find, so a check removed is a failing case: a run of the
@@ -2464,16 +2477,19 @@ void the_oracle_reports_each_fault(test::context_t *context)
         generator::destroy(&placed);
     }
     // AQ782: the same beside a pressure function past its frame, whose E9909 keeps the twin from running: a constant
-    // that traps as its call does passes, and one after an assertion whose call traps is `holds` still.
+    // that traps as its call does passes, and one after an assertion whose call traps is `holds` still. The last calls
+    // its host, so no run of its twin is made at all, on the IR neither, and it passes by that alone (AQ800).
     static const placed_t PRESSED[] = {
         {"    assert(R_2 == f_1(1))\n    return f_9(3)\n}\n\nR_2 :: f_1(1)\n", oracle_fault_t::none, oracle_check_t::none, ir::trap_t::none},
         {"    assert(R_2 == f_1(1))\n    return f_9(3)\n}\n\nR_2 :: f_1(1)\n", oracle_fault_t::constant_trap, oracle_check_t::holds, ir::trap_t::none},
         {"    assert(R_1 == f_1(1))\n    assert(R_2 == f_1(1))\n    return f_9(3)\n}\n\nR_1 :: f_1(0)\nR_2 :: f_1(1)\n", oracle_fault_t::none, oracle_check_t::holds, ir::trap_t::none},
+        {"    assert(R_2 == f_1(1))\n    return f_9(game.f_0())\n}\n\nR_2 :: f_1(1)\n", oracle_fault_t::none, oracle_check_t::none, ir::trap_t::none},
     };
     for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(PRESSED); which++)
     {
         core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-        bool written = core::append(&text, core::text("f_9 :: function(x int) int {\n"));
+        const bool hosted = strstr(PRESSED[which].body, "game.") != nullptr;
+        bool written = core::append(&text, core::text(hosted ? "import game\n\n" : "")) && core::append(&text, core::text("f_9 :: function(x int) int {\n"));
         for (uint32_t value = 0; value < 300; value++)
         {
             written = written && core::append(&text, core::text("    v_")) && core::append_unsigned(&text, value) && core::append(&text, core::text(" := wrapping_add(x, ")) && core::append_unsigned(&text, value) && core::append(&text, core::text(")\n"));
@@ -2486,7 +2502,11 @@ void the_oracle_reports_each_fault(test::context_t *context)
         written = written && core::append(&text, core::text("\n}\n\n")) && core::append(&text, core::text(F_1)) && core::append(&text, core::text(PRESSED[which].body)) && core::append(&text, core::text("\n# pressure: f_9\n"));
         PYCO_SCRIPT_REQUIRE(context, written);
         generator::program_t beside = {};
-        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::view(&text), &beside));
+        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::view(&text), &beside) && (!hosted || core::resize(&beside.module, 1)));
+        if (hosted)
+        {
+            _offer_three(beside.module.data);
+        }
         oracle_report_t report = {};
         judge(context->allocator, &beside, &report, PRESSED[which].fault);
         const bool held = report.check == PRESSED[which].check && (report.check != oracle_check_t::none || (report.pressure_limited && report.constants_trapped == 1 && report.constants_unrun == 1));

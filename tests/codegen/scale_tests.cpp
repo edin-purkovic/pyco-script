@@ -96,6 +96,33 @@ static bool _write_loops_past(core::string_builder_t *out, uint32_t count)
     return _write_loops(out, count, 256);
 }
 
+// 100 loops in sequence over `count` / 100 values, at least two, each of which passes every value round to the one
+// before it: a pair at a time, the second one more than the first was.
+static bool _write_loops_turning(core::string_builder_t *out, uint32_t count)
+{
+    const uint32_t values = count / 100 < 2 ? 2 : count / 100;
+    bool written = core::append(out, core::text("turning :: function(seed int) int {\n"));
+    for (uint32_t index = 0; index < values && written; index++)
+    {
+        written = _number(out, "    v", index, " := seed\n");
+    }
+    for (uint32_t loop = 0; loop < 100 && written; loop++)
+    {
+        written = core::append(out, core::text("    for _ in 0 ..< 2 {\n"));
+        for (uint32_t index = 0; index + 1 < values && written; index += 2)
+        {
+            written = _number(out, "        v", index, ", v") && _number(out, "", index + 1, " = v") && _number(out, "", index + 1, ", wrapping_add(v") && _number(out, "", index, ", 1)\n");
+        }
+        written = written && core::append(out, core::text("    }\n"));
+    }
+    written = written && core::append(out, core::text("    total := 0\n"));
+    for (uint32_t index = 0; index < values && written; index++)
+    {
+        written = _number(out, "    total = wrapping_add(total, v", index, ")\n");
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
 // `count` statements, each reading a field of a struct a call returns, a temporary that dies in its statement.
 static bool _write_struct_temporaries(core::string_builder_t *out, uint32_t count)
 {
@@ -213,6 +240,7 @@ struct _measured_t
 {
     write_t write;
     codegen::generated_t expected;
+    bool optimized;
 };
 
 // The program of `count` items built, untimed, then generated, timed; false when it did not build, or generating did
@@ -228,6 +256,7 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     {
         build_program(context->allocator, &file, 1, false, &built);
         kept = built.built && built.ir.functions.count >= 1; // the struct temporaries' callee among them
+        kept = kept && (!measured->optimized || optimize_program(&built));
     }
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     diagnostics::list_t list = {.allocator = context->allocator};
@@ -235,7 +264,7 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     if (kept)
     {
         clock_t started = clock();
-        codegen::generated_t generated = codegen::generate(context->allocator, &built.ir, &built.registry, &list, &program, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0});
+        codegen::generated_t generated = codegen::generate(context->allocator, &built.ir, &built.registry, &list, &program, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .unoptimized = plain_forms(&built)});
         seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
         kept = generated == measured->expected;
         if (!kept)
@@ -254,42 +283,51 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
 void generating_a_straight_run_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating a straight run"};
-    _measured_t measured = {.write = _write_straight, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_straight, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void generating_an_else_if_chain_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating an else if chain"};
-    _measured_t measured = {.write = _write_else_ifs, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_else_ifs, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void generating_a_loop_of_breaks_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating a loop of breaks"};
-    _measured_t measured = {.write = _write_breaks, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_breaks, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void generating_loops_with_values_live_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating loops with 200 values live"};
-    _measured_t measured = {.write = _write_loops_live, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_loops_live, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
 }
 
 void generating_loops_carrying_one_value_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating loops carrying one value"};
-    _measured_t measured = {.write = _write_loops_carrying_one, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_loops_carrying_one, .expected = codegen::generated_t::generated, .optimized = false};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+}
+
+void generating_loops_that_turn_many_values_scales_linearly(test::context_t *context)
+{
+    // plans/008-speed 01 L17: 100 loops whose rounds pass up to 160 values round, optimized: a value's register, and
+    // whether a way back's moves may stand before its branch, asked of sets of registers and of no list of the values.
+    const char *const names[1] = {"generating loops that turn many values"};
+    _measured_t measured = {.write = _write_loops_turning, .expected = codegen::generated_t::generated, .optimized = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
 }
 
 void generating_loops_past_the_registers_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating loops with 256 values live"};
-    _measured_t measured = {.write = _write_loops_past, .expected = codegen::generated_t::limited};
+    _measured_t measured = {.write = _write_loops_past, .expected = codegen::generated_t::limited, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
 }
 
@@ -345,14 +383,14 @@ void verifying_a_full_frame_over_many_blocks_scales_linearly(test::context_t *co
 {
     // R7: the dataflow's own bound, a frame at the registers' top over a block for each arm, `verify` alone timed.
     const char *const names[1] = {"verifying a full frame over many blocks"};
-    _measured_t measured = {.write = _write_else_ifs_live, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_else_ifs_live, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_verify, &measured, 16000));
 }
 
 void generating_struct_temporaries_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating struct temporaries"};
-    _measured_t measured = {.write = _write_struct_temporaries, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_struct_temporaries, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
@@ -360,14 +398,14 @@ void generating_structs_live_at_once_scales_linearly(test::context_t *context)
 {
     // Under E9917's 32,763.
     const char *const names[1] = {"generating structs live at once"};
-    _measured_t measured = {.write = _write_structs_live, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_structs_live, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
 }
 
 void slots_read_on_one_of_many_ways_scale_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating texts read on one of many ways"};
-    _measured_t measured = {.write = _write_texts_read_on_one_way, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_texts_read_on_one_way, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
     // The rows too: twice the ways beside twice the texts let go of twice as many, not four times.
     uint32_t releases[2] = {};
@@ -388,14 +426,14 @@ void slots_read_on_one_of_many_ways_scale_linearly(test::context_t *context)
 void calls_beside_many_slots_scale_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating calls beside many texts"};
-    _measured_t measured = {.write = _write_calls_beside_texts, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_calls_beside_texts, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 32000));
 }
 
 void generating_field_paths_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating field paths"};
-    _measured_t measured = {.write = _write_field_paths, .expected = codegen::generated_t::generated};
+    _measured_t measured = {.write = _write_field_paths, .expected = codegen::generated_t::generated, .optimized = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 

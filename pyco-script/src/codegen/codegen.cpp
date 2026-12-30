@@ -57,6 +57,14 @@ namespace pyco_script
             core::destroy(&state->live_in_count);
             core::destroy(&state->registers);
             core::destroy(&state->hints);
+            core::destroy(&state->placed_first);
+            core::destroy(&state->calls_to);
+            core::destroy(&state->next_on_register);
+            core::destroy(&state->wanted);
+            core::destroy(&state->whole_registers);
+            core::destroy(&state->whole_windows);
+            core::destroy(&state->header_registers);
+            core::destroy(&state->edge_sunk);
             core::destroy(&state->windows);
             core::destroy(&state->starting);
             core::destroy(&state->next_start);
@@ -175,6 +183,7 @@ namespace pyco_script
                     .every_round = {.allocator = allocator},
                     .reached_over = {.allocator = allocator},
                     .shapes_loops = false,
+                    .placing = placing_t::cheaper,
                     .words_left = 0,
                     .again_words = {.allocator = allocator},
                     .round = _NONE,
@@ -191,6 +200,14 @@ namespace pyco_script
                     .registers = {.allocator = allocator},
                     .hints = {.allocator = allocator},
                     .windows = {.allocator = allocator},
+                    .placed_first = {.allocator = allocator},
+                    .calls_to = {.allocator = allocator},
+                    .next_on_register = {.allocator = allocator},
+                    .wanted = {.allocator = allocator},
+                    .whole_registers = {.allocator = allocator},
+                    .whole_windows = {.allocator = allocator},
+                    .header_registers = {.allocator = allocator},
+                    .edge_sunk = {.allocator = allocator},
                     .starting = {.allocator = allocator},
                     .next_start = {.allocator = allocator},
                     .ending = {.allocator = allocator},
@@ -650,6 +667,7 @@ namespace pyco_script
             state->lookup = &generation->lookup;
             state->builder = &generation->builder;
             state->message = message;
+            state->placing = options.placing;
             state->slots_maximum = options.slots_maximum != 0 && options.slots_maximum < bytecode::SLOTS_MAXIMUM ? options.slots_maximum : bytecode::SLOTS_MAXIMUM;
             // The program's records and struct constants, each made once, on first use.
             if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->record_waited, ir->structures.count, 0u) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||

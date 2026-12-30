@@ -103,7 +103,7 @@ namespace pyco_script
         // `plain` forms, each function as built, are given as the compiler gives them, so the bytecode is the one a
         // host gets, its constants read in place and its entry zeroing dropped (AQ286); none at O0.
         compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::verified_program_t *program, core::string_builder_t *difference,
-                                   core::view_t<const ir::function_t> plain = {});
+                                   core::view_t<const ir::function_t> plain = {}, codegen::placing_t placing = codegen::placing_t::cheaper);
 
         // Whether a VM run, which `ran` and `context`'s report and `results` give, ended as an evaluator's run of the
         // same entry did: the same trap in the same function at the same offset and range, or the same results, after
@@ -284,7 +284,7 @@ namespace pyco_script
         // `expected` is `interpret`'s run with it: the calls, the trap or the breach that ended each run and what the
         // runs left are held alike too.
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work = nullptr, core::view_t<const ir::function_t> plain = {}, compared_host_t *hosted = nullptr);
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work = nullptr, core::view_t<const ir::function_t> plain = {}, compared_host_t *hosted = nullptr, codegen::placing_t placing = codegen::placing_t::cheaper);
 
         // Whether one program's bytecode at O0 and optimized names its functions alike (plans/003 08 AQ10): the same
         // functions by the same names, and each name found by `find` in both or in neither, at one index, since

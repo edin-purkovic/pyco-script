@@ -350,7 +350,7 @@ if unread or (named is None and not preflight_only):
     sys.exit(f"not an option of a trial: {', '.join(unread)}" if unread else "name the rows to try: rows:<keys>")
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The cut's own rows. A rows file leaves the repository once its cut is committed, so none reads another.
-ROWS_FILE = os.path.join(HERE, "rows", "rows_008_03.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_008_04.py")
 
 # The scratch directory made before its log opens, so a fresh one is no FileNotFoundError (AQ70).
 os.makedirs(scratch, exist_ok=True)

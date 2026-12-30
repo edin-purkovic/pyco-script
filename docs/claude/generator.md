@@ -113,7 +113,8 @@ and by the run and held one value, each in half of the programs that plant no tr
   register and a constant, and its conversions to every other type. `the_drawn_work_ends_far_under_the_limit` runs each
   type's at its edges;
 - **the statements of the program's own families,** each drawn one time in two: the fixed, tree, wide, counter, span,
-  vector and reach families. The same case holds each one's steps under a sixteenth of the tests' limit.
+  vector and reach families. The same case holds a drawn program of each under a fourth of the tests' limit. The fixed
+  family's worst statement, which it holds by itself, takes 108,601 of those 262,144 steps.
 
 The coverage run counts the charging VM's dispatches a generated program, as it counts the run's, at the same
 floor. `tests/coverage/compile_time_unreached.txt` lists each name under it with a mark: `none:`, no source reaches it

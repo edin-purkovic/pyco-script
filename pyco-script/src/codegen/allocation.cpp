@@ -1017,6 +1017,20 @@ namespace pyco_script
             return (kind == _load_kind_t::constant_address ? uint64_t{1} << 63 : 0) | static_cast<uint64_t>(constant) << 32 | loop;
         }
 
+        // A constant's load hoisted before `loop`, in `load`: the one there is, or a new one. False when an allocator
+        // refused.
+        [[nodiscard]] static bool _hoist(_function_state_t *state, uint32_t constant, _load_kind_t kind, uint32_t loop, uint32_t *load)
+        {
+            uint64_t key = _load_key(constant, kind, loop);
+            if (const uint32_t *found = core::find(&state->hoisted, key))
+            {
+                *load = *found;
+                return true;
+            }
+            *load = state->function->values.count + state->loads.count;
+            return core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE, .kind = kind, .slot = _NONE, .base = _NONE}) && core::insert(&state->hoisted, key, *load);
+        }
+
         // A register of its own for a constant an instruction reads, in `load`: hoisted before its outermost loop when
         // the first allocation hoists (R2, AQ4) and that loop is entered from outside, else loaded right before the
         // instruction. A program constant's reference (`kind` constant_address, R41) is hoisted the same way, under
@@ -1025,19 +1039,11 @@ namespace pyco_script
         {
             uint32_t block = _instruction(state, instruction).block;
             uint32_t loop = _hoisting_loop(state, block);
-            uint32_t values = state->function->values.count;
             if (loop != _NONE)
             {
-                uint64_t key = _load_key(constant, kind, loop);
-                if (const uint32_t *found = core::find(&state->hoisted, key))
-                {
-                    *load = *found;
-                    return true;
-                }
-                *load = values + state->loads.count;
-                return core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE, .kind = kind, .slot = _NONE, .base = _NONE}) && core::insert(&state->hoisted, key, *load);
+                return _hoist(state, constant, kind, loop, load);
             }
-            *load = values + state->loads.count;
+            *load = state->function->values.count + state->loads.count;
             return core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction, .kind = kind, .slot = _NONE, .base = _NONE});
         }
 
@@ -1145,37 +1151,42 @@ namespace pyco_script
         }
 
         // One slot's hoisted addresses before one loop share the slot's own (plans/008-speed 01 L12): the load of the
-        // slot's address, or of a constant's place, where the loop has it, or else the first of the fields', in whose
-        // register the slot's address stands until the others are made from it. So an entry of the loop takes one row
-        // for each slot and one for each field, and no register more.
+        // slot's address where the loop has it, or else the first of the fields', in whose register the slot's address
+        // stands until the others are made from it. So an entry of the loop takes one row for each slot and one for
+        // each field, and no register more. A constant's parts share its place, which the loop holds already wherever
+        // a round reads one, by its tag, or else holds from here on (AQ809).
         [[nodiscard]] static bool _share_addresses(_function_state_t *state)
         {
             const ir::function_t *function = state->function;
-            for (uint32_t load = 0; load < state->loads.count; load++)
+            const uint32_t planned = state->loads.count;
+            for (uint32_t load = 0; load < planned; load++)
             {
-                _load_t *row = &state->loads.data[load];
-                if (row->kind != _load_kind_t::address || row->loop == _NONE || function->accesses.data[row->constant].index_count == 0)
+                const _load_t row = state->loads.data[load];
+                if (row.kind != _load_kind_t::address || row.loop == _NONE || function->accesses.data[row.constant].index_count == 0)
                 {
                     continue;
                 }
-                uint32_t constant = state->slot_constant.data[row->slot];
-                if (constant == _NONE && !_is_memory_slot(function, row->slot))
+                uint32_t base = _NONE;
+                if (state->slot_constant.data[row.slot] != _NONE)
                 {
-                    continue; // a parameter's address is in a register from the entry on
+                    if (!_hoist(state, state->slot_constant.data[row.slot], _load_kind_t::constant_address, row.loop, &base))
+                    {
+                        return false;
+                    }
                 }
-                const uint32_t *place = constant == _NONE ? nullptr : core::find(&state->hoisted, _load_key(constant, _load_kind_t::constant_address, row->loop));
-                const uint32_t *root = core::find(&state->path_numbers, _root_key(state, row->slot));
-                PYCO_SCRIPT_ASSERT(root != nullptr, "a hoisted path's slot has its number");
-                const uint64_t key = _path_key(*root, row->loop);
-                const uint32_t *shared = place != nullptr ? place : core::find(&state->hoisted, key);
-                if (shared != nullptr)
+                else if (_is_memory_slot(function, row.slot)) // a parameter's address is in a register from the entry on
                 {
-                    row->base = *shared;
+                    const uint32_t *root = core::find(&state->path_numbers, _root_key(state, row.slot));
+                    PYCO_SCRIPT_ASSERT(root != nullptr, "a hoisted path's slot has its number");
+                    const uint64_t key = _path_key(*root, row.loop);
+                    const uint32_t *shared = core::find(&state->hoisted, key);
+                    base = shared != nullptr ? *shared : _NONE;
+                    if (shared == nullptr && !core::insert(&state->hoisted, key, function->values.count + load))
+                    {
+                        return false;
+                    }
                 }
-                else if (!core::insert(&state->hoisted, key, function->values.count + load))
-                {
-                    return false;
-                }
+                state->loads.data[load].base = base;
             }
             return true;
         }
@@ -1806,12 +1817,50 @@ namespace pyco_script
 
         // ---- hints (L10) --------------------------------------------------------------------------------------------
 
+        // The way out's hints of a branch that goes back or out, by `wanted` as a scratch, given back as it was.
+        static void _hint_outside(_function_state_t *state, const ir::instruction_t &branch, uint32_t place)
+        {
+            const ir::function_t *function = state->function;
+            const ir::edge_t *back = &function->edges.data[branch.first_edge];
+            const ir::edge_t *out = back + 1;
+            if (state->rank.data[out->target] <= place)
+            {
+                const ir::edge_t *other = back;
+                back = out;
+                out = other;
+            }
+            if (state->rank.data[back->target] > place || state->rank.data[out->target] <= place)
+            {
+                return;
+            }
+            for (uint32_t argument = 0; argument < back->argument_count; argument++)
+            {
+                state->wanted.data[function->arguments.data[back->first_argument + argument]._value] = function->blocks.data[back->target].first_parameter + argument;
+            }
+            for (uint32_t argument = 0; argument < out->argument_count; argument++)
+            {
+                uint32_t value = function->arguments.data[out->first_argument + argument]._value;
+                const ir::value_row_t &row = function->values.data[value];
+                if (row.kind == ir::value_kind_t::parameter && row.owner == back->target && state->wanted.data[value] != _NONE)
+                {
+                    state->hints.data[function->blocks.data[out->target].first_parameter + argument] = state->wanted.data[value];
+                }
+            }
+            for (uint32_t argument = 0; argument < back->argument_count; argument++)
+            {
+                state->wanted.data[function->arguments.data[back->first_argument + argument]._value] = _NONE;
+            }
+        }
+
         // A block's parameter takes its first forward edge's argument's register when it is free, and an argument on a
-        // back edge its parameter's, so a loop's carried values stay in place, the back edge first.
+        // back edge its parameter's, so a loop's carried values stay in place, the back edge first. Where a branch goes
+        // back or out, and a parameter of the header is passed on both ways, what takes it outside takes the register
+        // of what takes it in the header, where the way back's moves have put it by then (plans/008-speed 01 D2): its
+        // own is written over.
         static bool _hints(_function_state_t *state)
         {
             const ir::function_t *function = state->function;
-            if (!_fill(&state->hints, _value_count(state), _NONE))
+            if (!_fill(&state->hints, _value_count(state), _NONE) || !_fill(&state->wanted, _value_count(state), _NONE))
             {
                 return false;
             }
@@ -1842,6 +1891,10 @@ namespace pyco_script
                         }
                     }
                 }
+                if (state->shapes_loops && state->hoisting && terminator.edge_count == 2)
+                {
+                    _hint_outside(state, terminator, place);
+                }
                 // A free conversion's result takes its operand's register, and is then no instruction.
                 const ir::block_t &row = function->blocks.data[block];
                 for (uint32_t index = 0; index + 1 < row.instruction_count; index++)
@@ -1861,21 +1914,6 @@ namespace pyco_script
         }
 
         // ---- the linear scan (R5) -----------------------------------------------------------------------------------
-
-        struct _registers_t
-        {
-            uint64_t used[4];
-        };
-
-        static bool _is_free(const _registers_t *registers, uint32_t index)
-        {
-            return (registers->used[index / 64] & (1ull << (index % 64))) == 0;
-        }
-
-        static void _take(_registers_t *registers, uint32_t index)
-        {
-            registers->used[index / 64] |= 1ull << (index % 64);
-        }
 
         static void _release(_registers_t *registers, uint32_t index)
         {
@@ -1918,17 +1956,342 @@ namespace pyco_script
             return hint != _NONE && state->registers.data[hint] != _NONE && _is_free(registers, state->registers.data[hint]);
         }
 
-        static void _give(_function_state_t *state, _registers_t *registers, uint32_t value)
+        // A value in the register chosen for it; with none, no register is left, where it must have one now.
+        static void _hold(_function_state_t *state, _registers_t *registers, uint32_t value, uint32_t chosen, bool now)
         {
-            uint32_t chosen = _hint_is_free(state, registers, value) ? state->registers.data[state->hints.data[value]] : _lowest_free(registers);
             if (chosen == _NONE)
             {
-                state->out_of_registers = true;
+                state->out_of_registers = state->out_of_registers || now;
                 return;
             }
             _take(registers, chosen);
             state->registers.data[value] = chosen;
             state->highest = state->highest == _NONE || chosen > state->highest ? chosen : state->highest;
+        }
+
+        static void _give(_function_state_t *state, _registers_t *registers, uint32_t value)
+        {
+            _hold(state, registers, value, _hint_is_free(state, registers, value) ? state->registers.data[state->hints.data[value]] : _lowest_free(registers), true);
+        }
+
+        // Which of a function's values a scan places (plans/008-speed 01 D1): all, or those placed first, or the rest.
+        enum class _placed_t : uint32_t
+        {
+            all,
+            first,
+            rest,
+        };
+
+        // The values placed first: each that lives over a call, each result of one, whose window fixes its register,
+        // and the entry's, pinned to theirs. So a call's window depends on them alone, and is known before the rest
+        // are placed, which end at a call or before it.
+        [[nodiscard]] static bool _place_first(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            if (!_fill(&state->placed_first, _value_count(state), uint8_t{0}) || !_fill(&state->calls_to, state->positions + 2, uint32_t{0}) || !_fill(&state->wanted, _value_count(state), _NONE) ||
+                !_fill(&state->next_on_register, state->ranges.count, _NONE) || !_fill(&state->header_registers, function->regions.count, _registers_t{}))
+            {
+                return false;
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &row = _instruction(state, instruction);
+                if (state->rank.data[row.block] == _NONE || !ir::is_call(ir::operation_info(row.opcode).form))
+                {
+                    continue;
+                }
+                state->calls_to.data[state->position.data[instruction] + 1]++;
+                for (uint32_t result = 0; result < row.result_count; result++)
+                {
+                    state->placed_first.data[row.first_result + result] = 1;
+                }
+            }
+            for (uint32_t position = 1; position < state->calls_to.count; position++)
+            {
+                state->calls_to.data[position] += state->calls_to.data[position - 1];
+            }
+            for (uint32_t range = 0; range < state->ranges.count; range++)
+            {
+                const _range_t &row = state->ranges.data[range];
+                if (row.to > row.from && state->calls_to.data[row.to] > state->calls_to.data[row.from + 1])
+                {
+                    state->placed_first.data[row.value] = 1; // a call after its range's start and before its end
+                }
+            }
+            for (uint32_t place = 0; place < state->entry_values.count; place++)
+            {
+                if (state->entry_values.data[place] != _NONE)
+                {
+                    state->placed_first.data[state->entry_values.data[place]] = 1;
+                }
+            }
+            return true;
+        }
+
+        // Whether what a window's place or an edge passes has a register: an IR value but a constant, or a load.
+        static bool _has_register(const _function_state_t *state, uint32_t value)
+        {
+            uint32_t values = state->function->values.count;
+            return value < values ? !_value_is_constant(state, value) : value - values < state->loads.count;
+        }
+
+        // A call's window, `width` registers from `lowest` or above it: from where the most of its arguments, among the
+        // values placed first, stand in their places already (L14), or from `lowest`.
+        static uint32_t _window_of(const _function_state_t *state, const ir::instruction_t &row, uint32_t lowest, uint32_t width)
+        {
+            uint32_t values[_VALUE_REGISTERS];
+            uint8_t standing[_VALUE_REGISTERS + 1] = {};
+            uint32_t best = lowest;
+            _arguments(state, row, values);
+            for (uint32_t slot = 0; slot < row.operand_count + row.access_count; slot++)
+            {
+                uint32_t at = _has_register(state, values[slot]) && state->placed_first.data[values[slot]] != 0 ? state->registers.data[values[slot]] : _NONE;
+                if (at != _NONE && at >= lowest + slot && at - slot + width <= _VALUE_REGISTERS)
+                {
+                    standing[at - slot]++;
+                    best = standing[at - slot] > standing[best] ? at - slot : best;
+                }
+            }
+            return best;
+        }
+
+        // The registers the rest are wanted in: an argument's place in the window of the call that reads it, and, for
+        // what an edge passes, the register of its other end, where that is placed already, or wanted already.
+        static void _want(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                if (state->windows.data[instruction] == _NONE)
+                {
+                    continue;
+                }
+                const ir::instruction_t &row = _instruction(state, instruction);
+                uint32_t values[_VALUE_REGISTERS];
+                _arguments(state, row, values);
+                for (uint32_t slot = 0; slot < row.operand_count + row.access_count; slot++)
+                {
+                    if (_has_register(state, values[slot]) && state->placed_first.data[values[slot]] == 0 && state->wanted.data[values[slot]] == _NONE)
+                    {
+                        state->wanted.data[values[slot]] = state->windows.data[instruction] + slot;
+                    }
+                }
+            }
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                const ir::instruction_t &terminator = _instruction(state, _terminator(state, state->order.data[place]));
+                for (uint32_t edge = 0; edge < terminator.edge_count; edge++)
+                {
+                    const ir::edge_t &row = function->edges.data[terminator.first_edge + edge];
+                    const bool back = state->rank.data[row.target] <= place;
+                    for (uint32_t argument = 0; argument < row.argument_count; argument++)
+                    {
+                        uint32_t value = function->arguments.data[row.first_argument + argument]._value;
+                        uint32_t parameter = function->blocks.data[row.target].first_parameter + argument;
+                        if (_value_is_constant(state, value))
+                        {
+                            continue;
+                        }
+                        const bool passed = state->placed_first.data[value] != 0;
+                        const bool taken = state->placed_first.data[parameter] != 0;
+                        if (!passed && taken && state->wanted.data[value] == _NONE)
+                        {
+                            state->wanted.data[value] = state->registers.data[parameter];
+                        }
+                        else if (passed && !taken && back && state->wanted.data[parameter] == _NONE)
+                        {
+                            state->wanted.data[parameter] = state->registers.data[value]; // a loop's result comes back there
+                        }
+                        else if (!passed && !taken && state->wanted.data[parameter] == _NONE)
+                        {
+                            state->wanted.data[parameter] = state->wanted.data[value];
+                        }
+                        else if (!passed && !taken && state->wanted.data[value] == _NONE)
+                        {
+                            state->wanted.data[value] = state->wanted.data[parameter];
+                        }
+                    }
+                }
+            }
+        }
+
+        // What the rest see of the values placed first: the registers they hold at a position, and in each register the
+        // next range of theirs to come.
+        struct _held_t
+        {
+            _registers_t now;
+            uint32_t next[_VALUE_REGISTERS];
+        };
+
+        // Whether a register is open to one of the rest whose last range ends at `end`: free of the rest now, which is
+        // enough of them (`_scan`), and of those placed first until then.
+        static bool _is_open(const _function_state_t *state, const _registers_t *registers, const _held_t *held, uint32_t index, uint32_t end)
+        {
+            return index < _VALUE_REGISTERS && _is_free(registers, index) && _is_free(&held->now, index) && (held->next[index] == _NONE || state->ranges.data[held->next[index]].from >= end);
+        }
+
+        // The lowest open register that is not in `apart`, or _NONE.
+        static uint32_t _lowest_open(const _function_state_t *state, const _registers_t *registers, const _held_t *held, uint32_t end, const _registers_t &apart)
+        {
+            for (uint32_t word = 0; word < 4; word++)
+            {
+                for (uint64_t open = ~(registers->used[word] | held->now.used[word] | apart.used[word]); open != 0; open &= open - 1)
+                {
+                    uint32_t index = word * 64 + core::trailing_zeros(open);
+                    if (_is_open(state, registers, held, index, end))
+                    {
+                        return index;
+                    }
+                }
+            }
+            return _NONE;
+        }
+
+        // The registers of a loop's header's parameters where a value's hint is one of them, so a way back passes it
+        // there, or none. Those are placed before what a round makes, so each header's set is made once (L17).
+        static _registers_t _sisters(_function_state_t *state, uint32_t value)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t hint = state->hints.data[value];
+            if (hint == _NONE || hint >= function->values.count || function->values.data[hint].kind != ir::value_kind_t::parameter)
+            {
+                return {};
+            }
+            uint32_t header = function->values.data[hint].owner;
+            uint32_t loop = state->header_loop.data[header];
+            if (loop == _NONE)
+            {
+                return {};
+            }
+            _registers_t *made = &state->header_registers.data[loop];
+            const ir::block_t &block = function->blocks.data[header];
+            const bool first = (made->used[0] | made->used[1] | made->used[2] | made->used[3]) == 0;
+            for (uint32_t index = 0; index < block.parameter_count && first; index++)
+            {
+                if (state->registers.data[block.first_parameter + index] != _NONE)
+                {
+                    _take(made, state->registers.data[block.first_parameter + index]);
+                }
+            }
+            return *made;
+        }
+
+        // The register one of the rest takes, or _NONE: its wanted one, else its hint's; else, but where `hinted`, the
+        // lowest open. A value that a way back passes to a parameter whose register is taken takes no sister's, where
+        // it can: the way back's moves then form no cycle, which would go through the temporary (D2, L15).
+        static uint32_t _open_register(_function_state_t *state, const _registers_t *registers, const _held_t *held, uint32_t value, bool hinted)
+        {
+            uint32_t range = state->first_range.data[value];
+            while (state->ranges.data[range].next != _NONE)
+            {
+                range = state->ranges.data[range].next;
+            }
+            uint32_t end = state->ranges.data[range].to;
+            uint32_t hint = state->hints.data[value] == _NONE ? _NONE : state->registers.data[state->hints.data[value]];
+            if (_is_open(state, registers, held, state->wanted.data[value], end))
+            {
+                return state->wanted.data[value];
+            }
+            if (hinted || _is_open(state, registers, held, hint, end))
+            {
+                return _is_open(state, registers, held, hint, end) ? hint : _NONE;
+            }
+            uint32_t apart = _lowest_open(state, registers, held, end, _sisters(state, value));
+            return apart != _NONE ? apart : _lowest_open(state, registers, held, end, {});
+        }
+
+        static void _place(_function_state_t *state, _placed_t which, _held_t *held);
+        static bool _place_in_two(_function_state_t *state);
+
+        // How often what is in a loop runs against what stands around it: 1 << _ROUNDS times, to _ROUNDS_DEEP loops.
+        constexpr uint32_t _ROUNDS = 3;
+        constexpr uint32_t _ROUNDS_DEEP = 10;
+
+        static uint64_t _weight(const _function_state_t *state, uint32_t loop)
+        {
+            uint32_t depth = 0;
+            for (; loop != _NONE && depth < _ROUNDS_DEEP; depth++)
+            {
+                loop = state->innermost_loop.data[state->function->blocks.count + loop];
+            }
+            return uint64_t{1} << (depth * _ROUNDS);
+        }
+
+        // What an allocation's moves cost, each as often as it runs: one for an argument that does not stand in its
+        // place in its call's window, one for a value that an edge passes to another register, and one more for such an
+        // edge of a branch, which then needs a stub, or is no round. A constant is loaded whatever its register is.
+        static uint64_t _cost_of_moves(const _function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            uint64_t cost = 0;
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                if (state->windows.data[instruction] == _NONE)
+                {
+                    continue;
+                }
+                const ir::instruction_t &row = _instruction(state, instruction);
+                uint32_t values[_VALUE_REGISTERS];
+                _arguments(state, row, values);
+                uint64_t moves = 0;
+                for (uint32_t slot = 0; slot < row.operand_count + row.access_count; slot++)
+                {
+                    moves += _has_register(state, values[slot]) && state->registers.data[values[slot]] != state->windows.data[instruction] + slot ? 1 : 0;
+                }
+                cost += moves > 0 ? moves * _weight(state, state->innermost_loop.data[row.block]) : 0;
+            }
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                uint32_t block = state->order.data[place];
+                const ir::instruction_t &terminator = _instruction(state, _terminator(state, block));
+                for (uint32_t edge = 0; edge < terminator.edge_count; edge++)
+                {
+                    const ir::edge_t &row = function->edges.data[terminator.first_edge + edge];
+                    uint64_t moves = 0;
+                    for (uint32_t argument = 0; argument < row.argument_count; argument++)
+                    {
+                        uint32_t value = function->arguments.data[row.first_argument + argument]._value;
+                        uint32_t parameter = function->blocks.data[row.target].first_parameter + argument;
+                        moves += !_value_is_constant(state, value) && state->registers.data[value] != state->registers.data[parameter] ? 1 : 0;
+                    }
+                    if (moves > 0)
+                    {
+                        bool comes_back = false;
+                        cost += (moves + (terminator.edge_count > 1 ? 1 : 0)) * _weight(state, _edge_loop(state, block, row.target, &comes_back));
+                    }
+                }
+            }
+            return cost;
+        }
+
+        // Has nothing placed but the entry's values, in their window registers, as a caller's window puts them (Q2).
+        static bool _place_none(_function_state_t *state)
+        {
+            if (!_fill(&state->registers, _value_count(state), _NONE) || !_fill(&state->windows, state->function->instructions.count, _NONE))
+            {
+                return false;
+            }
+            state->highest = _NONE;
+            for (uint32_t place = 0; place < state->entry_values.count; place++)
+            {
+                if (state->entry_values.data[place] != _NONE)
+                {
+                    state->registers.data[state->entry_values.data[place]] = place;
+                }
+            }
+            return true;
+        }
+
+        // Keeps this allocation aside and takes up the one that was, with `highest`.
+        static void _exchange(_function_state_t *state, uint32_t highest)
+        {
+            const core::array_t<uint32_t> registers = state->registers;
+            const core::array_t<uint32_t> windows = state->windows;
+            state->registers = state->whole_registers;
+            state->windows = state->whole_windows;
+            state->whole_registers = registers;
+            state->whole_windows = windows;
+            state->highest = highest;
         }
 
         // The linear scan over the ranges' ends and starts in the layout's order (R15). At each position the ranges
@@ -1943,7 +2306,7 @@ namespace pyco_script
             uint32_t count = _value_count(state);
             uint32_t positions = state->positions;
             uint32_t ranges = state->ranges.count;
-            if (!_fill(&state->registers, count, _NONE) || !_fill(&state->windows, function->instructions.count, _NONE) || !_fill(&state->starting, positions + 1, _NONE) || !_fill(&state->ending, positions + 1, _NONE) ||
+            if (!_place_none(state) || !_fill(&state->starting, positions + 1, _NONE) || !_fill(&state->ending, positions + 1, _NONE) ||
                 !_fill(&state->next_start, ranges, _NONE) || !_fill(&state->next_end, ranges, _NONE))
             {
                 return false;
@@ -1970,17 +2333,77 @@ namespace pyco_script
             {
                 state->stack.data[state->position.data[instruction]] = instruction;
             }
-            _registers_t registers = {};
-            state->highest = _NONE;
-            // The entry's values in their window registers, as a caller's window puts them (Q2), taken at the entry.
-            for (uint32_t place = 0; place < state->entry_values.count; place++)
+            const bool twice = state->shapes_loops && state->hoisting && state->placing != placing_t::in_one;
+            if (!twice || state->placing != placing_t::in_two)
             {
-                uint32_t value = state->entry_values.data[place];
-                if (value != _NONE)
+                _place(state, _placed_t::all, nullptr);
+            }
+            if (!twice)
+            {
+                return true;
+            }
+            // The first allocation of an optimized function is made in two parts too (L13), and the one whose moves
+            // cost less stands (AQ811): which value gets the lowest register is chance in either, so each has functions
+            // that the other does better. The two parts where they cost the same: a cycle's temporary isn't counted,
+            // which they avoid (L15).
+            const bool whole = state->placing == placing_t::cheaper && !state->out_of_registers;
+            const uint64_t cost = whole ? _cost_of_moves(state) : 0;
+            const uint32_t highest = state->highest;
+            _exchange(state, _NONE);
+            state->out_of_registers = false;
+            if (!_place_none(state) || !_place_in_two(state))
+            {
+                return false;
+            }
+            if (whole && (state->out_of_registers || _cost_of_moves(state) > cost))
+            {
+                _exchange(state, highest);
+                state->out_of_registers = false;
+            }
+            return true;
+        }
+
+        // The values that live over a call, a call's results and the entry's, then the rest, each where it is wanted.
+        static bool _place_in_two(_function_state_t *state)
+        {
+            const uint32_t positions = state->positions;
+            if (!_place_first(state))
+            {
+                return false;
+            }
+            _place(state, _placed_t::first, nullptr);
+            if (state->out_of_registers)
+            {
+                return true;
+            }
+            _want(state);
+            _held_t held = {};
+            for (uint32_t index = 0; index < _VALUE_REGISTERS; index++)
+            {
+                held.next[index] = _NONE;
+            }
+            for (uint32_t position = positions + 1; position > 0; position--)
+            {
+                for (uint32_t range = state->starting.data[position - 1]; range != _NONE; range = state->next_start.data[range])
                 {
-                    state->registers.data[value] = place;
+                    uint32_t value = state->ranges.data[range].value;
+                    if (state->placed_first.data[value] != 0)
+                    {
+                        state->next_on_register.data[range] = held.next[state->registers.data[value]];
+                        held.next[state->registers.data[value]] = range;
+                    }
                 }
             }
+            _place(state, _placed_t::rest, &held);
+            return true;
+        }
+
+        // One scan over the positions, for the values that `which` names: those placed first are in `held` for the
+        // rest.
+        static void _place(_function_state_t *state, _placed_t which, _held_t *held)
+        {
+            uint32_t positions = state->positions;
+            _registers_t registers = {};
             for (uint32_t position = 0; position <= positions && !state->out_of_registers; position++)
             {
                 for (uint32_t range = state->ending.data[position]; range != _NONE; range = state->next_end.data[range])
@@ -1988,12 +2411,12 @@ namespace pyco_script
                     uint32_t value = state->ranges.data[range].value;
                     if (state->registers.data[value] != _NONE)
                     {
-                        _release(&registers, state->registers.data[value]);
+                        _release(which == _placed_t::rest && state->placed_first.data[value] != 0 ? &held->now : &registers, state->registers.data[value]);
                     }
                 }
                 uint32_t instruction = position < positions ? state->stack.data[position] : _NONE;
                 ir::form_t called = instruction != _NONE ? ir::operation_info(_instruction(state, instruction).opcode).form : ir::form_t::step;
-                if (ir::is_call(called))
+                if (ir::is_call(called) && which != _placed_t::rest)
                 {
                     // The window starts one past the highest register still in use once the arguments the call reads
                     // last are freed: only what lives across the call is below it, and a dying argument's register may
@@ -2010,6 +2433,7 @@ namespace pyco_script
                         state->out_of_registers = true;
                         break;
                     }
+                    window = which == _placed_t::first ? _window_of(state, row, window, width) : window;
                     state->windows.data[instruction] = window;
                     if (width > 0)
                     {
@@ -2025,6 +2449,16 @@ namespace pyco_script
                 for (uint32_t range = state->starting.data[position]; range != _NONE; range = state->next_start.data[range])
                 {
                     uint32_t value = state->ranges.data[range].value;
+                    if (which == _placed_t::first && state->placed_first.data[value] == 0)
+                    {
+                        continue;
+                    }
+                    if (which == _placed_t::rest && state->placed_first.data[value] != 0)
+                    {
+                        _take(&held->now, state->registers.data[value]);
+                        held->next[state->registers.data[value]] = state->next_on_register.data[range];
+                        continue;
+                    }
                     if (range != state->first_range.data[value])
                     {
                         PYCO_SCRIPT_ASSERT(_is_free(&registers, state->registers.data[value]), "a value's register is free in its hole");
@@ -2042,14 +2476,21 @@ namespace pyco_script
                     for (uint32_t range = state->starting.data[position]; range != _NONE && !state->out_of_registers; range = state->next_start.data[range])
                     {
                         uint32_t value = state->ranges.data[range].value;
-                        if (range == state->first_range.data[value] && state->registers.data[value] == _NONE && (pass == 1 || _hint_is_free(state, &registers, value)))
+                        if (range != state->first_range.data[value] || state->registers.data[value] != _NONE || (which == _placed_t::first && state->placed_first.data[value] == 0))
+                        {
+                            continue;
+                        }
+                        if (which == _placed_t::rest)
+                        {
+                            _hold(state, &registers, value, _open_register(state, &registers, held, value, pass == 0), pass == 1);
+                        }
+                        else if (pass == 1 || _hint_is_free(state, &registers, value))
                         {
                             _give(state, &registers, value);
                         }
                     }
                 }
             }
-            return true;
         }
 
         // ---- the entry's zeroing (plans/005-data 06 R41) ------------------------------------------------------------

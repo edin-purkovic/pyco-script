@@ -105,6 +105,12 @@ void a_loops_header_is_written_again_where_it_may_be(pyco_script::test::context_
 void headers_written_again_pass_no_limit(pyco_script::test::context_t *context);
 void a_loops_round_is_one_row_where_it_counts_by_one(pyco_script::test::context_t *context);
 void a_round_is_told_by_how_its_loop_counts(pyco_script::test::context_t *context);
+void calls_take_what_stands_in_their_windows(pyco_script::test::context_t *context);
+void moves_in_deep_loops_cost_no_less(pyco_script::test::context_t *context);
+void a_window_known_first_backs_off(pyco_script::test::context_t *context);
+void a_round_passes_what_stands_before_an_inner_loop(pyco_script::test::context_t *context);
+void a_constants_part_is_made_from_its_place(pyco_script::test::context_t *context);
+void a_way_back_spares_an_elements_place(pyco_script::test::context_t *context);
 void a_hoisted_constant_lives_to_its_loops_end(pyco_script::test::context_t *context);
 void a_hint_past_r127_is_taken_only_when_free(pyco_script::test::context_t *context);
 void a_dying_string_is_moved_and_a_living_one_copied(pyco_script::test::context_t *context);
@@ -120,6 +126,7 @@ void generating_an_else_if_chain_scales_linearly(pyco_script::test::context_t *c
 void generating_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
 void generating_loops_with_values_live_scales_linearly(pyco_script::test::context_t *context);
 void generating_loops_carrying_one_value_scales_linearly(pyco_script::test::context_t *context);
+void generating_loops_that_turn_many_values_scales_linearly(pyco_script::test::context_t *context);
 void generating_loops_past_the_registers_scales_linearly(pyco_script::test::context_t *context);
 void verifying_a_full_frame_over_many_blocks_scales_linearly(pyco_script::test::context_t *context);
 void generating_struct_temporaries_scales_linearly(pyco_script::test::context_t *context);

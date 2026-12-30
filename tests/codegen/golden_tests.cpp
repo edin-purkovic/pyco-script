@@ -206,20 +206,20 @@ function 2 skips (int32) -> (int32), frame 5, memory 16
      2  copy_constant r1, struct constant 0
      4  address_of r1, [frame + 8]
      6  copy_constant r1, struct constant 1
-     8  load_immediate r1, int32 0
-    10  address_of r2, [frame + 0]
-    12  branch_less_equal_signed r0, r1 -> 32
+     8  load_immediate r2, int32 0
+    10  address_of r1, [frame + 0]
+    12  branch_less_equal_signed r0, r2 -> 32
     14  step
-    15  add_immediate_int32 r1, r1, 1
-    17  move r3, r2
-    18  move r4, r1
+    15  add_immediate_int32 r2, r2, 1
+    17  move r3, r1
+    18  move r4, r2
     19  call 0 lend, r3, 2 in, 0 out
-    21  branch_not_equal_signed_short r1, 2 -> 25
+    21  branch_not_equal_signed_short r2, 2 -> 25
     23  jump -> 12
     25  address_of r3, [frame + 8]
-    27  move r4, r1
+    27  move r4, r2
     28  call 0 lend, r3, 2 in, 0 out
-    30  branch_less_signed r1, r0 -> 14
+    30  branch_less_signed r2, r0 -> 14
     32  load_frame r0, int32 [frame + 0]
     34  load_frame r1, int32 [frame + 8]
     36  add_int32 r0, r0, r1
@@ -494,20 +494,22 @@ function 1 main () -> (int32, int32), frame 3
 callable main: forms 0, 0
 callable swap: forms 0, 0, 0, 0, 0
 function 0 swap (int32, int32, int32) -> (int32, int32), frame 6
-     0  branch_less_equal_signed_short r2, 0 -> 13
+     0  branch_less_equal_signed_short r2, 0 -> 17
      2  move r3, r1
      3  move r1, r0
      4  load_immediate r0, int32 0
      6  load_immediate r4, int32 1
      8  step
-     9  wrapping_add_int32 r0, r0, r4
-    10  branch_less_signed r0, r2 -> 14
-    12  move r0, r3
-    13  return_values r0, 2
-    14  move r5, r3
-    15  move r3, r1
-    16  move r1, r5
-    17  jump -> 8
+     9  move r5, r3
+    10  move r3, r1
+    11  move r1, r5
+    12  round_less_int32 r0, r2 -> 8
+    14  move r0, r1
+    15  move r1, r3
+    16  return_values r0, 2
+    17  move r3, r1
+    18  move r1, r0
+    19  jump -> 14
 function 1 main () -> (int32, int32), frame 3
      0  load_immediate r0, int32 1
      2  load_immediate r1, int32 2
@@ -681,21 +683,18 @@ function 0 subtract (int32, int32) -> (int32), frame 2
      0  subtract_int32 r0, r0, r1
      1  return_values r0, 1
 function 1 flip (int32, int32) -> (int32), frame 3
-     0  move r2, r1
-     1  move r1, r0
-     2  move r0, r2
-     3  call 0 subtract, r0, 2 in, 1 out
-     5  return_values r0, 1
+     0  move r2, r0
+     1  call 0 subtract, r1, 2 in, 1 out
+     3  return_values r1, 1
 function 2 fib (int32) -> (int32), frame 3
      0  branch_greater_equal_signed_short r0, 2 -> 3
      2  return_values r0, 1
      3  subtract_immediate_int32 r1, r0, 1
      5  call 2 fib, r1, 1 in, 1 out
-     7  subtract_immediate_int32 r0, r0, 2
-     9  move r2, r0
-    10  call 2 fib, r2, 1 in, 1 out
-    12  add_int32 r0, r1, r2
-    13  return_values r0, 1
+     7  subtract_immediate_int32 r2, r0, 2
+     9  call 2 fib, r2, 1 in, 1 out
+    11  add_int32 r0, r1, r2
+    12  return_values r0, 1
 function 3 main () -> (int32), frame 2
      0  load_immediate r0, int32 10
      2  call 2 fib, r0, 1 in, 1 out

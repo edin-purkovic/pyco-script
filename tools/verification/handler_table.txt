@@ -43,7 +43,7 @@ branch_less_equal_unsigned 0 0 0 -
 branch_less_equal_unsigned_short 0 0 0 -
 branch_less_float32 0 0 0 -
 branch_less_float64 0 0 0 -
-branch_less_signed 0 0 0 arrays,fib_iterative,hosted,sorted,sorted_by,states
+branch_less_signed 0 0 0 arrays,sorted,sorted_by,states
 branch_less_signed_short 0 0 0 mandelbrot
 branch_less_unsigned 0 0 0 -
 branch_less_unsigned_short 0 0 0 -
@@ -57,12 +57,12 @@ branch_unless_less_equal_float32 0 0 0 -
 branch_unless_less_equal_float64 0 0 0 -
 branch_unless_less_float32 0 0 0 -
 branch_unless_less_float64 0 0 0 -
-jump 0 0 0 built,collatz,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by,states,words
-move 0 0 0 baked,counted,fib,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by,states,tak
+jump 0 0 0 built,collatz,mandelbrot,shapes,sorted,states,words
+move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by,states,tak
 
 # A loop's round (008/01-3), first held there by its own figures: the add, the compare and the `step` it goes past, 22
 # instructions and 20 against a constant, where the three rows took 31; its one stack access is the budget's, `step`'s.
-round_less_int32 0 1 0 arrays,baked,built,constants,counted,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,states,words
+round_less_int32 0 1 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,states,words
 round_less_int32_short 0 1 0 arrays,baked,matrices,nbody,particles,shapes,states
 
 # Every other row a kernel's inner loop runs: scalar arithmetic, conversions, arrays, records, frames.
@@ -107,7 +107,7 @@ string_length 0 0 0 built,counted,entries
 subtract_float32 0 0 0 matrices,particles
 subtract_float64 0 0 0 mandelbrot
 subtract_immediate_int32 0 0 0 fib,sorted,states,tak
-wrapping_add_int32 0 0 0 fib_iterative,hosted,sorted,sorted_by
+wrapping_add_int32 0 0 0 sorted_by
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
 wrapping_multiply_uint32 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,words

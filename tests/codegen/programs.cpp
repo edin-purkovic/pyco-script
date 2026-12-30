@@ -30,7 +30,7 @@ codegen::generated_t generate_bytecode(test::context_t *context, built_program_t
     return written ? generated : codegen::generated_t::refused;
 }
 
-bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const interpreter::limits_t &limits, core::string_builder_t *difference, bytecode::verified_program_t *kept)
+bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const interpreter::limits_t &limits, core::string_builder_t *difference, bytecode::verified_program_t *kept, codegen::placing_t placing)
 {
     bytecode::verified_program_t generated = {};
     bytecode::verified_program_t *program = kept != nullptr ? kept : &generated;
@@ -49,7 +49,7 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the interpreter did not run it")));
     }
-    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference, nullptr, plain_forms(built), &tested.hosted) : differential::compared_t::refused;
+    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference, nullptr, plain_forms(built), &tested.hosted, placing) : differential::compared_t::refused;
     if (alike && compared != differential::compared_t::alike)
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" (compared ")) && core::append_unsigned(difference, static_cast<uint32_t>(compared)) && core::append(difference, core::text(")")));
@@ -61,7 +61,7 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     return alike;
 }
 
-static bool _runs_alike(test::context_t *context, const char *text, const interpreter::limits_t &limits, const ir::whole_limits_t &whole, const char *name)
+static bool _runs_alike(test::context_t *context, const char *text, const interpreter::limits_t &limits, const ir::whole_limits_t &whole, const char *name, codegen::placing_t placing = codegen::placing_t::cheaper)
 {
     bool alike = true;
     core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
@@ -75,7 +75,7 @@ static bool _runs_alike(test::context_t *context, const char *text, const interp
         {
             optimize_program(&built);
         }
-        alike = bytecode_runs_alike(context, &built, limits, &difference, &programs[level]) && (level == 0 || differential::named_alike(bytecode::program(&programs[0]), bytecode::program(&programs[1]), &difference));
+        alike = bytecode_runs_alike(context, &built, limits, &difference, &programs[level], placing) && (level == 0 || differential::named_alike(bytecode::program(&programs[0]), bytecode::program(&programs[1]), &difference));
         if (!alike)
         {
             printf("%s, %s: %.*s\n", name, level == 0 ? "at O0" : "optimized", static_cast<int>(difference.bytes.count), difference.bytes.data);
@@ -106,6 +106,11 @@ bool runs_alike(test::context_t *context, const char *text, const interpreter::l
 bool runs_alike(test::context_t *context, const char *text, const char *name)
 {
     return _runs_alike(context, text, LIMITS, {}, name);
+}
+
+bool runs_alike(test::context_t *context, const char *text, codegen::placing_t placing, const char *name)
+{
+    return _runs_alike(context, text, LIMITS, {}, name, placing);
 }
 
 bool runs_alike(test::context_t *context, const char *text, const ir::whole_limits_t &whole, const char *name)
@@ -139,7 +144,7 @@ bool disassembles_as(test::context_t *context, const char *text, bool optimized,
     return same;
 }
 
-uint32_t opcodes_in(test::context_t *context, const char *text, bool optimized, bytecode::opcode_t opcode)
+uint32_t opcodes_in(test::context_t *context, const char *text, bool optimized, bytecode::opcode_t opcode, codegen::placing_t placing)
 {
     built_program_t built = {};
     build_text(context->allocator, text, &built);
@@ -150,7 +155,7 @@ uint32_t opcodes_in(test::context_t *context, const char *text, bool optimized, 
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     bytecode::verified_program_t program = {};
     uint32_t found = UINT32_MAX;
-    if (built.built && generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated)
+    if (built.built && generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0, .placing = placing}, &program, &message) == codegen::generated_t::generated)
     {
         found = 0;
         for (uint32_t index = 0; index < bytecode::function_count(bytecode::program(&program)); index++)

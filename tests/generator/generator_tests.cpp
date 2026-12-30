@@ -1507,6 +1507,18 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
         core::destroy(&text.bytes);
     }
     printf("pyco-script-generator-tests: every operation of a type, at the types' edges: at most %llu constant steps\n", static_cast<unsigned long long>(most));
+    // The most that a family's statement takes: the fixed family's `f_H`, 5,010 elements that hold nothing, compared
+    // with its copy, whose one int was written what it was, so the walk goes to its end. A draw meets it now and then
+    // (AQ810), and it stays under a fourth of the limit.
+    {
+        const char *const HOLLOW = "nothing :: struct {}\n\nhollow :: struct { blanks [2000][0]int, n int = 6, gaps [10]nothing, tail [3000]nothing }\n\nsame :: function(n int) int {\n    first := hollow{}\n    second := first\n    second.n = n\n"
+                                   "    return if first == second then 1 else 2\n}\n\nR_3 :: same(6)\n\nmain :: function() int {\n    return R_3\n}\n";
+        built_program_t built = {};
+        build_text(context->allocator, HOLLOW, &built);
+        printf("pyco-script-generator-tests: a hollow struct compared to its end: %s, %llu constant steps\n", built.built ? "built" : "NOT BUILT", static_cast<unsigned long long>(built.constant_steps));
+        PYCO_SCRIPT_CHECK(context, built.built && built.constant_steps > 5010 && built.constant_steps <= compile_time::TEST_STEPS / 4);
+        destroy(&built);
+    }
     // And each family's statement as drawn programs hold it, in programs whose other constants are the operations'
     // alone.
     generator::options_t options = generator::HOSTED_OPTIONS;
@@ -1525,7 +1537,7 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
             {
                 oracle_report_t report = {};
                 judge(context->allocator, &program, &report);
-                PYCO_SCRIPT_CHECK(context, report.check == oracle_check_t::none && report.constants_limited == 0 && report.constant_steps <= compile_time::TEST_STEPS / 16);
+                PYCO_SCRIPT_CHECK(context, report.check == oracle_check_t::none && report.constants_limited == 0 && report.constant_steps <= compile_time::TEST_STEPS / 4);
                 most = report.constant_steps > most ? report.constant_steps : most;
                 held++;
                 destroy(&report);

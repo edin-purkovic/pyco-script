@@ -30,6 +30,15 @@ namespace pyco_script
                      // makes it an internal error, never a diagnostic
         };
 
+        // Which of its two ways the first allocation of an optimized function takes (plans/008-speed 01 L20): the one
+        // whose moves cost less, or, for a test, one of them alone.
+        enum class placing_t : uint32_t
+        {
+            cheaper = 0,
+            in_one, // every value in one scan, as the plain form's
+            in_two, // what lives over a call first, then the rest
+        };
+
         struct options_t
         {
             bool debug;                      // keep debug info (R7), which changes no code word
@@ -38,6 +47,7 @@ namespace pyco_script
             uint64_t map_seed;               // every map codegen makes, the builder's pool's included (V13, plans/003 10 R8)
             uint32_t slots_maximum;          // 0, or a lower limit than the encoding's for E9917 (006/05 AQ622)
             uint32_t *places;                // null, or where each function's count for E9917 goes, by its index (AQ622)
+            placing_t placing;               // `cheaper`, or a test's: one way of allocating alone (008/01 L20)
             bool stretches;                  // each stretch of its code summed (bytecode::verify_options_t), for a run that charges
             // At the optimized level, every function's form before its passes, by index: each limit is decided on that
             // form, as at O0, and a function past one its plain form fits is generated in that form (005/05 AQ136, D6).

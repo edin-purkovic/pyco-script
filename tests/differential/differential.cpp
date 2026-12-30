@@ -832,7 +832,7 @@ namespace pyco_script
         }
 
         compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::verified_program_t *program, core::string_builder_t *difference,
-                                   core::view_t<const ir::function_t> plain)
+                                   core::view_t<const ir::function_t> plain, codegen::placing_t placing)
         {
             // Codegen's diagnostics are its limits', which `limited` says.
             diagnostics::list_t diagnostics = {.allocator = allocator};
@@ -843,10 +843,10 @@ namespace pyco_script
             bytecode::verified_program_t first = {};
             bytecode::verified_program_t second = {};
             bytecode::verified_program_t undebugged = {};
-            compared_t compared = _generated(codegen::generate(first_filling, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain}), difference);
+            compared_t compared = _generated(codegen::generate(first_filling, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .placing = placing, .stretches = true, .unoptimized = plain}), difference);
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(second_filling, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain}), difference);
+                compared = _generated(codegen::generate(second_filling, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .placing = placing, .stretches = true, .unoptimized = plain}), difference);
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(&first), bytecode::program(&second)))
             {
@@ -856,7 +856,7 @@ namespace pyco_script
             // The caller's copy, on its own allocator, is the same bytes again.
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .stretches = true, .unoptimized = plain}), difference);
+                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .placing = placing, .stretches = true, .unoptimized = plain}), difference);
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(program), bytecode::program(&first)))
             {
@@ -865,7 +865,7 @@ namespace pyco_script
             }
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &undebugged, difference, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
+                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &undebugged, difference, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .placing = placing, .unoptimized = plain}), difference);
             }
             for (uint32_t function = 0; compared == compared_t::alike && function < bytecode::function_count(bytecode::program(program)); function++)
             {
@@ -920,9 +920,9 @@ namespace pyco_script
         }
 
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work, core::view_t<const ir::function_t> plain, compared_host_t *hosted)
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work, core::view_t<const ir::function_t> plain, compared_host_t *hosted, codegen::placing_t placing)
         {
-            compared_t compared = generates_alike(allocator, ir, registry, program, difference, plain);
+            compared_t compared = generates_alike(allocator, ir, registry, program, difference, plain, placing);
             hosted = ir->host_functions.count == 0 ? nullptr : hosted;
             host_bridge_t bridge = {};
             bool bridged = compared == compared_t::alike && hosted != nullptr && hosted->give(program, hosted->user) && make_bridge(allocator, program, &bridge, hosted->begin == nullptr ? nullptr : hosted->begin(hosted->user, 1));

@@ -201,10 +201,7 @@ namespace pyco_script
                 const _load_t &base = state->loads.data[load.base - state->function->values.count];
                 return base.loop != _NONE || _load_place(state, base.constant, _register(state, load.base), load.base);
             }
-            if (state->slot_constant.data[load.slot] != _NONE)
-            {
-                return _load_place(state, state->slot_constant.data[load.slot], target, feed);
-            }
+            PYCO_SCRIPT_ASSERT(state->slot_constant.data[load.slot] == _NONE, "a constant's part is made from its place");
             if (_in_memory(state, load.slot))
             {
                 if (!_put(state, {.opcode = bytecode::opcode_t::address_of, .a = target, .b = 0, .c = 0, .d = 0, .word = state->slot_offset.data[load.slot]}, {}))
@@ -222,7 +219,7 @@ namespace pyco_script
             const _load_t &load = state->loads.data[feed - function->values.count];
             const ir::access_t &access = function->accesses.data[load.constant];
             uint8_t target = _register(state, feed);
-            uint32_t source = load.base != _NONE ? load.base : state->slot_constant.data[load.slot] != _NONE || _in_memory(state, load.slot) ? feed : state->slot_address.data[load.slot];
+            uint32_t source = load.base != _NONE ? load.base : _in_memory(state, load.slot) ? feed : state->slot_address.data[load.slot];
             // The path, a step at a time, each the shallowest record at its offset (R22a).
             ir::type_t type = function->slots.data[load.slot].type;
             uint32_t level = 0;
@@ -317,6 +314,13 @@ namespace pyco_script
             _move_load_t loads[bytecode::FRAME_REGISTERS_MAXIMUM * 2];
             uint32_t load_count;
             uint16_t reading[bytecode::FRAME_REGISTERS_MAXIMUM];
+            // What the moves of the way back `sunk` do, made once an edge (plans/008-speed 01 L17): the registers they
+            // write, and the parameter that takes what stands in each register, or _NONE.
+            uint32_t sunk;
+            _registers_t written;
+            uint32_t taken_by[bytecode::FRAME_REGISTERS_MAXIMUM];
+            // Up to which position a register holds an element's address, of those bound so far, or 0.
+            uint32_t element_until[bytecode::FRAME_REGISTERS_MAXIMUM];
         };
 
         static bool _move(_function_state_t *state, uint32_t to, uint32_t from, uint32_t from_value, uint32_t to_value)
@@ -420,6 +424,7 @@ namespace pyco_script
             }
             _moves_t *moves = static_cast<_moves_t *>(memory);
             *moves = {};
+            moves->sunk = _NONE;
             return moves;
         }
 
@@ -433,8 +438,54 @@ namespace pyco_script
 
         // ---- edges --------------------------------------------------------------------------------------------------
 
+        // What the moves of the way back `edge` do, in `state->moves`.
+        static const _moves_t *_sunk_moves(_function_state_t *state, uint32_t edge)
+        {
+            _moves_t *moves = state->moves;
+            if (moves->sunk == edge)
+            {
+                return moves;
+            }
+            moves->sunk = edge;
+            moves->written = {};
+            for (uint32_t index = 0; index < bytecode::FRAME_REGISTERS_MAXIMUM; index++)
+            {
+                moves->taken_by[index] = _NONE;
+            }
+            const ir::edge_t &row = state->function->edges.data[edge];
+            const ir::block_t &target = state->function->blocks.data[row.target];
+            for (uint32_t argument = 0; argument < row.argument_count; argument++)
+            {
+                uint32_t value = state->function->arguments.data[row.first_argument + argument]._value;
+                uint32_t to = state->registers.data[target.first_parameter + argument];
+                uint32_t from = _value_is_constant(state, value) ? _NONE : state->registers.data[value];
+                if (from != to)
+                {
+                    _take(&moves->written, to);
+                }
+                if (from != _NONE)
+                {
+                    moves->taken_by[from] = target.first_parameter + argument;
+                }
+            }
+            return moves;
+        }
+
+        // Where a value that lives past the way back's moves stands after them, `to` where it may: in its own register,
+        // unless they write over that, or in a parameter's that took it, as that parameter; or nowhere, _NONE.
+        static uint32_t _after_sunk(_function_state_t *state, uint32_t edge, uint32_t value, uint32_t to)
+        {
+            const _moves_t *moves = _sunk_moves(state, edge);
+            uint32_t own = state->registers.data[value];
+            uint32_t taken = moves->taken_by[own];
+            const bool stands = _is_free(&moves->written, own);
+            return stands && (taken == _NONE || state->registers.data[taken] != to || own == to) ? value : taken;
+        }
+
         // An edge's parallel move: its arguments to its target's parameters, and a loop's hoisted constants on an edge
         // entering it. An argument already in its parameter's register is a rename, recorded in `renames` when given.
+        // A way back whose moves stand before its branch has its renames alone, and the other way of that branch takes
+        // each value from where those moves left it (`edge_sunk`).
         static void _edge_moves(_function_state_t *state, uint32_t from_block, uint32_t edge, _moves_t *moves, core::array_t<_holding_t> *renames)
         {
             const ir::function_t *function = state->function;
@@ -442,11 +493,17 @@ namespace pyco_script
             const ir::block_t &target = function->blocks.data[row.target];
             moves->move_count = 0;
             moves->load_count = 0;
+            const uint32_t sunk = state->edge_sunk.data[edge];
             for (uint32_t argument = 0; argument < row.argument_count; argument++)
             {
                 uint32_t value = function->arguments.data[row.first_argument + argument]._value;
                 uint32_t parameter = target.first_parameter + argument;
                 uint32_t to = state->registers.data[parameter];
+                if (sunk == edge && (_value_is_constant(state, value) || state->registers.data[value] != to))
+                {
+                    continue;
+                }
+                value = sunk != _NONE && sunk != edge && !_value_is_constant(state, value) ? _after_sunk(state, sunk, value, to) : value;
                 if (_value_is_constant(state, value))
                 {
                     moves->loads[moves->load_count++] = {.to = to, .constant = value, .to_value = parameter, .place = false, .address = false};
@@ -558,41 +615,37 @@ namespace pyco_script
             return state->feeds.data[row.first_operand + slot];
         }
 
-        // What a call's window place holds, in its callee's bytecode parameters' order (01-2 design §2): each declared
-        // parameter, a scalar its operand and a struct its access's reference, then each struct result's slot's.
-        static uint32_t _argument(const _function_state_t *state, const ir::instruction_t &row, uint32_t place)
+        void _arguments(const _function_state_t *state, const ir::instruction_t &row, uint32_t *values)
         {
             const ir::program_t *ir = state->ir;
             // A call through a function value (006/01 R1): its value's reference last, past its arguments, in the
             // register its captures' address takes, which the call reads first; its arguments after its first access.
-            bool indirect = row.opcode == ir::opcode_t::call_indirect;
-            if (indirect && place == row.operand_count + row.access_count - 1)
-            {
-                return state->access_feeds.data[row.first_access];
-            }
+            const bool indirect = row.opcode == ir::opcode_t::call_indirect;
             // A member call (006/02 R6): its interface value's reference first, in the receiver's register, which the
             // call reads before it writes the receiver there; its arguments after it.
-            bool member = ir::operation_info(row.opcode).form == ir::form_t::member_call;
-            if (member && place == 0)
+            const bool member = ir::operation_info(row.opcode).form == ir::form_t::member_call;
+            uint32_t count = 0;
+            if (member)
             {
-                return state->access_feeds.data[row.first_access];
+                values[count++] = state->access_feeds.data[row.first_access];
             }
-            place -= member ? 1 : 0;
             const ir::signature_t &signature = ir::call_signature(ir, state->function, row);
             const ir::type_t *types = ir->types.data + signature.first_type;
-            uint32_t scalar = 0;
-            uint32_t structure = indirect || member ? 1 : 0;
+            uint32_t operand = row.first_operand;
+            uint32_t access = row.first_access + (indirect || member ? 1 : 0);
             for (uint32_t index = 0; index < signature.parameter_count; index++)
             {
-                bool is_structure = ir::is_structure(types[index]);
-                if (index == place)
-                {
-                    return is_structure ? state->access_feeds.data[row.first_access + structure] : state->function->operands.data[row.first_operand + scalar]._value;
-                }
-                scalar += is_structure ? 0 : 1;
-                structure += is_structure ? 1 : 0;
+                values[count++] = ir::is_structure(types[index]) ? state->access_feeds.data[access++] : state->function->operands.data[operand++]._value;
             }
-            return state->access_feeds.data[row.first_access + structure + (place - signature.parameter_count)];
+            while (access < row.first_access + row.access_count)
+            {
+                values[count++] = state->access_feeds.data[access++];
+            }
+            if (indirect)
+            {
+                values[count++] = state->access_feeds.data[row.first_access];
+            }
+            PYCO_SCRIPT_ASSERT(count == row.operand_count + row.access_count, "a place for each operand and access");
         }
 
         static bool _call(_function_state_t *state, uint32_t instruction)
@@ -603,12 +656,14 @@ namespace pyco_script
             // The arguments into the window by one parallel move: an argument dying at the call may sit in the window
             // already, or in another's slot (Q2). A struct's is its reference, loaded before the call, or its own
             // parameter's address.
+            uint32_t values[_VALUE_REGISTERS];
+            _arguments(state, row, values);
             _moves_t *moves = state->moves;
             moves->move_count = 0;
             moves->load_count = 0;
             for (uint32_t slot = 0; slot < arguments; slot++)
             {
-                uint32_t value = _argument(state, row, slot);
+                uint32_t value = values[slot];
                 if (_value_is_constant(state, value))
                 {
                     moves->loads[moves->load_count++] = {.to = window + slot, .constant = value, .to_value = value, .place = false, .address = false};
@@ -664,11 +719,11 @@ namespace pyco_script
             uint32_t first_read = ir::operation_info(row.opcode).form == ir::form_t::member_call ? 1 : 0;
             for (uint32_t slot = first_read; slot < arguments; slot++)
             {
-                _read(state, window + slot, _argument(state, row, slot));
+                _read(state, window + slot, values[slot]);
             }
             if (first_read == 1)
             {
-                _read(state, window, _argument(state, row, 0));
+                _read(state, window, values[0]);
             }
             state->notes.data[state->notes.count - 1].clobber = window;
             for (uint32_t result = 0; result < row.result_count; result++)
@@ -2131,6 +2186,88 @@ namespace pyco_script
             return row.kind == ir::value_kind_t::result && state->fused.data[row.owner] ? row.owner : _NONE;
         }
 
+        // Notes the elements that a block binds, before its way back is asked about: one may be bound in the very block
+        // whose branch it is read past.
+        static void _bind_elements(_function_state_t *state, uint32_t block)
+        {
+            const ir::block_t &row = state->function->blocks.data[block];
+            for (uint32_t index = 0; index < row.instruction_count; index++)
+            {
+                const ir::instruction_t &binds = _instruction(state, row.first_instruction + index);
+                if (binds.opcode == ir::opcode_t::element_reference)
+                {
+                    uint32_t place = state->access_feeds.data[binds.first_access];
+                    uint32_t until = state->ranges.data[state->first_range.data[place]].to;
+                    uint32_t *held = &state->moves->element_until[state->registers.data[place]];
+                    *held = until > *held ? until : *held;
+                }
+            }
+        }
+
+        // Has the moves of a block's way back made before its branch (plans/008-speed 01 D2, L16), where it leaves by
+        // one, the way back needs moves, the branch reads no register they write, and neither does the way out, but for
+        // what it passes on and they put elsewhere. An element's address is no value of the IR's, so what is live in
+        // the way out doesn't list it: a register that holds one past the branch is asked after by itself (AQ812).
+        static void _sink(_function_state_t *state, uint32_t block)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t terminator = _terminator_of(state, block);
+            const ir::instruction_t &branch = _instruction(state, terminator);
+            if (!state->shapes_loops || branch.opcode != ir::opcode_t::branch || function->edges.data[branch.first_edge].target == function->edges.data[branch.first_edge + 1].target)
+            {
+                return;
+            }
+            uint32_t back = _NONE;
+            for (uint32_t edge = branch.first_edge; edge < branch.first_edge + 2; edge++)
+            {
+                back = state->rank.data[function->edges.data[edge].target] < state->rank.data[block] && _edge_needs_moves(state, block, edge) ? edge : back;
+            }
+            if (back == _NONE)
+            {
+                return;
+            }
+            const _registers_t written = _sunk_moves(state, back)->written;
+            uint32_t comparison = _fused_comparison(state, terminator);
+            const ir::instruction_t &reading = _instruction(state, comparison != _NONE ? comparison : terminator);
+            for (uint32_t slot = 0; slot < reading.operand_count; slot++)
+            {
+                uint32_t feed = state->feeds.data[reading.first_operand + slot];
+                if (feed != _IMMEDIATE && feed != _NONE && !_is_free(&written, state->registers.data[feed]))
+                {
+                    return;
+                }
+            }
+            uint32_t out = back == branch.first_edge ? branch.first_edge + 1 : branch.first_edge;
+            const ir::edge_t &leaves = function->edges.data[out];
+            for (uint32_t index = 0; index < state->live_in_count.data[leaves.target]; index++)
+            {
+                if (!_is_free(&written, state->registers.data[state->live_in.data[state->live_in_first.data[leaves.target] + index]]))
+                {
+                    return;
+                }
+            }
+            for (uint32_t word = 0; word < 4; word++)
+            {
+                for (uint64_t bits = written.used[word]; bits != 0; bits &= bits - 1)
+                {
+                    if (state->moves->element_until[word * 64 + core::trailing_zeros(bits)] > state->position.data[terminator])
+                    {
+                        return;
+                    }
+                }
+            }
+            for (uint32_t argument = 0; argument < leaves.argument_count; argument++)
+            {
+                uint32_t value = function->arguments.data[leaves.first_argument + argument]._value;
+                if (!_value_is_constant(state, value) && _after_sunk(state, back, value, _NONE) == _NONE)
+                {
+                    return;
+                }
+            }
+            state->edge_sunk.data[back] = back;
+            state->edge_sunk.data[out] = back;
+        }
+
         // The add that a block's branch takes in, or _NONE: the branch and the `step` it goes back to are then a loop's
         // round, one row (plans/008-speed 01 C1). It goes back to its loop's header, which begins with that `step`, by
         // an edge that needs no move, when an `int` is less than its end; and the `int` is made last of the block's
@@ -2160,6 +2297,17 @@ namespace pyco_script
                 counter.kind != ir::value_kind_t::result || _instruction(state, counter.owner).opcode != ir::opcode_t::wrapping_add || _instruction(state, counter.owner).block != block)
             {
                 return _NONE;
+            }
+            // The moves of the way back stand before the round, whose add is not made yet, so none may take the
+            // counter.
+            const uint32_t sunk = state->edge_sunk.data[edge];
+            for (uint32_t argument = 0; argument < function->edges.data[edge].argument_count && sunk == edge; argument++)
+            {
+                uint32_t value = function->arguments.data[function->edges.data[edge].first_argument + argument]._value;
+                if (value == form.left && state->registers.data[function->blocks.data[target].first_parameter + argument] != state->registers.data[value])
+                {
+                    return _NONE;
+                }
             }
             uint32_t was = _round_from(state, counter.owner);
             bool last = was != _NONE && state->registers.data[was] == state->registers.data[form.left];
@@ -2232,6 +2380,20 @@ namespace pyco_script
             if (!_loads_for(state, comparison != _NONE ? comparison : terminator))
             {
                 return false;
+            }
+            for (uint32_t edge = true_edge; edge < true_edge + 2; edge++)
+            {
+                if (state->edge_sunk.data[edge] == edge)
+                {
+                    // The way back's moves, all of them, before the branch.
+                    state->edge_sunk.data[edge] = _NONE;
+                    _edge_moves(state, block, edge, state->moves, nullptr);
+                    state->edge_sunk.data[edge] = edge;
+                    if (!_sequence(state, state->moves))
+                    {
+                        return false;
+                    }
+                }
             }
             if (!shared && true_target == next)
             {
@@ -2542,7 +2704,12 @@ namespace pyco_script
             state->limited = false;
             state->temporary_used = false;
             uint32_t count = _value_count(state);
-            if (!_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->again_words, function->blocks.count, uint32_t{0}) || !_fill(&state->aliases, count, uint32_t{0}))
+            state->moves->sunk = _NONE;
+            for (uint32_t index = 0; index < bytecode::FRAME_REGISTERS_MAXIMUM; index++)
+            {
+                state->moves->element_until[index] = 0;
+            }
+            if (!_fill(&state->edge_sunk, function->edges.count, _NONE) || !_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->again_words, function->blocks.count, uint32_t{0}) || !_fill(&state->aliases, count, uint32_t{0}))
             {
                 return false;
             }
@@ -2574,6 +2741,8 @@ namespace pyco_script
                 {
                     return false;
                 }
+                _bind_elements(state, block);
+                _sink(state, block);
                 state->round = _round_of(state, block, next);
                 for (uint32_t index = 0; index + 1 < row.instruction_count; index++)
                 {

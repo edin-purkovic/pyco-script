@@ -19,6 +19,8 @@
 // again under each smaller budget, where that budget ends it and what it had spent. What doesn't hold is said after its
 // answer.
 //
+// A program may import the host's own module, `outside`, whose `joined(a, b)` gives (a * 2 + b * 3 + 5) % 1009.
+//
 // A program is one text. It may hold several modules: a line `# file: gfx/colour.pyco` begins each after the root,
 // which is main.pyco.
 
@@ -40,6 +42,15 @@ namespace
     constexpr uint64_t _STEPS_MOST = 2'000'000;
     constexpr char _MODULE_LINE[] = "\n# file: ";
     constexpr uint32_t _MODULE_LINE_LENGTH = sizeof(_MODULE_LINE) - 1;
+
+    // The host that every program is compiled with: `outside`.
+    int32_t _joined(host_call_t *call, int32_t a, int32_t b)
+    {
+        (void)call;
+        return (a * 2 + b * 3 + 5) % 1009;
+    }
+
+    host_t *_host = nullptr;
 
     struct module_text_t
     {
@@ -275,6 +286,7 @@ namespace
     compiled_t _answer(compiler_t *compiler, modules_t *modules, bool unoptimized, answer_t *answer)
     {
         compile_options_t options = {};
+        options.host = _host;
         options.root = modules->modules[0].path;
         options.files = {.user_data = modules, .list = _list, .read = _read};
         options.unoptimized = unoptimized;
@@ -393,6 +405,12 @@ int main(int argument_count, char **arguments)
         printf("pyco-script-answers-host: %s could not be opened\n", list == nullptr ? arguments[1] : arguments[2]);
         return 2;
     }
+    _host = create_host();
+    if (_host == nullptr || !add_function(add_module(_host, "outside"), "joined", _joined) || !is_valid(_host))
+    {
+        printf("pyco-script-answers-host: its own module was refused\n");
+        return 2;
+    }
     char path[4096];
     while (fgets(path, sizeof(path), list) != nullptr)
     {
@@ -408,5 +426,6 @@ int main(int argument_count, char **arguments)
     fputs("END\n", out);
     fclose(out);
     fclose(list);
+    destroy(_host);
     return 0;
 }

@@ -37,7 +37,7 @@ static const _shape_t SHAPES[] = {
     {"a rotation of three",
      "rotate :: function(times int) (int, int, int) {\n    a := 1\n    b := 2\n    c := 3\n    for _index in 0 ..< times {\n        a, b, c = b, c, a\n    }\n    return a, b, c\n}\n\n"
      "main :: function() (int, int, int) {\n    return rotate(4)\n}\n",
-     6, 6}, // the back edge's cycle of three through the temporary, and two of the results moved to r0 up
+     6, 4}, // the back edge's cycle of three through the temporary, and at O0 two of the results moved to r0 up
 };
 
 void coalescing_leaves_the_moves_a_shape_needs(test::context_t *context)
@@ -461,6 +461,232 @@ void addresses_are_hoisted_unless_that_passes_r254(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, few != UINT32_MAX && edge > 200 && many == few + 12);
     PYCO_SCRIPT_CHECK_EQUAL(context, _addresses(context, edge - 1, true), few);
     PYCO_SCRIPT_CHECK_EQUAL(context, _addresses(context, edge, true), few + 12);
+    // Allocated again, and no plain form in its place: its loop's round is one row still.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, _write_held(&text, edge));
+    PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::round_less_int32_short), 1u);
+    core::destroy(&text.bytes);
+}
+
+void calls_take_what_stands_in_their_windows(test::context_t *context)
+{
+    // plans/008-speed 01 D1, D2: what lives over a call stands below its window, and the rest where a call reads it or
+    // a loop's result comes back, so a total that a call takes and gives back is never moved, and results passed on as
+    // they stand open the next call's window; a way back's moves stand before the branch, so the round is one row, but
+    // where the way out or the branch reads what they write over, or one takes the counter. Each program's moves, jumps
+    // and rounds, optimized, `added`'s, `both`'s and `main`'s among them (3 moves): as the cheaper of the two ways of
+    // allocating leaves them, and as the two parts alone do (L20); and each program run by both ways alone.
+    struct shape_t
+    {
+        const char *name;
+        const char *body; // of `shaped :: function(n int) int`
+        uint32_t cheaper[3];
+        uint32_t in_two[3];
+    };
+    const shape_t WINDOWS[] = {
+        {"a total that a call takes and gives back", "    t := 0\n    for i in 0 ..< n { t = added(t, i % 2) }\n    return t", {3, 1, 1}, {3, 1, 1}},
+        {"the same as its second argument", "    t := 0\n    for i in 0 ..< n { t = added(i % 2, t) }\n    return t", {4, 1, 1}, {4, 1, 1}},
+        {"an argument that lives on", "    t := 0\n    for i in 0 ..< n { t += added(n, i) }\n    return t", {5, 1, 1}, {5, 1, 1}},
+        {"results passed on as they stand", "    return added(added(n, 1), added(n, 2))", {5, 0, 0}, {5, 0, 0}},
+        {"results passed on the other way round", "    a, b := both(n, 1)\n    return added(b, a)", {4, 0, 0}, {4, 0, 0}},
+        {"two that change places", "    a := 1\n    b := n\n    for _ in 0 ..< n { a, b = b, (a + b) % 1009 }\n    return a * 1000 + b", {7, 1, 1}, {7, 1, 1}},
+        {"two that change places and no more", "    a := 1\n    b := n\n    for _ in 0 ..< n { a, b = b, a }\n    return a * 1000 + b", {8, 1, 1}, {8, 1, 1}},
+        {"three that turn round", "    a := 1\n    b := n\n    c := 3\n    for _ in 0 ..< n { a, b, c = b, c, (a + 1) % 1009 }\n    return a * 100 + b * 10 + c", {8, 1, 1}, {8, 1, 1}},
+        {"an old value that the way out reads", "    a := 1\n    b := n\n    was := 0\n    for _ in 0 ..< n {\n        was = a\n        a, b = b, (a + b) % 1009\n    }\n    return was * 1000 + b", {7, 2, 0}, {7, 2, 0}},
+        {"the end of the loop turned round with it", "    a := n\n    b := 3\n    i := 0\n    while {\n        i = wrapping_add(i, 1)\n        a, b = b, a\n        if i >= a { break }\n    }\n    return a * 10 + i", {6, 2, 0}, {6, 2, 0}},
+        {"the counter kept from the round before", "    last := 0\n    t := 0\n    for i in 0 ..< n {\n        t += last\n        last = i\n    }\n    return t", {5, 1, 0}, {5, 1, 0}},
+        {"a value changed on the way round", "    a := 1\n    for i in 0 ..< n {\n        if a % 3 == 2 { continue }\n        a = (a * 5 + i) % 1009\n    }\n    return a", {3, 2, 1}, {3, 2, 1}},
+        {"values that come home past an inner loop", "    a := n\n    b := 7\n    c := 9\n    d := 8\n    out: for i in 0 ..< n {\n        if d % 3 == 0 { continue out }\n        a = (i * 5 + a) & 1023\n        for _ in 0 ..< n {\n            a = (d + c) & 1023\n            b = (i * 5 + c) & 1023\n            d = (6 + b) & 1023\n        }\n        c = (i + a) & 1023\n    }\n    b, a = both(c, b)\n    return a * 1000 + b * 100 + c * 10 + d", {10, 3, 1}, {11, 3, 1}},
+        {"a join that a call takes", "    goal := 60\n    if n % 3 == 0 { goal = n * 2 + 1 }\n    return added(n, goal) + n", {4, 1, 0}, {4, 1, 0}},
+        {"the same in every round", "    t := 0\n    for i in 0 ..< n {\n        goal := 60\n        if i % 3 == 0 { goal = i * 2 + 1 }\n        t += added(i, goal)\n    }\n    return t", {4, 2, 1}, {4, 2, 1}},
+    };
+    const codegen::placing_t WAYS[] = {codegen::placing_t::cheaper, codegen::placing_t::in_one, codegen::placing_t::in_two};
+    for (const shape_t &shape : WINDOWS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        const bool written = core::append(&text, core::text("added :: function(a int, b int) int {\n    return (a * 2 + b) % 1009\n}\n\nboth :: function(a int, b int) (int, int) {\n    return b, a + 1\n}\n\nshaped :: function(n int) int {\n")) &&
+                             core::append(&text, core::text(shape.body)) && core::append(&text, core::text("\n}\n\nmain :: function() (int, int, int) {\n    return shaped(0), shaped(1), shaped(5)\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        for (const codegen::placing_t placing : WAYS)
+        {
+            const uint32_t *const counts = placing == codegen::placing_t::in_two ? shape.in_two : shape.cheaper;
+            const uint32_t moves = opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::move, placing);
+            const uint32_t jumps = opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::jump, placing);
+            const uint32_t rounds = opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::round_less_int32, placing);
+            const bool same = moves == counts[0] && jumps == counts[1] && rounds == counts[2];
+            if (!same && placing != codegen::placing_t::in_one)
+            {
+                printf("%s, way %u: %u moves, %u jumps and %u rounds, not %u, %u and %u\n", shape.name, static_cast<uint32_t>(placing), moves, jumps, rounds, counts[0], counts[1], counts[2]);
+            }
+            PYCO_SCRIPT_CHECK(context, same || placing == codegen::placing_t::in_one);
+            PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, placing, shape.name));
+        }
+        core::destroy(&text.bytes);
+    }
+}
+
+// `kept(seed)`: `count` int64 values live over a loop whose call takes a total and gives it back, its arithmetic with
+// three constants of its own.
+static uint32_t _moves_beside(test::context_t *context, uint32_t count, codegen::placing_t placing, bool runs)
+{
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool written = core::append(&text, core::text("added :: function(a int64, b int64) int64 {\n    return a * 2 + b\n}\n\nkept :: function(seed int64) int64 {\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(&text, core::text("    v")) && core::append_unsigned(&text, index) && core::append(&text, core::text(" := seed + ")) && core::append_unsigned(&text, index) && core::append(&text, core::text("\n"));
+    }
+    written = written && core::append(&text, core::text("    total := seed\n    for _ in 0 ..< 3 { total = added(total * 7 % 1000003, 5) }\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(&text, core::text("    total += v")) && core::append_unsigned(&text, index) && core::append(&text, core::text("\n"));
+    }
+    written = written && core::append(&text, core::text("    return total\n}\n\nmain :: function() int64 {\n    return kept(1)\n}\n")) && core::append_byte(&text, '\0');
+    uint32_t found = written ? opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::move, placing) : UINT32_MAX;
+    if (runs && found != UINT32_MAX && !runs_alike(context, text.bytes.data, placing, "values live over a loop's call"))
+    {
+        found = UINT32_MAX;
+    }
+    core::destroy(&text.bytes);
+    return found;
+}
+
+void a_window_known_first_backs_off(test::context_t *context)
+{
+    // plans/008-speed 01 L13: where the values placed in two parts, with what is hoisted, pass r254, the function is
+    // allocated again as the plain form is, nothing hoisted: the total is moved into the call's window and back, one
+    // move more. The case finds the number of values where that begins, and runs the program at it and one before, the
+    // two parts alone; and where they do not fit but one scan with what is hoisted does, that stands (L20).
+    const codegen::placing_t in_two = codegen::placing_t::in_two;
+    const uint32_t few = _moves_beside(context, 10, in_two, true);
+    uint32_t edge = 0;
+    for (uint32_t count = 230; count < 252 && edge == 0; count++)
+    {
+        edge = _moves_beside(context, count, in_two, false) == few ? 0 : count;
+    }
+    printf("pyco-script-codegen-tests: a total beside values live over its call takes %u moves, and one more from %u values on\n", few, edge);
+    PYCO_SCRIPT_CHECK(context, few != UINT32_MAX && edge > 230);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _moves_beside(context, edge - 1, in_two, true), few);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _moves_beside(context, edge, in_two, true), few + 1);
+    PYCO_SCRIPT_CHECK(context, _moves_beside(context, edge, codegen::placing_t::cheaper, true) <= few + 1);
+}
+
+void moves_in_deep_loops_cost_no_less(test::context_t *context)
+{
+    // L20: a loop's moves cost eight times what those around it do, which 64 bits hold for 21 loops, so past ten the
+    // cost stays. `turned` holds the shape whose moves one scan makes fewer of, in `around` loops of one round each:
+    // its moves, jumps and rounds are the cheaper way's however deep it stands.
+    uint32_t shallow[3] = {};
+    for (uint32_t around = 0; around < 48; around += around < 18 || around > 25 ? 6 : 1)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = core::append(&text, core::text("both :: function(a int, b int) (int, int) {\n    return b, a + 1\n}\n\nturned :: function(n int) int {\n    a := n\n    b := 7\n    c := 9\n    d := 8\n"));
+        for (uint32_t loop = 0; loop < around && written; loop++)
+        {
+            written = core::append(&text, core::text("for _ in 0 ..< 1 {\n"));
+        }
+        written = written && core::append(&text, core::text("    out: for i in 0 ..< n {\n        if d % 3 == 0 { continue out }\n        a = (i * 5 + a) & 1023\n        for _ in 0 ..< n {\n            a = (d + c) & 1023\n            b = (i * 5 + c) & 1023\n"
+                                                            "            d = (6 + b) & 1023\n        }\n        c = (i + a) & 1023\n    }\n"));
+        for (uint32_t loop = 0; loop < around && written; loop++)
+        {
+            written = core::append(&text, core::text("}\n"));
+        }
+        written = written && core::append(&text, core::text("    b, a = both(c, b)\n    return a * 1000 + b * 100 + c * 10 + d\n}\n\nmain :: function() (int, int) {\n    return turned(1), turned(4)\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        const bytecode::opcode_t ROWS[] = {bytecode::opcode_t::move, bytecode::opcode_t::jump, bytecode::opcode_t::round_less_int32};
+        for (uint32_t row = 0; row < 3; row++)
+        {
+            const uint32_t found = opcodes_in(context, text.bytes.data, true, ROWS[row]);
+            shallow[row] = around == 0 ? found : shallow[row];
+            if (found != shallow[row])
+            {
+                printf("in %u loops: %u of row %u, not %u\n", around, found, row, shallow[row]);
+            }
+            PYCO_SCRIPT_CHECK_EQUAL(context, found, shallow[row]);
+        }
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, "moves in deep loops"));
+        core::destroy(&text.bytes);
+    }
+}
+
+void a_round_passes_what_stands_before_an_inner_loop(test::context_t *context)
+{
+    // plans/008-speed 01 L5: an inner loop that every round enters comes back to the outer one, so what stands before
+    // it is every round's: `kept`'s address is made once before the loop, and once for the struct's own making.
+    const char *const TEXT = "pair :: struct { x int, y int }\n\nlend :: function(&mutable at pair, more int) {\n    at.x += more\n}\n\nrounds :: function(n int) int {\n    kept := pair { .x = 1, .y = 2 }\n    t := 0\n    for i in 0 ..< n {\n"
+                             "        lend(&mutable kept, i)\n        lend(&mutable kept, 1)\n        for j in 0 ..< 3 { t += j }\n    }\n    return kept.x + t\n}\n\nmain :: function() int {\n    return rounds(4)\n}\n";
+    PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, TEXT, true, bytecode::opcode_t::address_of), 2u);
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "an address before an inner loop"));
+}
+
+void a_constants_part_is_made_from_its_place(test::context_t *context)
+{
+    // AQ809: a constant's optional opened in every round: its place is loaded once, before the loop, for its tag and
+    // for the address of what it holds, which is made there from that place.
+    const char *const TEXT = "room :: struct { name string, tiles [3]int }\n\nroom.at :: function(index int) int {\n    return this.tiles[index] + this.name.length()\n}\n\nhouse :: struct { number int, room ?room }\n\n"
+                             "filled :: function() [3]int {\n    return [2, 3, 5]\n}\n\nHOUSE :: house { .number = 3, .room = room { .name = \"hall\", .tiles = filled() } }\n\nopened :: function(n int) int {\n    total := 0\n    for i in 0 ..< n {\n"
+                             "        held := HOUSE.room else { break }\n        total += held.at(i % 3)\n    }\n    return total\n}\n\nmain :: function() (int, int) {\n    return opened(0), opened(5)\n}\n";
+    const uint32_t places = opcodes_in(context, TEXT, true, bytecode::opcode_t::constant_address);
+    PYCO_SCRIPT_CHECK_EQUAL(context, places, 1u);
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "a constant's part"));
+}
+
+// Has each branch to a block that only jumps back to an earlier one go there itself, and its other way take that block
+// in, since every block is reached; how many there were.
+static uint32_t _jump_past(ir::function_t *function)
+{
+    uint32_t found = 0;
+    for (uint32_t block = 0; block < function->blocks.count; block++)
+    {
+        const ir::instruction_t &branch = function->instructions.data[function->blocks.data[block].first_instruction + function->blocks.data[block].instruction_count - 1];
+        for (uint32_t edge = 0; branch.opcode == ir::opcode_t::branch && edge < 2; edge++)
+        {
+            ir::edge_t *taken = &function->edges.data[branch.first_edge + edge];
+            ir::edge_t *other = &function->edges.data[branch.first_edge + 1 - edge];
+            const ir::block_t &between = function->blocks.data[taken->target];
+            const ir::instruction_t &jumps = function->instructions.data[between.first_instruction];
+            if (between.instruction_count == 1 && between.parameter_count == 0 && jumps.opcode == ir::opcode_t::jump && function->edges.data[jumps.first_edge].target <= block)
+            {
+                const ir::edge_t empty = *taken;
+                *taken = function->edges.data[jumps.first_edge];
+                function->edges.data[jumps.first_edge] = *other;
+                *other = empty;
+                found++;
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+void a_way_back_spares_an_elements_place(test::context_t *context)
+{
+    // AQ812: an element's address is no value of the IR's, so what is live past a branch doesn't list it. `one` is
+    // read past the `continue`, whose branch goes back by itself once its IR is changed, as no program is built today:
+    // the way back's moves may not write over the register of `one`.
+    static const char TEXT[] = "spot :: struct { x int, y int }\n\nturned :: function(n int) int {\n    scores := [int: spot]{}\n    for k in 0 ..< 5 { scores[k] = spot { .x = k * 3 + 1, .y = k } }\n    b := n\n    t := 0\n    i := 0\n    while i < n {\n        i += 1\n"
+                               "        if &one := scores[i % 5] {\n            b = (t * 7 + i) & 1023\n            if (i & 1) == 0 { continue }\n            t = (t * 5 + one.x * 3 + one.y) & 1023\n            b = 3\n        }\n    }\n    return t * 1024 + b\n}\n\n"
+                               "main :: function() (int, int, int) {\n    return turned(1), turned(2), turned(7)\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, TEXT, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built));
+    uint32_t index = 0;
+    while (index < built.ir.functions.count && !core::equal(source::text(&built.registry, built.ir.functions.data[index].name), core::text("turned")))
+    {
+        index++;
+    }
+    PYCO_SCRIPT_REQUIRE(context, index < built.ir.functions.count);
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_CHECK_EQUAL(context, _jump_past(&built.ir.functions.data[index]), 1u);
+    const bool alike = ir::verify(&built.ir, index, &message) == ir::verified_t::held && bytecode_runs_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &message, &program);
+    if (!alike)
+    {
+        printf("%.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, alike);
+    bytecode::destroy(&program);
+    core::destroy(&message);
+    destroy(&built);
 }
 
 // The jumps back of a program, optimized or not, where a function's code may take at most `most` words, or any number

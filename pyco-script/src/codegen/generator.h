@@ -113,11 +113,27 @@ namespace pyco_script
             uint32_t use;      // the instruction it is loaded for, when not hoisted
             _load_kind_t kind;
             uint32_t slot; // the IR slot an address's is
-            // For an address, the load that holds the address its path begins at: a constant's own, or, hoisted, its
-            // slot's, or that of the field made last of the slot's (`_share_addresses`); or _NONE, where it begins at a
-            // parameter's address or makes its slot's own in its register.
+            // For an address, the load that holds the address its path begins at: a constant's own always, or, hoisted,
+            // its slot's, or that of the field made last of the slot's (`_share_addresses`); or _NONE, where it begins
+            // at a parameter's address or makes its slot's own in its register.
             uint32_t base;
         };
+
+        // A set of registers.
+        struct _registers_t
+        {
+            uint64_t used[4];
+        };
+
+        inline bool _is_free(const _registers_t *registers, uint32_t index)
+        {
+            return (registers->used[index / 64] & (1ull << (index % 64))) == 0;
+        }
+
+        inline void _take(_registers_t *registers, uint32_t index)
+        {
+            registers->used[index / 64] |= 1ull << (index % 64);
+        }
 
         // An emitted instruction's note for the check: the registers it reads, with the IR value each must hold, and
         // the registers it writes, with the value each then holds. A call makes every register from its window up
@@ -330,6 +346,7 @@ namespace pyco_script
             // out at O0, so neither counts by them. The words that headers written again may still take, so that no
             // function passes E9912's that would not without them; and each block's words where it may be one, or 0.
             bool shapes_loops;
+            placing_t placing; // `cheaper`, or a test's (`options_t`)
             uint64_t words_left;
             core::array_t<uint32_t> again_words;
             uint32_t round; // the add of the block being emitted that its terminator's round takes in, or _NONE (008/01 C1)
@@ -348,6 +365,20 @@ namespace pyco_script
             core::array_t<uint32_t> registers;
             core::array_t<uint32_t> hints;    // a value whose register a value would take, or _NONE
             core::array_t<uint32_t> windows;  // a call's window's first register
+            // The values of an optimized function placed in two parts (plans/008-speed 01 D1): whether each is placed
+            // first; how many calls stand before each position; a range's next one placed first in its register; the
+            // register each of the rest is wanted in, or _NONE; and the registers of a loop's header's parameters.
+            core::array_t<uint8_t> placed_first;
+            core::array_t<uint32_t> calls_to;
+            core::array_t<uint32_t> next_on_register;
+            core::array_t<uint32_t> wanted;
+            // What the scan in one part gave, while the one in two is made and their moves are compared (AQ811).
+            core::array_t<uint32_t> whole_registers;
+            core::array_t<uint32_t> whole_windows;
+            core::array_t<_registers_t> header_registers;
+            // For each edge of a branch that a way back's moves stand before (plans/008-speed 01 D2), that way back,
+            // itself or the other edge; or _NONE.
+            core::array_t<uint32_t> edge_sunk;
             core::array_t<uint32_t> starting; // the first range starting at each position, linked by `next_start`
             core::array_t<uint32_t> next_start;
             core::array_t<uint32_t> ending; // the first range ending at each position, linked by `next_end`
@@ -534,6 +565,10 @@ namespace pyco_script
         // `state->hoisting` says. False when an allocator refused; `out_of_registers` says the allocation needed r255
         // or past it, and `live_past_registers` that it would however the constants were loaded.
         [[nodiscard]] bool _allocate(_function_state_t *state);
+        // What each place of a call's window holds, in its callee's bytecode parameters' order (01-2 design §2), into
+        // `values`, which has room for them: each declared parameter, a scalar its operand and a struct its access's
+        // reference, then each struct result's slot's.
+        void _arguments(const _function_state_t *state, const ir::instruction_t &row, uint32_t *values);
 
         // ---- emission (emission.cpp) --------------------------------------------------------------------------------
 

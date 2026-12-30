@@ -359,6 +359,7 @@ namespace pyco_script
                 return;
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
+            case format_t::round_registers:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
                 _text(disassembly, core::text(", "));
@@ -366,10 +367,11 @@ namespace pyco_script
                 _target(disassembly, at, words, instruction.word);
                 return;
             case format_t::branch_short:
+            case format_t::round_short:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
                 _text(disassembly, core::text(", "));
-                if (info.operands == type_class_t::signed_integer)
+                if (info.operands == type_class_t::signed_integer || info.operands == type_class_t::int32)
                 {
                     disassembly->kept = disassembly->kept && core::append_integer(disassembly->out, static_cast<int64_t>(short_immediate(instruction)));
                 }

@@ -379,6 +379,39 @@ static void _branch_row(_rows_t *rows, const bytecode::opcode_info_t &info, opco
     }
 }
 
+// A loop's round (plans/008-speed 01 C1), its `step` at 5: 1 when it goes back, else 0; and again its counter, one
+// more either way, which the row's own compare read. By its short form, each sample that 16 bits hold; by the other,
+// also with one register for both, whose end is then the counter written, so no round goes back (AQ805).
+static void _round_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode)
+{
+    const char *row = info.name.data;
+    const uint32_t step = 3;
+    const type_t parameters[2] = {type_t::int32, type_t::int32};
+    uint64_t ends[SAMPLES] = {};
+    const bool is_short = info.format == format_t::round_short;
+    const uint32_t count = is_short ? sample_values(type_t::int32, &rows->random, ends) : 1;
+    const uint8_t frame = is_short ? 2 : 3;
+    for (uint32_t index = 0; index < count; index++)
+    {
+        const uint16_t bits = static_cast<uint16_t>(ends[index]);
+        if (is_short && static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(bits))) != ends[index])
+        {
+            continue;
+        }
+        const uint8_t to = static_cast<uint8_t>(frame - 1);
+        const instruction_t round = is_short ? _instruction(opcode, 0, static_cast<uint8_t>(bits), static_cast<uint8_t>(bits >> 8), 0, step) : _instruction(opcode, 0, 1, 0, 0, step);
+        const instruction_t way[6] = {round, _load(to, type_t::int32, 0), _return(to), _instruction(opcode_t::step, 0, 0, 0, 0, 0), _load(to, type_t::int32, 1), _return(to)};
+        const instruction_t counter[6] = {round, _load(to, type_t::int32, 0), _return(0), _instruction(opcode_t::step, 0, 0, 0, 0, 0), _load(to, type_t::int32, 1), _return(0)};
+        _run(rows, row, parameters, is_short ? 1 : 2, type_t::int32, frame, {way, 6}, {});
+        _run(rows, row, parameters, is_short ? 1 : 2, type_t::int32, frame, {counter, 6}, {});
+        if (!is_short)
+        {
+            const instruction_t alone[6] = {_instruction(opcode, 0, 0, 0, 0, step), _load(to, type_t::int32, 0), _return(to), _instruction(opcode_t::step, 0, 0, 0, 0, 0), _load(to, type_t::int32, 1), _return(to)};
+            _run(rows, row, parameters, 2, type_t::int32, frame, {alone, 6}, {});
+        }
+    }
+}
+
 // A load of `type`: each sample, as an immediate when its 32 bits extend to it, and as the pool's second constant
 // under another sample, so a load that reads the wrong entry returns the other.
 static void _load_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode, type_t type)
@@ -441,6 +474,11 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
             {
                 _value_row(&rows, info, opcode, types[type]);
             }
+            value_rows++;
+            break;
+        case format_t::round_registers:
+        case format_t::round_short:
+            _round_row(&rows, info, opcode);
             value_rows++;
             break;
         case format_t::branch_registers:

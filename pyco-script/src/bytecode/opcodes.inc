@@ -249,6 +249,13 @@ PYCO_SCRIPT_OPCODE(branch_unless_less_equal_float64, branch_registers_unless, pr
 PYCO_SCRIPT_OPCODE(branch_true, branch_bool, primary, none, boolean, 0, none, none, none, none, "jump when a is true")
 PYCO_SCRIPT_OPCODE(branch_false, branch_bool_unless, primary, none, boolean, 0, none, none, none, none, "jump when a is false")
 
+// A loop's round (plans/008-speed 01 C1): a counted loop's last three rows, its counter one more, wrapped to `int`,
+// the compare with its end, and, where another round begins, the `step` at the loop's header, which `the offset`
+// names and the row goes past. A round refused by the budget or the interrupt traps at that `step`, as it did, so the
+// row itself raises nothing.
+PYCO_SCRIPT_OPCODE(round_less_int32, round_registers, primary, int32, int32, 0, none, none, none, none, "a = a + 1, wrapped to the type, then past the step at the offset, spending it, when a < b")
+PYCO_SCRIPT_OPCODE(round_less_int32_short, round_short, primary, int32, int32, 0, none, none, none, none, "a = a + 1, wrapped to the type, then past the step at the offset, spending it, when a < the immediate")
+
 // Conversions (03 "Conversions"). A conversion whose canonical bits are the same for every value of its source type, a
 // widening one, is no instruction (R1). The rest are typed by their target and by their source's class: a signed
 // source's canonical bits read as an int64 and an unsigned one's as a uint64 give its value, so one opcode serves every

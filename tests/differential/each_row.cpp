@@ -9,6 +9,7 @@
 #include "each_row.h"
 
 #define PYCO_SCRIPT_VM_COUNT(name) reinterpret_cast<each_row::counts_t *>(context->counter)->rows += bytecode::instruction_steps(opcode_t::name, pc);
+#define PYCO_SCRIPT_VM_PASSED(name) PYCO_SCRIPT_VM_COUNT(name)
 #define PYCO_SCRIPT_VM_ARRIVAL_COUNT(steps) reinterpret_cast<each_row::counts_t *>(context->counter)->arrived += (steps);
 #include <pyco-script/src/vm/vm.cpp>
 

@@ -2667,6 +2667,7 @@ static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record
                                                         bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result,
                                                         bytecode::rule_t::element_pinned, bytecode::rule_t::element_writable, bytecode::rule_t::argument_overlap, // the three by an_elements_pins_hold
                                                         bytecode::rule_t::release_slot, // a_slot_let_go_of_is_a_counted_one_whole (007/07-8)
+                                                        bytecode::rule_t::round_step,   // a_round_goes_back_to_a_step (008/01-3)
                                                         bytecode::rule_t::record_source_meets_destination, // a_record_pushed_from_its_arrays_holder_is_refused (06 R25, AQ227)
                                                         bytecode::rule_t::constant_place, // struct_constant_nodes_are_held (006/05 R16)
                                                         bytecode::rule_t::span_unmade, bytecode::rule_t::span_unconsumed, bytecode::rule_t::span_remade, bytecode::rule_t::span_touched,
@@ -5600,7 +5601,8 @@ void a_flat_constant_is_read_to_its_last_byte(test::context_t *context)
 static bool _transfers(bytecode::format_t format)
 {
     return format == bytecode::format_t::jump || format == bytecode::format_t::switch_table || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_registers ||
-           format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless;
+           format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers ||
+           format == bytecode::format_t::round_short;
 }
 
 // Whether a call writes through its `argument`th argument, an address: a result's slot, or a `&mutable` parameter's, as
@@ -6196,6 +6198,77 @@ void a_slot_let_go_of_is_a_counted_one_whole(test::context_t *context)
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);
             printf("%s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
+static bytecode::instruction_t _rounded(int32_t offset)
+{
+    return {.opcode = opcode_t::round_less_int32, .a = 1, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(offset)};
+}
+
+void a_round_goes_back_to_a_step(test::context_t *context)
+{
+    // A loop's round (plans/008-speed 01 L8): the row goes past what it goes back to, having spent it, so that is a
+    // `step` and nothing else, an instruction though it be. Its other way spends none, and a cycle by it needs one of
+    // its own. It counts an int32 up to another, and what it leaves is one whichever way it goes on: a counter that
+    // came in as an int8 is read as one no more, past the row or back at the `step` (AQ807).
+    using bytecode::instruction_t;
+    const instruction_t ZERO = {.opcode = opcode_t::load_immediate, .a = 1, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 0};
+    const instruction_t WIDE = {.opcode = opcode_t::load_immediate, .a = 1, .b = static_cast<uint8_t>(type_t::int64), .c = 0, .d = 0, .word = 0};
+    const instruction_t TINY = {.opcode = opcode_t::load_immediate, .a = 1, .b = static_cast<uint8_t>(type_t::int8), .c = 0, .d = 0, .word = 0};
+    // The counter's own, and read as an int8's: two words at 3, so the round is at 5 and its offset from 7.
+    const instruction_t READ = {.opcode = opcode_t::wrapping_negate_narrow, .a = 1, .b = 1, .c = 0, .d = 0, .word = bytecode::narrow_word(type_t::int8)};
+    const instruction_t SHORT_PAST_READ = {.opcode = opcode_t::round_less_int32_short, .a = 1, .b = 0x10, .c = 0x27, .d = 0, .word = static_cast<uint32_t>(-5)};
+    const instruction_t STEP = {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+    const instruction_t RETURN = {.opcode = opcode_t::return_values, .a = 1, .b = 1, .c = 0, .d = 0, .word = 0};
+    // Each at 0 a load of two words, at 2 the step, at 3 the round, whose offset is from 5, and what follows it.
+    const instruction_t SHORT = {.opcode = opcode_t::round_less_int32_short, .a = 1, .b = 0x10, .c = 0x27, .d = 0, .word = static_cast<uint32_t>(-3)};
+    const instruction_t BACK = {.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(-4)};
+    struct row_t
+    {
+        const char *name;
+        instruction_t code[5];
+        uint32_t count;
+        type_t end;
+        type_t result;
+        bool accepted;
+        bytecode::rule_t rule;
+        uint32_t offset;
+    };
+    const row_t ROWS[] = {
+        {"to the loop's step", {ZERO, STEP, _rounded(-3), RETURN}, 4, type_t::int32, type_t::int32, true, {}, 0},
+        {"to it, below 10,000", {ZERO, STEP, SHORT, RETURN}, 4, type_t::int32, type_t::int32, true, {}, 0},
+        {"up to an int8", {ZERO, STEP, _rounded(-3), RETURN}, 4, type_t::int8, type_t::int32, true, {}, 0},
+        {"to the load", {ZERO, STEP, _rounded(-5), RETURN}, 4, type_t::int32, type_t::int32, false, bytecode::rule_t::round_step, 3},
+        {"to itself", {ZERO, STEP, _rounded(-2), RETURN}, 4, type_t::int32, type_t::int32, false, bytecode::rule_t::round_step, 3},
+        {"on to the return", {ZERO, STEP, _rounded(0), RETURN}, 4, type_t::int32, type_t::int32, false, bytecode::rule_t::round_step, 3},
+        {"into the load's second word", {ZERO, STEP, _rounded(-4), RETURN}, 4, type_t::int32, type_t::int32, false, bytecode::rule_t::target, 3},
+        {"past the function", {ZERO, STEP, _rounded(40), RETURN}, 4, type_t::int32, type_t::int32, false, bytecode::rule_t::target, 3},
+        {"its other way back to itself", {ZERO, STEP, _rounded(-3), BACK}, 4, type_t::int32, type_t::int32, false, bytecode::rule_t::no_step, 3},
+        {"up to an int64", {ZERO, STEP, _rounded(-3), RETURN}, 4, type_t::int64, type_t::int32, false, bytecode::rule_t::operand_type, 3},
+        {"of an int64", {WIDE, STEP, _rounded(-3), RETURN}, 4, type_t::int32, type_t::int32, false, bytecode::rule_t::operand_type, 3},
+        {"its counter returned as an int8", {ZERO, STEP, _rounded(-3), RETURN}, 4, type_t::int32, type_t::int8, false, bytecode::rule_t::return_type, 5},
+        {"an int8 counted, and returned as one", {TINY, STEP, _rounded(-3), RETURN}, 4, type_t::int32, type_t::int8, false, bytecode::rule_t::return_type, 5},
+        {"an int8 counted below 10,000, and returned as one", {TINY, STEP, SHORT, RETURN}, 4, type_t::int32, type_t::int8, false, bytecode::rule_t::return_type, 5},
+        {"an int8 counted, and read as one back at the step", {TINY, STEP, READ, _rounded(-5), RETURN}, 5, type_t::int32, type_t::int32, false, bytecode::rule_t::operand_type, 3},
+        {"an int8 counted below 10,000, and read as one back at the step", {TINY, STEP, READ, SHORT_PAST_READ, RETURN}, 5, type_t::int32, type_t::int32, false, bytecode::rule_t::operand_type, 3},
+    };
+    for (const row_t &row : ROWS)
+    {
+        const hand_function_t function = {.name = "rounds", .parameters = {&row.end, 1}, .results = {&row.result, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {row.code, row.count},
+                                          .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program));
+        bytecode::rejection_t rejection = {};
+        const bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        const bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == row.rule && rejection.offset == row.offset;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a round %s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);

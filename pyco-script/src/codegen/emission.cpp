@@ -184,28 +184,28 @@ namespace pyco_script
             return !state->refused;
         }
 
-        // A reference into `feed`'s register: a memory slot's by `address_of`, then, for a field path, `address_field`
-        // from it, from the parameter's address (plans/005-data 01 R22), or from the reference of a constant read in
-        // place, which is loaded here first when no loop holds it (006/05 R16). One `address_field` reaches the path's
-        // field when it is the shallowest record beginning at the path's offset, the verifier's rule; where nested
-        // records begin where it does, each deeper one takes one more at offset 0.
-        static bool _address(_function_state_t *state, uint32_t feed)
+        // Whether a slot is a memory slot of the frame, and no parameter's, result's or element's.
+        static bool _in_memory(const _function_state_t *state, uint32_t slot)
         {
-            const ir::function_t *function = state->function;
-            const _load_t &load = state->loads.data[feed - function->values.count];
-            const ir::access_t &access = function->accesses.data[load.constant];
+            const ir::slot_kind_t kind = state->function->slots.data[slot].kind;
+            return kind == ir::slot_kind_t::local || kind == ir::slot_kind_t::temporary;
+        }
+
+        // The address its path begins at, in `feed`'s own register where no other holds it.
+        static bool _address_root(_function_state_t *state, uint32_t feed)
+        {
+            const _load_t &load = state->loads.data[feed - state->function->values.count];
             uint8_t target = _register(state, feed);
-            uint32_t source = feed;
             if (load.base != _NONE)
             {
-                const _load_t &base = state->loads.data[load.base - function->values.count];
-                if (base.loop == _NONE && !_load_place(state, base.constant, _register(state, load.base), load.base))
-                {
-                    return false;
-                }
-                source = load.base;
+                const _load_t &base = state->loads.data[load.base - state->function->values.count];
+                return base.loop != _NONE || _load_place(state, base.constant, _register(state, load.base), load.base);
             }
-            else if (function->slots.data[load.slot].kind == ir::slot_kind_t::local || function->slots.data[load.slot].kind == ir::slot_kind_t::temporary)
+            if (state->slot_constant.data[load.slot] != _NONE)
+            {
+                return _load_place(state, state->slot_constant.data[load.slot], target, feed);
+            }
+            if (_in_memory(state, load.slot))
             {
                 if (!_put(state, {.opcode = bytecode::opcode_t::address_of, .a = target, .b = 0, .c = 0, .d = 0, .word = state->slot_offset.data[load.slot]}, {}))
                 {
@@ -213,10 +213,16 @@ namespace pyco_script
                 }
                 _write(state, target, feed);
             }
-            else
-            {
-                source = state->slot_address.data[load.slot];
-            }
+            return !state->refused;
+        }
+
+        static bool _address_path(_function_state_t *state, uint32_t feed)
+        {
+            const ir::function_t *function = state->function;
+            const _load_t &load = state->loads.data[feed - function->values.count];
+            const ir::access_t &access = function->accesses.data[load.constant];
+            uint8_t target = _register(state, feed);
+            uint32_t source = load.base != _NONE ? load.base : state->slot_constant.data[load.slot] != _NONE || _in_memory(state, load.slot) ? feed : state->slot_address.data[load.slot];
             // The path, a step at a time, each the shallowest record at its offset (R22a).
             ir::type_t type = function->slots.data[load.slot].type;
             uint32_t level = 0;
@@ -237,6 +243,16 @@ namespace pyco_script
                 level = reach + 1;
             }
             return !state->refused;
+        }
+
+        // A reference into `feed`'s register: a memory slot's by `address_of`, then, for a field path, `address_field`
+        // from it, from the parameter's address (plans/005-data 01 R22), or from the reference of a constant read in
+        // place, which is loaded here first when no loop holds it (006/05 R16). One `address_field` reaches the path's
+        // field when it is the shallowest record beginning at the path's offset, the verifier's rule; where nested
+        // records begin where it does, each deeper one takes one more at offset 0.
+        static bool _address(_function_state_t *state, uint32_t feed)
+        {
+            return _address_root(state, feed) && _address_path(state, feed);
         }
 
         // The loads an instruction's operands need right before it: its constants', and its memory slots' references
@@ -267,7 +283,7 @@ namespace pyco_script
                 {
                     return false;
                 }
-                if (load.kind == _load_kind_t::address && !_address(state, feed))
+                if (load.kind == _load_kind_t::address && load.loop == _NONE && !_address(state, feed))
                 {
                     return false;
                 }
@@ -290,7 +306,8 @@ namespace pyco_script
             uint32_t to;
             uint32_t constant; // an IR constant, or a program constant's index when `place`
             uint32_t to_value;
-            bool place; // a program constant's reference, read in place (R41)
+            bool place;   // a program constant's reference, read in place (R41)
+            bool address; // a slot's or a field's address (plans/008-speed 01 B): `to_value`'s load says whose
         };
 
         struct _moves_t
@@ -369,12 +386,26 @@ namespace pyco_script
                     moves->reading[state->temporary]++;
                 }
             }
+            bool addresses = false;
             for (uint32_t index = 0; index < moves->load_count; index++)
             {
                 const _move_load_t &load = moves->loads[index];
-                if (!(load.place ? _load_place(state, load.constant, load.to, load.to_value) : _load_constant(state, load.constant, load.to, load.to_value)))
+                addresses = addresses || load.address;
+                if (!(load.address ? _address_root(state, load.to_value) : load.place ? _load_place(state, load.constant, load.to, load.to_value) : _load_constant(state, load.constant, load.to, load.to_value)))
                 {
                     return false;
+                }
+            }
+            // The fields made from an address that another load holds, and then those whose own registers held it.
+            for (uint32_t pass = 0; pass < 2 && addresses; pass++)
+            {
+                for (uint32_t index = 0; index < moves->load_count; index++)
+                {
+                    const _move_load_t &load = moves->loads[index];
+                    if (load.address && (state->loads.data[load.to_value - state->function->values.count].base != _NONE) == (pass == 0) && !_address_path(state, load.to_value))
+                    {
+                        return false;
+                    }
                 }
             }
             return true;
@@ -418,7 +449,7 @@ namespace pyco_script
                 uint32_t to = state->registers.data[parameter];
                 if (_value_is_constant(state, value))
                 {
-                    moves->loads[moves->load_count++] = {.to = to, .constant = value, .to_value = parameter, .place = false};
+                    moves->loads[moves->load_count++] = {.to = to, .constant = value, .to_value = parameter, .place = false, .address = false};
                 }
                 else if (state->registers.data[value] == to)
                 {
@@ -440,7 +471,7 @@ namespace pyco_script
             {
                 for (uint32_t load = state->loop_loads.data[loop]; load != _NONE; load = state->next_loop_load.data[load])
                 {
-                    moves->loads[moves->load_count++] = {.to = state->registers.data[values + load], .constant = state->loads.data[load].constant, .to_value = values + load, .place = state->loads.data[load].kind == _load_kind_t::constant_address};
+                    moves->loads[moves->load_count++] = {.to = state->registers.data[values + load], .constant = state->loads.data[load].constant, .to_value = values + load, .place = state->loads.data[load].kind == _load_kind_t::constant_address, .address = state->loads.data[load].kind == _load_kind_t::address};
                 }
             }
         }
@@ -467,7 +498,8 @@ namespace pyco_script
             return false;
         }
 
-        // Records the edge's renames on the transfer from the last emitted instruction to `label`.
+        // Records the edge's renames on the transfer from the last emitted instruction to `label`, or, for _NONE, to
+        // the next one emitted.
         static bool _rename(_function_state_t *state, uint32_t from_block, uint32_t edge, uint32_t label)
         {
             uint32_t first = state->rename_pairs.count;
@@ -479,7 +511,7 @@ namespace pyco_script
                 return !state->refused;
             }
             PYCO_SCRIPT_ASSERT(state->notes.count > 0, "a transfer has an instruction it ends at");
-            if (!core::push(&state->renames, _rename_t{.at = state->notes.data[state->notes.count - 1].offset, .label = label, .first = first, .count = count}))
+            if (!core::push(&state->renames, _rename_t{.at = state->notes.data[state->notes.count - 1].offset, .label = label, .offset = bytecode::here(state->builder), .first = first, .count = count}))
             {
                 state->refused = true;
                 return false;
@@ -579,7 +611,7 @@ namespace pyco_script
                 uint32_t value = _argument(state, row, slot);
                 if (_value_is_constant(state, value))
                 {
-                    moves->loads[moves->load_count++] = {.to = window + slot, .constant = value, .to_value = value, .place = false};
+                    moves->loads[moves->load_count++] = {.to = window + slot, .constant = value, .to_value = value, .place = false, .address = false};
                 }
                 else if (_register(state, value) != window + slot)
                 {
@@ -2052,6 +2084,30 @@ namespace pyco_script
 
         // ---- terminators --------------------------------------------------------------------------------------------
 
+        // The code byte of the row written at `offset` of the function.
+        static uint32_t _written_at(const _function_state_t *state, uint32_t offset)
+        {
+            const bytecode::builder_t *builder = state->builder;
+            PYCO_SCRIPT_ASSERT(offset < bytecode::here(builder), "a row that is written already");
+            return builder->code.data[builder->functions.data[builder->functions.count - 1].code_first + offset] & 0xFF;
+        }
+
+        // What an add of 1 adds to, a value in a register, or _NONE where it adds something else.
+        static uint32_t _round_from(const _function_state_t *state, uint32_t add)
+        {
+            const ir::instruction_t &row = _instruction(state, add);
+            uint32_t values[2] = {state->function->operands.data[row.first_operand]._value, state->function->operands.data[row.first_operand + 1]._value};
+            for (uint32_t slot = 0; slot < 2; slot++)
+            {
+                uint32_t other = values[1 - slot];
+                if (_value_is_constant(state, values[slot]) && state->function->values.data[values[slot]].bits == 1 && !_value_is_constant(state, other))
+                {
+                    return other;
+                }
+            }
+            return _NONE;
+        }
+
         // The value whose register a fused comparison's operand is read from: its own, or its constant's load.
         static uint32_t _comparison_feed(const _function_state_t *state, const ir::instruction_t &comparison, uint32_t value)
         {
@@ -2075,6 +2131,45 @@ namespace pyco_script
             return row.kind == ir::value_kind_t::result && state->fused.data[row.owner] ? row.owner : _NONE;
         }
 
+        // The add that a block's branch takes in, or _NONE: the branch and the `step` it goes back to are then a loop's
+        // round, one row (plans/008-speed 01 C1). It goes back to its loop's header, which begins with that `step`, by
+        // an edge that needs no move, when an `int` is less than its end; and the `int` is made last of the block's
+        // rows, one more than what stood in its own register, wrapped.
+        static uint32_t _round_of(_function_state_t *state, uint32_t block, uint32_t next)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t terminator = _terminator_of(state, block);
+            const ir::instruction_t &branch = _instruction(state, terminator);
+            if (!state->shapes_loops || branch.opcode != ir::opcode_t::branch || _fused_comparison(state, terminator) == _NONE)
+            {
+                return _NONE;
+            }
+            uint32_t true_target = function->edges.data[branch.first_edge].target;
+            uint32_t false_target = function->edges.data[branch.first_edge + 1].target;
+            bool when_holds = true_target != next; // as `_branch` writes it
+            uint32_t edge = branch.first_edge + (when_holds ? 0 : 1);
+            uint32_t target = when_holds ? true_target : false_target;
+            if (true_target == false_target || state->header_loop.data[target] == _NONE || state->rank.data[target] >= state->rank.data[block] || _edge_needs_moves(state, block, edge) ||
+                _written_at(state, state->labels.data[target]) != bytecode::CODE<bytecode::opcode_t::step>)
+            {
+                return _NONE;
+            }
+            _branch_form_t form = _branch_form(state, terminator, when_holds);
+            const ir::value_row_t &counter = function->values.data[form.left];
+            if ((form.opcode != bytecode::opcode_t::branch_less_signed && form.opcode != bytecode::opcode_t::branch_less_signed_short) || type_of(counter.type) != bytecode::type_t::int32 ||
+                counter.kind != ir::value_kind_t::result || _instruction(state, counter.owner).opcode != ir::opcode_t::wrapping_add || _instruction(state, counter.owner).block != block)
+            {
+                return _NONE;
+            }
+            uint32_t was = _round_from(state, counter.owner);
+            bool last = was != _NONE && state->registers.data[was] == state->registers.data[form.left];
+            for (uint32_t instruction = counter.owner + 1; instruction < terminator && last; instruction++)
+            {
+                last = state->fused.data[instruction] || state->dropped.data[instruction];
+            }
+            return last ? counter.owner : _NONE;
+        }
+
         // Emits a branch that jumps to `label` when its condition holds, or when it fails (R4).
         static bool _conditional(_function_state_t *state, uint32_t terminator, bool when_holds, uint32_t label)
         {
@@ -2093,11 +2188,20 @@ namespace pyco_script
             {
                 emitted.b = _register(state, right);
             }
+            if (state->round != _NONE)
+            {
+                // The round: what stood in the counter's register read there, one more written.
+                emitted.opcode = form.immediate ? bytecode::opcode_t::round_less_int32_short : bytecode::opcode_t::round_less_int32;
+            }
             if (!_put(state, emitted, branch.range))
             {
                 return false;
             }
-            _read(state, emitted.a, left);
+            _read(state, emitted.a, state->round != _NONE ? _round_from(state, state->round) : left);
+            if (state->round != _NONE)
+            {
+                _write(state, emitted.a, left);
+            }
             if (right != _NONE)
             {
                 _read(state, emitted.b, right);
@@ -2265,7 +2369,7 @@ namespace pyco_script
                     uint32_t value = function->operands.data[row.first_operand + slot]._value;
                     if (_value_is_constant(state, value))
                     {
-                        moves->loads[moves->load_count++] = {.to = slot, .constant = value, .to_value = value, .place = false};
+                        moves->loads[moves->load_count++] = {.to = slot, .constant = value, .to_value = value, .place = false, .address = false};
                     }
                     else if (state->registers.data[value] != slot)
                     {
@@ -2288,6 +2392,56 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // An instruction's rows, its loads before them.
+        static bool _instruction_rows(_function_state_t *state, uint32_t instruction)
+        {
+            state->emitting = instruction;
+            state->emitting_rows = 0;
+            state->emitting_kept = 0;
+            // A fused comparison's loads are its branch's, where their registers are reserved.
+            bool emitted = (state->fused.data[instruction] || _loads_for(state, instruction)) && _operation(state, instruction) && _emitted_as_its_form(state, instruction);
+            state->emitting = _NONE;
+            return emitted;
+        }
+
+        // The words of a loop's header that a jump back to it may write again (plans/008-speed 01 C4), or 0: it ends
+        // in a branch, holds at most _AGAIN_MOST instructions and no call, and lets go of nothing, since a release is
+        // written once, at its place in the function's order.
+        constexpr uint32_t _AGAIN_MOST = 8;
+        static uint32_t _again(const _function_state_t *state, uint32_t block, uint32_t first_release)
+        {
+            const ir::block_t &row = state->function->blocks.data[block];
+            bool again = state->shapes_loops && state->header_loop.data[block] != _NONE && state->release_next == first_release && row.instruction_count <= _AGAIN_MOST &&
+                         _instruction(state, _terminator_of(state, block)).opcode == ir::opcode_t::branch;
+            for (uint32_t index = 0; index < row.instruction_count && again; index++)
+            {
+                again = !ir::is_call(ir::operation_info(_instruction(state, row.first_instruction + index).opcode).form);
+            }
+            return again ? bytecode::here(state->builder) - state->labels.data[block] : 0;
+        }
+
+        // A jump back to such a header as the header's rows again: the loop's test then stands at its end, and once
+        // before its first round, and a round takes no jump. The edge's moves are made, so what the rows find in each
+        // register is what the header finds, and each traps at its own place in the source. The branch goes to the
+        // body again, or out.
+        static bool _turned(_function_state_t *state, uint32_t block, uint32_t edge, uint32_t header, uint32_t next)
+        {
+            const ir::block_t &row = state->function->blocks.data[header];
+            state->words_left -= uint64_t{state->again_words.data[header]} + 4;
+            if (!_rename(state, block, edge, _NONE))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index + 1 < row.instruction_count; index++)
+            {
+                if (!state->dropped.data[row.first_instruction + index] && !_instruction_rows(state, row.first_instruction + index))
+                {
+                    return false;
+                }
+            }
+            return _branch(state, header, _terminator_of(state, header), next);
+        }
+
         static bool _terminate(_function_state_t *state, uint32_t block, uint32_t first_note, uint32_t next)
         {
             const ir::function_t *function = state->function;
@@ -2303,6 +2457,12 @@ namespace pyco_script
                 if (!_sequence(state, state->moves))
                 {
                     return false;
+                }
+                // Never where the block wrote nothing and has renames to carry, which take a transfer.
+                const bool carried = state->notes.count > first_note || !_has_renames(state, edge);
+                if (state->rank.data[target] <= state->rank.data[block] && state->again_words.data[target] != 0 && carried && state->words_left >= uint64_t{state->again_words.data[target]} + 4)
+                {
+                    return _turned(state, block, edge, target, next);
                 }
                 // A block that would emit nothing yet has renames to carry gets its jump, so they have a transfer.
                 if (target != next || (state->notes.count == first_note && _has_renames(state, edge)))
@@ -2382,7 +2542,7 @@ namespace pyco_script
             state->limited = false;
             state->temporary_used = false;
             uint32_t count = _value_count(state);
-            if (!_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->aliases, count, uint32_t{0}))
+            if (!_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->again_words, function->blocks.count, uint32_t{0}) || !_fill(&state->aliases, count, uint32_t{0}))
             {
                 return false;
             }
@@ -2408,33 +2568,39 @@ namespace pyco_script
                 const ir::block_t &row = function->blocks.data[block];
                 state->labels.data[block] = bytecode::here(state->builder);
                 uint32_t first_note = state->notes.count;
+                uint32_t first_release = state->release_next;
+                uint32_t next = place + 1 < state->order.count ? state->order.data[place + 1] : _NONE;
                 if (!_releases(state, row.first_instruction, true))
                 {
                     return false;
                 }
+                state->round = _round_of(state, block, next);
                 for (uint32_t index = 0; index + 1 < row.instruction_count; index++)
                 {
-                    // A fused comparison's loads are its branch's, where their registers are reserved.
                     uint32_t instruction = row.first_instruction + index;
                     if (state->dropped.data[instruction])
                     {
                         continue; // a `zero` the frame's entry already did (plans/005-data 06 R41)
                     }
-                    state->emitting = instruction;
-                    state->emitting_rows = 0;
-                    state->emitting_kept = 0;
-                    bool emitted = (state->fused.data[instruction] || _loads_for(state, instruction)) && _operation(state, instruction) && _emitted_as_its_form(state, instruction);
-                    state->emitting = _NONE;
-                    if (!emitted || !_releases(state, instruction, false))
+                    if (instruction == state->round)
+                    {
+                        if (!_releases(state, instruction, false))
+                        {
+                            return false;
+                        }
+                        continue; // the block's branch adds it (008/01 C1)
+                    }
+                    if (!_instruction_rows(state, instruction) || !_releases(state, instruction, false))
                     {
                         return false;
                     }
                 }
-                uint32_t next = place + 1 < state->order.count ? state->order.data[place + 1] : _NONE;
                 if (!_terminate(state, block, first_note, next))
                 {
                     return false;
                 }
+                state->round = _NONE;
+                state->again_words.data[block] = _again(state, block, first_release);
             }
             PYCO_SCRIPT_ASSERT(state->release_next == state->releases.count, "every slot let go of has its row");
             // The stubs, after the blocks, each its edge's moves and a jump on.

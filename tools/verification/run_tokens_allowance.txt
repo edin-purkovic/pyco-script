@@ -1,53 +1,17 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-01-2 (plans/008-speed 01 L1 to L3): the rows of 8 and 16 bits typed, 37 rows moved, each body told its row and its
-# page, a scalar's size worked out in place, a field stored by its width, five helpers out of line, and a
-# call that keeps nothing over its stacks' growth
-cut 008-01-2
-_grow_stacks
-_stacks_hold
-_hold_memory
-_new_memory
-_take_memory
+# 008-01-3 (plans/008-speed 01 C1): the two rows of a loop's round, their formats, their rule and their handler; _narrow and
+# _vector_rows, whose switches name the two (neither runs one), and _branch, the declaration before _round_end
+cut 008-01-3
 _PAGES
-_SIZE_SHIFTS
-_append_text
-_case
-_case_of
+_branch
 _check
 _check_places
-_element_at
-_element_place
 _execute
 _fields
-_fixed_opcode
-_join_text
-_load_element
-_map_opcode
-_map_row
-_map_row_counted
 _narrow
-_narrow_case
-_narrow_of
-_narrow_row
-_push_element
-_size_shift
-_size_shifts
-_split_text
-_store_field
-_stride
-_text_at
-_vector_case
+_round_end
 _vector_rows
 format_t
-is_narrow
-narrow_bits
-narrow_immediate
-narrow_type_of
-narrow_word
 opcode_t
 rule_t
-scalar_shift
-scalar_size
-static_assert
-type_class_t

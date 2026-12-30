@@ -1006,6 +1006,10 @@ def renamed(rows, kinds_text):
         block, lines, entries = names_of(rows, listed)
         for at, (line, name) in enumerate(entries):
             who = ", ".join(sorted(charging.get(f"{table}[{at}]" if table else name, ())))
+            if lines[line].startswith("    CONSTANT_MADE_ROW("):  # its charge another row's and what is added (AQ808)
+                if who:
+                    raise Refused(f"{name}, whose charge is made of another's, is charged by {who}")
+                continue
             found = re.match(r'(    CONSTANT_\w+_ROW\(\w+, )"([^"]*)", "([^"]*)"\),$', lines[line])
             if not found:
                 raise Refused(f"{listed}: {lines[line].strip()} is not read")

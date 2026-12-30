@@ -115,6 +115,7 @@ void an_entry_stands_inside_another(pyco_script::test::context_t *context);
 void a_work_budget_ends_an_entry_where_its_work_passes_it(pyco_script::test::context_t *context);
 void a_budget_says_which_ran_out(pyco_script::test::context_t *context);
 void an_entry_inside_another_spends_its_work(pyco_script::test::context_t *context);
+void a_loop_ends_at_the_step_that_is_refused(pyco_script::test::context_t *context);
 void a_batch_is_held_to_its_work_at_each_element(pyco_script::test::context_t *context);
 void what_a_host_makes_is_worked_for(pyco_script::test::context_t *context);
 void a_text_of_separators_ends_within_a_piece(pyco_script::test::context_t *context);

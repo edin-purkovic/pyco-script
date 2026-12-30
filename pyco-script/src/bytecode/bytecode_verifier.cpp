@@ -3821,6 +3821,8 @@ namespace pyco_script
             case format_t::branch_short:
             case format_t::branch_bool:
             case format_t::branch_bool_unless:
+            case format_t::round_registers:
+            case format_t::round_short:
             case format_t::jump:
                 return true;
             default:
@@ -4196,12 +4198,22 @@ namespace pyco_script
             case format_t::branch_short:
             case format_t::branch_bool:
             case format_t::branch_bool_unless:
+            case format_t::round_registers:
+            case format_t::round_short:
             case format_t::jump:
             {
                 int64_t target = target_of(at, words, instruction.word);
                 if (!_is_start(verifier, target, count))
                 {
                     return _rejected(verifier, rule_t::target, index, at);
+                }
+                // A round goes past the `step` it goes back to, having spent it (plans/008-speed 01 L8). Its edge ends
+                // at that `step` here, whose state is the next instruction's, so every cycle by it passes one
+                // (`_check_counts`).
+                bool rounds = info.format == format_t::round_registers || info.format == format_t::round_short;
+                if (rounds && (verifier->code[record.code_first + static_cast<uint64_t>(target)] & 0xFF) != CODE<opcode_t::step>)
+                {
+                    return _rejected(verifier, rule_t::round_step, index, at);
                 }
                 if (!_add_successor(verifier, target))
                 {
@@ -4643,7 +4655,8 @@ namespace pyco_script
             return true;
         }
 
-        // Whether a row writes one value: a value row's result, or a load's, or a built-in call's search.
+        // Whether a row writes one value: a value row's result, or a load's, or a built-in call's search, or the
+        // counter of a loop's round, the one row that writes a value and ends its block (008/01 C1).
         static bool _writes_value(format_t format);
 
         static bool _writes_value(const instruction_t &instruction)
@@ -4706,10 +4719,64 @@ namespace pyco_script
             case format_t::narrow_abc_count:
             case format_t::narrow_ab:
             case format_t::narrow_ab_immediate:
+            case format_t::round_registers:
+            case format_t::round_short:
                 return true;
-            default:
+            case format_t::branch_registers:
+            case format_t::branch_registers_unless:
+            case format_t::branch_short:
+            case format_t::branch_bool:
+            case format_t::branch_bool_unless:
+            case format_t::jump:
+            case format_t::switch_table:
+            case format_t::call:
+            case format_t::call_function:
+            case format_t::host_call:
+            case format_t::function_make:
+            case format_t::function_make_captures:
+            case format_t::member_call:
+            case format_t::interface_make:
+            case format_t::interface_make_scalar:
+            case format_t::return_values:
+            case format_t::step:
+            case format_t::trap:
+            case format_t::extended:
+            case format_t::frame_store:
+            case format_t::through_store:
+            case format_t::frame_release:
+            case format_t::memory_copy:
+            case format_t::memory_constant:
+            case format_t::memory_zero:
+            case format_t::memory_case:
+            case format_t::string_pair:
+            case format_t::string_join:
+            case format_t::string_slice:
+            case format_t::string_call:
+            case format_t::trap_message:
+            case format_t::array_put:
+            case format_t::array_push:
+            case format_t::array_slice:
+            case format_t::array_record_at:
+            case format_t::array_record_put:
+            case format_t::array_record_push:
+            case format_t::array_record_pop:
+            case format_t::array_split:
+            case format_t::fixed_put:
+            case format_t::fixed_record_at:
+            case format_t::fixed_record_put:
+            case format_t::fixed_fill:
+            case format_t::fixed_record_fill:
+            case format_t::array_call:
+            case format_t::array_insert:
+            case format_t::array_reserve:
+            case format_t::fixed_method:
+            case format_t::fixed_slice:
+            case format_t::map_at:
+            case format_t::map_method:
+            case format_t::vector:
                 return false;
             }
+            return false;
         }
 
         // The type of a class of one type, which a row of one result type writes.

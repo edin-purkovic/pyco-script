@@ -379,6 +379,8 @@ namespace pyco_script
             case format_t::branch_short:
             case format_t::branch_bool:
             case format_t::branch_bool_unless:
+            case format_t::round_registers:
+            case format_t::round_short:
             case format_t::jump:
             case format_t::switch_table:
             case format_t::trap:
@@ -703,6 +705,15 @@ namespace pyco_script
             case format_t::switch_table:
                 registers->reads[registers->read_count++] = instruction.a;
                 break;
+            case format_t::round_registers:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::round_short:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.a;
+                break;
             case format_t::call:
             case format_t::host_call:
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
@@ -992,7 +1003,8 @@ namespace pyco_script
         uint64_t short_immediate(const instruction_t &instruction)
         {
             uint16_t bits = static_cast<uint16_t>(instruction.b | instruction.c << 8);
-            if (opcode_info(instruction.opcode).operands == type_class_t::signed_integer)
+            const type_class_t operands = opcode_info(instruction.opcode).operands;
+            if (operands == type_class_t::signed_integer || operands == type_class_t::int32)
             {
                 return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(bits)));
             }

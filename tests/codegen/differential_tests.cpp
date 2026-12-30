@@ -45,6 +45,11 @@ void every_family_runs_alike_on_bytecode(test::context_t *context)
          "main :: function() (int, int, int, int) {\n    return far(40000), far(-50000), far(32768), far(-25536)\n}\n"},
         // `add` takes its constant on either side as its immediate, `subtract` only on the right.
         {"constants on the left", "left :: function(x int, y int) (int, int, int) {\n    return 7 - x, 9 + y, 100 - y\n}\n\nmain :: function() (int, int, int) {\n    return left(2, 30)\n}\n"},
+        // A narrow type's constant stands in 16 bits beside its type's name, so a negative one's sign stays out of that
+        // (AQ804).
+        {"negative constants of narrow types",
+         "near :: function(a int8, b int16) (int8, int16, int16, int8) {\n    return a + -5, -300 + b, b - -7, a - -128 - 100\n}\n\n"
+         "main :: function() (int8, int16, int16, int8) {\n    return near(-20, 1000)\n}\n"},
         // A comparison read again after its branch is not fused, so it has a register.
         {"a comparison used twice",
          "both :: function(a int, b int) (bool, int) {\n    less := a < b\n    total := 0\n    if less {\n        total = 5\n    }\n    return less, total\n}\n\n"

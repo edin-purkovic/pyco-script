@@ -39,6 +39,12 @@ namespace pyco_script
             core::destroy(&state->header_loop);
             core::destroy(&state->loads);
             core::destroy(&state->hoisted);
+            core::destroy(&state->again_words);
+            core::destroy(&state->path_numbers);
+            core::destroy(&state->comes_back);
+            core::destroy(&state->loop_comes_back);
+            core::destroy(&state->every_round);
+            core::destroy(&state->reached_over);
             core::destroy(&state->loop_loads);
             core::destroy(&state->next_loop_load);
             core::destroy(&state->ranges);
@@ -163,6 +169,15 @@ namespace pyco_script
                     .header_loop = {.allocator = allocator},
                     .loads = {.allocator = allocator},
                     .hoisted = {.allocator = allocator, .seed = map_seed},
+                    .path_numbers = {.allocator = allocator, .seed = map_seed},
+                    .comes_back = {.allocator = allocator},
+                    .loop_comes_back = {.allocator = allocator},
+                    .every_round = {.allocator = allocator},
+                    .reached_over = {.allocator = allocator},
+                    .shapes_loops = false,
+                    .words_left = 0,
+                    .again_words = {.allocator = allocator},
+                    .round = _NONE,
                     .loop_loads = {.allocator = allocator},
                     .next_loop_load = {.allocator = allocator},
                     .ranges = {.allocator = allocator},
@@ -686,9 +701,12 @@ namespace pyco_script
             // `zero` and every constant's copy, so the two levels' runs compare.
             state->drops_entry_zeros = generation->optimized && !plain;
             state->reads_constants_in_place = generation->reads_constants && !plain;
+            state->shapes_loops = generation->optimized && !plain;
+            const uint64_t words_maximum = state->builder->function_words_maximum > 0 && state->builder->function_words_maximum < bytecode::FUNCTION_WORDS_MAXIMUM ? state->builder->function_words_maximum : bytecode::FUNCTION_WORDS_MAXIMUM;
+            const uint64_t words = state->shapes_loops ? _words_bound(state->function) : words_maximum;
+            state->words_left = words < words_maximum ? words_maximum - words : 0;
             if (plain)
             {
-                uint64_t words_maximum = state->builder->function_words_maximum > 0 && state->builder->function_words_maximum < bytecode::FUNCTION_WORDS_MAXIMUM ? state->builder->function_words_maximum : bytecode::FUNCTION_WORDS_MAXIMUM;
                 measured = !exact && _words_bound(state->function) < words_maximum;
                 state->registers_bounded = measured && _register_bound(state->function) < bytecode::FRAME_REGISTERS_MAXIMUM;
                 generation->bytes_bound += _function_bytes_bound(state->function);

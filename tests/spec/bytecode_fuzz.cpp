@@ -460,7 +460,8 @@ static bool _ends_flow(format_t format)
 // Whether a row of `format` goes to a target of its own, in its second word.
 static bool _branches(format_t format)
 {
-    return format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
+    return format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless ||
+           format == format_t::round_registers || format == format_t::round_short;
 }
 
 // Whether a row of `format` is its block's last: it goes somewhere of its own, or it calls.
@@ -2701,9 +2702,7 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
                     uint32_t earlier_words = 0;
                     PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[back], &earlier, &earlier_words));
                     format_t format = bytecode::opcode_info(earlier.opcode).format;
-                    straight = !_is_target(program, function, &offsets, offsets.data[back + 1]) && earlier.opcode != bytecode::opcode_t::call && format != format_t::jump &&
-                               format != format_t::branch_bool && format != format_t::branch_bool_unless && format != format_t::branch_registers &&
-                               format != format_t::branch_registers_unless && format != format_t::branch_short && format != format_t::switch_table;
+                    straight = !_is_target(program, function, &offsets, offsets.data[back + 1]) && earlier.opcode != bytecode::opcode_t::call && !_branches(format) && format != format_t::switch_table;
                     // A row whose result is a scalar: an operation's, or a load's of the type it names; never a move's,
                     // which may move a reference.
                     bytecode::type_class_t result = bytecode::opcode_info(earlier.opcode).result;
@@ -3833,8 +3832,10 @@ static _register_fields_t _register_fields(instruction_t *instruction)
         return {.fields = {&instruction->a}, .count = 1, .reads_from = 1};
     case format_t::branch_registers:
     case format_t::branch_registers_unless:
+    case format_t::round_registers:
         return {.fields = {&instruction->a, &instruction->b}, .count = 2, .reads_from = 0};
     case format_t::branch_short:
+    case format_t::round_short:
     case format_t::branch_bool:
     case format_t::branch_bool_unless:
     case format_t::switch_table:
@@ -3939,7 +3940,7 @@ static bool _is_target(const bytecode::program_t *program, uint32_t function, co
         PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
         format_t format = bytecode::opcode_info(instruction.opcode).format;
         int64_t end = static_cast<int64_t>(at) + words;
-        bool branches = format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
+        bool branches = _branches(format);
         if (branches && end + static_cast<int32_t>(instruction.word) == target)
         {
             return true;
@@ -4406,7 +4407,7 @@ static bool _duplicate_call(const bytecode::program_t *program, test::random_t *
         uint32_t at = offsets.data[index];
         PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
         format_t format = bytecode::opcode_info(instruction.opcode).format;
-        bool branches = format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
+        bool branches = _branches(format);
         int64_t end = static_cast<int64_t>(at) + words;
         int64_t moved_end = end + (at >= inserted ? 2 : 0);
         if (branches)

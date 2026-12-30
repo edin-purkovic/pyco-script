@@ -89,9 +89,13 @@
 //   since a program that wasn't compiled for work budgets has no place for one that only they end a run at (06 B6).
 // In the run's VM each is empty, or the run's own word, and its arguments are never evaluated.
 // PYCO_SCRIPT_VM_ARRIVAL_COUNT(steps) is a test's own (tests/differential/each_row.cpp), beside its own
-// PYCO_SCRIPT_VM_COUNT, and empty in the library.
+// PYCO_SCRIPT_VM_COUNT, and empty in the library. So is PYCO_SCRIPT_VM_PASSED(name): the row at `pc`, which the one
+// that ran did the work of, a loop's round its header's `step` (plans/008-speed 01 C1).
 #if !defined(PYCO_SCRIPT_VM_ARRIVAL_COUNT)
 #define PYCO_SCRIPT_VM_ARRIVAL_COUNT(steps)
+#endif
+#if !defined(PYCO_SCRIPT_VM_PASSED)
+#define PYCO_SCRIPT_VM_PASSED(name)
 #endif
 #if PYCO_SCRIPT_VM_CHARGING
 #define PYCO_SCRIPT_VM_CHARGE(units)              \
@@ -1121,6 +1125,22 @@ namespace pyco_script
             constexpr bool UNLESS = F == format_t::branch_registers_unless || F == format_t::branch_bool_unless;
             constexpr uint32_t WORDS = _WORDS<F, page_t::primary>;
             return holds != UNLESS ? _target(pc, WORDS, pc[1]) : pc + WORDS;
+        }
+
+        // A round's end (plans/008-speed 01 C1): `b`, an int32, or the 16 bits of `b` and `c`, sign-extended.
+        template <format_t F>
+        static inline int32_t _round_end(uint32_t word, const uint64_t *registers)
+        {
+            if constexpr (F == format_t::round_short)
+            {
+                PYCO_SCRIPT_UNUSED(registers);
+                return static_cast<int16_t>(static_cast<uint16_t>(word >> 16));
+            }
+            else
+            {
+                static_assert(F == format_t::round_registers, "a round's format");
+                return static_cast<int32_t>(static_cast<uint32_t>(registers[_b(word)]));
+            }
         }
 
         // ---- memory (plans/005-data 01 R4, R8, R17) -----------------------------------------------------------------
@@ -5862,13 +5882,13 @@ namespace pyco_script
                         PYCO_SCRIPT_ASSERT(bytecode::is_canonical(type, bits), "a load canonical for its type (08 R1's 7)");
                     }
                 }
-                else if constexpr (F == format_t::branch_registers || F == format_t::branch_registers_unless)
+                else if constexpr (F == format_t::branch_registers || F == format_t::branch_registers_unless || F == format_t::round_registers)
                 {
                     PYCO_SCRIPT_ASSERT(a < frame && b < frame, "registers inside the frame (08 R1's 5)");
                     _check_read<S>(registers[a]);
                     _check_read<S>(registers[b]);
                 }
-                else if constexpr (F == format_t::branch_short || F == format_t::branch_bool || F == format_t::branch_bool_unless || F == format_t::switch_table)
+                else if constexpr (F == format_t::branch_short || F == format_t::round_short || F == format_t::branch_bool || F == format_t::branch_bool_unless || F == format_t::switch_table)
                 {
                     PYCO_SCRIPT_ASSERT(a < frame, "a register inside the frame (08 R1's 5)");
                     _check_read<S>(registers[a]);
@@ -6653,6 +6673,34 @@ namespace pyco_script
         pc += _WORDS<format_t::step, page_t::page>;                                       \
         PYCO_SCRIPT_VM_NEXT();                                                            \
     }
+// A loop's round (plans/008-speed 01 C1): its counter one more, wrapped, and the compare with its end; where another
+// begins, the `step` at the header is spent as its own row spends it, and the run goes on past it. A step that may not
+// be spent is left to that row, dispatched, so its trap, its place and its count are its own. The charging VM arrives
+// at that `step`, whose stretch counts it.
+#define PYCO_SCRIPT_VM_BODY_round_registers(format, page, result, operands, evaluation, kind, other) \
+    {                                                                                                \
+        _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);          \
+        const int32_t round = static_cast<int32_t>(static_cast<uint32_t>(registers[_a(word)]) + 1u); \
+        registers[_a(word)] = static_cast<uint64_t>(static_cast<int64_t>(round));                    \
+        if (round >= _round_end<format_t::format>(word, registers)) [[unlikely]]                     \
+        {                                                                                            \
+            pc += _WORDS<format_t::format, page_t::page>;                                            \
+            PYCO_SCRIPT_VM_ARRIVED                                                                   \
+            PYCO_SCRIPT_VM_NEXT();                                                                   \
+        }                                                                                            \
+        pc = _target(pc, _WORDS<format_t::format, page_t::page>, pc[1]);                             \
+        PYCO_SCRIPT_VM_ARRIVED                                                                       \
+        if (steps < budget && !_interrupted(context)) [[likely]]                                     \
+        {                                                                                            \
+            PYCO_SCRIPT_VM_PASSED(step)                                                              \
+            PYCO_SCRIPT_VM_HELD                                                                      \
+            steps++;                                                                                 \
+            pc += _WORDS<format_t::step, page_t::primary>;                                           \
+            PYCO_SCRIPT_VM_NEXT();                                                                   \
+        }                                                                                            \
+        PYCO_SCRIPT_VM_NEXT();                                                                       \
+    }
+#define PYCO_SCRIPT_VM_BODY_round_short PYCO_SCRIPT_VM_BODY_round_registers
 #define PYCO_SCRIPT_VM_BODY_switch_table(format, page, result, operands, evaluation, kind, other) goto _jump_table;
 #define PYCO_SCRIPT_VM_BODY_call(format, page, result, operands, evaluation, kind, other) goto _call;
 #define PYCO_SCRIPT_VM_BODY_call_function(format, page, result, operands, evaluation, kind, other) goto _call_function;

@@ -440,12 +440,14 @@ namespace pyco_script
             case format_t::narrow_ab_immediate:
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
+            case format_t::round_registers:
                 return instruction.a < frame_size && instruction.b < frame_size;
             case format_t::a_type_immediate:
             case format_t::a_type_constant:
             case format_t::branch_short:
             case format_t::branch_bool:
             case format_t::branch_bool_unless:
+            case format_t::round_short:
             case format_t::switch_table:
                 return instruction.a < frame_size;
             case format_t::call:
@@ -7755,6 +7757,35 @@ namespace pyco_script
                     }
                     break;
                 }
+                case format_t::round_registers:
+                case format_t::round_short:
+                {
+                    // A loop's round (plans/008-speed 01 C1): the counter one more, wrapped, and, below its end, read
+                    // after that write, the `step` at the target spent, where a refusal traps, and gone past.
+                    const int32_t counted = static_cast<int32_t>(static_cast<uint32_t>(registers[instruction.a]) + 1u);
+                    if (!_write(&machine, registers, shadows, instruction, static_cast<uint64_t>(static_cast<int64_t>(counted))))
+                    {
+                        break;
+                    }
+                    const int32_t end = static_cast<int32_t>(static_cast<uint32_t>(info.format == format_t::round_short ? bytecode::short_immediate(instruction) : registers[instruction.b]));
+                    if (counted >= end || !_jump(&machine, frame, running, at, words, instruction.word))
+                    {
+                        break;
+                    }
+                    const uint32_t step = frame->at;
+                    if (!_assumed(&machine, assumption_t::targets, (running.code.data[step] & 0xFF) == bytecode::CODE<opcode_t::step>))
+                    {
+                        break;
+                    }
+                    frame->since = 0;
+                    if (++outcome->steps > limits.step_budget)
+                    {
+                        _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, step, false);
+                        break;
+                    }
+                    frame->at = step + 1;
+                    break;
+                }
                 case format_t::jump:
                     PYCO_SCRIPT_UNUSED(_jump(&machine, frame, running, at, words, instruction.word));
                     break;
@@ -9107,6 +9138,8 @@ namespace pyco_script
             case format_t::trap_message: // once a run, at its end
                 return unpaid_t::constant;
             case format_t::step:
+            case format_t::round_registers: // the step it goes back to
+            case format_t::round_short:
                 return unpaid_t::step;
             case format_t::string_pair:
             case format_t::string_join:

@@ -219,7 +219,8 @@ namespace
         return place < constants ? CONSTANT_KINDS[place] : ENTRY_KINDS[place - constants];
     }
 
-    // `table`'s entries checked: each at its value's index, its kinds or its reason and not both, its kinds exactly
+    // `table`'s entries checked: each at its value's index, its kinds, its reason or the row its charge is made of, and
+    // no two of them, that charge that row's and what is added (AQ808), its kinds exactly
     // the kinds whose FIXED charges name it (`entries`, the table's own, or the rows' when null), and a row with a
     // reason charged no fixed steps (`fixed[index]`, its fixed charge). Each fault printed; the count returned.
     uint32_t _rows_faults(const char *table, const constant_charge_row_t *rows, uint32_t count, const uint32_t *fixed, const uint32_t *entries)
@@ -230,7 +231,12 @@ namespace
             const constant_charge_row_t &row = rows[index];
             bool kinds = row.kinds[0] != 0;
             bool reason = row.reason[0] != 0;
-            const char *fault = row.value != index ? "not at its value's index, or listed twice" : kinds == reason ? "neither kinds nor a reason, or both" : reason && fixed[index] != 0 ? "a reason, and a fixed charge" : nullptr;
+            bool made = row.made_of != 0;
+            const char *fault = row.value != index ? "not at its value's index, or listed twice" : static_cast<uint32_t>(kinds) + static_cast<uint32_t>(reason) + static_cast<uint32_t>(made) != 1 ? "not one of kinds, a reason and another row" : reason && fixed[index] != 0 ? "a reason, and a fixed charge" : nullptr;
+            if (fault == nullptr && made)
+            {
+                fault = row.made_of > count || rows[row.made_of - 1].made_of != 0 ? "made of no row, or of one that is made itself" : fixed[index] != fixed[row.made_of - 1] + row.added ? "not the charge of the row it is made of and what is added" : nullptr;
+            }
             const uint32_t *entry = entries != nullptr ? &entries[index] : nullptr;
             uint32_t named = 0;
             for (const char *at = row.kinds; fault == nullptr && *at != 0;)
@@ -264,7 +270,8 @@ namespace
 } // namespace
 
 // AQ515: every row a compile-time run dispatches, and every value that selects a fixed table's entry, has the kinds
-// that measure it or the reason it costs at most 2 instructions (tools/constant_rows.inc), each at its value's index;
+// that measure it, the reason it costs at most 2 instructions, or the row its charge is made of
+// (tools/constant_rows.inc), each at its value's index;
 // its kinds are exactly those whose FIXED charges name it, and a row with a reason pays no fixed charge.
 void every_row_has_its_kind_or_its_reason(test::context_t *context)
 {

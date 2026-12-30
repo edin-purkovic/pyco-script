@@ -14,6 +14,11 @@
 // both named. After a refused program's line comes what the compiler said, each line of it begun by two spaces.
 // The last line is END, so a run that stopped early is seen as one.
 //
+// A program may tell where each step of its run stands, in two comments: `# steps: 9 10 4 4`, the line of each, the
+// entry's first, and, where a trap ends it, `# trap: 6`. It is then held to them: its count, its trap's line, and, run
+// again under each smaller budget, where that budget ends it and what it had spent. What doesn't hold is said after its
+// answer.
+//
 // A program is one text. It may hold several modules: a line `# file: gfx/colour.pyco` begins each after the root,
 // which is main.pyco.
 
@@ -46,6 +51,15 @@ namespace
     {
         module_text_t modules[_MODULES_MOST];
         uint32_t count;
+    };
+
+    // Where a program's steps stand, as it tells it, and its trap; `count` 0 for one that doesn't.
+    constexpr uint32_t _STEPS_TOLD_MOST = 512;
+    struct steps_t
+    {
+        uint32_t lines[_STEPS_TOLD_MOST];
+        uint32_t count;
+        uint32_t trap_line;
     };
 
     struct answer_t
@@ -159,7 +173,65 @@ namespace
         }
     }
 
-    void _add_run(answer_t *answer, const program_t *program)
+    void _add_number(answer_t *answer, const char *before, uint64_t number)
+    {
+        char text[64];
+        snprintf(text, sizeof(text), "%s%llu", before, static_cast<unsigned long long>(number));
+        _add(answer, _text_of(text));
+    }
+
+    steps_t _steps_told(const char *text)
+    {
+        steps_t told = {};
+        const char *at = strstr(text, "\n# steps: ");
+        for (at = at != nullptr ? at + 9 : nullptr; at != nullptr && *at == ' ' && told.count < _STEPS_TOLD_MOST;)
+        {
+            char *end = nullptr;
+            told.lines[told.count++] = static_cast<uint32_t>(strtoul(at + 1, &end, 10));
+            at = end;
+        }
+        const char *trapped = strstr(text, "\n# trap: ");
+        told.trap_line = trapped != nullptr ? static_cast<uint32_t>(strtoul(trapped + 9, nullptr, 10)) : 0;
+        return told;
+    }
+
+    // Holds a run that ended to where the program says its steps stand, and says the first that doesn't hold.
+    void _add_steps(answer_t *answer, context_t *context, const entry_t<int32_t()> &entry, const steps_t &told)
+    {
+        const uint64_t spent_whole = spent(context).steps;
+        if (spent_whole != told.count)
+        {
+            _add_number(answer, ", its steps ", spent_whole);
+            _add_number(answer, ", not ", told.count);
+            return;
+        }
+        if (told.trap_line != 0 && trap(context).position.line != told.trap_line)
+        {
+            _add_number(answer, ", its trap at line ", trap(context).position.line);
+            _add_number(answer, ", not ", told.trap_line);
+            return;
+        }
+        for (uint32_t budget = 1; budget < told.count; budget++)
+        {
+            call_options_t options = {};
+            options.step_budget = budget;
+            int32_t result = 0;
+            const call_status_t status = call(context, options, entry, &result);
+            const trap_t ended = trap(context);
+            if (status != call_status_t::trapped || !_equal(ended.name, _text_of("budget_exhausted")) || ended.position.line != told.lines[budget] || spent(context).steps != uint64_t{budget} + 1)
+            {
+                _add_number(answer, ", under a budget of ", budget);
+                _add(answer, _text_of(status == call_status_t::trapped ? " " : " no trap "));
+                _add(answer, ended.name);
+                _add_number(answer, " at line ", ended.position.line);
+                _add_number(answer, ", not ", told.lines[budget]);
+                _add_number(answer, ", its steps ", spent(context).steps);
+                return;
+            }
+        }
+    }
+
+    void _add_run(answer_t *answer, const program_t *program, const steps_t &told)
     {
         context_options_t options = {};
         options.step_budget = _STEPS_MOST;
@@ -170,7 +242,9 @@ namespace
             return;
         }
         int32_t result = 0;
-        switch (call(context, find_entry<int32_t()>(program, "main"), &result))
+        const entry_t<int32_t()> entry = find_entry<int32_t()>(program, "main");
+        const call_status_t status = call(context, entry, &result);
+        switch (status)
         {
             case call_status_t::returned:
             {
@@ -190,6 +264,10 @@ namespace
                 _add(answer, _text_of("mismatched"));
                 break;
         }
+        if (told.count != 0 && (status == call_status_t::returned || status == call_status_t::trapped))
+        {
+            _add_steps(answer, context, entry, told);
+        }
         destroy(context);
     }
 
@@ -205,7 +283,7 @@ namespace
         switch (status)
         {
             case compiled_t::compiled:
-                _add_run(answer, program);
+                _add_run(answer, program, _steps_told(modules->modules[modules->count - 1].text.data));
                 break;
             case compiled_t::failed:
                 _add_errors(answer, compiler);

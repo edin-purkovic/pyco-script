@@ -550,6 +550,10 @@ namespace pyco_script
             {
                 charges.rows[row] = _fixed_row(static_cast<opcode_t>(row));
             }
+            // A round is its add's unit and the compare it takes in, whatever that one is recorded at; the `step`
+            // it goes past is counted by that one's own stretch (008/01 L9).
+            charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32)] = 1 + _fixed_row(opcode_t::branch_less_signed);
+            charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32_short)] = 1 + _fixed_row(opcode_t::branch_less_signed_short);
             return charges;
         }
 

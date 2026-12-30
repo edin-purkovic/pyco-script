@@ -3,12 +3,15 @@
 // measure it, by name, or the reason it costs at most 2 instructions, a few words. A kind measures a row when its
 // charges name the row's fixed charge (its row's in CHARGES, or its table's entry), so the fourth measure sets that
 // charge from its time. A row with a reason has no fixed charge: one machine operation, a move, a row whose work its
-// units already charge, or a family measured by its costliest row's kind, named in the reason.
+// units already charge, or a family measured by its costliest row's kind, named in the reason. A row that no constant
+// runs and that does another's work and a little more says so (CONSTANT_MADE_ROW): its fixed charge is that row's and
+// what is added, so it follows that row's measure and has none of its own (AQ808).
 //
 // Each table is indexed by its enum, each entry naming its value, and its count is the enum's (static_assert), so a
 // row, a built-in, an array method, a math function or a matrix function added without an entry fails the build.
 // The semantic suite's case `every_row_has_its_kind_or_its_reason` holds each entry at its value's index, one of the
-// two given and not both, and each kind named a kind of CONSTANT_KINDS. Include after constant_kinds.inc.
+// three given and no more, each kind named a kind of CONSTANT_KINDS, and a charge made of another's to that sum.
+// Include after constant_kinds.inc.
 
 #include <pyco-script/src/bytecode/bytecode.h>
 #include <pyco-script/src/bytecode/charges.h>
@@ -19,7 +22,9 @@ struct constant_charge_row_t
     uint32_t value; // its enum's value, held to its index
     const char *name;
     const char *kinds;  // the kinds that measure it, ", " between; "" where it has a reason
-    const char *reason; // why it costs at most 2 instructions; "" where kinds measure it
+    const char *reason; // why it costs at most 2 instructions; "" where kinds measure it, or it is made of another's
+    uint32_t made_of;   // one past the row whose fixed charge its own is made of, or 0
+    uint32_t added;     // what its own has besides
 };
 
 // The rows, counted from opcodes.inc as the enum is made from it.
@@ -29,7 +34,8 @@ constexpr uint32_t CONSTANT_OPCODE_COUNT = 0
 #undef PYCO_SCRIPT_OPCODE
     ;
 
-#define CONSTANT_OPCODE_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::opcode_t::name), #name, kinds, reason}
+#define CONSTANT_OPCODE_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::opcode_t::name), #name, kinds, reason, 0, 0}
+#define CONSTANT_MADE_ROW(name, of, added) {static_cast<uint32_t>(pyco_script::bytecode::opcode_t::name), #name, "", "", static_cast<uint32_t>(pyco_script::bytecode::opcode_t::of) + 1, added}
 // The rows of 8 and 16 bits (plans/008-speed 01 L1), an entry for each type a row might name, in `narrow_entry`'s order.
 #define CONSTANT_NARROW(operation)                                                                                                                                     \
     operation##_int8 = pyco_script::bytecode::narrow_entry(pyco_script::bytecode::opcode_t::operation##_narrow, pyco_script::bytecode::type_t::int8),                  \
@@ -56,11 +62,11 @@ enum class constant_narrow_t : uint32_t
     CONSTANT_NARROW(shift_right),
 };
 #undef CONSTANT_NARROW
-#define CONSTANT_NARROW_ROW(name, kinds, reason) {static_cast<uint32_t>(constant_narrow_t::name), #name, kinds, reason}
-#define CONSTANT_MATH_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::core::math_function_t::name), #name, kinds, reason}
-#define CONSTANT_MATRIX_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::core::matrix_function_t::name), #name, kinds, reason}
-#define CONSTANT_BUILT_IN_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::built_in_t::name), #name, kinds, reason}
-#define CONSTANT_ARRAY_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::array_method_t::name), #name, kinds, reason}
+#define CONSTANT_NARROW_ROW(name, kinds, reason) {static_cast<uint32_t>(constant_narrow_t::name), #name, kinds, reason, 0, 0}
+#define CONSTANT_MATH_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::core::math_function_t::name), #name, kinds, reason, 0, 0}
+#define CONSTANT_MATRIX_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::core::matrix_function_t::name), #name, kinds, reason, 0, 0}
+#define CONSTANT_BUILT_IN_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::built_in_t::name), #name, kinds, reason, 0, 0}
+#define CONSTANT_ARRAY_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::array_method_t::name), #name, kinds, reason, 0, 0}
 
 static const constant_charge_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(add_int32, "array-copy, block-copy-on-write, block-join, block-push-growth, block-sort-scratch, chain-add-int32, chain-logic-not, compare, fill-records, fill-scalars, fixed-acos-f32, fixed-acos-f64, fixed-acos-vec4, fixed-array-clear, fixed-array-index-of, fixed-array-last, fixed-array-remove, fixed-array-remove-record, fixed-array-reversed, fixed-array-sort, fixed-array-sort-by, fixed-array-swap, fixed-asin-f32, fixed-asin-f64, fixed-asin-vec4, fixed-atan-f32, fixed-atan-f64, fixed-atan-vec4, fixed-atan2-f32, fixed-atan2-f64, fixed-atan2-vec4, fixed-call, fixed-call-function, fixed-ceil-vec4, fixed-conjugate, fixed-cos-f32, fixed-cos-f64, fixed-cos-vec4, fixed-degrees-vec4, fixed-determinant3, fixed-determinant4, fixed-exp-f32, fixed-exp-f64, fixed-exp-vec4, fixed-exp2-f32, fixed-exp2-f64, fixed-exp2-vec4, fixed-find, fixed-floor-vec4, fixed-fract-f32, fixed-fract-f64, fixed-fract-vec4, fixed-from-bytes, fixed-inverse-quaternion, fixed-inverse3, fixed-inverse4, fixed-join, fixed-log-f32, fixed-log-f64, fixed-log-vec4, fixed-log10-f32, fixed-log10-f64, fixed-log10-vec4, fixed-log2-f32, fixed-log2-f64, fixed-log2-vec4, fixed-map-lookup, fixed-member-call, fixed-mix-f32, fixed-mix-f64, fixed-mix-vec4, fixed-mod-f32, fixed-mod-f64, fixed-mod-vec4, fixed-pad-left, fixed-pad-right, fixed-pow-f32, fixed-pow-f64, fixed-pow-vec4, fixed-quat-axis-angle, fixed-radians-vec4, fixed-remainder-f32, fixed-remainder-f64, fixed-repeat, fixed-rotation3, fixed-rotation4, fixed-round-vec4, fixed-scaling, fixed-sign-f32, fixed-sign-f64, fixed-sign-vec4, fixed-sin-f32, fixed-sin-f64, fixed-sin-vec4, fixed-slerp, fixed-smoothstep-f32, fixed-smoothstep-f64, fixed-smoothstep-vec4, fixed-sqrt-vec4, fixed-step-f32, fixed-step-f64, fixed-step-vec4, fixed-tan-f32, fixed-tan-f64, fixed-tan-vec4, fixed-text, fixed-to-bytes, fixed-to-lower, fixed-to-upper, fixed-translation, fixed-transpose3, fixed-transpose4, fixed-trim, fixed-trunc-vec4, floats-sort, floats-struct-equal, fork-branch-equal, fork-branch-equal-float32, fork-branch-equal-float64, fork-branch-equal-signed-short, fork-branch-equal-unsigned-short, fork-branch-false, fork-branch-greater-equal-signed-short, fork-branch-greater-equal-unsigned-short, fork-branch-greater-signed-short, fork-branch-greater-unsigned-short, fork-branch-less-equal-float32, fork-branch-less-equal-float64, fork-branch-less-equal-signed, fork-branch-less-equal-signed-short, fork-branch-less-equal-unsigned, fork-branch-less-equal-unsigned-short, fork-branch-less-float32, fork-branch-less-float64, fork-branch-less-signed, fork-branch-less-signed-short, fork-branch-less-unsigned, fork-branch-less-unsigned-short, fork-branch-not-equal, fork-branch-not-equal-float32, fork-branch-not-equal-float64, fork-branch-not-equal-signed-short, fork-branch-not-equal-unsigned-short, fork-branch-true, fork-branch-unless-less-equal-float32, fork-branch-unless-less-equal-float64, fork-branch-unless-less-float32, fork-branch-unless-less-float64, fork-jump-table, frame, frame-map-slots, frame-slots, from-bytes, host-called, host-called-c, host-called-six, host-entered, host-entered-batch, insert-front, interpolation, ints-equal, ints-sort-by, join, keys, lone-array-load, lone-array-pushed, lone-array-store, lone-chosen, lone-copy, lone-copy-map, lone-fixed-load, lone-fixed-store, lone-interface, lone-map-value, lone-move, lone-returned, lone-swapped, loop, map-compact, map-copy, map-find-collided, map-grow, map-next, maps-equal, mixed-struct-copy, optionals-copy, place-array-element, place-fixed-element, place-map-value-element, place-span-slice, record-load, remove-front, repeat, reserve-1m, reserve-2m, reserve-4m, reserve-8m, reversed, reversed-fixed, reversed-in-place, row-array-element, row-array-element-mutable, row-array-insert-array-pop, row-array-insert-record-array-pop-record, row-array-load, row-array-load-record, row-array-push-array-pop, row-array-push-record-array-pop-record, row-array-reserve, row-array-reserve-record, row-array-slice, row-convert-checked-float32-to-uint64, row-convert-checked-float64-to-int64, row-copy, row-copy-constant, row-divide-float64, row-divide-int32, row-divide-int64-remainder-int64, row-divide-uint64-remainder-uint64, row-fixed-element, row-fixed-element-mutable, row-fixed-index-of, row-fixed-load, row-fixed-load-record, row-fixed-reversed, row-fixed-slice, row-fixed-sort, row-fixed-sort-by, row-fixed-swap, row-function-make-captures-call-function-call, row-integer-division, row-interface-make-array-pop-record, row-interface-make-scalar, row-ivector-divide, row-ivector-remainder, row-make-case-unpack-case, row-map-clear, row-map-find-map-own-map-value-element-mutable, row-map-find-map-own-map-value-store, row-map-insert-map-remove, row-map-key-at-record, row-map-keys, row-map-length, row-map-next-map-key-at-map-value-at, row-map-value-at-record, row-map-value-element, row-map-values, row-matrix-multiply, row-matrix-resize, row-matrix-vector, row-member-call-mutable, row-move-record, row-optional-value-mutable, row-quaternion-multiply, row-quaternion-rotate, row-release, row-saturating-float64-to-uint64, row-saturating-multiply-int64, row-span-element-mutable, row-span-make-mutable, row-span-make-span-element, row-span-slice, row-span-slice-mutable, row-sqrt-float32, row-sqrt-float64, row-string-append, row-string-byte, row-string-decode-string-next, row-string-join, row-string-slice, row-vector-cross, row-vector-distance, row-vector-divide, row-vector-dot, row-vector-length, row-vector-normalize, row-vector-to-ivector, row-zero, slice-copy, sort, split, split-empty, string-copy, string-key, strings-copy, strings-sort, strings-struct-copy, strings-structs-copy, struct-equal, struct-key, structs-equal, swap, text-exact-f32-max, text-exact-f32-max-e, text-exact-f32-tiny, text-exact-f32-tiny-e, text-exact-f64-max, text-exact-f64-max-e, text-exact-f64-tiny, text-exact-f64-tiny-e, text-float, text-form, text-wide, to-upper, trim, values, wide-key", ""),
@@ -262,6 +268,9 @@ static const constant_charge_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(branch_unless_less_equal_float64, "fork-branch-unless-less-equal-float64", ""),
     CONSTANT_OPCODE_ROW(branch_true, "fork-branch-true", ""),
     CONSTANT_OPCODE_ROW(branch_false, "chain-map-lookup, compare, fixed-array-contains, fixed-array-index-of, fixed-array-last, fixed-contains, fixed-ends-with, fixed-find, fixed-from-bytes, fixed-map-lookup, fixed-parse-float, fixed-parse-int, fixed-starts-with, fixed-strings-contains, floats-struct-equal, fork-branch-false, fork-branch-less-equal-float32, fork-branch-less-equal-float64, fork-branch-less-float32, fork-branch-less-float64, fork-branch-true, from-bytes, ints-contains, ints-equal, lone-map-value, map-copy, map-find-collided, maps-equal, parse-float, parse-float-exact, parse-int, row-equal-records, row-fixed-contains, row-fixed-index-of, row-map-contains, row-map-insert-map-remove, row-not-equal-records, row-optional-value-mutable, row-string-compare, row-vector-equal, search, string-key, strings-search, struct-equal, struct-key, structs-contains, structs-equal, wide-key", ""),
+    // A loop's round (008/01 C1), written by the optimized level alone, where no constant is worked out.
+    CONSTANT_MADE_ROW(round_less_int32, branch_less_signed, 1),
+    CONSTANT_MADE_ROW(round_less_int32_short, branch_less_signed_short, 1),
     CONSTANT_OPCODE_ROW(convert_signed_to_float32, "chain-convert-checked-float32-to-int16, chain-convert-checked-float32-to-int32, chain-convert-checked-float32-to-int64, chain-convert-checked-float32-to-int8, chain-convert-signed-to-float32, chain-saturating-float32-to-int16, chain-saturating-float32-to-int32, chain-saturating-float32-to-int64, chain-saturating-float32-to-int8, fork-branch-equal-float32, fork-branch-less-equal-float32, fork-branch-less-float32, fork-branch-not-equal-float32, fork-branch-unless-less-equal-float32, fork-branch-unless-less-float32, row-sqrt-float32", ""),
     CONSTANT_OPCODE_ROW(convert_signed_to_float64, "chain-convert-checked-float64-to-int16, chain-convert-checked-float64-to-int32, chain-convert-checked-float64-to-int64, chain-convert-checked-float64-to-int8, chain-convert-signed-to-float64, chain-saturating-float64-to-int16, chain-saturating-float64-to-int32, chain-saturating-float64-to-int64, chain-saturating-float64-to-int8, fork-branch-equal-float64, fork-branch-less-equal-float64, fork-branch-less-float64, fork-branch-not-equal-float64, fork-branch-unless-less-equal-float64, fork-branch-unless-less-float64, ints-sort-by, row-divide-float64, row-sqrt-float64", ""),
     CONSTANT_OPCODE_ROW(convert_unsigned_to_float32, "chain-convert-checked-float32-to-uint16, chain-convert-checked-float32-to-uint32, chain-convert-checked-float32-to-uint64, chain-convert-checked-float32-to-uint8, chain-convert-unsigned-to-float32, chain-saturating-float32-to-uint16, chain-saturating-float32-to-uint32, chain-saturating-float32-to-uint64, chain-saturating-float32-to-uint8", ""),
@@ -710,6 +719,7 @@ static const constant_charge_row_t CONSTANT_ARRAY_ROWS[] = {
 };
 
 #undef CONSTANT_OPCODE_ROW
+#undef CONSTANT_MADE_ROW
 #undef CONSTANT_MATH_ROW
 #undef CONSTANT_MATRIX_ROW
 #undef CONSTANT_BUILT_IN_ROW

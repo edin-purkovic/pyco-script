@@ -399,6 +399,356 @@ void constants_are_hoisted_unless_that_passes_r254(test::context_t *context)
     core::destroy(&text.bytes);
 }
 
+// `held(seed)`: `count` int64 values live across a loop, as `hoist`'s, and in the loop 12 structs, each lent to a call
+// twice a round; all of it is summed after the loop.
+static bool _write_held(core::string_builder_t *out, uint32_t count)
+{
+    constexpr uint32_t STRUCTS = 12;
+    bool written = core::append(out, core::text("spot :: struct { x int64, y int64 }\n\ntouch :: function(&mutable at spot, more int) {\n    at.x += int64(more)\n    at.y += at.x\n}\n\nheld :: function(seed int64) int64 {\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("    v")) && core::append_unsigned(out, index) && core::append(out, core::text(" := seed + ")) && core::append_unsigned(out, index) && core::append(out, core::text("\n"));
+    }
+    for (uint32_t index = 0; index < STRUCTS && written; index++)
+    {
+        written = core::append(out, core::text("    s")) && core::append_unsigned(out, index) && core::append(out, core::text(" := spot { .x = seed, .y = ")) && core::append_unsigned(out, index) && core::append(out, core::text(" }\n"));
+    }
+    written = written && core::append(out, core::text("    for round in 0 ..< 3 {\n"));
+    for (uint32_t index = 0; index < 2 * STRUCTS && written; index++)
+    {
+        written = core::append(out, core::text("        touch(&mutable s")) && core::append_unsigned(out, index % STRUCTS) && core::append(out, core::text(", round)\n"));
+    }
+    written = written && core::append(out, core::text("    }\n    total := seed\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("    total += v")) && core::append_unsigned(out, index) && core::append(out, core::text("\n"));
+    }
+    for (uint32_t index = 0; index < STRUCTS && written; index++)
+    {
+        written = core::append(out, core::text("    total += s")) && core::append_unsigned(out, index) && core::append(out, core::text(".x + s")) && core::append_unsigned(out, index) && core::append(out, core::text(".y\n"));
+    }
+    return written && core::append(out, core::text("    return total\n}\n\nmain :: function() int64 {\n    return held(1)\n}\n")) && core::append_byte(out, '\0');
+}
+
+// The `address_of`s of `held` optimized; its program run alike where `runs`.
+static uint32_t _addresses(test::context_t *context, uint32_t count, bool runs)
+{
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    uint32_t found = _write_held(&text, count) ? opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::address_of) : UINT32_MAX;
+    if (runs && found != UINT32_MAX && !runs_alike(context, text.bytes.data, "structs held over a loop"))
+    {
+        found = UINT32_MAX;
+    }
+    core::destroy(&text.bytes);
+    return found;
+}
+
+void addresses_are_hoisted_unless_that_passes_r254(test::context_t *context)
+{
+    // plans/008-speed 01 L4: a struct lent in every round of a loop has its address loaded once, before the loop, in a
+    // register of its own. Where all of them together would pass r254, the function is allocated again with nothing
+    // hoisted, each address loaded at its use: twelve more here, where each struct is lent twice. The case finds the
+    // number of values where that begins, and runs the program at it and one before.
+    const uint32_t few = _addresses(context, 10, true);
+    uint32_t edge = 0;
+    uint32_t many = 0;
+    for (uint32_t count = 200; count < 250 && edge == 0; count++)
+    {
+        many = _addresses(context, count, false);
+        edge = many == few ? 0 : count;
+    }
+    printf("pyco-script-codegen-tests: 12 structs lent twice a round take %u addresses, and %u from %u values live over the loop on\n", few, many, edge);
+    PYCO_SCRIPT_CHECK(context, few != UINT32_MAX && edge > 200 && many == few + 12);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _addresses(context, edge - 1, true), few);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _addresses(context, edge, true), few + 12);
+}
+
+// The jumps back of a program, optimized or not, where a function's code may take at most `most` words, or any number
+// for 0; and its longest function's words. UINT32_MAX for one not generated.
+static uint32_t _jumps_within(test::context_t *context, const char *text, bool optimized, uint32_t most, uint32_t *longest)
+{
+    built_program_t built = {};
+    build_text(context->allocator, text, &built);
+    if (optimized && built.built)
+    {
+        optimize_program(&built);
+    }
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bytecode::verified_program_t program = {};
+    uint32_t jumps = UINT32_MAX;
+    *longest = 0;
+    if (built.built && generate_bytecode(context, &built, {.debug = false, .function_words_maximum = most, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated)
+    {
+        jumps = 0;
+        for (uint32_t index = 0; index < bytecode::function_count(bytecode::program(&program)); index++)
+        {
+            const bytecode::function_t function = bytecode::function(bytecode::program(&program), index);
+            *longest = function.code.count > *longest ? function.code.count : *longest;
+            bytecode::instruction_t instruction = {};
+            uint32_t length = 0;
+            for (uint32_t at = 0; at < function.code.count && bytecode::decode(function.code.data, function.code.count, at, &instruction, &length); at += length)
+            {
+                jumps += instruction.opcode == bytecode::opcode_t::jump && static_cast<int32_t>(instruction.word) < 0 ? 1 : 0;
+            }
+        }
+    }
+    bytecode::destroy(&program);
+    core::destroy(&message);
+    destroy(&built);
+    return jumps;
+}
+
+// `looped(n)` and what it needs: one loop, its head `loop`, each round one more in `i`, then `round`.
+static bool _write_looped(core::string_builder_t *out, const char *loop, const char *round)
+{
+    return core::append(out, core::text("wrap :: struct { text string }\n\nbelow :: function(value int, end int) bool {\n    return value < end\n}\n\nlooped :: function(n int) int {\n    i := 0\n    t := 1\n    word := \"\"\n    ")) &&
+           core::append(out, core::text(loop)) && core::append(out, core::text(" {\n        i += 1\n        ")) && core::append(out, core::text(round)) &&
+           core::append(out, core::text("\n        t = (t * 3 + i) % 1009\n    }\n    return t + word.length()\n}\n\nmain :: function() (int, int, int) {\n    return looped(0), looped(1), looped(9)\n}\n")) && core::append_byte(out, '\0');
+}
+
+void a_loops_header_is_written_again_where_it_may_be(test::context_t *context)
+{
+    // plans/008-speed 01 L6: a jump back to a header that ends in a branch writes the header's rows in its place, so a
+    // round takes no jump. A header that calls stays as it is, and so do one that lets go of a value and one past
+    // eight instructions. Each program's jumps back, optimized.
+    struct loop_t
+    {
+        const char *name;
+        const char *head;
+        const char *round;
+        uint32_t jumps;
+    };
+    const loop_t LOOPS[] = {
+        {"a compare", "while i < n", "", 0},
+        {"two compares", "while i < n && t != 5", "", 1}, // the `false` of the `&&`, on the way out
+        {"arithmetic that may trap", "while i * 7 < n * 7 + t - t", "", 0},
+        {"a `continue`, which goes back too", "while i < n", "if i == 3 {\n            t += 2\n            continue\n        }", 0},
+        {"a `continue` alone, whose renames take its jump", "while i < n", "if i == 3 { continue }", 1},
+        {"a call", "while below(i, n)", "", 1},
+        {"a call, and a `continue`", "while below(i, n)", "if i == 3 { continue }", 2},
+        {"a text let go of", "while (wrap { .text = word }).text.length() < n", "word += \"ab\"", 1}, // before the round that grows what it shares
+        {"nine instructions and more", "while (i * 3 + 1) * 5 - (i * 2 - 7) * 3 < n * 9 + 26 + i * 3", "", 1},
+    };
+    for (const loop_t &loop : LOOPS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, _write_looped(&text, loop.head, loop.round));
+        uint32_t longest = 0;
+        const uint32_t jumps = _jumps_within(context, text.bytes.data, true, 0, &longest);
+        if (jumps != loop.jumps)
+        {
+            printf("%s: %u jumps, not %u\n", loop.name, jumps, loop.jumps);
+        }
+        PYCO_SCRIPT_CHECK_EQUAL(context, jumps, loop.jumps);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, loop.name));
+        core::destroy(&text.bytes);
+    }
+}
+
+void a_loops_round_is_one_row_where_it_counts_by_one(test::context_t *context)
+{
+    // plans/008-speed 01 C1, L7: an `int` one more, wrapped, compared `<` with its end, and back to the loop's `step`,
+    // is one row, which each `for` over a range of `int` without its end is, and no loop over another range.
+    struct round_t
+    {
+        const char *name;
+        const char *body; // of `counted :: function(n int) int`
+        uint32_t rounds;
+        uint32_t shorts;
+    };
+    const round_t ROUNDS[] = {
+        {"a range to a variable", "t := 0\n    for i in 0 ..< n { t += i }\n    return t", 1, 0},
+        {"a range to a constant", "t := n\n    for i in 0 ..< 1000 { t += i }\n    return t", 0, 1},
+        {"a range past 16 bits", "t := n\n    for i in 0 ..< 40000 { t = wrapping_add(t, i) }\n    return t", 1, 0},
+        {"one in another", "t := 0\n    for i in 0 ..< n {\n        for j in 0 ..< n { t += i * j }\n    }\n    return t", 2, 0},
+        {"a closed range", "t := 0\n    for i in 1 ..= n { t += i }\n    return t", 0, 0},
+        {"an int64's", "t := int64(0)\n    for i in int64(0) ..< int64(n) { t += i }\n    return int(t)", 0, 0},
+        {"a uint32's", "t := uint32(0)\n    for i in uint32(0) ..< uint32(n) { t += i }\n    return int(t)", 0, 0},
+    };
+    for (const round_t &round : ROUNDS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        const bool written = core::append(&text, core::text("counted :: function(n int) int {\n    ")) && core::append(&text, core::text(round.body)) &&
+                             core::append(&text, core::text("\n}\n\nmain :: function() (int, int, int) {\n    return counted(0), counted(1), counted(10)\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        const uint32_t rounds = opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::round_less_int32);
+        const uint32_t shorts = opcodes_in(context, text.bytes.data, true, bytecode::opcode_t::round_less_int32_short);
+        const uint32_t plain = opcodes_in(context, text.bytes.data, false, bytecode::opcode_t::round_less_int32) + opcodes_in(context, text.bytes.data, false, bytecode::opcode_t::round_less_int32_short);
+        if (rounds != round.rounds || shorts != round.shorts || plain != 0)
+        {
+            printf("%s: %u rounds and %u by a constant, not %u and %u; %u unoptimized\n", round.name, rounds, shorts, round.rounds, round.shorts, plain);
+        }
+        PYCO_SCRIPT_CHECK(context, rounds == round.rounds && shorts == round.shorts && plain == 0);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, round.name));
+        core::destroy(&text.bytes);
+    }
+}
+
+// How a loop counts (`_recount`): as `for i in 0 ..< n { t += 3 }` was built, or changed in its optimized IR to what no
+// loop of the language's is built as today.
+enum class counting_t : uint32_t
+{
+    as_built,
+    one_first,    // 1 + i
+    by_two,       // i + 2
+    checked,      // `add`, which traps
+    with_its_end, // `<=`
+    read_between, // `t`'s add after `i`'s, and of it
+};
+
+// The first instruction of `opcode`, or the count of them.
+static uint32_t _first_of(const ir::function_t *function, ir::opcode_t opcode)
+{
+    uint32_t instruction = 0;
+    while (instruction < function->instructions.count && function->instructions.data[instruction].opcode != opcode)
+    {
+        instruction++;
+    }
+    return instruction;
+}
+
+static bool _recount(ir::function_t *function, counting_t counting)
+{
+    const uint32_t counter = _first_of(function, ir::opcode_t::wrapping_add);
+    const uint32_t total = _first_of(function, ir::opcode_t::add);
+    if (counter == function->instructions.count || total == function->instructions.count)
+    {
+        return false;
+    }
+    ir::instruction_t &counts = function->instructions.data[counter];
+    ir::value_t *operands = function->operands.data + counts.first_operand;
+    const uint32_t one = function->values.data[operands[1]._value].kind == ir::value_kind_t::constant ? 1 : 0;
+    switch (counting)
+    {
+    case counting_t::as_built:
+        return true;
+    case counting_t::one_first:
+    {
+        const ir::value_t first = operands[one];
+        operands[one] = operands[1 - one];
+        operands[1 - one] = first;
+        return one == 1;
+    }
+    case counting_t::by_two:
+        operands[one] = ir::value_t{function->values.count};
+        return core::push(&function->values, ir::value_row_t{.kind = ir::value_kind_t::constant, .type = ir::TYPE_INT32, .owner = 0, .index = 0, .bits = 2});
+    case counting_t::checked:
+        counts.opcode = ir::opcode_t::add;
+        return true;
+    case counting_t::with_its_end:
+        for (uint32_t instruction = counter + 1; instruction < function->instructions.count; instruction++)
+        {
+            ir::instruction_t &row = function->instructions.data[instruction];
+            if (row.opcode == ir::opcode_t::less && function->operands.data[row.first_operand]._value == counts.first_result)
+            {
+                row.opcode = ir::opcode_t::less_equal;
+                return true;
+            }
+        }
+        return false;
+    case counting_t::read_between:
+    {
+        // `t`'s add leaves the body, whose jump follows it, for the block that counts, after the counter's add and of
+        // what that makes, in its constant's place.
+        ir::instruction_t adds = function->instructions.data[total];
+        if (total + 2 != counter || adds.block == counts.block)
+        {
+            return false;
+        }
+        ir::value_t *summed = function->operands.data + adds.first_operand;
+        summed[function->values.data[summed[1]._value].kind == ir::value_kind_t::constant ? 1 : 0] = ir::value_t{counts.first_result};
+        function->blocks.data[adds.block].instruction_count--;
+        function->blocks.data[counts.block].first_instruction--;
+        function->blocks.data[counts.block].instruction_count++;
+        adds.block = counts.block;
+        function->instructions.data[total] = function->instructions.data[total + 1];
+        function->instructions.data[total + 1] = counts;
+        function->instructions.data[counter] = adds;
+        function->values.data[function->instructions.data[total + 1].first_result].owner = total + 1;
+        function->values.data[adds.first_result].owner = counter;
+        return true;
+    }
+    }
+    return false;
+}
+
+static uint32_t _rows_of(const bytecode::program_t *program, bytecode::opcode_t opcode)
+{
+    uint32_t found = 0;
+    for (uint32_t index = 0; index < bytecode::function_count(program); index++)
+    {
+        const bytecode::function_t function = bytecode::function(program, index);
+        bytecode::instruction_t instruction = {};
+        uint32_t length = 0;
+        for (uint32_t at = 0; at < function.code.count && bytecode::decode(function.code.data, function.code.count, at, &instruction, &length); at += length)
+        {
+            found += instruction.opcode == opcode ? 1 : 0;
+        }
+    }
+    return found;
+}
+
+void a_round_is_told_by_how_its_loop_counts(test::context_t *context)
+{
+    // plans/008-speed 01 L7: what else the row asks for, which every `for` over an `int` has: the counter made by a
+    // wrapped add of 1, its last row before the branch and read by nothing between, and `<`. Each changed alone in the
+    // loop's IR, and the program run on bytecode against the IR.
+    static const char TEXT[] = "counted :: function(n int) int {\n    t := 0\n    for _ in 0 ..< n { t += 3 }\n    return t\n}\n\nmain :: function() (int, int, int) {\n    return counted(0), counted(1), counted(10)\n}\n";
+    struct counted_t
+    {
+        const char *name;
+        counting_t counting;
+        uint32_t rounds;
+    };
+    const counted_t COUNTED[] = {
+        {"as it was built", counting_t::as_built, 1}, {"1 + i", counting_t::one_first, 1}, {"by two", counting_t::by_two, 0}, {"a checked add", counting_t::checked, 0}, {"to its end and with it", counting_t::with_its_end, 0},
+        {"read between the add and the compare", counting_t::read_between, 0},
+    };
+    for (const counted_t &counted : COUNTED)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built));
+        uint32_t index = 0;
+        while (index < built.ir.functions.count && !core::equal(source::text(&built.registry, built.ir.functions.data[index].name), core::text("counted")))
+        {
+            index++;
+        }
+        PYCO_SCRIPT_REQUIRE(context, index < built.ir.functions.count);
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bytecode::verified_program_t program = {};
+        const bool alike = _recount(&built.ir.functions.data[index], counted.counting) && ir::verify(&built.ir, index, &message) == ir::verified_t::held &&
+                           bytecode_runs_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &message, &program);
+        const uint32_t rounds = alike ? _rows_of(bytecode::program(&program), bytecode::opcode_t::round_less_int32) : 0;
+        if (!alike || rounds != counted.rounds)
+        {
+            printf("%s: %s, %u rounds, not %u: %.*s\n", counted.name, alike ? "alike" : "not alike", rounds, counted.rounds, static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, alike && rounds == counted.rounds);
+        bytecode::destroy(&program);
+        core::destroy(&message);
+        destroy(&built);
+    }
+}
+
+void headers_written_again_pass_no_limit(test::context_t *context)
+{
+    // The plain form decides E9912 (AQ136, plans/008-speed 01 L6), so a header is written again only while the
+    // function's words, at most as its bound has them, leave room: under a limit of exactly the plain form's words it
+    // is generated at both levels, with its jump, and with no limit without one.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, _write_looped(&text, "while i < n", ""));
+    uint32_t plain = 0;
+    uint32_t longest = 0;
+    const uint32_t jumps_plain = _jumps_within(context, text.bytes.data, false, 0, &plain);
+    PYCO_SCRIPT_CHECK(context, jumps_plain != UINT32_MAX && plain > 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _jumps_within(context, text.bytes.data, true, 0, &longest), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _jumps_within(context, text.bytes.data, true, plain, &longest), 1u);
+    PYCO_SCRIPT_CHECK(context, longest <= plain);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _jumps_within(context, text.bytes.data, true, plain - 1, &longest), UINT32_MAX);
+    core::destroy(&text.bytes);
+}
+
 // `pressed(seed)`: a loop of three iterations whose body reads a pool constant twice first, then makes `count` values
 // from it, live at once and summed after the last, into what it carries round.
 static bool _write_pressed(core::string_builder_t *out, uint32_t count)

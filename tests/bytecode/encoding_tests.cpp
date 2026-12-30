@@ -38,11 +38,13 @@ static instruction_t _sample(opcode_t opcode)
     case format_t::a_type_constant:
     case format_t::branch_registers:
     case format_t::branch_registers_unless:
+    case format_t::round_registers:
         instruction.a = 9;
         instruction.b = 10;
         instruction.word = 0xFEDCBA98;
         break;
     case format_t::branch_short:
+    case format_t::round_short:
     case format_t::call:
     case format_t::host_call:
         instruction.a = 11;
@@ -390,8 +392,10 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::a_type_constant:
     case format_t::branch_registers:
     case format_t::branch_registers_unless:
+    case format_t::round_registers:
         return {true, true, false, 2, UINT32_MAX};
     case format_t::branch_short:
+    case format_t::round_short:
     case format_t::call:
     case format_t::host_call:
     case format_t::call_function:
@@ -636,6 +640,9 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::branch_less_signed, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "12", "", -1},
         {{.opcode = opcode_t::branch_unless_less_float64, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "12", "", -1},
         {{.opcode = opcode_t::branch_equal_signed_short, .a = 1, .b = 7, .c = 8, .d = 0, .word = 0}, "1", "", -1},
+        // A loop's round (008/01): its counter read and written, then its end, a register's or its own 16 bits.
+        {{.opcode = opcode_t::round_less_int32, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "12", "1", -1},
+        {{.opcode = opcode_t::round_less_int32_short, .a = 1, .b = 7, .c = 8, .d = 0, .word = 0}, "1", "1", -1},
         {{.opcode = opcode_t::branch_true, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
         {{.opcode = opcode_t::branch_false, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
         {{.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},

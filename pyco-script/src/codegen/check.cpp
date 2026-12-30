@@ -142,6 +142,13 @@ namespace pyco_script
                     leader[state->labels.data[label]] = 1;
                 }
             }
+            for (uint32_t rename = 0; rename < state->renames.count; rename++)
+            {
+                if (state->renames.data[rename].label == _NONE)
+                {
+                    leader[state->renames.data[rename].offset] = 1;
+                }
+            }
             for (uint32_t index = 0; index < state->decoded.count; index++)
             {
                 const bytecode::instruction_t &instruction = state->decoded.data[index];
@@ -149,7 +156,7 @@ namespace pyco_script
                 uint32_t length = bytecode::instruction_words(instruction.opcode);
                 bytecode::format_t format = bytecode::opcode_info(instruction.opcode).format;
                 bool control = format == bytecode::format_t::jump || format == bytecode::format_t::branch_registers || format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_short ||
-                               format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::switch_table || format == bytecode::format_t::return_values ||
+                               format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short || format == bytecode::format_t::switch_table || format == bytecode::format_t::return_values ||
                                format == bytecode::format_t::trap || format == bytecode::format_t::trap_message;
                 if (control && at + length < words)
                 {
@@ -287,7 +294,7 @@ namespace pyco_script
                     uint32_t successor_count = 0;
                     const uint32_t *table = nullptr;
                     bool branches = format == bytecode::format_t::branch_registers || format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_bool ||
-                                    format == bytecode::format_t::branch_bool_unless;
+                                    format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short;
                     if (format == bytecode::format_t::switch_table)
                     {
                         table = builder->tables.data + builder->table_directory.data[record.tables_first + last.word];
@@ -313,7 +320,8 @@ namespace pyco_script
                         for (uint32_t rename = state->rename_at.data[last_at]; rename != _NONE && rename < state->renames.count && state->renames.data[rename].at == last_at; rename++)
                         {
                             const _rename_t &row = state->renames.data[rename];
-                            for (uint32_t pair = 0; pair < row.count && state->labels.data[row.label] == target; pair++)
+                            const uint32_t to_offset = row.label == _NONE ? row.offset : state->labels.data[row.label];
+                            for (uint32_t pair = 0; pair < row.count && to_offset == target; pair++)
                             {
                                 const _holding_t &holding = state->rename_pairs.data[row.first + pair];
                                 edge[holding.register_index] = _canonical(state, holding.value);

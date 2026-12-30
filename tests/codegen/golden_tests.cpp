@@ -21,6 +21,264 @@ struct _golden_t
 };
 
 static const _golden_t GOLDENS[] = {
+    {"structs lent in a loop",
+     "pair :: struct { x int, y int }\n\nboth :: struct { one pair, two pair }\n\nlend :: function(&mutable at pair, more int) {\n    at.x += more\n}\n\nheld :: function(n int) int {\n    kept := pair { .x = 1, .y = 2 }\n    rare := pair { .x = 3, .y = 4 }\n    late := pair { .x = 5, .y = 6 }\n    sides := both { .one = pair { .x = 7, .y = 8 }, .two = pair { .x = 9, .y = 10 } }\n    for i in 0 ..< n {\n        lend(&mutable kept, i)\n        for j in 0 ..< i {\n            lend(&mutable sides.two, j)\n            lend(&mutable sides.one, 1)\n        }\n        if i == 3 { lend(&mutable rare, i) }\n        if i == 5 { continue }\n        lend(&mutable late, i)\n    }\n    return kept.x + rare.x + late.x + sides.one.x + sides.two.x\n}\n\nskips :: function(n int) int {\n    first := pair { .x = 1, .y = 2 }\n    last := pair { .x = 3, .y = 4 }\n    i := 0\n    while i < n {\n        i += 1\n        lend(&mutable first, i)\n        if i == 2 { continue }\n        lend(&mutable last, i)\n    }\n    return first.x + last.x\n}\n\nmain :: function() int {\n    return held(8) + skips(4)\n}\n",
+     R"text(record 0: int32, int32
+record 1: record 0, record 0
+struct constant 0: record 0, 01 00 00 00 02 00 00 00
+struct constant 1: record 0, 03 00 00 00 04 00 00 00
+struct constant 2: record 0, 05 00 00 00 06 00 00 00
+struct constant 3: record 1, 07 00 00 00 08 00 00 00 09 00 00 00 0a 00 00 00
+text form 0: scalar, int32
+text form 1: struct pair, record 0: x form 0, y form 0
+callable held: forms 0, 0
+callable lend: forms 1, 0
+callable main: forms 0
+callable skips: forms 0, 0
+function 0 lend (&mutable address, int32) -> (), frame 3
+  slot 0: parameter 0, record 0
+     0  load_through r2, int32 [r0 + 0]
+     2  add_int32 r1, r2, r1
+     3  store_through int32 [r0 + 0], r1
+     5  return_values r0, 0
+function 1 held (int32) -> (int32), frame 6, memory 40
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 0 at 8
+  slot 2: memory, record 0 at 16
+  slot 3: memory, record 1 at 24
+     0  address_of r1, [frame + 0]
+     2  copy_constant r1, struct constant 0
+     4  address_of r1, [frame + 8]
+     6  copy_constant r1, struct constant 1
+     8  address_of r1, [frame + 16]
+    10  copy_constant r1, struct constant 2
+    12  address_of r1, [frame + 24]
+    14  copy_constant r1, struct constant 3
+    16  branch_less_equal_signed_short r0, 0 -> 70
+    18  load_immediate r1, int32 0
+    20  load_immediate r2, int32 1
+    22  step
+    23  address_of r3, [frame + 0]
+    25  move r4, r1
+    26  call 0 lend, r3, 2 in, 0 out
+    28  branch_less_equal_signed_short r1, 0 -> 51
+    30  load_immediate r3, int32 0
+    32  step
+    33  address_of r4, [frame + 24]
+    35  address_field r4, r4 + 8
+    37  move r5, r3
+    38  call 0 lend, r4, 2 in, 0 out
+    40  address_of r4, [frame + 24]
+    42  address_field r4, r4 + 0
+    44  load_immediate r5, int32 1
+    46  call 0 lend, r4, 2 in, 0 out
+    48  wrapping_add_int32 r3, r3, r2
+    49  branch_less_signed r3, r1 -> 32
+    51  branch_not_equal_signed_short r1, 3 -> 58
+    53  address_of r3, [frame + 8]
+    55  move r4, r1
+    56  call 0 lend, r3, 2 in, 0 out
+    58  branch_not_equal_signed_short r1, 5 -> 62
+    60  jump -> 67
+    62  address_of r3, [frame + 16]
+    64  move r4, r1
+    65  call 0 lend, r3, 2 in, 0 out
+    67  wrapping_add_int32 r1, r1, r2
+    68  branch_less_signed r1, r0 -> 22
+    70  load_frame r0, int32 [frame + 0]
+    72  load_frame r1, int32 [frame + 8]
+    74  add_int32 r0, r0, r1
+    75  load_frame r1, int32 [frame + 16]
+    77  add_int32 r0, r0, r1
+    78  load_frame r1, int32 [frame + 24]
+    80  add_int32 r0, r0, r1
+    81  load_frame r1, int32 [frame + 32]
+    83  add_int32 r0, r0, r1
+    84  return_values r0, 1
+function 2 skips (int32) -> (int32), frame 4, memory 16
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 0 at 8
+     0  address_of r1, [frame + 0]
+     2  copy_constant r1, struct constant 0
+     4  address_of r1, [frame + 8]
+     6  copy_constant r1, struct constant 1
+     8  load_immediate r1, int32 0
+    10  branch_less_equal_signed r0, r1 -> 31
+    12  step
+    13  add_immediate_int32 r1, r1, 1
+    15  address_of r2, [frame + 0]
+    17  move r3, r1
+    18  call 0 lend, r2, 2 in, 0 out
+    20  branch_not_equal_signed_short r1, 2 -> 24
+    22  jump -> 10
+    24  address_of r2, [frame + 8]
+    26  move r3, r1
+    27  call 0 lend, r2, 2 in, 0 out
+    29  jump -> 10
+    31  load_frame r0, int32 [frame + 0]
+    33  load_frame r1, int32 [frame + 8]
+    35  add_int32 r0, r0, r1
+    36  return_values r0, 1
+function 3 main () -> (int32), frame 2
+     0  load_immediate r0, int32 8
+     2  call 1 held, r0, 1 in, 1 out
+     4  load_immediate r1, int32 4
+     6  call 2 skips, r1, 1 in, 1 out
+     8  add_int32 r0, r0, r1
+     9  return_values r0, 1
+)text",
+     R"text(record 0: int32, int32
+record 1: record 0, record 0
+struct constant 0: record 0, 01 00 00 00 02 00 00 00
+struct constant 1: record 0, 03 00 00 00 04 00 00 00
+struct constant 2: record 0, 05 00 00 00 06 00 00 00
+struct constant 3: record 1, 07 00 00 00 08 00 00 00 09 00 00 00 0a 00 00 00
+text form 0: scalar, int32
+text form 1: struct pair, record 0: x form 0, y form 0
+callable held: forms 0, 0
+callable lend: forms 1, 0
+callable main: forms 0
+callable skips: forms 0, 0
+function 0 lend (&mutable address, int32) -> (), frame 3
+  slot 0: parameter 0, record 0
+     0  load_through r2, int32 [r0 + 0]
+     2  add_int32 r1, r2, r1
+     3  store_through int32 [r0 + 0], r1
+     5  return_values r0, 0
+function 1 held (int32) -> (int32), frame 9, memory 40
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 0 at 8
+  slot 2: memory, record 0 at 16
+  slot 3: memory, record 1 at 24
+     0  address_of r1, [frame + 0]
+     2  copy_constant r1, struct constant 0
+     4  address_of r1, [frame + 8]
+     6  copy_constant r1, struct constant 1
+     8  address_of r1, [frame + 16]
+    10  copy_constant r1, struct constant 2
+    12  address_of r1, [frame + 24]
+    14  copy_constant r1, struct constant 3
+    16  branch_less_equal_signed_short r0, 0 -> 69
+    18  load_immediate r1, int32 0
+    20  address_of r2, [frame + 0]
+    22  address_of r3, [frame + 24]
+    24  load_immediate r5, int32 1
+    26  address_field r4, r3 + 0
+    28  address_field r3, r3 + 8
+    30  step
+    31  move r6, r2
+    32  move r7, r1
+    33  call 0 lend, r6, 2 in, 0 out
+    35  branch_less_equal_signed_short r1, 0 -> 51
+    37  load_immediate r6, int32 0
+    39  step
+    40  move r7, r3
+    41  move r8, r6
+    42  call 0 lend, r7, 2 in, 0 out
+    44  move r7, r4
+    45  load_immediate r8, int32 1
+    47  call 0 lend, r7, 2 in, 0 out
+    49  round_less_int32 r6, r1 -> 39
+    51  branch_not_equal_signed_short r1, 3 -> 58
+    53  address_of r6, [frame + 8]
+    55  move r7, r1
+    56  call 0 lend, r6, 2 in, 0 out
+    58  branch_not_equal_signed_short r1, 5 -> 62
+    60  jump -> 67
+    62  address_of r6, [frame + 16]
+    64  move r7, r1
+    65  call 0 lend, r6, 2 in, 0 out
+    67  round_less_int32 r1, r0 -> 30
+    69  load_frame r0, int32 [frame + 0]
+    71  load_frame r1, int32 [frame + 8]
+    73  add_int32 r0, r0, r1
+    74  load_frame r1, int32 [frame + 16]
+    76  add_int32 r0, r0, r1
+    77  load_frame r1, int32 [frame + 24]
+    79  add_int32 r0, r0, r1
+    80  load_frame r1, int32 [frame + 32]
+    82  add_int32 r0, r0, r1
+    83  return_values r0, 1
+function 2 skips (int32) -> (int32), frame 5, memory 16
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 0 at 8
+     0  address_of r1, [frame + 0]
+     2  copy_constant r1, struct constant 0
+     4  address_of r1, [frame + 8]
+     6  copy_constant r1, struct constant 1
+     8  load_immediate r1, int32 0
+    10  address_of r2, [frame + 0]
+    12  branch_less_equal_signed r0, r1 -> 32
+    14  step
+    15  add_immediate_int32 r1, r1, 1
+    17  move r3, r2
+    18  move r4, r1
+    19  call 0 lend, r3, 2 in, 0 out
+    21  branch_not_equal_signed_short r1, 2 -> 25
+    23  jump -> 12
+    25  address_of r3, [frame + 8]
+    27  move r4, r1
+    28  call 0 lend, r3, 2 in, 0 out
+    30  branch_less_signed r1, r0 -> 14
+    32  load_frame r0, int32 [frame + 0]
+    34  load_frame r1, int32 [frame + 8]
+    36  add_int32 r0, r0, r1
+    37  return_values r0, 1
+function 3 main () -> (int32), frame 2
+     0  load_immediate r0, int32 8
+     2  call 1 held, r0, 1 in, 1 out
+     4  load_immediate r1, int32 4
+     6  call 2 skips, r1, 1 in, 1 out
+     8  add_int32 r0, r0, r1
+     9  return_values r0, 1
+)text"},
+    {"a while of two tests",
+     "halved :: function(n int) int {\n    left := n\n    turns := 0\n    while left > 1 && turns < 20 {\n        left = left / 2\n        turns += 1\n    }\n    return turns\n}\n\nmain :: function() int {\n    return halved(1000)\n}\n",
+     R"text(text form 0: scalar, int32
+callable halved: forms 0, 0
+callable main: forms 0
+function 0 halved (int32) -> (int32), frame 5
+     0  load_immediate r1, int32 0
+     2  load_immediate r2, int32 20
+     4  load_immediate r3, int32 2
+     6  branch_less_equal_signed_short r0, 1 -> 18
+     8  less_signed r4, r1, r2
+     9  branch_false r4 -> 17
+    11  step
+    12  divide_int32 r0, r0, r3
+    13  add_immediate_int32 r1, r1, 1
+    15  jump -> 6
+    17  return_values r1, 1
+    18  load_immediate r4, bool false
+    20  jump -> 9
+function 1 main () -> (int32), frame 1
+     0  load_immediate r0, int32 1000
+     2  call 0 halved, r0, 1 in, 1 out
+     4  return_values r0, 1
+)text",
+     R"text(text form 0: scalar, int32
+callable halved: forms 0, 0
+callable main: forms 0
+function 0 halved (int32) -> (int32), frame 5
+     0  load_immediate r1, int32 0
+     2  load_immediate r2, int32 20
+     4  load_immediate r3, int32 2
+     6  branch_less_equal_signed_short r0, 1 -> 20
+     8  less_signed r4, r1, r2
+     9  branch_false r4 -> 19
+    11  step
+    12  divide_int32 r0, r0, r3
+    13  add_immediate_int32 r1, r1, 1
+    15  branch_greater_signed_short r0, 1 -> 8
+    17  jump -> 20
+    19  return_values r1, 1
+    20  load_immediate r4, bool false
+    22  jump -> 9
+function 1 main () -> (int32), frame 1
+     0  load_immediate r0, int32 1000
+     2  call 0 halved, r0, 1 in, 1 out
+     4  return_values r0, 1
+)text"},
     {"operations and immediates",
      "compute :: function(a int, b int, c int64) (int, int, int64, int64) {\n    return a + 5, b - a, c * 3000000000, c + 1\n}\n\n"
      "main :: function() (int, int, int64, int64) {\n    return compute(7, 2, 4)\n}\n",
@@ -189,17 +447,16 @@ function 1 main () -> (int32), frame 1
 callable main: forms 0
 callable sum: forms 0, 0
 function 0 sum (int32) -> (int32), frame 4
-     0  branch_less_equal_signed_short r0, 0 -> 14
+     0  branch_less_equal_signed_short r0, 0 -> 13
      2  load_immediate r1, int32 0
      4  load_immediate r2, int32 0
      6  load_immediate r3, int32 1
      8  step
      9  add_int32 r2, r2, r1
-    10  wrapping_add_int32 r1, r1, r3
-    11  branch_less_signed r1, r0 -> 8
-    13  return_values r2, 1
-    14  load_immediate r2, int32 0
-    16  jump -> 13
+    10  round_less_int32 r1, r0 -> 8
+    12  return_values r2, 1
+    13  load_immediate r2, int32 0
+    15  jump -> 12
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 sum, r0, 1 in, 1 out
@@ -305,8 +562,8 @@ function 1 main () -> (int32), frame 1
 callable find: forms 0, 0
 callable main: forms 0
 function 0 find (int32) -> (int32), frame 6
-  table 0: from 0, default 0, entries 0 5
-     0  branch_less_equal_signed_short r0, 0 -> 38
+  table 0: from 0, default 0, entries 0 4
+     0  branch_less_equal_signed_short r0, 0 -> 37
      2  load_immediate r1, int32 0
      4  load_immediate r2, int32 0
      6  load_immediate r3, int32 0
@@ -323,13 +580,12 @@ function 0 find (int32) -> (int32), frame 6
     25  load_immediate r5, uint32 0
     27  add_immediate_int32 r3, r3, 100
     29  jump_table r5, table 0
-    31  wrapping_add_int32 r1, r1, r4
-    32  branch_less_signed r1, r0 -> 10
-    34  jump -> 37
-    36  return_values r2, 1
-    37  return_values r3, 1
-    38  load_immediate r3, int32 0
-    40  jump -> 37
+    31  round_less_int32 r1, r0 -> 10
+    33  jump -> 36
+    35  return_values r2, 1
+    36  return_values r3, 1
+    37  load_immediate r3, int32 0
+    39  jump -> 36
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 find, r0, 1 in, 1 out

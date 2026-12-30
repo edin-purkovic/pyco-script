@@ -104,7 +104,8 @@ namespace pyco_script
 
         // A constant loaded into a register of its own: before the one use it serves, or, hoisted, on the edges
         // entering a loop's header from outside it, for every use of the constant in that loop (R2, AQ4). A memory
-        // slot's reference is loaded as a constant is, right before its use; a parameter's address is no load at all.
+        // slot's reference, and a field's, is loaded as a constant is, right before its use, or hoisted where every
+        // round uses it (plans/008-speed 01 B); a parameter's address is no load at all.
         struct _load_t
         {
             uint32_t constant; // the IR constant value; for an address, its access; for a constant's, its bytecode index
@@ -112,7 +113,10 @@ namespace pyco_script
             uint32_t use;      // the instruction it is loaded for, when not hoisted
             _load_kind_t kind;
             uint32_t slot; // the IR slot an address's is
-            uint32_t base; // for an address in a constant read in place, the load of the constant's own; or _NONE
+            // For an address, the load that holds the address its path begins at: a constant's own, or, hoisted, its
+            // slot's, or that of the field made last of the slot's (`_share_addresses`); or _NONE, where it begins at a
+            // parameter's address or makes its slot's own in its register.
+            uint32_t base;
         };
 
         // An emitted instruction's note for the check: the registers it reads, with the IR value each must hold, and
@@ -160,11 +164,13 @@ namespace pyco_script
 
         // The renames of a control edge whose arguments share their parameters' registers, so no instruction moves
         // them: on the transfer from the emitted instruction at `at` to the label's offset, each register's holding
-        // becomes its parameter (AQ3).
+        // becomes its parameter (AQ3). On the way into a header's rows written again (`_turned`), which have no label,
+        // `label` is _NONE and `offset` where they begin.
         struct _rename_t
         {
             uint32_t at;
             uint32_t label;
+            uint32_t offset;
             uint32_t first; // in `rename_pairs`
             uint32_t count;
         };
@@ -309,6 +315,24 @@ namespace pyco_script
             // Loads, each a value past the IR's.
             core::array_t<_load_t> loads;
             core::hash_map_t<uint64_t, uint32_t> hoisted; // (constant, loop) to its load
+            // The addresses hoisted (plans/008-speed 01 B): a path's number, a slot's own by its bytecode slot or its
+            // constant and a field's by its struct's number and its index; and which blocks every round of their
+            // innermost loop passes, worked out from which blocks and loops come back to a loop's header, and how far
+            // an edge of a loop has reached over the blocks after it.
+            core::hash_map_t<uint64_t, uint32_t> path_numbers;
+            core::array_t<uint8_t> comes_back;
+            core::array_t<uint8_t> loop_comes_back;
+            core::array_t<uint8_t> every_round;
+            core::array_t<uint32_t> reached_over;
+            // A loop is written for its rounds (plans/008-speed 01) in the optimized form alone: an address taken in
+            // every round once before it, a counted round in one row, and a jump back to a header that ends in a
+            // branch as that header's rows again. Every limit is the plain form's (AQ136), and a constant is worked
+            // out at O0, so neither counts by them. The words that headers written again may still take, so that no
+            // function passes E9912's that would not without them; and each block's words where it may be one, or 0.
+            bool shapes_loops;
+            uint64_t words_left;
+            core::array_t<uint32_t> again_words;
+            uint32_t round; // the add of the block being emitted that its terminator's round takes in, or _NONE (008/01 C1)
             core::array_t<uint32_t> loop_loads;           // a loop's first hoisted load, linked by `next_loop_load`
             core::array_t<uint32_t> next_loop_load;
             // Live ranges, for the IR's values and then the loads', from one backward pass over the layout (R15).

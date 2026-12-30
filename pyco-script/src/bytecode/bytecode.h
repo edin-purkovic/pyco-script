@@ -183,6 +183,8 @@ namespace pyco_script
             branch_short,            // a read; b and c a 16-bit immediate, b its low byte; the second word an offset
             branch_bool,             // a read, a bool; the second word an offset, taken when it is true
             branch_bool_unless,      // a read, a bool; the second word an offset, taken when it is false
+            round_registers,         // a read and written, b read; the second word a `step`'s offset (008/01 C1)
+            round_short,             // a read and written; b and c a 16-bit immediate; the second word as above
             jump,                    // the second word an offset
             switch_table,            // a read, the selector; the second word a jump table's index
             call,                    // a the window's start; b arguments, c results; the second word a function
@@ -930,8 +932,10 @@ namespace pyco_script
             case format_t::a_type_constant:
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
+            case format_t::round_registers:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::branch_short:
+            case format_t::round_short:
             case format_t::call:
             case format_t::host_call:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};

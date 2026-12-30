@@ -275,6 +275,87 @@ namespace pyco_script
             return true;
         }
 
+        // The loop an edge from `block` to `target` stays in, or _NONE: the target's innermost, or, where the target
+        // heads that one and the edge enters it, the loop around it. `comes_back` is whether what it goes to comes back
+        // to that loop's header without leaving it: the header itself, a block that does, or an inner loop that does.
+        static uint32_t _edge_loop(const _function_state_t *state, uint32_t block, uint32_t target, bool *comes_back)
+        {
+            uint32_t loop = state->innermost_loop.data[target];
+            bool heads = loop != _NONE && state->header_loop.data[target] == loop;
+            if (heads && state->rank.data[block] < state->rank.data[target])
+            {
+                *comes_back = state->loop_comes_back.data[loop] != 0;
+                return state->innermost_loop.data[state->function->blocks.count + loop];
+            }
+            *comes_back = heads || state->comes_back.data[target] != 0;
+            return loop;
+        }
+
+        // The blocks that every round of their innermost loop passes: no way from the loop's header back to it goes
+        // around one. A loop's blocks are contiguous in the layout and only a back edge goes backward, so a way around
+        // a block jumps over its place, by an edge that stays in its loop and comes back; and a round that ends before
+        // it, at a `continue`, doesn't pass it either. So each loop keeps how far such an edge reached, in one pass,
+        // after one from the last block to the first that finds what comes back.
+        static bool _rounds(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t blocks = function->blocks.count;
+            uint32_t regions = function->regions.count;
+            if (!_fill(&state->comes_back, blocks, uint8_t{0}) || !_fill(&state->loop_comes_back, regions, uint8_t{0}) || !_fill(&state->every_round, blocks, uint8_t{0}) || !_fill(&state->reached_over, regions, uint32_t{0}))
+            {
+                return false;
+            }
+            for (uint32_t place = state->order.count; place > 0; place--)
+            {
+                uint32_t block = state->order.data[place - 1];
+                uint32_t innermost = state->innermost_loop.data[block];
+                const ir::instruction_t &terminator = _instruction(state, _terminator(state, block));
+                for (uint32_t edge = 0; edge < terminator.edge_count && innermost != _NONE; edge++)
+                {
+                    bool comes_back = false;
+                    uint32_t loop = _edge_loop(state, block, function->edges.data[terminator.first_edge + edge].target, &comes_back);
+                    if (loop == innermost)
+                    {
+                        state->comes_back.data[block] = state->comes_back.data[block] | (comes_back ? 1 : 0);
+                        continue;
+                    }
+                    // It leaves the block's loop, and each around that one until the loop it stays in.
+                    uint32_t left = innermost;
+                    while (left != _NONE && state->innermost_loop.data[blocks + left] != loop)
+                    {
+                        left = state->innermost_loop.data[blocks + left];
+                    }
+                    if (left != _NONE && comes_back)
+                    {
+                        state->loop_comes_back.data[left] = 1;
+                    }
+                }
+            }
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                uint32_t block = state->order.data[place];
+                uint32_t innermost = state->innermost_loop.data[block];
+                if (innermost == _NONE)
+                {
+                    continue; // an edge from outside every loop enters one at its header, before all its blocks
+                }
+                state->every_round.data[block] = state->comes_back.data[block] != 0 && state->reached_over.data[innermost] <= place;
+                const ir::instruction_t &terminator = _instruction(state, _terminator(state, block));
+                for (uint32_t edge = 0; edge < terminator.edge_count; edge++)
+                {
+                    uint32_t target = function->edges.data[terminator.first_edge + edge].target;
+                    bool comes_back = false;
+                    uint32_t loop = _edge_loop(state, block, target, &comes_back);
+                    if (loop != _NONE && comes_back)
+                    {
+                        uint32_t to = state->rank.data[target] <= place ? UINT32_MAX : state->rank.data[target];
+                        state->reached_over.data[loop] = state->reached_over.data[loop] > to ? state->reached_over.data[loop] : to;
+                    }
+                }
+            }
+            return true;
+        }
+
         // ---- frame slots (plans/005-data 01 R19) --------------------------------------------------------------------
 
         static bool _is_memory_slot(const ir::function_t *function, uint32_t slot)
@@ -922,6 +1003,20 @@ namespace pyco_script
 
         // ---- the plan of each operand -------------------------------------------------------------------------------
 
+        // The loop before which an instruction's loads are hoisted, or _NONE: its block's outermost, where the first
+        // allocation hoists and an edge from outside enters that loop to load them on.
+        static uint32_t _hoisting_loop(const _function_state_t *state, uint32_t block)
+        {
+            uint32_t loop = state->hoisting ? state->outermost_loop.data[block] : _NONE;
+            return loop != _NONE && state->rank.data[state->function->regions.data[loop].header] != 0 ? loop : _NONE;
+        }
+
+        // A constant's hoisted load's key among `hoisted`'s: an IR constant's, or a program constant's place's.
+        static uint64_t _load_key(uint32_t constant, _load_kind_t kind, uint32_t loop)
+        {
+            return (kind == _load_kind_t::constant_address ? uint64_t{1} << 63 : 0) | static_cast<uint64_t>(constant) << 32 | loop;
+        }
+
         // A register of its own for a constant an instruction reads, in `load`: hoisted before its outermost loop when
         // the first allocation hoists (R2, AQ4) and that loop is entered from outside, else loaded right before the
         // instruction. A program constant's reference (`kind` constant_address, R41) is hoisted the same way, under
@@ -929,15 +1024,11 @@ namespace pyco_script
         [[nodiscard]] static bool _load(_function_state_t *state, uint32_t constant, uint32_t instruction, uint32_t *load, _load_kind_t kind = _load_kind_t::constant)
         {
             uint32_t block = _instruction(state, instruction).block;
-            uint32_t loop = state->hoisting ? state->outermost_loop.data[block] : _NONE;
-            if (loop != _NONE && state->rank.data[state->function->regions.data[loop].header] == 0)
-            {
-                loop = _NONE; // a loop the entry heads has no edge from outside to load it on
-            }
+            uint32_t loop = _hoisting_loop(state, block);
             uint32_t values = state->function->values.count;
             if (loop != _NONE)
             {
-                uint64_t key = (kind == _load_kind_t::constant_address ? uint64_t{1} << 63 : 0) | static_cast<uint64_t>(constant) << 32 | loop;
+                uint64_t key = _load_key(constant, kind, loop);
                 if (const uint32_t *found = core::find(&state->hoisted, key))
                 {
                     *load = *found;
@@ -961,6 +1052,134 @@ namespace pyco_script
             return true;
         }
 
+        // A slot's own key among `path_numbers`': its constant's, or its bytecode slot's.
+        static uint64_t _root_key(const _function_state_t *state, uint32_t slot)
+        {
+            uint32_t constant = state->slot_constant.data[slot];
+            return uint64_t{1} << 63 | (constant != _NONE ? uint64_t{1} << 62 | constant : state->slot_bytecode.data[slot]);
+        }
+
+        // The number of an access's path, for `hoisted`'s keys, _NONE where its address may change in a loop, an
+        // element's or a span's, or is a register's from the entry on, a parameter's own: by its bytecode slot, which
+        // slots that share a place share, or its constant, then a field at a time. With `make` false, _NONE for a path
+        // that has no number.
+        [[nodiscard]] static bool _path_number(_function_state_t *state, const ir::access_t &access, bool make, uint32_t *number)
+        {
+            const ir::function_t *function = state->function;
+            *number = _NONE;
+            uint32_t constant = state->slot_constant.data[access.slot];
+            bool memory = _is_memory_slot(function, access.slot);
+            if (function->slots.data[access.slot].kind == ir::slot_kind_t::element || (access.index_count == 0 && (constant != _NONE || !memory)))
+            {
+                return true;
+            }
+            uint64_t key = _root_key(state, access.slot);
+            for (uint32_t level = 0; level <= access.index_count; level++)
+            {
+                const uint32_t *found = core::find(&state->path_numbers, key);
+                uint32_t held = found != nullptr ? *found : state->path_numbers.count;
+                if (found == nullptr && !make)
+                {
+                    return true;
+                }
+                if (found == nullptr && !core::insert(&state->path_numbers, key, held))
+                {
+                    return false;
+                }
+                if (level == access.index_count)
+                {
+                    *number = held;
+                    return true;
+                }
+                key = uint64_t{held} << 32 | function->path.data[access.first_index + level];
+            }
+            return true;
+        }
+
+        static uint64_t _path_key(uint32_t number, uint32_t loop)
+        {
+            return uint64_t{1} << 62 | uint64_t{number} << 32 | loop;
+        }
+
+        // The addresses hoisted before a loop (plans/008-speed 01 B): each that a block takes which every round of its
+        // innermost loop passes, so one that only an arm of an `if` or a `match` takes is loaded in that arm, unless
+        // another block's is the same.
+        static bool _hoist_addresses(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            core::clear(&state->path_numbers);
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                uint32_t block = state->order.data[place];
+                uint32_t loop = state->shapes_loops ? _hoisting_loop(state, block) : _NONE;
+                const ir::block_t &row = function->blocks.data[block];
+                for (uint32_t index = 0; index < row.instruction_count && loop != _NONE && state->every_round.data[block] != 0; index++)
+                {
+                    uint32_t instruction = row.first_instruction + index;
+                    const ir::instruction_t &taking = _instruction(state, instruction);
+                    if (state->dropped.data[instruction] || !_takes_references(ir::operation_info(taking.opcode).form))
+                    {
+                        continue;
+                    }
+                    for (uint32_t access = taking.first_access; access < taking.first_access + taking.access_count; access++)
+                    {
+                        uint32_t number = _NONE;
+                        if (!_path_number(state, function->accesses.data[access], true, &number))
+                        {
+                            return false;
+                        }
+                        if (number == _NONE || core::find(&state->hoisted, _path_key(number, loop)) != nullptr)
+                        {
+                            continue;
+                        }
+                        uint32_t load = function->values.count + state->loads.count;
+                        if (!core::push(&state->loads, _load_t{.constant = access, .loop = loop, .use = _NONE, .kind = _load_kind_t::address, .slot = function->accesses.data[access].slot, .base = _NONE}) ||
+                            !core::insert(&state->hoisted, _path_key(number, loop), load))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        // One slot's hoisted addresses before one loop share the slot's own (plans/008-speed 01 L12): the load of the
+        // slot's address, or of a constant's place, where the loop has it, or else the first of the fields', in whose
+        // register the slot's address stands until the others are made from it. So an entry of the loop takes one row
+        // for each slot and one for each field, and no register more.
+        [[nodiscard]] static bool _share_addresses(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            for (uint32_t load = 0; load < state->loads.count; load++)
+            {
+                _load_t *row = &state->loads.data[load];
+                if (row->kind != _load_kind_t::address || row->loop == _NONE || function->accesses.data[row->constant].index_count == 0)
+                {
+                    continue;
+                }
+                uint32_t constant = state->slot_constant.data[row->slot];
+                if (constant == _NONE && !_is_memory_slot(function, row->slot))
+                {
+                    continue; // a parameter's address is in a register from the entry on
+                }
+                const uint32_t *place = constant == _NONE ? nullptr : core::find(&state->hoisted, _load_key(constant, _load_kind_t::constant_address, row->loop));
+                const uint32_t *root = core::find(&state->path_numbers, _root_key(state, row->slot));
+                PYCO_SCRIPT_ASSERT(root != nullptr, "a hoisted path's slot has its number");
+                const uint64_t key = _path_key(*root, row->loop);
+                const uint32_t *shared = place != nullptr ? place : core::find(&state->hoisted, key);
+                if (shared != nullptr)
+                {
+                    row->base = *shared;
+                }
+                else if (!core::insert(&state->hoisted, key, function->values.count + load))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // An instruction's accesses' feeds: a memory slot's reference loaded right before it, when its operation takes
         // references, or a parameter's or result's address, or a constant's read in place, which a load of a scalar in
         // it reads through too.
@@ -974,6 +1193,18 @@ namespace pyco_script
             {
                 const ir::access_t &taken = function->accesses.data[row.first_access + access];
                 uint32_t slot = taken.slot;
+                uint32_t loop = references ? _hoisting_loop(state, row.block) : _NONE;
+                uint32_t number = _NONE;
+                if (loop != _NONE && !_path_number(state, taken, false, &number))
+                {
+                    return false;
+                }
+                const uint32_t *held = number == _NONE ? nullptr : core::find(&state->hoisted, _path_key(number, loop));
+                if (held != nullptr)
+                {
+                    state->access_feeds.data[row.first_access + access] = *held;
+                    continue;
+                }
                 if (state->slot_constant.data[slot] != _NONE)
                 {
                     // A constant read in place (R41): its read-only reference, hoisted as a constant is; for a field's
@@ -1092,6 +1323,10 @@ namespace pyco_script
                 {
                     return false;
                 }
+            }
+            if (!_hoist_addresses(state))
+            {
+                return false;
             }
             for (uint32_t place = 0; place < state->order.count; place++)
             {
@@ -1287,7 +1522,7 @@ namespace pyco_script
                 }
             }
             // Each loop's hoisted loads, linked under it for the edges entering it.
-            if (!_fill(&state->loop_loads, function->regions.count, _NONE) || !_fill(&state->next_loop_load, state->loads.count, _NONE))
+            if (!_share_addresses(state) || !_fill(&state->loop_loads, function->regions.count, _NONE) || !_fill(&state->next_loop_load, state->loads.count, _NONE))
             {
                 return false;
             }
@@ -2453,7 +2688,7 @@ namespace pyco_script
             {
                 return false;
             }
-            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_constants_in_place(state) || !_frame_slots(state))
+            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_rounds(state) || !_constants_in_place(state) || !_frame_slots(state))
             {
                 return false;
             }

@@ -22,7 +22,7 @@ interface_make 1 0 0 shapes  # 006/02: `_make_interface` holds the value's block
 interface_make_scalar 1 0 0 shapes  # the same of a scalar
 function_make_captures 0 0 0 sorted_by  # 006/05-3's sorted_by_captured: made once, outside the loop, as function_make's
 return_values 0 1 0 batches,boundary,counted,entries,fib,hosted,matrices,shapes,sorted,sorted_by,states,tak
-step 0 1 0 arrays,baked,built,collatz,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,words
+step 0 1 0 arrays,baked,built,collatz,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,totals,words
 
 # The jump, the move and the conditional branches, every one of the primary page's.
 branch_equal 0 0 0 -
@@ -37,7 +37,7 @@ branch_greater_signed_short 0 0 0 sorted
 branch_greater_unsigned_short 0 0 0 -
 branch_less_equal_float32 0 0 0 -
 branch_less_equal_float64 0 0 0 -
-branch_less_equal_signed 0 0 0 primes,sorted,tak
+branch_less_equal_signed 0 0 0 primes,sorted,tak,totals
 branch_less_equal_signed_short 0 0 0 states,words
 branch_less_equal_unsigned 0 0 0 -
 branch_less_equal_unsigned_short 0 0 0 -
@@ -58,42 +58,42 @@ branch_unless_less_equal_float64 0 0 0 -
 branch_unless_less_float32 0 0 0 -
 branch_unless_less_float64 0 0 0 -
 jump 0 0 0 built,collatz,mandelbrot,shapes,sorted,states,words
-move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by,states,tak
+move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by,states,tak,totals
 
 # A loop's round (008/01-3), first held there by its own figures: the add, the compare and the `step` it goes past, 22
 # instructions and 20 against a constant, where the three rows took 31; its one stack access is the budget's, `step`'s.
-round_less_int32 0 1 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,states,words
-round_less_int32_short 0 1 0 arrays,baked,matrices,nbody,particles,shapes,states
+round_less_int32 0 1 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,states,totals,words
+round_less_int32_short 0 1 0 arrays,baked,matrices,nbody,particles,shapes,states,totals
 
 # Every other row a kernel's inner loop runs: scalar arithmetic, conversions, arrays, records, frames.
 add_float64 0 0 0 mandelbrot
-add_immediate_int32 0 0 0 collatz,counted,hosted,mandelbrot,primes,shapes,sorted,states,words
+add_immediate_int32 0 0 0 collatz,constants,counted,hosted,mandelbrot,primes,shapes,sorted,states,totals,words
 add_immediate_int64 0 0 0 collatz
-add_int32 0 0 0 arrays,batches,boundary,constants,counted,entries,fib,hosted,loops,states
+add_int32 0 0 0 arrays,batches,boundary,constants,counted,entries,fib,hosted,loops,states,totals
 add_int64 0 0 0 loops
 address_field 0 0 0 entries,nbody,particles,states
 address_of 0 0 0 batches,counted,shapes,states
 array_element 0 0 0 hosted,shapes,sorted,sorted_by,states,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
 array_element_mutable 1 0 0 nbody,particles,shapes  # adrp 0 since 1a6e633 (1d), better, held
-array_load 0 0 0 arrays,sorted  # 008/01-2: 1 0 0 before
+array_load 0 0 0 arrays,sorted,totals  # 008/01-2: 1 0 0 before
 array_load_record 1 0 0 matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 5 3 1 before
-array_push 1 0 0 arrays,sorted,sorted_by  # 008/01-2: 4 3 0 before
+array_push 1 0 0 arrays,sorted,sorted_by,totals  # 008/01-2: 4 3 0 before
 array_push_record 1 0 0 built,matrices,nbody,particles,shapes,sorted,sorted_by,states  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 3 2 1 before
 array_store 1 0 0 arrays  # 008/01-2: 4 1 0 before
 bit_and 0 0 0 baked,constants,hash,sorted_by
 bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles
-bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,words
+bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,totals,words
 constant_address 0 0 0 counted,entries
 convert_checked_signed_to_uint32 0 0 0 baked,built,hash,sorted,sorted_by,states
 convert_signed_to_float32 0 0 0 matrices,nbody,particles,shapes
 copy 3 0 1 nbody,particles,states        # since 1a6e633 (1d): stack 0 (better, held), adrp 1
-copy_constant 3 0 0 batches,built,constants,matrices,states
+copy_constant 3 0 0 batches,built,matrices,states
 divide_int64 0 0 0 collatz
 fixed_load 0 0 0 arrays,baked  # 008/01-2: 1 0 0 before
 fixed_store 0 0 0 arrays,baked  # 008/01-2: 3 1 0 before
 less_equal_float64 0 0 0 mandelbrot
 less_signed 0 0 0 sorted
-load_frame 0 0 0 built,constants,states,words
+load_frame 0 0 0 built,states,words
 load_immediate 0 0 0 boundary,built,counted,hosted,mandelbrot,matrices,shapes,sorted,sorted_by,states,words
 load_through 0 0 0 batches,entries,hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states
 multiply_float32 0 0 0 batches,matrices,nbody,particles,shapes
@@ -102,7 +102,7 @@ multiply_int32 0 0 0 built,loops,primes,sorted,states,words
 multiply_int64 0 0 0 collatz,sorted_by
 remainder_int32 0 0 0 arrays,built,hosted,loops,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,words
 remainder_int64 0 0 0 collatz
-store_frame 0 0 0 constants,hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states  # 008/01-2: 2 1 0 before
+store_frame 0 0 0 hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states  # 008/01-2: 2 1 0 before
 string_length 0 0 0 built,counted,entries
 subtract_float32 0 0 0 matrices,particles
 subtract_float64 0 0 0 mandelbrot
@@ -110,7 +110,7 @@ subtract_immediate_int32 0 0 0 fib,sorted,states,tak
 wrapping_add_int32 0 0 0 sorted_by
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
-wrapping_multiply_uint32 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,words
+wrapping_multiply_uint32 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,totals,words
 release 2 0 1 built,hosted                                  # 007/07-8: as `zero`, its record's one count let go of or walked, each out of line, then 008/01-2: adrp 1, the dispatch table's base rebuilt, two instructions, where `call` runs 7 fewer
 zero 2 0 0 matrices,nbody,particles,shapes,sorted,sorted_by,states
 
@@ -150,10 +150,10 @@ left_out string_append counted,words                      # its handler holds th
 # `_execute`'s figures, since the table held no dd85112 figure of it, or left out with its reason.
 add_float32 0 0 0 batches,entries,nbody,shapes  # leaf code, first held at 12-1
 array_length 0 0 0 sorted                                 # leaf code, first held at 12-1
-convert_checked_unsigned_to_int32 0 0 0 baked,sorted,sorted_by  # leaf code, first held at 12-1
+convert_checked_unsigned_to_int32 0 0 0 baked,sorted,sorted_by,totals  # leaf code, first held at 12-1
 divide_float32 0 0 0 batches,nbody                                # leaf code, first held at 12-1
 divide_int32 0 0 0 nbody                                  # leaf code, first held at 12-1
-shift_right_uint32 0 0 0 baked,sorted,sorted_by  # leaf code, first held at 12-1
+shift_right_uint32 0 0 0 baked,sorted,sorted_by,totals  # leaf code, first held at 12-1
 sqrt_float32 0 0 0 nbody                                  # leaf code, first held at 12-1
 string_byte 0 0 0 words                                   # leaf code, first held at 12-1
 wrapping_add_uint32 0 0 0 baked,sorted,sorted_by  # leaf code, first held at 12-1

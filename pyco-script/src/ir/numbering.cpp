@@ -17,8 +17,8 @@
 //   so a reading one before it may stand for it, bound for writing from the start.
 // - **Not out of a loop.** What a loop's rows made isn't kept for a row past the loop: the loop would hold a register
 //   for it, and give the row back as a move in every round.
-// - **Not past the registers** (M7, S7). A value kept for a later row lives until then. Where more than `_LIVE` would
-//   live at once, each row that a value was kept over that place for works it out again.
+// - **Not past the registers** (M7, S7). A value kept for a later row lives until then. Where more than
+//   `REGISTERS_LIVE` would live at once, each row that a value was kept over that place for works it out again.
 //
 // Nothing recurses: the blocks that have one way in are walked as a tree with an explicit stack.
 
@@ -31,10 +31,6 @@ namespace pyco_script
         // How much is known of memory in a block at once.
         constexpr uint32_t _FACTS = 64;
         constexpr uint32_t _FACT_OPERANDS = 2;
-
-        // How many values may live at one place, of the 254 that a frame's registers hold: the constants a loop has
-        // loaded before it, an address and a call's window take registers too.
-        constexpr uint32_t _LIVE = 192;
 
         // What a row that reads memory gave, or where the element it bound stands.
         struct _fact_t
@@ -600,126 +596,21 @@ namespace pyco_script
             return !pass->refused;
         }
 
-        // Each region's last row where it is a loop, or 0, and how many regions are around it.
-        struct _regions_t
-        {
-            core::array_t<uint32_t> loop_ends;
-            core::array_t<uint32_t> depth;
-        };
-
-        // The last row that a value made in `made` lives to for a use at `row` of `block`: the use itself, or the end
-        // of the outermost loop that holds the use and not the value.
-        static uint32_t _lives_to(const function_t *function, const _regions_t &regions, uint32_t made, uint32_t block, uint32_t row)
-        {
-            uint32_t last = row;
-            uint32_t region = function->blocks.data[block].region;
-            uint32_t around = function->blocks.data[made].region;
-            while (region != around)
-            {
-                if (regions.depth.data[region] < regions.depth.data[around])
-                {
-                    around = function->regions.data[around].parent;
-                    continue;
-                }
-                last = regions.loop_ends.data[region] > last ? regions.loop_ends.data[region] : last;
-                region = function->regions.data[region].parent;
-            }
-            return last;
-        }
-
-        static uint32_t _made_in(const function_t *function, uint32_t value)
-        {
-            const value_row_t &row = function->values.data[value];
-            return row.kind == value_kind_t::result ? function->instructions.data[row.owner].block : row.owner;
-        }
-
-        // The row a value lives from: its own, or its block's first.
-        static uint32_t _made_at(const function_t *function, uint32_t value)
-        {
-            const value_row_t &row = function->values.data[value];
-            return row.kind == value_kind_t::result ? row.owner : function->blocks.data[row.owner].first_instruction;
-        }
-
-        // A use of a value at a row, by what stands for it now.
-        static void _uses(const _numbering_t *pass, const _regions_t &regions, value_t given, uint32_t block, uint32_t row, core::array_t<uint32_t> *last)
-        {
-            const uint32_t value = _numbered(pass, given._value);
-            if (pass->function->values.data[value].kind != value_kind_t::constant)
-            {
-                const uint32_t to = _lives_to(pass->function, regions, _made_in(pass->function, value), block, row);
-                last->data[value] = to > last->data[value] ? to : last->data[value];
-            }
-        }
-
-        // Works out again what is kept over a place where more values than `_LIVE` would live. How many live at a row
-        // is counted by each value's first and last, so one that is dead between counts too: an upper bound, and
-        // linear.
+        // Works out again what is kept over a place where more values than REGISTERS_LIVE would live.
         static bool _spare_registers(_numbering_t *pass)
         {
             const function_t *function = pass->function;
             const _rewrite_t *rewrite = pass->rewrite;
             const allocator_t *allocator = rewrite->becomes.allocator;
             const uint32_t rows = function->instructions.count;
-            _regions_t regions = {.loop_ends = {.allocator = allocator}, .depth = {.allocator = allocator}};
-            core::array_t<uint32_t> last = {.allocator = allocator}; // each value's last use, or 0
-            core::array_t<uint32_t> live = {.allocator = allocator}; // how many live at a row, and then how many rows up to it have too many
-            bool kept = _fill(&regions.loop_ends, function->regions.count, 0u) && _fill(&regions.depth, function->regions.count, 0u) && _fill(&last, function->values.count, 0u) && _fill(&live, rows + 2, 0u);
-            // Each region comes after its parent (R2): the depths from the first on, a block's last row in its own
-            // region, and what is in a region in its parent from the last back.
-            for (uint32_t region = 1; region < function->regions.count && kept; region++)
-            {
-                regions.depth.data[region] = regions.depth.data[function->regions.data[region].parent] + 1;
-            }
-            for (uint32_t block = 0; block < function->blocks.count && kept; block++)
-            {
-                uint32_t *end = &regions.loop_ends.data[function->blocks.data[block].region];
-                *end = _terminator(function, block) > *end ? _terminator(function, block) : *end;
-            }
-            for (uint32_t region = function->regions.count; region > 1 && kept; region--)
-            {
-                uint32_t *end = &regions.loop_ends.data[function->regions.data[region - 1].parent];
-                *end = regions.loop_ends.data[region - 1] > *end ? regions.loop_ends.data[region - 1] : *end;
-            }
-            for (uint32_t region = 0; region < function->regions.count && kept; region++)
-            {
-                regions.loop_ends.data[region] = function->regions.data[region].kind == region_kind_t::loop ? regions.loop_ends.data[region] : 0;
-            }
-            for (uint32_t instruction = 0; instruction < rows && kept; instruction++)
-            {
-                const instruction_t &row = function->instructions.data[instruction];
-                if (rewrite->removed.data[instruction] != 0)
-                {
-                    continue;
-                }
-                for (uint32_t operand = row.first_operand; operand < row.first_operand + row.operand_count; operand++)
-                {
-                    _uses(pass, regions, function->operands.data[operand], row.block, instruction, &last);
-                }
-                for (uint32_t edge = row.first_edge; edge < row.first_edge + row.edge_count; edge++)
-                {
-                    const edge_t &way = function->edges.data[edge];
-                    for (uint32_t argument = way.first_argument; argument < way.first_argument + way.argument_count; argument++)
-                    {
-                        _uses(pass, regions, function->arguments.data[argument], row.block, instruction, &last);
-                    }
-                }
-            }
-            for (uint32_t value = 1; value < function->values.count && kept; value++)
-            {
-                const uint32_t from = function->values.data[value].kind == value_kind_t::constant ? UINT32_MAX : _made_at(function, value);
-                if (from != UINT32_MAX && last.data[value] > from)
-                {
-                    live.data[from + 1]++;
-                    live.data[last.data[value] + 1]--;
-                }
-            }
-            uint32_t now = 0;
+            _living_t living = {.loop_ends = {.allocator = allocator}, .depth = {.allocator = allocator}, .rows = {.allocator = allocator}};
+            bool kept = _read_living(function, rewrite, &living);
+            // How many rows up to each have too many.
             uint32_t crowded = 0;
             for (uint32_t instruction = 0; instruction <= rows && kept; instruction++)
             {
-                now += live.data[instruction];
-                crowded += now > _LIVE ? 1 : 0;
-                live.data[instruction] = crowded;
+                crowded += living.rows.data[instruction] > REGISTERS_LIVE ? 1 : 0;
+                living.rows.data[instruction] = crowded;
             }
             for (uint32_t instruction = 0; instruction < rows && kept && crowded > 0; instruction++)
             {
@@ -729,7 +620,7 @@ namespace pyco_script
                     continue;
                 }
                 const uint32_t from = _made_at(function, _numbered(pass, row.first_result));
-                if (from < instruction && live.data[instruction] == live.data[from])
+                if (from < instruction && living.rows.data[instruction] == living.rows.data[from])
                 {
                     continue;
                 }
@@ -739,10 +630,7 @@ namespace pyco_script
                     pass->rewrite->becomes.data[result] = {.value = result, .constant = false, .bits = 0};
                 }
             }
-            core::destroy(&regions.loop_ends);
-            core::destroy(&regions.depth);
-            core::destroy(&last);
-            core::destroy(&live);
+            _destroy(&living);
             return kept;
         }
 

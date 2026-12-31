@@ -156,6 +156,7 @@ The note of a stage that measures sets the three side by side.
 | a string a host makes, given to another of its functions | `host_text(n int) int` | 1000000 | 1000, 5000 | 500, 2500 |
 | a function given to the host, which calls it | `host_callback(n int) int` | 9000000 | 1000, 1500 | 500, 750 |
 | an event of three values, emitted | `host_emit(n int) int` | 21000000 | 1000, 500 | 500, 250 |
+| a count, a sum, a least and a greatest kept in a struct over 4,096 numbers (008/02), `totals/` | `totals(walks int) uint32` | 50000 | 4, 1712127669 | 2, 3022541311 |
 
 - **Full sizes:** each is set to give the plain C++ reference 15 ms or more and Pyco Script optimized 1 s or less, on
   `release` (Apple M4 Pro). A kernel is sized again once its reference has read under 10.5 ms, the floor and 5%, at a
@@ -240,6 +241,9 @@ The note of a stage that measures sets the three side by side.
   Their references' machine code was read (release, 006-05-3): each virtual call and each call through a function
   pointer is still one, and `shapes_grown`'s checked reference tests the count at every call. `baked`'s and
   `unbaked`'s checked references are their plain ones, since the compiler drops a bound no masked index can pass.
+- **M6's kernel** (plans/008-speed 02 P), `totals/`: a record kept in a struct of four fields while a loop goes over an
+  array, as a script keeps its own totals. The plain reference takes several numbers at once, so its ratio is past the
+  floors' and the ceiling sets its size; the checked one's additions each hold, so it takes one at a time.
 - **M5's kernels** (plans/007-boundary 02), `hosted/`: what a script's call of its host costs. The host's functions do
   nearly nothing and are offered by `pyco_script.h`'s typed lines, as an embedder offers them; the references call the
   same functions, noinline, a method through a table of one, a function of the script's through a pointer to one of

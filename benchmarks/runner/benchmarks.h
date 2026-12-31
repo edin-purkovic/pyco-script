@@ -257,6 +257,9 @@ namespace benchmarks
     bool baked_checked(const int32_t *arguments, uint64_t *result);
     uint64_t unbaked(const int32_t *arguments);
     bool unbaked_checked(const int32_t *arguments, uint64_t *result);
+    // Totals kept in a struct (totals/totals.cpp, plans/008-speed 02 P).
+    uint64_t totals(const int32_t *arguments);
+    bool totals_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

@@ -1,0 +1,33 @@
+# Totals kept in a struct (plans/008-speed 02 P): 4,096 numbers drawn in the program, and n times over them a count, a
+# sum, the least and the greatest, each a field of one struct written as the numbers come, the four hashed at a walk's
+# end. A walk changes one number, so none is another's. The C++ references are in totals.cpp.
+
+summary :: struct { count int, sum int, least int, greatest int }
+
+export totals :: function(n int) uint32 {
+    numbers := []int{}
+    drawn := uint32(2463534242)
+    for _ in 0 ..< 4096 {
+        drawn = wrapping_mul(drawn ^ (drawn >> 15), uint32(2654435769))
+        numbers.push(int(drawn >> 14))
+    }
+    h := uint32(2166136261)
+    for walk in 0 ..< n {
+        kept := summary { .least = 1000000, .greatest = -1 }
+        for number in numbers {
+            kept.count += 1
+            kept.sum += number
+            if number < kept.least {
+                kept.least = number
+            }
+            if number > kept.greatest {
+                kept.greatest = number
+            }
+        }
+        numbers[walk % kept.count] = kept.sum & 262143
+        h = wrapping_mul(h ^ uint32(kept.sum), uint32(16777619))
+        h = wrapping_mul(h ^ uint32(kept.least), uint32(16777619))
+        h = wrapping_mul(h ^ uint32(kept.greatest), uint32(16777619))
+    }
+    return h
+}

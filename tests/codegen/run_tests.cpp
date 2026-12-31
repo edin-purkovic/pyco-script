@@ -54,6 +54,7 @@ static const test::case_t CASES[] = {
     {"a_type_holding_a_map_of_itself_runs_alike", a_type_holding_a_map_of_itself_runs_alike},
     {"map_reference_loops_run_alike", map_reference_loops_run_alike},
     {"map_slots_read_out_keep_their_zeros_run_alike", map_slots_read_out_keep_their_zeros_run_alike},
+    {"a_payload_is_of_the_enum_that_stands_there_now", a_payload_is_of_the_enum_that_stands_there_now},
     {"map_reference_bindings_run_alike", map_reference_bindings_run_alike},
     {"maps_written_through_this_run_alike", maps_written_through_this_run_alike},
     {"comparisons_charge_their_pairs", comparisons_charge_their_pairs},

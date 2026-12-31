@@ -1260,6 +1260,7 @@ namespace pyco_script
             copies,        // copy propagation of block parameters
             numbering,     // what is known already not worked out again (plans/008-speed 02 N, numbering.cpp)
             forwarding,    // a copy's source read where it stands, or made where it goes (F, forwarding.cpp)
+            promotion,     // a small struct's fields kept as values (P, promotion.cpp)
             dead_code,     // dead code elimination, rooted in every effect the table gives
         };
 
@@ -1270,7 +1271,8 @@ namespace pyco_script
         // postorder from the entry, a block's successors in its edges' order, and its values in that walk, each
         // constant at its first use. False when an allocator refused, the function then as it was.
         [[nodiscard]] bool run_pass(program_t *program, uint32_t function, pass_t pass);
-        // Runs R7's passes in order on a built function, made anew after each that changes it and verified then (R6).
+        // Runs R7's passes in order on a built function, made anew after each that changes it and verified then (R6);
+        // one that promotion changed has the first three once more after it (008/02 S17).
         // On a violation it appends the pass's name and the verifier's text to `message`; a function not built is one
         // too. Refused when a pass or the verifier was, the function then as the passes before it left it, which still
         // verifies. `without` leaves passes out, a bit each by pass_t, for a test that asks which one gave what it

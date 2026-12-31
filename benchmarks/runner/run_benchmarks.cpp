@@ -139,6 +139,9 @@ namespace
         {"host_text", "host_text", {"function(n int) int", 1, value_type_t::int32}, {1000000}, {125000}, {1000}, {500}, 5000, 2500, benchmarks::host_text, benchmarks::host_text_checked, nullptr, "hosted/hosted.pyco"},
         {"host_callback", "host_callback", {"function(n int) int", 1, value_type_t::int32}, {9000000}, {1125000}, {1000}, {500}, 1500, 750, benchmarks::host_callback, benchmarks::host_callback_checked, nullptr, "hosted/hosted.pyco"},
         {"host_emit", "host_emit", {"function(n int) int", 1, value_type_t::int32}, {21000000}, {2625000}, {1000}, {500}, 500, 250, benchmarks::host_emit, benchmarks::host_emit_checked, nullptr, "hosted/hosted.pyco"},
+        // M6's kernel (plans/008-speed 02 P), past the floors' ratio, so the ceiling sets its size; its results from
+        // the C++ references.
+        {"totals", "totals", {"function(n int) uint32", 1, value_type_t::uint32}, {50000}, {6250}, {4}, {2}, 1712127669, 3022541311u, benchmarks::totals, benchmarks::totals_checked, nullptr},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -1627,6 +1630,11 @@ void host_emit_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[44]);
 }
 
+void totals_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[45]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -1675,6 +1683,7 @@ static const test::case_t CASES[] = {
     {"host_text_is_benchmarked", host_text_is_benchmarked, false},
     {"host_callback_is_benchmarked", host_callback_is_benchmarked, false},
     {"host_emit_is_benchmarked", host_emit_is_benchmarked, false},
+    {"totals_is_benchmarked", totals_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_entries_are_timed", the_entries_are_timed, false},
     {"the_batches_are_timed", the_batches_are_timed, false},

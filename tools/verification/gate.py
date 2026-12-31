@@ -108,6 +108,20 @@ def _level_admits(level, group):
         return False
     return int(level) <= (1 if group in TIMED_GROUPS else _ceiling())
 
+# The files the gate starts by and is set by, each given today's time as a claim is made where it is older than a day:
+# the system clears its temporary space of what stands unchanged for some days, however often it is read, and took
+# `roots` so on 2026-12-31. A gate that nobody claims from for days may still go; what it then says is what to run.
+KEPT = ("gate.py", "installed", "roots", "total", "ceiling", "long-limit")
+
+def _freshen():
+    for name in KEPT:
+        path = os.path.join(_gate(), name)
+        try:
+            if time.time() - os.path.getmtime(path) > 86400:
+                os.utime(path)
+        except OSError:
+            pass
+
 def _in_tree(directory):
     return os.path.exists(os.path.join(directory, "tools", "verification", "gated.sh"))
 
@@ -428,6 +442,7 @@ def _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine):
         if stop is not None and stop():
             return None
         with _locked():
+            _freshen()
             live = _live()
             outer = _outer_claim(holder, group, live, _processes())
             if outer is not None:
@@ -649,7 +664,16 @@ def self_test():
         expect(0, "everything ended")
         # The first claim waits for a reading a minute old, then is made.
         holder = start(["/bin/sh", "-c", "sleep 60"])
+        # Each file that the gate keeps, five days old, is of today once a claim is made.
+        for name in KEPT:
+            with open(os.path.join(_gate(), name), "w") as out:
+                out.write("1" if name == "ceiling" else "4" if name == "total" else "")
+            os.utime(os.path.join(_gate(), name), (time.time() - 5 * 86400,) * 2)
         first = quick("a development build", "dev", 1, holder.pid)
+        for name in KEPT:
+            if time.time() - os.path.getmtime(os.path.join(_gate(), name)) > 3600:
+                failures.append(f"a claim must freshen the gate's `{name}`")
+            os.remove(os.path.join(_gate(), name))
         if first is None:
             failures.append(f"a claim with room and a flat swap must be made within a minute's readings: {said[-3:]}")
         expect(1, "one claim")

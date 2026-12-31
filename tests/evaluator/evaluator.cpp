@@ -8956,7 +8956,9 @@ namespace pyco_script
                     if (existing != nullptr)
                     {
                         const _element_t &earlier = machine.elements.data[*existing];
-                        made_at = earlier.base == made.base && earlier.payload && earlier.index == made.index && earlier.word == made.word ? *existing : UINT32_MAX;
+                        // Its base may be a field's reference, whose index a return gave back: another enum's now
+                        // (AQ824).
+                        made_at = earlier.base == made.base && earlier.payload && earlier.index == made.index && earlier.record == made.record && earlier.word == made.word ? *existing : UINT32_MAX;
                     }
                     if (made_at == UINT32_MAX)
                     {

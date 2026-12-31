@@ -176,3 +176,15 @@ void a_types_parts_apart_are_what_it_holds(pyco_script::test::context_t *context
 void a_payload_is_bound_where_its_enum_stands(pyco_script::test::context_t *context);
 void a_row_names_the_first_cases_of_an_enum(pyco_script::test::context_t *context);
 void the_verifier_holds_a_payloads_binding(pyco_script::test::context_t *context);
+
+// promotion_tests.cpp: a small struct's fields as values (plans/008-speed 02 P).
+void a_small_structs_fields_are_values(pyco_script::test::context_t *context);
+void a_field_has_a_parameter_where_ways_differ(pyco_script::test::context_t *context);
+void a_field_is_what_a_load_gives(pyco_script::test::context_t *context);
+void a_constants_field_held_apart_is_found(pyco_script::test::context_t *context);
+void promotion_leaves_the_registers_room(pyco_script::test::context_t *context);
+
+// scale_tests.cpp's for promotion.
+void optimizing_structs_read_after_all_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_a_struct_over_many_ways_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_structs_beside_many_values_scales_linearly(pyco_script::test::context_t *context);

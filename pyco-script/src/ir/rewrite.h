@@ -1,7 +1,7 @@
 #pragma once
-// ir/rewrite.h - the seams between the passes' files (passes.cpp, numbering.cpp, forwarding.cpp), which no other module
-// sees: the graph and the dominators a pass reads, what a row does to a place (places.cpp), and the rewrite it leaves
-// for the one rebuild every pass ends in (R9).
+// ir/rewrite.h - the seams between the passes' files (passes.cpp, numbering.cpp, forwarding.cpp, promotion.cpp), which
+// no other module sees: the graph and the dominators a pass reads, what a row does to a place (places.cpp), and the
+// rewrite it leaves for the one rebuild every pass ends in (R9).
 
 #include "ir.h"
 
@@ -74,6 +74,15 @@ namespace pyco_script
             uint32_t immediate;
         };
 
+        // A parameter that a pass gives a block, after those that it has. Its number among the values is past the
+        // function's own, in the order of `given`.
+        struct _given_t
+        {
+            uint32_t block;
+            type_t type;
+            uint32_t field; // the pass's own
+        };
+
         struct _rewrite_t
         {
             core::array_t<_becomes_t> becomes; // each value's
@@ -88,6 +97,10 @@ namespace pyco_script
             core::array_t<uint8_t> elements;   // each slot: an element slot from now on, which its one maker binds
             core::array_t<access_t> places;    // each access: the place it names from now on, by `steps`; none, for the function's own
             core::array_t<uint32_t> steps;
+            core::array_t<_given_t> given;        // the parameters given, by their blocks; none for most passes
+            core::array_t<uint32_t> first_given;  // each block's first of them, and one entry past the last
+            core::array_t<_becomes_t> passed;     // what the edges pass to them: a value, or a constant of its parameter's type
+            core::array_t<uint32_t> first_passed; // each edge's first of those
         };
 
         inline const uint32_t *_steps_of(const function_t *function, const _rewrite_t *rewrite)
@@ -102,6 +115,29 @@ namespace pyco_script
             place.slot = rewrite->stands.data[place.slot];
             return place;
         }
+
+        // ---- registers ----------------------------------------------------------------------------------------------
+
+        // How many values may live at one place, of the 254 that a frame's registers hold: the constants a loop has
+        // loaded before it, an address and a call's window take registers too (S7).
+        constexpr uint32_t REGISTERS_LIVE = 192;
+
+        // How many values live at each row, by each value's first and last, so one that is dead between counts too: an
+        // upper bound, and linear. And each region's last row where it is a loop, or 0, and how many regions are
+        // around it.
+        struct _living_t
+        {
+            core::array_t<uint32_t> loop_ends;
+            core::array_t<uint32_t> depth;
+            core::array_t<uint32_t> rows;
+        };
+
+        void _destroy(_living_t *living);
+        bool _read_living(const function_t *function, const _rewrite_t *rewrite, _living_t *living);
+        // The last row that a value made in `made` lives to for a use at `row` of `block`: the use itself, or the end
+        // of the outermost loop that holds the use and not the value.
+        uint32_t _lives_to(const function_t *function, const _living_t *living, uint32_t made, uint32_t block, uint32_t row);
+        uint32_t _made_at(const function_t *function, uint32_t value); // the row a value lives from: its own, or its block's first
 
         // ---- places (places.cpp) ------------------------------------------------------------------------------------
 
@@ -140,5 +176,6 @@ namespace pyco_script
 
         bool _numbering(const program_t *program, const function_t *function, _rewrite_t *rewrite);
         bool _forwarding(const program_t *program, const function_t *function, _rewrite_t *rewrite);
+        bool _promotion(const program_t *program, const function_t *function, _rewrite_t *rewrite);
     } // namespace ir
 } // namespace pyco_script

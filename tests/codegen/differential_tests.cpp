@@ -1713,3 +1713,46 @@ void map_slots_read_out_keep_their_zeros_run_alike(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, zeros > 0 || releases > 0);
     }
 }
+
+void a_payload_is_of_the_enum_that_stands_there_now(test::context_t *context)
+{
+    // Two functions that each compare a payload in the place of a field's enum, called one after the other, so the
+    // second's enum has the first's field's index in the evaluator, and its case and its tag: its payload is a record
+    // of its own (AQ824). By every engine, each called again after the other.
+    static const char TEXT[] = R"(pair :: struct { x int, y int }
+trio :: struct { x int, y int, z int }
+one :: enum { nothing, held(p pair) }
+two :: enum { nothing, held(p trio) }
+box_one :: struct { n int, e one }
+box_two :: struct { n int, e two }
+
+of_one :: function(&b box_one, &p pair) bool {
+    return match b.e {
+        .held(q) => q == p
+        .nothing => false
+    }
+}
+
+of_two :: function(&b box_two, &p trio) bool {
+    return match b.e {
+        .held(q) => q == p
+        .nothing => false
+    }
+}
+
+main :: function() int {
+    first := pair { .x = 1, .y = 2 }
+    second := trio { .x = 1, .y = 2, .z = 3 }
+    a := box_one { .n = 1, .e = one.held(first) }
+    b := box_two { .n = 1, .e = two.held(second) }
+    total := 0
+    for round in 0 ..< 3 {
+        total += if of_one(a, first) then 1 else 0
+        total += if of_two(b, second) then 10 else 0
+        second.z += 1
+    }
+    return total
+}
+)";
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "two enums' payloads at one field's place"));
+}

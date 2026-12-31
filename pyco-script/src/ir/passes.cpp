@@ -236,6 +236,118 @@ namespace pyco_script
             return function->blocks.data[row.target].first_parameter + (argument - row.first_argument);
         }
 
+        // ---- registers ----------------------------------------------------------------------------------------------
+
+        void _destroy(_living_t *living)
+        {
+            core::destroy(&living->loop_ends);
+            core::destroy(&living->depth);
+            core::destroy(&living->rows);
+        }
+
+        uint32_t _lives_to(const function_t *function, const _living_t *living, uint32_t made, uint32_t block, uint32_t row)
+        {
+            uint32_t last = row;
+            uint32_t region = function->blocks.data[block].region;
+            uint32_t around = function->blocks.data[made].region;
+            while (region != around)
+            {
+                if (living->depth.data[region] < living->depth.data[around])
+                {
+                    around = function->regions.data[around].parent;
+                    continue;
+                }
+                last = living->loop_ends.data[region] > last ? living->loop_ends.data[region] : last;
+                region = function->regions.data[region].parent;
+            }
+            return last;
+        }
+
+        static uint32_t _made_in(const function_t *function, uint32_t value)
+        {
+            const value_row_t &row = function->values.data[value];
+            return row.kind == value_kind_t::result ? function->instructions.data[row.owner].block : row.owner;
+        }
+
+        uint32_t _made_at(const function_t *function, uint32_t value)
+        {
+            const value_row_t &row = function->values.data[value];
+            return row.kind == value_kind_t::result ? row.owner : function->blocks.data[row.owner].first_instruction;
+        }
+
+        // A use of a value at a row, by what stands for it now.
+        static void _uses(const function_t *function, const _rewrite_t *rewrite, const _living_t *living, value_t given, uint32_t block, uint32_t row, core::array_t<uint32_t> *last)
+        {
+            const uint32_t value = rewrite->becomes.data[given._value].value;
+            if (function->values.data[value].kind != value_kind_t::constant)
+            {
+                const uint32_t to = _lives_to(function, living, _made_in(function, value), block, row);
+                last->data[value] = to > last->data[value] ? to : last->data[value];
+            }
+        }
+
+        bool _read_living(const function_t *function, const _rewrite_t *rewrite, _living_t *living)
+        {
+            const uint32_t rows = function->instructions.count;
+            core::array_t<uint32_t> last = {.allocator = rewrite->becomes.allocator}; // each value's last use, or 0
+            bool kept = _fill(&living->loop_ends, function->regions.count, 0u) && _fill(&living->depth, function->regions.count, 0u) && _fill(&last, function->values.count, 0u) && _fill(&living->rows, rows + 2, 0u);
+            // Each region comes after its parent (R2): the depths from the first on, a block's last row in its own
+            // region, and what is in a region in its parent from the last back.
+            for (uint32_t region = 1; region < function->regions.count && kept; region++)
+            {
+                living->depth.data[region] = living->depth.data[function->regions.data[region].parent] + 1;
+            }
+            for (uint32_t block = 0; block < function->blocks.count && kept; block++)
+            {
+                uint32_t *end = &living->loop_ends.data[function->blocks.data[block].region];
+                *end = _terminator(function, block) > *end ? _terminator(function, block) : *end;
+            }
+            for (uint32_t region = function->regions.count; region > 1 && kept; region--)
+            {
+                uint32_t *end = &living->loop_ends.data[function->regions.data[region - 1].parent];
+                *end = living->loop_ends.data[region - 1] > *end ? living->loop_ends.data[region - 1] : *end;
+            }
+            for (uint32_t region = 0; region < function->regions.count && kept; region++)
+            {
+                living->loop_ends.data[region] = function->regions.data[region].kind == region_kind_t::loop ? living->loop_ends.data[region] : 0;
+            }
+            for (uint32_t instruction = 0; instruction < rows && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                if (rewrite->removed.data[instruction] != 0)
+                {
+                    continue;
+                }
+                for (uint32_t operand = row.first_operand; operand < row.first_operand + row.operand_count; operand++)
+                {
+                    _uses(function, rewrite, living, function->operands.data[operand], row.block, instruction, &last);
+                }
+                for (uint32_t edge = row.first_edge; edge < row.first_edge + row.edge_count; edge++)
+                {
+                    const edge_t &way = function->edges.data[edge];
+                    for (uint32_t argument = way.first_argument; argument < way.first_argument + way.argument_count; argument++)
+                    {
+                        _uses(function, rewrite, living, function->arguments.data[argument], row.block, instruction, &last);
+                    }
+                }
+            }
+            for (uint32_t value = 1; value < function->values.count && kept; value++)
+            {
+                const uint32_t from = function->values.data[value].kind == value_kind_t::constant ? UINT32_MAX : _made_at(function, value);
+                if (from != UINT32_MAX && last.data[value] > from)
+                {
+                    living->rows.data[from + 1]++;
+                    living->rows.data[last.data[value] + 1]--;
+                }
+            }
+            for (uint32_t instruction = 1; instruction <= rows && kept; instruction++)
+            {
+                living->rows.data[instruction] += living->rows.data[instruction - 1];
+            }
+            core::destroy(&last);
+            return kept;
+        }
+
         // ---- the rewrite --------------------------------------------------------------------------------------------
 
         static void _destroy(_rewrite_t *rewrite)
@@ -252,6 +364,10 @@ namespace pyco_script
             core::destroy(&rewrite->elements);
             core::destroy(&rewrite->places);
             core::destroy(&rewrite->steps);
+            core::destroy(&rewrite->given);
+            core::destroy(&rewrite->first_given);
+            core::destroy(&rewrite->passed);
+            core::destroy(&rewrite->first_passed);
         }
 
         // A rewrite that changes nothing.
@@ -280,17 +396,18 @@ namespace pyco_script
             }
             core::clear(&rewrite->places);
             core::clear(&rewrite->steps);
+            core::clear(&rewrite->given);
+            core::clear(&rewrite->passed);
             return kept;
         }
 
-        // Whether a rewrite leaves its function other than it found it. A value that becomes another goes with its row
-        // or is a parameter that is dropped, so it is those that are asked for.
+        // Whether a rewrite leaves its function other than it found it.
         static bool _changes(const function_t *function, const _rewrite_t *rewrite)
         {
             bool changes = false;
             for (uint32_t value = 0; value < function->values.count && !changes; value++)
             {
-                changes = rewrite->dropped.data[value] != 0;
+                changes = rewrite->dropped.data[value] != 0 || rewrite->becomes.data[value].value != value || rewrite->becomes.data[value].constant;
             }
             for (uint32_t instruction = 0; instruction < function->instructions.count && !changes; instruction++)
             {
@@ -305,12 +422,6 @@ namespace pyco_script
             {
                 changes = rewrite->into.data[region] != region;
             }
-#if PYCO_SCRIPT_ASSERTS
-            for (uint32_t value = 0; value < function->values.count && !changes; value++)
-            {
-                PYCO_SCRIPT_ASSERT(rewrite->becomes.data[value].value == value && !rewrite->becomes.data[value].constant, "a value that becomes another goes with its row, or is a parameter that is dropped");
-            }
-#endif
             return changes;
         }
 
@@ -403,7 +514,7 @@ namespace pyco_script
         static bool _resolve(_rebuild_t *rebuild)
         {
             const function_t *old = rebuild->old;
-            uint32_t values = old->values.count;
+            const uint32_t values = old->values.count + rebuild->rewrite->given.count;
             if (!core::resize(&rebuild->resolved, values) || !_fill(&rebuild->state, values, static_cast<uint8_t>(_resolved_t::no)))
             {
                 return false;
@@ -422,7 +533,7 @@ namespace pyco_script
                         break;
                     }
                     const _becomes_t &becomes = rebuild->rewrite->becomes.data[at];
-                    if (old->values.data[at].kind == value_kind_t::constant)
+                    if (at < old->values.count && old->values.data[at].kind == value_kind_t::constant)
                     {
                         end = {.value = at, .constant = true, .bits = old->values.data[at].bits};
                         break;
@@ -564,7 +675,8 @@ namespace pyco_script
             const _becomes_t &end = rebuild->resolved.data[value._value];
             if (end.constant)
             {
-                return _constant(rebuild, rebuild->old->values.data[end.value].type, end.bits);
+                const uint32_t own = rebuild->old->values.count;
+                return _constant(rebuild, end.value < own ? rebuild->old->values.data[end.value].type : rebuild->rewrite->given.data[end.value - own].type, end.bits);
             }
             return {rebuild->value.data[end.value]};
         }
@@ -586,10 +698,12 @@ namespace pyco_script
             return true;
         }
 
-        // The arguments an edge passes to its target's kept parameters.
-        static bool _new_arguments(_rebuild_t *rebuild, const edge_t &edge, bool number, uint32_t *count)
+        // The arguments an edge passes to its target's kept parameters, and to those that it was given.
+        static bool _new_arguments(_rebuild_t *rebuild, uint32_t way, bool number, uint32_t *count)
         {
             const function_t *old = rebuild->old;
+            const _rewrite_t *rewrite = rebuild->rewrite;
+            const edge_t &edge = old->edges.data[way];
             const block_t &target = old->blocks.data[edge.target];
             *count = 0;
             for (uint32_t index = 0; index < edge.argument_count; index++)
@@ -609,6 +723,20 @@ namespace pyco_script
                 }
                 (*count)++;
             }
+            for (uint32_t given = rewrite->given.count == 0 ? 0 : rewrite->first_given.data[edge.target]; rewrite->given.count > 0 && given < rewrite->first_given.data[edge.target + 1]; given++)
+            {
+                if (rewrite->dropped.data[old->values.count + given])
+                {
+                    continue;
+                }
+                const _becomes_t &passed = rewrite->passed.data[rewrite->first_passed.data[way] + given - rewrite->first_given.data[edge.target]];
+                const value_t value = passed.constant ? _constant(rebuild, rewrite->given.data[given].type, passed.bits) : _new_value(rebuild, {passed.value});
+                if ((value._value == 0 && (passed.constant || rebuild->resolved.data[passed.value].constant)) || (!number && !core::push(&rebuild->made.arguments, value)))
+                {
+                    return false;
+                }
+                (*count)++;
+            }
             return true;
         }
 
@@ -618,7 +746,7 @@ namespace pyco_script
         {
             const function_t *old = rebuild->old;
             const _rewrite_t *rewrite = rebuild->rewrite;
-            if (!_fill(&rebuild->value, old->values.count, 0u) || !core::push(&rebuild->made.values, value_row_t{}))
+            if (!_fill(&rebuild->value, old->values.count + rewrite->given.count, 0u) || !core::push(&rebuild->made.values, value_row_t{}))
             {
                 return false;
             }
@@ -637,6 +765,18 @@ namespace pyco_script
                     }
                     rebuild->value.data[parameter] = rebuild->made.values.count;
                     if (!core::push(&rebuild->made.values, value_row_t{.kind = value_kind_t::parameter, .type = old->values.data[parameter].type, .owner = position, .index = parameters++, .bits = 0}))
+                    {
+                        return false;
+                    }
+                }
+                for (uint32_t given = rewrite->given.count == 0 ? 0 : rewrite->first_given.data[head]; rewrite->given.count > 0 && given < rewrite->first_given.data[head + 1]; given++)
+                {
+                    if (rewrite->dropped.data[old->values.count + given])
+                    {
+                        continue;
+                    }
+                    rebuild->value.data[old->values.count + given] = rebuild->made.values.count;
+                    if (!core::push(&rebuild->made.values, value_row_t{.kind = value_kind_t::parameter, .type = rewrite->given.data[given].type, .owner = position, .index = parameters++, .bits = 0}))
                     {
                         return false;
                     }
@@ -668,7 +808,7 @@ namespace pyco_script
                         for (uint32_t edge = 0; edge < edges; edge++)
                         {
                             uint32_t count = 0;
-                            if (!_new_arguments(rebuild, old->edges.data[_edge_at(rewrite, kept, instruction, edge)], true, &count))
+                            if (!_new_arguments(rebuild, _edge_at(rewrite, kept, instruction, edge), true, &count))
                             {
                                 return false;
                             }
@@ -702,6 +842,14 @@ namespace pyco_script
                     if (!rewrite->dropped.data[parameter])
                     {
                         block.first_parameter = block.parameter_count == 0 ? rebuild->value.data[parameter] : block.first_parameter;
+                        block.parameter_count++;
+                    }
+                }
+                for (uint32_t given = rewrite->given.count == 0 ? 0 : rewrite->first_given.data[head]; rewrite->given.count > 0 && given < rewrite->first_given.data[head + 1]; given++)
+                {
+                    if (!rewrite->dropped.data[old->values.count + given])
+                    {
+                        block.first_parameter = block.parameter_count == 0 ? rebuild->value.data[old->values.count + given] : block.first_parameter;
                         block.parameter_count++;
                     }
                 }
@@ -757,9 +905,9 @@ namespace pyco_script
                         uint32_t edges = is_terminator(kept.opcode) ? _edge_count(rewrite, kept, instruction) : 0;
                         for (uint32_t index = 0; index < edges; index++)
                         {
-                            const edge_t &edge = old->edges.data[_edge_at(rewrite, kept, instruction, index)];
-                            edge_t made_edge = {.target = _new_block(rebuild, edge.target), .first_argument = made->arguments.count, .argument_count = 0};
-                            if (!_new_arguments(rebuild, edge, false, &made_edge.argument_count) || !core::push(&made->edges, made_edge))
+                            const uint32_t way = _edge_at(rewrite, kept, instruction, index);
+                            edge_t made_edge = {.target = _new_block(rebuild, old->edges.data[way].target), .first_argument = made->arguments.count, .argument_count = 0};
+                            if (!_new_arguments(rebuild, way, false, &made_edge.argument_count) || !core::push(&made->edges, made_edge))
                             {
                                 return false;
                             }
@@ -1649,7 +1797,7 @@ namespace pyco_script
 
         // ---- running ------------------------------------------------------------------------------------------------
 
-        static const char *const PASS_NAMES[] = {"constants", "control_flow", "copies", "numbering", "forwarding", "dead_code"};
+        static const char *const PASS_NAMES[] = {"constants", "control_flow", "copies", "numbering", "forwarding", "promotion", "dead_code"};
         static_assert(PYCO_SCRIPT_COUNT_OF(PASS_NAMES) == PASS_COUNT, "a name for each pass (AQ470's class)");
 
         core::string_view_t pass_name(pass_t pass)
@@ -1686,6 +1834,10 @@ namespace pyco_script
                 .elements = {.allocator = allocator},
                 .places = {.allocator = allocator},
                 .steps = {.allocator = allocator},
+                .given = {.allocator = allocator},
+                .first_given = {.allocator = allocator},
+                .passed = {.allocator = allocator},
+                .first_passed = {.allocator = allocator},
             };
             optimizer->rebuild = {
                 .old = nullptr,
@@ -1729,6 +1881,9 @@ namespace pyco_script
             case pass_t::forwarding:
                 kept = kept && _forwarding(program, function, rewrite);
                 break;
+            case pass_t::promotion:
+                kept = kept && _promotion(program, function, rewrite);
+                break;
             case pass_t::dead_code:
                 kept = kept && _dead_code(program, function, rewrite);
                 break;
@@ -1747,6 +1902,19 @@ namespace pyco_script
             return kept;
         }
 
+        // The passes in the order they run. Three of them run once more over a function that promotion changed, and
+        // over no other: what a field held is folded now, its branches decided and its copies read through, as any
+        // value's are (plans/008-speed 02 S17).
+        struct _turn_t
+        {
+            pass_t pass;
+            bool again;
+        };
+        static constexpr _turn_t _TURNS[] = {
+            {pass_t::constants, false}, {pass_t::control_flow, false}, {pass_t::copies, false}, {pass_t::numbering, false}, {pass_t::forwarding, false}, {pass_t::promotion, false},
+            {pass_t::constants, true}, {pass_t::control_flow, true}, {pass_t::copies, true}, {pass_t::dead_code, false},
+        };
+
         verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message, uint32_t without)
         {
             if (!program->functions.data[function].built)
@@ -1758,10 +1926,11 @@ namespace pyco_script
             _begin(&optimizer, program->allocator, program->functions.data[function]._constants.seed);
             verified_t held = verified_t::held;
             bool anew = true; // the first pass's, whose function is compacted by it (R9)
-            for (uint32_t index = 0; index < PASS_COUNT && held == verified_t::held; index++)
+            bool promoted = false;
+            for (uint32_t turn = 0; turn < PYCO_SCRIPT_COUNT_OF(_TURNS) && held == verified_t::held; turn++)
             {
-                pass_t pass = static_cast<pass_t>(index);
-                if ((without & 1u << index) != 0)
+                const pass_t pass = _TURNS[turn].pass;
+                if ((without & 1u << static_cast<uint32_t>(pass)) != 0 || (_TURNS[turn].again && !promoted))
                 {
                     continue;
                 }
@@ -1773,6 +1942,7 @@ namespace pyco_script
                 // One that a pass leaves as it was held already, so it is checked again only where asserts are on,
                 // which holds the pass to its word (008/02 S11).
                 const bool checked = anew || PYCO_SCRIPT_ASSERTS != 0;
+                promoted = promoted || (anew && pass == pass_t::promotion);
                 anew = false;
                 if (!checked)
                 {

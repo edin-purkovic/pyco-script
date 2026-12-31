@@ -99,6 +99,13 @@ void a_pass_that_changes_nothing_is_passed_over(test::context_t *context)
         "both :: function(&mutable all []int) int {\n    c := [1, 2, 3]\n    n := c[1]\n    c[1] = n + all[0]\n    return c[1]\n}\n\nmain :: function() int {\n    given := [4]\n    return both(&mutable given)\n}\n",
         "one :: struct { x int }\n\nread :: function(i int) int {\n    c := [one{ .x = 1 }, one{ .x = 2 }]\n    n := c[i].x\n    c[i].x = n + 1\n    return c[0].x\n}\n\nmain :: function() int { return read(1) }\n",
         "unread :: function(n int) int {\n    t := n + 1\n    u := t\n    for i in 0 ..< n { u = wrapping_add(u, i) }\n    _ = u\n    return 3\n}\n\nmain :: function() int { return unread(4) }\n",
+        // A field that numbering knows, of a struct that promotion leaves: its test stays, since no round comes after
+        // it.
+        "at :: struct { x int }\n\nlook :: function(&a at) int { return a.x }\n\nknown :: function(i int) int {\n    s := at { .x = i }\n    s.x = 3\n    n := look(s)\n    if s.x > 2 { return n }\n    return 1\n}\n\nmain :: function() int { return known(1) }\n",
+        // A test that promotion decides: the constants pass, when it comes again, finds the join's value and nothing
+        // else.
+        "flag :: struct { on bool, n int }\n\nkept :: function(n int) int {\n    t := flag{}\n    r := 5\n    if t.on { r = n }\n    return r\n}\n\nmain :: function() int { return kept(4) }\n",
+        "two :: struct { x int, y int }\n\nkept :: function(n int) int {\n    t := two{}\n    if t.y > 0 { return 3 }\n    for i in 0 ..< n { t.x += i }\n    return t.x\n}\n\nmain :: function() int { return kept(4) }\n",
         // A conversion that can't fail: its branch is a jump as it is built, so only the region goes.
         "either :: function(&mutable s [2]int) int {\n    return checked_convert[int](s[0]) ?? s[1]\n}\n\nmain :: function() int {\n    s := [2]int{}\n    s[1] = 4\n    return either(&mutable s)\n}\n",
     };
@@ -111,7 +118,17 @@ void a_pass_that_changes_nothing_is_passed_over(test::context_t *context)
         bool kept = passed.built && anew.built && optimize_program(&passed, 0);
         for (uint32_t pass = 0; pass < ir::PASS_COUNT && kept; pass++)
         {
-            kept = run_pass_on(&anew, static_cast<ir::pass_t>(pass));
+            core::string_builder_t before = {.bytes = {.allocator = context->allocator}};
+            core::string_builder_t after = {.bytes = {.allocator = context->allocator}};
+            kept = ir_dump(&anew, &before) && run_pass_on(&anew, static_cast<ir::pass_t>(pass)) && ir_dump(&anew, &after);
+            // One that promotion changed has the first three passes once more (008/02 S17).
+            const bool promoted = kept && pass == static_cast<uint32_t>(ir::pass_t::promotion) && !core::equal(core::view(&before), core::view(&after));
+            for (uint32_t again = 0; again < 3 && kept && promoted; again++)
+            {
+                kept = run_pass_on(&anew, static_cast<ir::pass_t>(again));
+            }
+            core::destroy(&before);
+            core::destroy(&after);
         }
         core::string_builder_t first = {.bytes = {.allocator = context->allocator}};
         core::string_builder_t second = {.bytes = {.allocator = context->allocator}};

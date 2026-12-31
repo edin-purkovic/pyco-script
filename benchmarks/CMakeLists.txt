@@ -32,6 +32,7 @@ add_library(pyco-script-benchmark-objects OBJECT
     sorted_by/sorted_by.cpp
     shapes/shapes.cpp
     baked/baked.cpp
+    totals/totals.cpp
     hosted/hosted.cpp
     boundary/boundary.cpp
     entries/entries.cpp

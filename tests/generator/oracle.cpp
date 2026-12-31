@@ -1361,14 +1361,15 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
             _fail(report, oracle_check_t::holds, core::text("an assertion trapped, and the program planted no assertion trap"));
         }
         core::string_builder_t difference = {.bytes = {.allocator = allocator}};
-        // Three programs in eight without one of 008/02's passes or both (Z4), told by its bytes: where one is wrong,
-        // what fails with it left out isn't its work.
+        // Seven programs in sixteen without one or more of 008/02's passes (Z4, S17), told by its bytes: where one is
+        // wrong, what fails with it left out isn't its work.
         constexpr uint32_t NUMBERING = 1u << static_cast<uint32_t>(ir::pass_t::numbering);
         constexpr uint32_t FORWARDING = 1u << static_cast<uint32_t>(ir::pass_t::forwarding);
-        static const char *const FORMS[] = {"optimized", "optimized, without numbering", "optimized, without forwarding", "optimized, without numbering and forwarding"};
-        const uint32_t left = program->bytes.count % 8;
-        const uint32_t masked = left % 2 == 1 && left < 7 ? left / 2 + 1 : 0; // the text's place, a bit for each pass
-        const uint32_t without = ((masked & 1) != 0 ? NUMBERING : 0) | ((masked & 2) != 0 ? FORWARDING : 0);
+        constexpr uint32_t PROMOTION = 1u << static_cast<uint32_t>(ir::pass_t::promotion);
+        static const char *const FORMS[] = {"optimized", "optimized, without numbering", "optimized, without forwarding", "optimized, without numbering and forwarding", "optimized, without promotion", "optimized, without numbering and promotion", "optimized, without forwarding and promotion", "optimized, without numbering, forwarding and promotion"};
+        const uint32_t left = program->bytes.count % 16;
+        const uint32_t masked = left % 2 == 1 && left < 15 ? left / 2 + 1 : 0; // the text's place, a bit for each pass
+        const uint32_t without = ((masked & 1) != 0 ? NUMBERING : 0) | ((masked & 2) != 0 ? FORWARDING : 0) | ((masked & 4) != 0 ? PROMOTION : 0);
         report->left_out = without != 0;
         if (!optimize_program(&built, without))
         {

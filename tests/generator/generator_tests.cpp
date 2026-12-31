@@ -1122,10 +1122,10 @@ static void _measure_production_needs(test::context_t *context, generator::optio
     core::destroy(&after);
 }
 
-// What `_every_production` makes of a program's report (AQ358): a run a cap ended (the interpreter's, AQ198; the
-// program's work, AQ200; its unpaid work, AQ201) holds no comparison, so the program is passed over, counted by its
-// cap, and writes nothing to the census; any other refusal, of a compile that has no trap and no pressure to meet, is
-// a fault, as every other check's report is.
+// What `_every_production`, and the drawn work's case, make of a program's report (AQ358): a run a cap ended (the
+// interpreter's, AQ198; the program's work, AQ200; its unpaid work, AQ201) holds no comparison, so the program is
+// passed over, counted by its cap, and writes nothing to the census; any other refusal, of a compile that has no trap
+// and no pressure to meet, is a fault, as every other check's report is.
 enum class _production_t
 {
     compared,
@@ -1151,15 +1151,15 @@ struct _passed_over_t
     uint32_t unpaid;
 };
 
-static void _say_passed_over(uint64_t seed, uint32_t input, const oracle_report_t *report, _passed_over_t *passed)
+static void _say_passed_over(const char *what, uint64_t seed, uint32_t input, const oracle_report_t *report, _passed_over_t *passed)
 {
     passed->capped += report->capped ? 1 : 0;
     passed->work_capped += report->work_capped ? 1 : 0;
     passed->unpaid += report->unpaid ? 1 : 0;
     const differential::input_work_t &work = report->work;
-    printf("pyco-script-generator-tests: every production: input %u of seed %llu passed over, %s (--seed=%llu --input=%u): work made of its limit, the evaluator %llu of %llu, the VM %llu of %llu, the interpreter %llu of %llu; "
+    printf("pyco-script-generator-tests: %s: input %u of seed %llu passed over, %s (--seed=%llu --input=%u): work made of its limit, the evaluator %llu of %llu, the VM %llu of %llu, the interpreter %llu of %llu; "
            "unpaid, the evaluator's %llu of %llu, the interpreter's %llu of %llu\n",
-           input, static_cast<unsigned long long>(seed), report->capped ? "the interpreter's cap (AQ198)" : report->unpaid ? "its unpaid work (AQ201)" : "its work (AQ200)", static_cast<unsigned long long>(seed), input,
+           what, input, static_cast<unsigned long long>(seed), report->capped ? "the interpreter's cap (AQ198)" : report->unpaid ? "its unpaid work (AQ201)" : "its work (AQ200)", static_cast<unsigned long long>(seed), input,
            static_cast<unsigned long long>(work.evaluator.made), static_cast<unsigned long long>(work.evaluator.limit), static_cast<unsigned long long>(work.vm.made), static_cast<unsigned long long>(work.vm.limit),
            static_cast<unsigned long long>(work.interpreter.made), static_cast<unsigned long long>(work.interpreter.limit), static_cast<unsigned long long>(work.evaluator_unpaid.made),
            static_cast<unsigned long long>(work.evaluator_unpaid.limit), static_cast<unsigned long long>(work.interpreter_unpaid.made), static_cast<unsigned long long>(work.interpreter_unpaid.limit));
@@ -1172,7 +1172,7 @@ static _production_t _take_production(_census_t *census, _passed_over_t *passed,
     _production_t judged = _production_judged(report);
     if (judged == _production_t::passed_over)
     {
-        _say_passed_over(seed, input, report, passed);
+        _say_passed_over("every production", seed, input, report, passed);
     }
     else if (judged == _production_t::compared)
     {
@@ -1527,10 +1527,12 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
     generator::options_t options = generator::HOSTED_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE | generator::FEATURE_CALLS | generator::FEATURE_PLACES);
     test::random_t random = {.state = test::seed(context)};
+    _passed_over_t passed = {};
     for (uint32_t family = 0; family < generator::CONSTANT_FAMILIES; family++)
     {
         options.constant_families = 1u << family;
         uint32_t held = 0;
+        const uint32_t before = passed.capped + passed.work_capped + passed.unpaid;
         most = 0;
         for (uint32_t input = 0; input < 60 && held < 6; input++)
         {
@@ -1540,14 +1542,30 @@ void the_drawn_work_ends_far_under_the_limit(test::context_t *context)
             {
                 oracle_report_t report = {};
                 judge(context->allocator, &program, &report);
-                PYCO_SCRIPT_CHECK(context, report.check == oracle_check_t::none && report.constants_limited == 0 && report.constant_steps <= compile_time::TEST_STEPS / 4);
-                most = report.constant_steps > most ? report.constant_steps : most;
-                held++;
+                const bool sound = report.check == oracle_check_t::none && report.constants_limited == 0 && report.constant_steps <= compile_time::TEST_STEPS / 4;
+                if (_production_judged(&report) == _production_t::passed_over)
+                {
+                    // A run that a cap ended says nothing of the constants' work.
+                    char what[64] = {};
+                    snprintf(what, sizeof(what), "the %s family's work", generator::constant_family_name(family));
+                    _say_passed_over(what, test::seed(context), input, &report, &passed);
+                }
+                else
+                {
+                    if (!sound)
+                    {
+                        printf("the %s family's program %u: %s %u: %.*s; %u constants limited, %llu constant steps\n", generator::constant_family_name(family), input, oracle_check_name(report.check), report.code, static_cast<int>(report.detail.bytes.count), report.detail.bytes.data, report.constants_limited, static_cast<unsigned long long>(report.constant_steps));
+                        print_program(&program);
+                    }
+                    PYCO_SCRIPT_CHECK(context, sound);
+                    most = report.constant_steps > most ? report.constant_steps : most;
+                    held++;
+                }
                 destroy(&report);
             }
             generator::destroy(&program);
         }
-        printf("pyco-script-generator-tests: the %s family's statement run by a constant, in %u programs: at most %llu constant steps a program\n", generator::constant_family_name(family), held, static_cast<unsigned long long>(most));
+        printf("pyco-script-generator-tests: the %s family's statement run by a constant, in %u programs, %u more passed over: at most %llu constant steps a program\n", generator::constant_family_name(family), held, passed.capped + passed.work_capped + passed.unpaid - before, static_cast<unsigned long long>(most));
         PYCO_SCRIPT_CHECK(context, held == 6);
     }
 }

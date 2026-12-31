@@ -176,6 +176,7 @@ void interface_values_give_their_held_types_methods(pyco_script::test::context_t
 void constants_hold_absent_interfaces(pyco_script::test::context_t *context);
 void built_in_types_satisfy_by_their_methods(pyco_script::test::context_t *context);
 void the_ir_verifier_compares_no_value_holding_an_interface(pyco_script::test::context_t *context);
+void a_payload_is_of_the_enum_that_stands_there_now(pyco_script::test::context_t *context);
 
 // generic_tests.cpp (14, plans/006-abstraction 03)
 void generic_functions_run_alike(pyco_script::test::context_t *context);

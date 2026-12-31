@@ -1352,3 +1352,79 @@ void a_maps_key_is_copied_where_the_value_may_write_it(test::context_t *context)
         core::destroy(&text);
     }
 }
+
+// A loop's round over an array asks the array for its end, and takes the next element (plans/008-speed 04 E): loads it,
+// lends it for reading, or for writing. It does where the end is the array's length, taken once for the loop, and
+// nothing after that may give the array another. Each program's such rounds, and what it gives by every form and
+// machine.
+void a_round_over_an_array_takes_its_next_element(test::context_t *context)
+{
+    struct loop_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t takes[3]; // by ROUNDS_OVER_AN_ARRAY
+    };
+    static const loop_t LOOPS[] = {
+        {"an array by value",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for item in items { total += item }\n    return total\n}\n", {1, 0, 0}},
+        {"by its index",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for index in 0 ..< items.length() { total += items[index] }\n    return total\n}\n", {1, 0, 0}},
+        {"by an index and up to a name of its length",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    end := items.length()\n    for index in 0 ..< end { total += items[index] }\n    return total\n}\n", {1, 0, 0}},
+        {"from an index of its own",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    from := total + 2\n    for index in from ..< items.length() { total += items[index] }\n    return total\n}\n", {1, 0, 0}},
+        {"each of its elements written, and two exchanged",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for index in 0 ..< items.length() {\n        total += items[index]\n        items[index] = total\n        items.swap(0, index)\n    }\n    total += items[6]\n    return total\n}\n", {1, 0, 0}},
+        {"one that another holds, written",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    other := items\n    for index in 0 ..< items.length() {\n        total += items[index]\n        items[index] = 9\n    }\n    total += items[6] * other[6]\n    return total\n}\n", {1, 0, 0}},
+        {"in a struct whose other field is written",
+         "held :: struct { items []int, seen int }\n\nmain :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    box := held { .items = items, .seen = 0 }\n    for index in 0 ..< box.items.length() {\n        total += box.items[index]\n        box.seen += 1\n    }\n    total += box.seen\n    return total\n}\n", {1, 0, 0}},
+        {"a parameter's",
+         "sum :: function(&items []int) int {\n    total := 0\n    for index in 0 ..< items.length() { total += items[index] }\n    if total < -5000 { return sum(items) }\n    return total\n}\n\nmain :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    total = sum(items)\n    return total\n}\n", {1, 0, 0}},
+        {"measured anew in each round of the loop around, which grows it",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for round in 0 ..< 3 {\n        for index in 0 ..< items.length() { total += items[index] }\n        items.push(round)\n    }\n    return total\n}\n", {1, 0, 0}},
+        {"one that grows in the loop",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for index in 0 ..< items.length() {\n        total += items[index]\n        items.push(total)\n    }\n    total += items.length()\n    return total\n}\n", {0, 0, 0}},
+        {"measured, then grown",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    end := items.length()\n    items.push(100)\n    for index in 0 ..< end { total += items[index] }\n    return total\n}\n", {0, 0, 0}},
+        {"measured, and grown in the loop around",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    end := items.length()\n    for round in 0 ..< 3 {\n        for index in 0 ..< end { total += items[index] }\n        items.push(round)\n    }\n    return total\n}\n", {0, 0, 0}},
+        {"cleared in the loop on one way",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for index in 0 ..< items.length() {\n        if index == 7 { items.clear() }\n        total += 1\n    }\n    for index in 0 ..< items.length() {\n        total += items[index]\n        if total == 1000 { items.clear() }\n    }\n    return total\n}\n", {0, 0, 0}},
+        {"given another in the loop",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for index in 0 ..< items.length() {\n        total += items[index]\n        items = [total, 2, 3, 4, 5, 6, 7, 8]\n    }\n    return total\n}\n", {0, 0, 0}},
+        {"lent for writing in the loop",
+         "grow :: function(&mutable items []int, more int) {\n    items.push(more)\n    if more == 5000 { grow(&mutable items, 1) }\n}\n\nmain :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    for index in 0 ..< items.length() {\n        total += items[index]\n        grow(&mutable items, index)\n    }\n    total += items.length()\n    return total\n}\n", {0, 0, 0}},
+        {"in a struct that is written whole",
+         "held :: struct { items []int, seen int }\n\nmain :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    box := held { .items = items, .seen = 0 }\n    for index in 0 ..< box.items.length() {\n        total += box.items[index]\n        box = held { .items = [total, 2, 3, 4, 5, 6, 7], .seen = index }\n    }\n    total += box.seen\n    return total\n}\n", {0, 0, 0}},
+        {"up to another's length",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    other := [1, 2, 3]\n    longer := []int{}\n    longer = other\n    for index in 0 ..< longer.length() { total += items[index] }\n    return total\n}\n", {0, 0, 0}},
+        {"another loaded first",
+         "main :: function() int {\n    items := []int{}\n    for index in 0 ..< 7 { items.push(index * 3 - 4) }\n    total := 0\n    longer := items\n    longer.push(4)\n    for index in 0 ..< items.length() { total += longer[index] * items[index] }\n    return total\n}\n", {0, 0, 0}},
+        {"structs read where they stand",
+         "point :: struct { x int, y int }\n\nmain :: function() int {\n    items := []point{}\n    for index in 0 ..< 7 { items.push(point { .x = index, .y = index * 3 }) }\n    total := 0\n    for &item in items { total += item.x * item.y }\n    return total\n}\n", {0, 1, 0}},
+        {"structs written where they stand",
+         "point :: struct { x int, y int }\n\nmain :: function() int {\n    items := []point{}\n    for index in 0 ..< 7 { items.push(point { .x = index, .y = index * 3 }) }\n    total := 0\n    for &mutable item in items { item.x += 2 }\n    for index in 0 ..< items.length() { total += items[index].x }\n    return total\n}\n", {0, 1, 1}},
+        {"structs that another array holds too, written",
+         "point :: struct { x int, y int }\n\nmain :: function() int {\n    items := []point{}\n    for index in 0 ..< 7 { items.push(point { .x = index, .y = index * 3 }) }\n    total := 0\n    other := items\n    for &mutable item in items { item.y = 0 }\n    total = other[6].y - items[6].y\n    return total\n}\n", {0, 0, 1}},
+        {"structs, and more of them in the loop",
+         "point :: struct { x int, y int }\n\nmain :: function() int {\n    items := []point{}\n    for index in 0 ..< 7 { items.push(point { .x = index, .y = index * 3 }) }\n    total := 0\n    for index in 0 ..< items.length() {\n        total += items[index].x\n        items.push(point { .x = 1, .y = total })\n    }\n    total += items.length()\n    return total\n}\n", {0, 0, 0}},
+        {"structs in the structs of an array",
+         "point :: struct { x int, y int }\n\nrow :: struct { points []point }\n\nmain :: function() int {\n    items := []point{}\n    for index in 0 ..< 7 { items.push(point { .x = index, .y = index * 3 }) }\n    total := 0\n    rows := []row{}\n    rows.push(row { .points = items })\n    rows.push(row { .points = [items[3], items[1]] })\n    for &each in rows {\n        for &item in each.points { total += item.y }\n    }\n    return total\n}\n", {0, 1, 0}},
+    };
+    for (const loop_t &loop : LOOPS)
+    {
+        for (uint32_t kind = 0; kind < PYCO_SCRIPT_COUNT_OF(bytecode::ROUNDS_OVER_AN_ARRAY); kind++)
+        {
+            const uint32_t takes = opcodes_in(context, loop.text, true, bytecode::ROUNDS_OVER_AN_ARRAY[kind]);
+            const uint32_t plain = opcodes_in(context, loop.text, false, bytecode::ROUNDS_OVER_AN_ARRAY[kind]);
+            if (takes != loop.takes[kind] || plain != 0)
+            {
+                printf("%s: %u of %.*s, %u expected, and %u in the plain form\n", loop.name, takes, static_cast<int>(bytecode::opcode_info(bytecode::ROUNDS_OVER_AN_ARRAY[kind]).name.length), bytecode::opcode_info(bytecode::ROUNDS_OVER_AN_ARRAY[kind]).name.data, loop.takes[kind], plain);
+            }
+            PYCO_SCRIPT_CHECK(context, takes == loop.takes[kind] && plain == 0);
+        }
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, loop.text, loop.name));
+    }
+}

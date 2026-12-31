@@ -1,16 +1,17 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-04-3 (plans/008-speed 04 U12): what a row says of itself: an immediate, a remainder, a fixed array and a round
-cut 008-04-3
+# 008-04-4 (plans/008-speed 04 U3, U5): two rounds that do the row after their step too
+cut 008-04-4
+ROUNDS_OVER_AN_ARRAY
 _PAGES
 _check
 _execute
+_fields
 _narrow
-_round_end
-_value
 _vector_rows
-extend
-fixed_shape_t
+counts_after_step
+format_t
 opcode_t
-takes_immediate
-widening
+round_after_step
+rule_t
+takes_element

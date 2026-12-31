@@ -182,6 +182,10 @@ extern const hand_function_t INTERFACE_FUNCTIONS[5];
 extern const hand_memory_t SORT_BY_MEMORY;
 extern const hand_function_t SORT_BY_FUNCTIONS[1];
 extern const hand_function_t MAP_FUNCTIONS[1];
+// The rounds over an array of programs.cpp (008/04 E), a function each by ROUNDS_OVER_AN_ARRAY: of `start`, the sum of
+// [10, 20, 30] from `start + 1` on, and the counter it ends at.
+extern const hand_memory_t WALKED_MEMORY;
+extern const hand_function_t WALKED_FUNCTIONS[3];
 // The vector program of programs.cpp (005/08 R23): record 0 `vec3` and record 1 a struct of no fields; three `vec3`
 // slots zeroed (r0 to r2 their addresses), r4 the empty struct's slot's address, r3 an int32, `vector_add` over the
 // three at word 16, and `main` returns the sum's x, 0.0.
@@ -302,6 +306,7 @@ void an_elements_pins_hold(pyco_script::test::context_t *context);
 void a_slot_let_go_of_is_a_counted_one_whole(pyco_script::test::context_t *context);
 void a_narrow_row_is_of_the_type_it_names(pyco_script::test::context_t *context);
 void a_round_goes_back_to_a_step(pyco_script::test::context_t *context);
+void a_round_over_an_array_takes_by_the_row_after_its_step(pyco_script::test::context_t *context);
 void a_constants_element_pins_nothing(pyco_script::test::context_t *context);
 void an_elements_holder_is_written(pyco_script::test::context_t *context);
 // A span below the checker (plans/005-data 07 R23, R27, R28): span_tests.cpp.
@@ -354,4 +359,5 @@ void an_enum_stands_while_its_payload_is_read_in_place(pyco_script::test::contex
 void a_slot_is_written_on_every_way_to_a_read(pyco_script::test::context_t *context);
 void slots_lost_one_after_another_scale_linearly(pyco_script::test::context_t *context);
 void inlined_calls_are_kept_as_they_were_built(pyco_script::test::context_t *context);
+void a_round_spends_what_every_way_has_passed(pyco_script::test::context_t *context);
 void each_rule_of_inlined_calls_is_held(pyco_script::test::context_t *context);

@@ -2697,6 +2697,8 @@ static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record
                                                         bytecode::rule_t::element_pinned, bytecode::rule_t::element_writable, bytecode::rule_t::argument_overlap, // the three by an_elements_pins_hold
                                                         bytecode::rule_t::release_slot, // a_slot_let_go_of_is_a_counted_one_whole (007/07-8)
                                                         bytecode::rule_t::round_step,   // a_round_goes_back_to_a_step (008/01-3)
+                                                        bytecode::rule_t::round_loaded,  // a_round_over_an_array_takes_by_the_row_after_its_step (008/04-4)
+                                                        bytecode::rule_t::round_counted, // a_round_spends_what_every_way_has_passed (008/04-4)
                                                         bytecode::rule_t::record_source_meets_destination, // a_record_pushed_from_its_arrays_holder_is_refused (06 R25, AQ227)
                                                         bytecode::rule_t::constant_place, // struct_constant_nodes_are_held (006/05 R16)
                                                         bytecode::rule_t::span_unmade, bytecode::rule_t::span_unconsumed, bytecode::rule_t::span_remade, bytecode::rule_t::span_touched,
@@ -5637,7 +5639,7 @@ static bool _transfers(bytecode::format_t format)
 {
     return format == bytecode::format_t::jump || format == bytecode::format_t::switch_table || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_registers ||
            format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers ||
-           format == bytecode::format_t::round_short;
+           format == bytecode::format_t::round_short || format == bytecode::format_t::round_array;
 }
 
 // Whether a call writes through its `argument`th argument, an address: a result's slot, or a `&mutable` parameter's, as
@@ -6304,6 +6306,65 @@ void a_round_goes_back_to_a_step(test::context_t *context)
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);
             printf("a round %s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
+void a_round_over_an_array_takes_by_the_row_after_its_step(test::context_t *context)
+{
+    // plans/008-speed 04 E: the round does the row after the step it goes back to, by that row's own words, so it is
+    // the round's own kind of row, which takes an element of the same array at the same counter, and nothing else. What
+    // the two read is what each such row reads. Each program is one of WALKED_FUNCTIONS, one row of it another.
+    using bytecode::instruction_t;
+    constexpr uint8_t AN_INT = static_cast<uint8_t>(type_t::int32);
+    struct row_t
+    {
+        const char *name;
+        uint32_t function;
+        uint32_t index; // the row of its code that is another
+        instruction_t row;
+        type_t counter;
+        bool accepted;
+        bytecode::rule_t rule;
+        uint32_t offset;
+    };
+    const instruction_t *code = WALKED_FUNCTIONS[0].code.data;
+    const instruction_t *read = WALKED_FUNCTIONS[1].code.data;
+    const row_t ROWS[] = {
+        {"as it is", 0, 5, code[5], type_t::int32, true, {}, 0},
+        {"its load by the sum", 0, 5, {.opcode = opcode_t::array_load, .a = 3, .b = 1, .c = 2, .d = 0, .word = AN_INT}, type_t::int32, false, bytecode::rule_t::round_loaded, 12},
+        {"no load after its step", 0, 5, {.opcode = opcode_t::load_immediate, .a = 3, .b = AN_INT, .c = 0, .d = 0, .word = 0}, type_t::int32, false, bytecode::rule_t::round_loaded, 12},
+        {"it counts the sum", 0, 7, {.opcode = opcode_t::round_array_load, .a = 2, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(-6)}, type_t::int32, false, bytecode::rule_t::round_loaded, 12},
+        {"its array a number", 0, 7, {.opcode = opcode_t::round_array_load, .a = 0, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(-6)}, type_t::int32, false, bytecode::rule_t::round_loaded, 12},
+        {"back to its load", 0, 7, {.opcode = opcode_t::round_array_load, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(-5)}, type_t::int32, false, bytecode::rule_t::round_step, 12},
+        {"its counter an int64", 0, 5, code[5], type_t::int64, false, bytecode::rule_t::operand_type, 12},
+        {"of an element read, as it is", 1, 5, read[5], type_t::int32, true, {}, 0},
+        {"of an element written, as it is", 2, 5, WALKED_FUNCTIONS[2].code.data[5], type_t::int32, true, {}, 0},
+        {"an element read at the sum", 1, 5, {.opcode = opcode_t::array_element, .a = 3, .b = 1, .c = 2, .d = 0, .word = 0}, type_t::int32, false, bytecode::rule_t::round_loaded, 14},
+        {"an element read that it writes", 2, 5, read[5], type_t::int32, false, bytecode::rule_t::round_loaded, 14},
+        {"an element written that it reads", 1, 5, WALKED_FUNCTIONS[2].code.data[5], type_t::int32, false, bytecode::rule_t::round_loaded, 14},
+        {"an element that it loads", 1, 8, {.opcode = opcode_t::round_array_load, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(-8)}, type_t::int32, false, bytecode::rule_t::round_loaded, 14},
+    };
+    for (const row_t &row : ROWS)
+    {
+        instruction_t rows[11] = {};
+        hand_function_t function = WALKED_FUNCTIONS[row.function];
+        PYCO_SCRIPT_REQUIRE(context, function.code.count <= PYCO_SCRIPT_COUNT_OF(rows));
+        memcpy(rows, function.code.data, function.code.count * sizeof(instruction_t));
+        rows[row.index] = row.row;
+        function.code = {rows, function.code.count};
+        function.parameters = {&row.counter, 1};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program, &WALKED_MEMORY));
+        bytecode::rejection_t rejection = {};
+        const bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        const bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == row.rule && rejection.offset == row.offset;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a round over an array, %s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);

@@ -43,8 +43,10 @@ namespace pyco_script
         // case made of a scalar, after `unpack_case`; 30 from 008/03-1: a return of one scalar and of none, after
         // `return_values`; 31 from 008/03-3: the row that counts inlined calls, after `step`, and a function's table of
         // them and of the runs of its rows; 32 from 008/04-3: an immediate's load holds what stands above it, and the
-        // row of a remainder by a constant, after `subtract_immediate_uint64`.
-        constexpr uint32_t _VERSION = 32;
+        // row of a remainder by a constant, after `subtract_immediate_uint64`; 33 from
+        // 008/04-4: the round that spends inlined calls' steps, and the three over an array, after
+        // `round_less_int32_short`.
+        constexpr uint32_t _VERSION = 33;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
         constexpr uint32_t _DEFAULT_PAST = 1u << 31; // in its field's word, of a default no program holds whole
@@ -371,7 +373,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0x88a0ffbc8070c93bull; // 008/04-3, version 32
+        constexpr uint64_t _FINGERPRINT = 0x8088457e2b0d66a1ull; // 008/04-4, version 33
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

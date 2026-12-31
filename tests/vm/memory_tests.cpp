@@ -289,6 +289,56 @@ void sort_by_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     bytecode::destroy(&program);
 }
 
+void a_round_over_an_array_begins_at_any_counter(test::context_t *context)
+{
+    // plans/008-speed 04 E: a round over [10, 20, 30], and over an array of none, whose first is at any counter: one
+    // more is an element's index, or below 0, which is under the length and no element's, so the load after the step
+    // traps; or past the last, the largest int's among them, whose one more is wrapped. Under each budget too: a step
+    // refused is refused at its own row.
+    struct row_t
+    {
+        int32_t start;
+        bool traps;
+        int32_t sum;
+        int32_t end;
+    };
+    const row_t ROWS[2][9] = {
+        {{INT32_MIN, true, 0, 0}, {-3, true, 0, 0}, {-2, true, 0, 0}, {-1, false, 60, 3}, {0, false, 50, 3}, {1, false, 30, 3}, {2, false, 0, 3}, {3, false, 0, 4}, {INT32_MAX, false, 0, INT32_MIN}},
+        {{INT32_MIN, true, 0, 0}, {-3, true, 0, 0}, {-2, true, 0, 0}, {-1, false, 0, 0}, {0, false, 0, 1}, {1, false, 0, 2}, {2, false, 0, 3}, {3, false, 0, 4}, {INT32_MAX, false, 0, INT32_MIN}},
+    };
+    for (uint32_t which = 0; which < 6; which++)
+    {
+        const uint32_t none = which % 2;
+        bytecode::instruction_t code[11] = {};
+        hand_function_t function = WALKED_FUNCTIONS[which / 2];
+        PYCO_SCRIPT_REQUIRE(context, function.code.count <= PYCO_SCRIPT_COUNT_OF(code));
+        memcpy(code, function.code.data, function.code.count * sizeof(bytecode::instruction_t));
+        code[1] = none == 1 ? bytecode::instruction_t{.opcode = bytecode::opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = (which / 2 == 0 ? 1u : 2u) << 8} : code[1];
+        function.code = {code, function.code.count};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, &function, 1, false, &program, &WALKED_MEMORY));
+        for (const row_t &row : ROWS[none])
+        {
+            const uint64_t start = static_cast<uint64_t>(static_cast<int64_t>(row.start));
+            for (uint32_t budget = 1; budget < 7; budget++)
+            {
+                PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {&start, 1}, {.recursion_limit = 64, .step_budget = budget}, "a round over an array"));
+            }
+            evaluator::outcome_t outcome = {.allocator = context->allocator};
+            const evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {&start, 1}, {.recursion_limit = 64, .step_budget = 1000}, &outcome, evaluator::mode_t::checking);
+            const bool right = ran == evaluator::ran_t::ran && (row.traps ? outcome.trap == bytecode::trap_t::index_out_of_bounds && outcome.offset == 9
+                                                                          : outcome.trap == bytecode::trap_t::none && outcome.results.count == 2 && static_cast<int32_t>(outcome.results.data[0]) == row.sum && static_cast<int32_t>(outcome.results.data[1]) == row.end);
+            if (!right)
+            {
+                printf("the round %u over an array of %u from %d: ran %u, trap %u at %u, %u results\n", which / 2, none == 1 ? 0u : 3u, row.start, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.offset, outcome.results.count);
+            }
+            PYCO_SCRIPT_CHECK(context, right);
+            evaluator::destroy(&outcome);
+        }
+        bytecode::destroy(&program);
+    }
+}
+
 void enum_programs_run_as_the_evaluator_runs_them(test::context_t *context)
 {
     // plans/005-data 03 R9, C6: the bytecode suite's enum program, its cases made, unpacked and compared, its tags

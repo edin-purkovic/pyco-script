@@ -824,7 +824,8 @@ namespace
                 const uint32_t after = at + words;
                 const bytecode::format_t format = bytecode::opcode_info(row.opcode).format;
                 if (format == bytecode::format_t::branch_registers || format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_bool ||
-                    format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short)
+                    format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short ||
+                    format == bytecode::format_t::round_array)
                 {
                     own[after] = own[after] == _arrival_t::none ? _arrival_t::branch_passed : own[after];
                     own[bytecode::target_of(at, words, row.word)] = _arrival_t::branch_taken;

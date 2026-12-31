@@ -360,6 +360,7 @@ namespace pyco_script
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
             case format_t::round_registers:
+            case format_t::round_array:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
                 _text(disassembly, core::text(", "));

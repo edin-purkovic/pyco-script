@@ -554,6 +554,11 @@ namespace pyco_script
             // A round is its add's unit and the compare it takes in, whatever that one is recorded at; the `step`
             // it goes past is counted by that one's own stretch (008/01 L9).
             charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32)] = 1 + _fixed_row(opcode_t::branch_less_signed);
+            charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32_counted)] = charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32)];
+            for (opcode_t round : ROUNDS_OVER_AN_ARRAY)
+            {
+                charges.rows[static_cast<uint32_t>(round)] = charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32)];
+            }
             charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32_short)] = 1 + _fixed_row(opcode_t::branch_less_signed_short);
             // A field of a case's payload, and the payload's address, are a load and a compare; a case made of a scalar
             // is one made of its slot (008/02 S15).

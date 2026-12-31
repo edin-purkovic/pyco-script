@@ -185,6 +185,7 @@ namespace pyco_script
             branch_bool_unless,      // a read, a bool; the second word an offset, taken when it is false
             round_registers,         // a read and written, b read; the second word a `step`'s offset (008/01 C1)
             round_short,             // a read and written; b and c a 16-bit immediate; the second word as above
+            round_array,             // a read and written, b an array's reference read; the second word as above
             jump,                    // the second word an offset
             switch_table,            // a read, the selector; the second word a jump table's index
             call,                    // a the window's start; b arguments, c results; the second word a function
@@ -991,6 +992,7 @@ namespace pyco_script
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
             case format_t::round_registers:
+            case format_t::round_array:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::branch_short:
             case format_t::round_short:
@@ -2383,6 +2385,21 @@ namespace pyco_script
         uint32_t counted_inlined(const builder_t *builder, uint32_t at);
         // Whose rows are emitted from here on: the open function's inlined call `call`, or the function itself, 0.
         void set_inlined(builder_t *builder, uint32_t call, bool no_source);
+        // Whether the open function's instruction at `at` is a `step` with a `call_inlined` after it, which a loop's
+        // round then goes past too (plans/008-speed 04 U3).
+        bool counts_after_step(const builder_t *builder, uint32_t at);
+        // The round over the array at `array`'s register that takes its next element, where the open function's
+        // instruction at `at` is a `step` with that element's row after it, at `index`'s register (plans/008-speed 04
+        // E); or `round_less_int32`.
+        opcode_t round_after_step(const builder_t *builder, uint32_t at, uint8_t index, uint8_t array);
+        // The rounds over an array (plans/008-speed 04 E), each by the row that it does after its `step`, and whether
+        // that row, its two words, is the round's: of the array at `array`'s register, at the index in `index`'s.
+        inline constexpr opcode_t ROUNDS_OVER_AN_ARRAY[] = {opcode_t::round_array_load, opcode_t::round_array_element, opcode_t::round_array_element_mutable};
+        inline bool takes_element(opcode_t round, uint32_t word, uint32_t second, uint8_t index, uint8_t array)
+        {
+            const uint8_t row = round == opcode_t::round_array_load ? CODE<opcode_t::array_load> : round == opcode_t::round_array_element ? CODE<opcode_t::array_element> : CODE<opcode_t::array_element_mutable>;
+            return (word & 0xFF) == row && (word >> 16 & 0xFF) == array && (round == opcode_t::round_array_load ? word >> 24 : second & 0xFF) == index;
+        }
         // Whether a run can end at a row of the opcode: by a trap, or by the work that it counts (007-boundary 06).
         bool may_end(const builder_t *builder, opcode_t opcode);
         // Sets the second word of the open function's instruction at `at`, a branch's offset once its target is known.

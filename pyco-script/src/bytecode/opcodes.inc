@@ -256,6 +256,10 @@ PYCO_SCRIPT_OPCODE(branch_false, branch_bool_unless, primary, none, boolean, 0, 
 // row itself raises nothing.
 PYCO_SCRIPT_OPCODE(round_less_int32, round_registers, primary, int32, int32, 0, none, none, none, none, "past the step at the offset, spending it, when a + 1 < b; a = a + 1 either way, wrapped to the type")
 PYCO_SCRIPT_OPCODE(round_less_int32_short, round_short, primary, int32, int32, 0, none, none, none, none, "past the step at the offset, spending it, when a + 1 < the immediate; a = a + 1 either way, wrapped to the type")
+PYCO_SCRIPT_OPCODE(round_less_int32_counted, round_registers, primary, int32, int32, 0, none, none, none, none, "as round_less_int32, and past the `call_inlined` after that step, spending what it counts too, since every way here has passed it")
+PYCO_SCRIPT_OPCODE(round_array_load, round_array, primary, int32, address, 0, none, none, none, none, "as round_less_int32 with the length of b's array for its end, and past the `array_load` after that step, of b at a, having done it, where a + 1 is an element's index")
+PYCO_SCRIPT_OPCODE(round_array_element, round_array, primary, int32, address, 0, none, none, none, none, "as round_array_load, past an `array_element`")
+PYCO_SCRIPT_OPCODE(round_array_element_mutable, round_array, primary, int32, address, 0, none, none, none, none, "as round_array_load, past an `array_element_mutable` of an array that is its own already")
 
 // Conversions (03 "Conversions"). A conversion whose canonical bits are the same for every value of its source type, a
 // widening one, is no instruction (R1). The rest are typed by their target and by their source's class: a signed

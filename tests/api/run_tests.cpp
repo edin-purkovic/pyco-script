@@ -80,6 +80,7 @@ static const test::case_t CASES[] = {
     {"a_budget_says_which_ran_out", a_budget_says_which_ran_out},
     {"an_entry_inside_another_spends_its_work", an_entry_inside_another_spends_its_work},
     {"a_loop_ends_at_the_step_that_is_refused", a_loop_ends_at_the_step_that_is_refused},
+    {"a_loop_over_an_array_ends_as_its_plain_form", a_loop_over_an_array_ends_as_its_plain_form},
     {"a_call_asks_its_depth_then_its_step", a_call_asks_its_depth_then_its_step},
     {"a_frames_memory_is_its_own_by_each_way", a_frames_memory_is_its_own_by_each_way},
     {"an_interrupt_ends_one_entry", an_interrupt_ends_one_entry},

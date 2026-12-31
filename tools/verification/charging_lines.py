@@ -104,11 +104,13 @@ FORMS = {
     'PYCO_SCRIPT_VM_BLOCKS_OF': {'unstepped'},
     'PYCO_SCRIPT_VM_BLOCKS_AGAIN': {'unstepped'},
     'PYCO_SCRIPT_VM_UNPLACED': {'handler'},
+    # 008/04 U3, U4: a round that does the rows after its step too.
+    'PYCO_SCRIPT_VM_AT_ONCE': {'handler'},
 }
 # The forms that declare and do not run (`--coverage`), and those that stand among a call's arguments.
 DECLARING = ('PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS', 'PYCO_SCRIPT_VM_STRETCHES')
 AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS', 'PYCO_SCRIPT_VM_STRING_COUNT', 'PYCO_SCRIPT_VM_ARRAY_COUNT', 'PYCO_SCRIPT_VM_MAP_COUNT',
-                   'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR', 'PYCO_SCRIPT_VM_RUN_ALLOCATOR', 'PYCO_SCRIPT_VM_TURN', 'PYCO_SCRIPT_VM_UNPLACED')
+                   'PYCO_SCRIPT_VM_BLOCK_ALLOCATOR', 'PYCO_SCRIPT_VM_RUN_ALLOCATOR', 'PYCO_SCRIPT_VM_TURN', 'PYCO_SCRIPT_VM_UNPLACED', 'PYCO_SCRIPT_VM_AT_ONCE')
 # The charging object's namespace in a mangled name.
 CHARGING_RECORD = 'N11pyco_script2vm8charging'
 # llvm-cov's region: its start's line and column, its end's, its count, its file's index in the record's files, the

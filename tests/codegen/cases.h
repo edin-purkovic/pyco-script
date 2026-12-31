@@ -187,4 +187,6 @@ void an_instance_compiles_as_its_twin(pyco_script::test::context_t *context);
 
 // inlining_tests.cpp: small functions taken into their callers (plans/008-speed 03 I).
 void inlined_calls_are_counted_together(pyco_script::test::context_t *context);
+void a_round_over_an_array_takes_its_next_element(pyco_script::test::context_t *context);
+void a_round_spends_the_steps_of_the_calls_after_it(pyco_script::test::context_t *context);
 void a_function_past_a_limit_takes_the_fullest_form_that_fits(pyco_script::test::context_t *context);

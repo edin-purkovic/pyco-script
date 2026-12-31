@@ -19,6 +19,7 @@ static const test::case_t CASES[] = {
     {"a_released_block_releases_what_it_holds", a_released_block_releases_what_it_holds},
     {"a_count_stops_far_under_its_mark", a_count_stops_far_under_its_mark},
     {"sort_by_programs_run_as_the_evaluator_runs_them", sort_by_programs_run_as_the_evaluator_runs_them},
+    {"a_round_over_an_array_begins_at_any_counter", a_round_over_an_array_begins_at_any_counter},
     {"enum_programs_run_as_the_evaluator_runs_them", enum_programs_run_as_the_evaluator_runs_them},
     {"a_payload_is_read_and_made_where_it_lies", a_payload_is_read_and_made_where_it_lies},
     {"a_payloads_enum_is_held_while_it_is_read", a_payloads_enum_is_held_while_it_is_read},

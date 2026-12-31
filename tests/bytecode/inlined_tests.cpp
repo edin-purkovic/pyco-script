@@ -242,6 +242,74 @@ void inlined_calls_are_kept_as_they_were_built(test::context_t *context)
     }
 }
 
+// A loop whose round goes past the `call_inlined` after its step (plans/008-speed 04 U3): accepted where every way to
+// it has passed there, a jump table's among them, and refused where the row after the step is another, and where a
+// branch or a table's entry comes into the loop past it.
+void a_round_spends_what_every_way_has_passed(test::context_t *context)
+{
+    enum class way_t : uint32_t
+    {
+        whole = 0,
+        another_row,
+        into_the_loop,
+        by_a_table,      // its entries each to the step
+        by_a_table_past, // one of them past the count
+    };
+    struct loop_t
+    {
+        way_t way;
+        const char *name;
+        bool accepted;
+        uint32_t offset; // the round's
+    };
+    const loop_t LOOPS[] = {{way_t::whole, "a loop whole", true, 0}, {way_t::another_row, "a row between the step and the count", false, 6}, {way_t::into_the_loop, "a way into the loop past the count", false, 8},
+                            {way_t::by_a_table, "a jump table before the loop", true, 0}, {way_t::by_a_table_past, "a jump table into the loop past the count", false, 8}};
+    for (const loop_t &loop : LOOPS)
+    {
+        bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
+        const instruction_t more = _row(opcode_t::wrapping_add_int32, 0, 0, 0, 0);
+        bool kept = _begun(&builder, "leaf", 1) && _emitted(&builder, more, 17) && _emitted(&builder, _row(opcode_t::return_value, 0, 1, 0, 0), 17) && _ended(&builder) && _begun(&builder, "looped", 33);
+        kept = kept && _emitted(&builder, _row(opcode_t::load_immediate, 1, static_cast<uint8_t>(type_t::int32), 0, 0), 34);
+        if (loop.way == way_t::into_the_loop)
+        {
+            kept = kept && _emitted(&builder, _row(opcode_t::branch_less_signed_short, 0, 0, 0, 3), 35); // from 4 to 7
+        }
+        if (loop.way == way_t::by_a_table || loop.way == way_t::by_a_table_past)
+        {
+            const int32_t entries[2] = {0, loop.way == way_t::by_a_table ? 0 : 3}; // from 4, to the step there and to 7
+            uint32_t table = 0;
+            kept = kept && bytecode::add_table(&builder, 1, {entries, 2}, 0, &table) && _emitted(&builder, _row(opcode_t::jump_table, 0, 0, 0, table), 35);
+        }
+        const uint32_t step = bytecode::here(&builder);
+        kept = kept && _emitted(&builder, _row(opcode_t::step, 0, 0, 0, 0), 36);
+        if (loop.way == way_t::another_row)
+        {
+            kept = kept && _emitted(&builder, more, 37);
+        }
+        kept = kept && bytecode::add_inlined(&builder, 0, 0, _at(38), bytecode::here(&builder)) == bytecode::built_t::kept && _emitted(&builder, _row(opcode_t::call_inlined, 1, 1, 0, 0), 38);
+        if (loop.way != way_t::another_row)
+        {
+            kept = kept && _emitted(&builder, more, 39);
+        }
+        const uint32_t round = bytecode::here(&builder);
+        kept = kept && _emitted(&builder, _row(opcode_t::round_less_int32_counted, 1, 0, 0, step - (round + 2)), 40) && _emitted(&builder, _row(opcode_t::return_value, 1, 1, 0, 0), 41);
+        bytecode::program_t program = {};
+        kept = kept && bytecode::end_function(&builder, 2, 0, 0, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept;
+        bytecode::destroy(&builder);
+        PYCO_SCRIPT_REQUIRE(context, kept);
+        bytecode::rejection_t rejection = {};
+        const bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        const bool right = loop.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == rule_t::round_counted && rejection.function == 1 && rejection.offset == loop.offset;
+        if (!right)
+        {
+            const core::string_view_t said = bytecode::rule_name(rejection.rule);
+            printf("%s: verdict %u, %.*s in function %u at %u\n", loop.name, static_cast<uint32_t>(verified), static_cast<int>(said.length), said.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        bytecode::destroy(&program);
+    }
+}
+
 void each_rule_of_inlined_calls_is_held(test::context_t *context)
 {
     for (const broken_t &broken : BROKEN)

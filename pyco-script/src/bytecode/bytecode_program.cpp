@@ -753,6 +753,23 @@ namespace pyco_script
             return *_word_at(builder, at) >> 8 & 0xFF;
         }
 
+        bool counts_after_step(const builder_t *builder, uint32_t at)
+        {
+            return at + 1 < here(builder) && (*_word_at(builder, at) & 0xFF) == CODE<opcode_t::step> && (*_word_at(builder, at + 1) & 0xFF) == CODE<opcode_t::call_inlined>;
+        }
+
+        opcode_t round_after_step(const builder_t *builder, uint32_t at, uint8_t index, uint8_t array)
+        {
+            for (opcode_t round : ROUNDS_OVER_AN_ARRAY)
+            {
+                if (at + 2 < here(builder) && (*_word_at(builder, at) & 0xFF) == CODE<opcode_t::step> && takes_element(round, *_word_at(builder, at + 1), *_word_at(builder, at + 2), index, array))
+                {
+                    return round;
+                }
+            }
+            return opcode_t::round_less_int32;
+        }
+
         void set_inlined(builder_t *builder, uint32_t call, bool no_source)
         {
             builder->inlined_call = call;

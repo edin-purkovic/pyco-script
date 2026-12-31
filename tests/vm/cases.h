@@ -38,6 +38,7 @@ void a_released_block_releases_what_it_holds(pyco_script::test::context_t *conte
 void a_count_stops_far_under_its_mark(pyco_script::test::context_t *context);
 // The bytecode suite's `sort_by` program (006/01 R13): (20, 10, 20), the VM's and the evaluator's alike.
 void sort_by_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
+void a_round_over_an_array_begins_at_any_counter(pyco_script::test::context_t *context);
 void enum_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void optional_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void some_from_its_own_value_keeps_it(pyco_script::test::context_t *context);

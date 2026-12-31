@@ -382,6 +382,7 @@ namespace pyco_script
             case format_t::branch_bool_unless:
             case format_t::round_registers:
             case format_t::round_short:
+            case format_t::round_array:
             case format_t::jump:
             case format_t::switch_table:
             case format_t::trap:
@@ -711,6 +712,7 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.a;
                 break;
             case format_t::round_registers:
+            case format_t::round_array:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;

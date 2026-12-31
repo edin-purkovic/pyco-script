@@ -125,6 +125,8 @@ PYCO_SCRIPT_RULE(built_in, "a string_call names no built-in, a text write names 
 PYCO_SCRIPT_RULE(frame_exact, "a function's frame is not the larger of its parameters, its results and one past the highest register its code names")
 PYCO_SCRIPT_RULE(unreachable, "an instruction is reached by no path from its function's first")
 PYCO_SCRIPT_RULE(round_step, "a round goes back to an instruction that is no step (plans/008-speed 01 L8)")
+PYCO_SCRIPT_RULE(round_loaded, "a round that takes an array's next element goes back to a step with no such row of that array by its counter after it (plans/008-speed 04 E)")
+PYCO_SCRIPT_RULE(round_counted, "a round that spends inlined calls' steps goes back to a step with no call_inlined after it, or some way to it has not passed there (plans/008-speed 04 U3)")
 PYCO_SCRIPT_RULE(no_step, "a cycle of instructions passes no step and no call")
 
 // ---- each function's types as canonical sets, by the dataflow from its entry (R2, R17, R25) ------------------------

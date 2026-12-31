@@ -478,8 +478,11 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
             break;
         case format_t::round_registers:
         case format_t::round_short:
-            _round_row(&rows, info, opcode);
-            value_rows++;
+            if (opcode != opcode_t::round_less_int32_counted) // whose loop has an inlined call: the API suite's programs
+            {
+                _round_row(&rows, info, opcode);
+                value_rows++;
+            }
             break;
         case format_t::branch_registers:
         case format_t::branch_registers_unless:
@@ -554,6 +557,7 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::string_slice:
         case format_t::string_call:
         case format_t::trap_message:
+        case format_t::round_array: // memory_tests.cpp's own program
         case format_t::array_measure:
         case format_t::array_at:
         case format_t::array_put:

@@ -87,6 +87,8 @@
 //   `allocator` gave.
 // - PYCO_SCRIPT_VM_UNPLACED(found, pc) before a trap's range is held to have been found: the row at `pc` may have none,
 //   since a program that wasn't compiled for work budgets has no place for one that only they end a run at (06 B6).
+// - PYCO_SCRIPT_VM_AT_ONCE(holds) where a round may do the rows after its step too (plans/008-speed 04 U3, U4): never
+//   in the charging VM, whose work may end at each.
 // In the run's VM each is empty, or the run's own word, and its arguments are never evaluated.
 // PYCO_SCRIPT_VM_ARRIVAL_COUNT(steps) is a test's own (tests/differential/each_row.cpp), beside its own
 // PYCO_SCRIPT_VM_COUNT, and empty in the library. So is PYCO_SCRIPT_VM_PASSED(name): the row at `pc`, which the one
@@ -182,6 +184,7 @@
 #define PYCO_SCRIPT_VM_UNPLACED(found, pc) found = found || bytecode::ends_by_work_at(pc);
 #define PYCO_SCRIPT_VM_BLOCKS_OF(allocator) const allocator_t *pyco_script_inner = _blocks_of(context->counter, (allocator));
 #define PYCO_SCRIPT_VM_BLOCKS_AGAIN PYCO_SCRIPT_UNUSED(_blocks_of(context->counter, pyco_script_inner));
+#define PYCO_SCRIPT_VM_AT_ONCE(holds) (false && (holds))
 #endif
 #if !PYCO_SCRIPT_VM_CHARGING
 #define PYCO_SCRIPT_VM_CHARGE(units)
@@ -220,6 +223,7 @@
 #define PYCO_SCRIPT_VM_UNPLACED(found, pc)
 #define PYCO_SCRIPT_VM_BLOCKS_OF(allocator)
 #define PYCO_SCRIPT_VM_BLOCKS_AGAIN
+#define PYCO_SCRIPT_VM_AT_ONCE(holds) (holds)
 #endif
 
 // _execute starts on a 64-byte boundary, a cache line, so every handler's offset in it is fixed by its own code alone:
@@ -6212,6 +6216,11 @@ namespace pyco_script
                     _check_read<S>(registers[a]);
                     _check_read<S>(registers[b]);
                 }
+                else if constexpr (F == format_t::round_array)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && registers[b] != 0, "registers inside the frame, and a reference an array's address (008/04 E)");
+                    PYCO_SCRIPT_ASSERT(bytecode::is_canonical(bytecode::type_t::int32, registers[a]), "a round's counter an int32 (008/04 E)");
+                }
                 else if constexpr (F == format_t::branch_short || F == format_t::round_short || F == format_t::branch_bool || F == format_t::branch_bool_unless || F == format_t::switch_table)
                 {
                     PYCO_SCRIPT_ASSERT(a < frame, "a register inside the frame (08 R1's 5)");
@@ -7043,6 +7052,22 @@ namespace pyco_script
 // begins, the `step` at the header is spent as its own row spends it, and the run goes on past it. A step that may not
 // be spent is left to that row, dispatched, so its trap, its place and its count are its own. The charging VM arrives
 // at that `step`, whose stretch counts it.
+// One that is `counted` goes past the `call_inlined` after that step too (plans/008-speed 04 U3), spending the steps of
+// both at once: its level was asked as the loop was entered, and is this frame's still. Where the budget doesn't hold
+// them all, and in the charging VM, whose work may end at each, the two rows are run as they stand.
+// The way back of a round: to the `step` before which `before` stands, spent here where the budget holds one more.
+#define PYCO_SCRIPT_VM_BODY_round_back(format, page)                                                 \
+        pc = before + _WORDS<format_t::format, page_t::page>;                                        \
+        PYCO_SCRIPT_VM_ARRIVED                                                                       \
+        if (steps < _step_limit(context)) [[likely]]                                                 \
+        {                                                                                            \
+            PYCO_SCRIPT_VM_PASSED(step)                                                              \
+            PYCO_SCRIPT_VM_HELD                                                                      \
+            steps++;                                                                                 \
+            pc = before + _WORDS<format_t::format, page_t::page> + _WORDS<format_t::step, page_t::primary>;\
+            PYCO_SCRIPT_VM_NEXT();                                                                   \
+        }                                                                                            \
+        PYCO_SCRIPT_VM_NEXT();
 #define PYCO_SCRIPT_VM_BODY_round_registers(format, page, result, operands, evaluation, kind, other) \
     {                                                                                                \
         _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);          \
@@ -7056,17 +7081,72 @@ namespace pyco_script
         }                                                                                            \
         registers[_a(word)] = static_cast<uint64_t>(round);                                          \
         const uint32_t *before = pc + static_cast<int32_t>(pc[1]); /* the target, less this row */   \
-        pc = before + _WORDS<format_t::format, page_t::page>;                                        \
-        PYCO_SCRIPT_VM_ARRIVED                                                                       \
-        if (steps < _step_limit(context)) [[likely]]                                                 \
+        if constexpr (row_opcode == opcode_t::round_less_int32_counted)                              \
         {                                                                                            \
-            PYCO_SCRIPT_VM_PASSED(step)                                                              \
-            PYCO_SCRIPT_VM_HELD                                                                      \
-            steps++;                                                                                 \
-            pc = before + _WORDS<format_t::format, page_t::page> + _WORDS<format_t::step, page_t::primary>;\
+            const uint32_t *counts = before + _WORDS<format_t::format, page_t::page> + _WORDS<format_t::step, page_t::primary>;\
+            const uint64_t asked = steps + 1 + _a(*counts);                                          \
+            if (PYCO_SCRIPT_VM_AT_ONCE(asked <= _step_limit(context))) [[likely]]                    \
+            {                                                                                        \
+                PYCO_SCRIPT_VM_PASSED(step)                                                          \
+                PYCO_SCRIPT_VM_PASSED(call_inlined)                                                  \
+                steps = asked;                                                                       \
+                pc = counts + _WORDS<format_t::inlined, page_t::primary>;                            \
+                PYCO_SCRIPT_VM_NEXT();                                                               \
+            }                                                                                        \
+        }                                                                                            \
+        PYCO_SCRIPT_VM_BODY_round_back(format, page)                                                 \
+    }
+// A round over an array (plans/008-speed 04 E): its end is the array's length, asked here, and the row after the step
+// that takes the next element is done here too, by its own words, where the next index is an element's: not where it is
+// below 0, which is under any length and no element's. That one, a step that may not be spent, an array lent for
+// writing that isn't its own yet and the charging VM's go back as any round does, so each trap, its place and each
+// charge are the rows' own.
+#define PYCO_SCRIPT_VM_BODY_round_array(format, page, result, operands, evaluation, kind, other)     \
+    {                                                                                                \
+        _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);          \
+        const uint64_t held = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));      \
+        const uint64_t index = registers[_a(word)] + 1;                                              \
+        const uint32_t *before = pc + static_cast<int32_t>(pc[1]); /* the target, less this row */   \
+        if (index < _array_length(held)) [[likely]]                                                  \
+        {                                                                                            \
+            registers[_a(word)] = index;                                                             \
+            constexpr bool WRITES = row_opcode == opcode_t::round_array_element_mutable;             \
+            if (PYCO_SCRIPT_VM_AT_ONCE(steps < _step_limit(context) && (!WRITES || _is_own(_array(held))))) [[likely]]\
+            {                                                                                        \
+                const uint32_t *takes = before + _WORDS<format_t::format, page_t::page> + _WORDS<format_t::step, page_t::primary>;\
+                PYCO_SCRIPT_VM_PASSED(step)                                                          \
+                steps++;                                                                             \
+                if constexpr (row_opcode == opcode_t::round_array_load)                              \
+                {                                                                                    \
+                    PYCO_SCRIPT_VM_PASSED(array_load)                                                \
+                    registers[_a(*takes)] = _load_element_of(_array(held)->elements, index, static_cast<uint8_t>(takes[1]));\
+                }                                                                                    \
+                else                                                                                 \
+                {                                                                                    \
+                    if constexpr (WRITES)                                                            \
+                    {                                                                                \
+                        PYCO_SCRIPT_VM_PASSED(array_element_mutable)                                 \
+                        _refer(&_array(held)->count);                                                \
+                    }                                                                                \
+                    else                                                                             \
+                    {                                                                                \
+                        PYCO_SCRIPT_VM_PASSED(array_element)                                         \
+                    }                                                                                \
+                    registers[_a(*takes)] = reinterpret_cast<uint64_t>(_array(held)->elements + index * bytecode::record_layout(context->program, takes[1] >> 8).size);\
+                }                                                                                    \
+                pc = takes + _WORDS<format_t::array_at, page_t::primary>;                            \
+                PYCO_SCRIPT_VM_NEXT();                                                               \
+            }                                                                                        \
+        }                                                                                            \
+        else if (static_cast<int64_t>(index) >= 0)                                                   \
+        {                                                                                            \
+            registers[_a(word)] = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(index)));\
+            pc += _WORDS<format_t::format, page_t::page>;                                            \
+            PYCO_SCRIPT_VM_ARRIVED                                                                   \
             PYCO_SCRIPT_VM_NEXT();                                                                   \
         }                                                                                            \
-        PYCO_SCRIPT_VM_NEXT();                                                                       \
+        registers[_a(word)] = index;                                                                 \
+        PYCO_SCRIPT_VM_BODY_round_back(format, page)                                                 \
     }
 #define PYCO_SCRIPT_VM_BODY_round_short PYCO_SCRIPT_VM_BODY_round_registers
 #define PYCO_SCRIPT_VM_BODY_switch_table(format, page, result, operands, evaluation, kind, other) goto _jump_table;

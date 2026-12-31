@@ -64,8 +64,12 @@ move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by
 
 # A loop's round (008/01-3), first held there by its own figures: the add, the compare and the `step` it goes past, 22
 # instructions and 20 against a constant, where the three rows took 31; its one stack access is the budget's, `step`'s.
-round_less_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,totals,words
+round_less_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,words
 round_less_int32_short 0 0 0 arrays,baked,matrices,nbody,particles,shapes,states,totals
+round_less_int32_counted 0 0 0 counted,sorted,sorted_by  # 008/04-4: 23 instructions, where the round and the `call_inlined` after its step took 34
+round_array_load 0 0 0 arrays,sorted,totals  # 008/04-4: 30 instructions, where the round and the `array_load` after its step took 39
+round_array_element 0 0 0 shapes,sorted,sorted_by  # 008/04-4: 32 instructions, 41 before
+round_array_element_mutable 0 0 0 nbody,particles,shapes  # 008/04-4: 42 instructions, 52 before
 add_float64 0 0 0 mandelbrot
 add_immediate_int32 0 0 0 collatz,constants,counted,hosted,mandelbrot,primes,shapes,sorted,states,totals,words
 add_immediate_int64 0 0 0 collatz

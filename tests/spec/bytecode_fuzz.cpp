@@ -461,7 +461,7 @@ static bool _ends_flow(format_t format)
 static bool _branches(format_t format)
 {
     return format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless ||
-           format == format_t::round_registers || format == format_t::round_short;
+           format == format_t::round_registers || format == format_t::round_short || format == format_t::round_array;
 }
 
 // Whether a row of `format` is its block's last: it goes somewhere of its own, or it calls.
@@ -3103,7 +3103,8 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
 // - an element row's mode flipped, read to writable or back, a map value's among them: refused, or accepted and held
 //   by the evaluator;
 // - an element row's record one past (refused, by the first rule it reaches);
-// - an element row's index register made its array's reference (`reference_read`).
+// - an element row's index register made its array's reference (`reference_read`, or `round_loaded` where a round over
+//   the array takes the element too).
 // False when the block has nothing of the kind drawn.
 // Kind 16 (R43; plans/006-abstraction 05 R16): an element row's array made a program constant. The `address_of` its
 // base comes from, of a memory slot whose record the program has a constant of with a place, is made `constant_address`
@@ -3486,6 +3487,19 @@ static bool _value_of_none(const bytecode::program_t *program, uint8_t *block, t
     return true;
 }
 
+// Whether a round over an array takes the element that the row at `at` does, so that the row is held to it (008/04 E).
+static bool _taken_by_a_round(const bytecode::function_t &shown, uint32_t at)
+{
+    uint32_t words = 0;
+    instruction_t row = {};
+    bool taken = false;
+    for (uint32_t from = 0; from < shown.code.count && !taken && bytecode::decode(shown.code.data, shown.code.count, from, &row, &words); from += words)
+    {
+        taken = bytecode::opcode_info(row.opcode).format == bytecode::format_t::round_array && bytecode::target_of(from, words, row.word) + 1 == at;
+    }
+    return taken;
+}
+
 static bool _mutate_element(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::program_t *program = bytecode::program(verified);
@@ -3514,6 +3528,7 @@ static bool _mutate_element(const bytecode::verified_program_t *verified, uint8_
     uint32_t found = 0;
     uint32_t offset = 0;
     uint32_t other_place = 0;
+    bool taken = false; // the row chosen, by a round over its array
     instruction_t instruction = {};
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
@@ -3531,6 +3546,7 @@ static bool _mutate_element(const bytecode::verified_program_t *verified, uint8_
             bool element_row = _is_element_row(at_hand) && (kind == 2 || at_hand.opcode != bytecode::opcode_t::optional_value_mutable);
             if (kind > 0 && element_row && test::below(random, ++found) == 0)
             {
+                taken = _taken_by_a_round(shown, at);
                 offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
                 instruction = at_hand;
             }
@@ -3586,7 +3602,7 @@ static bool _mutate_element(const bytecode::verified_program_t *verified, uint8_
         // The index's register, the second word's low byte, made the array's, `b`, a reference.
         _set_word(block, offset + 4, (instruction.word & 0xFFFFFF00u) | instruction.b, change);
         change->expects = true;
-        change->expected = bytecode::rule_t::reference_read;
+        change->expected = taken ? bytecode::rule_t::round_loaded : bytecode::rule_t::reference_read;
         return true;
     }
 }
@@ -3833,6 +3849,7 @@ static _register_fields_t _register_fields(instruction_t *instruction)
     case format_t::branch_registers:
     case format_t::branch_registers_unless:
     case format_t::round_registers:
+    case format_t::round_array:
         return {.fields = {&instruction->a, &instruction->b}, .count = 2, .reads_from = 0};
     case format_t::branch_short:
     case format_t::round_short:
@@ -6008,7 +6025,7 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
            _add_seed(blocks, _MAKER, 2, &fields) && _add_seed(blocks, &capped, 1, &fields) && _add_seed(blocks, ENUM_FUNCTIONS, 1, &ENUM_MEMORY) && _add_seed(blocks, OPTIONAL_FUNCTIONS, 1, &OPTIONAL_MEMORY) &&
            _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY) && _add_seed(blocks, ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY) &&
            _add_seed(blocks, ARRAY_BOUNDS_FUNCTIONS, 1, &ARRAY_MEMORY) && _add_seed(blocks, FIXED_PINNED_FUNCTIONS, 1, &FIXED_PINNED_MEMORY) &&
-           _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY) && _add_seed(blocks, FUNCTION_FUNCTIONS, 4, &FUNCTION_MEMORY) && _add_seed(blocks, SORT_BY_FUNCTIONS, 1, &SORT_BY_MEMORY) &&
+           _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY) && _add_seed(blocks, FUNCTION_FUNCTIONS, 4, &FUNCTION_MEMORY) && _add_seed(blocks, SORT_BY_FUNCTIONS, 1, &SORT_BY_MEMORY) && _add_seed(blocks, WALKED_FUNCTIONS, 3, &WALKED_MEMORY) &&
            _add_seed(blocks, INTERFACE_FUNCTIONS, 5, &INTERFACE_MEMORY) && _add_seed(blocks, HOST_FUNCTIONS, 1, &HOST_MEMORY) &&
            _add_seed(blocks, HOST_CALL_FUNCTIONS, 1, &HOST_CALL_MEMORY);
 }
@@ -6117,7 +6134,8 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six, the enum's, 005/03 R11, the
     // optional's, 005/04 R10, the string's, 005/05 R10, the text forms', R27, the two array programs, 06 R15, and the
     // fixed array's pinned place, 06 R43, the case of a pinned payload, AQ214, 006/01's function value and `sort_by`
-    // programs, Q11, 006/02's interface value program, 007/01's host program and 02's that calls its host) at both, so
+    // programs, Q11, 006/02's interface value program, 007/01's host program and 02's that calls its host, 008/04's
+    // that walks an array) at both, so
     // a seed left out is seen whatever the mutants find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
     uint32_t seed_blocks = 0;
@@ -6126,7 +6144,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 38);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 40);
     // The directory's programs that gave a block at each level, and each that gave none, named by its first line.
     if (directory_programs > 0)
     {

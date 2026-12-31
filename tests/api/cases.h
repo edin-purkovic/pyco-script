@@ -130,6 +130,7 @@ void a_work_budget_ends_an_entry_where_its_work_passes_it(pyco_script::test::con
 void a_budget_says_which_ran_out(pyco_script::test::context_t *context);
 void an_entry_inside_another_spends_its_work(pyco_script::test::context_t *context);
 void a_loop_ends_at_the_step_that_is_refused(pyco_script::test::context_t *context);
+void a_loop_over_an_array_ends_as_its_plain_form(pyco_script::test::context_t *context);
 void a_batch_is_held_to_its_work_at_each_element(pyco_script::test::context_t *context);
 void what_a_host_makes_is_worked_for(pyco_script::test::context_t *context);
 void a_text_of_separators_ends_within_a_piece(pyco_script::test::context_t *context);
@@ -253,6 +254,17 @@ void a_call_asks_its_depth_then_its_step(pyco_script::test::context_t *context);
 void a_frames_memory_is_its_own_by_each_way(pyco_script::test::context_t *context);
 void an_interrupt_ends_one_entry(pyco_script::test::context_t *context);
 void an_entry_leaves_the_one_around_it_its_own_limit(pyco_script::test::context_t *context);
+// A program whose `main` takes an int and gives one, and how it is run (`ends_as_its_plain_form`, inlined_tests.cpp).
+struct run_shape_t
+{
+    const char *name;
+    const char *text;
+    int32_t given[4]; // main's argument, each of `given_count`
+    uint32_t given_count;
+    uint32_t inlined; // the least calls taken into its functions, together
+    uint32_t depth;   // the limits of depth tried, from 1
+};
+void ends_as_its_plain_form(pyco_script::test::context_t *context, pyco_script::compiler_t *compiler, const run_shape_t &shape);
 void inlined_calls_end_as_calls_do(pyco_script::test::context_t *context);
 void a_way_not_taken_asks_for_no_memory(pyco_script::test::context_t *context);
 void a_taken_call_asks_for_no_memory(pyco_script::test::context_t *context);

@@ -477,6 +477,7 @@ namespace pyco_script
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
             case format_t::round_registers:
+            case format_t::round_array:
                 return instruction.a < frame_size && instruction.b < frame_size;
             case format_t::a_type_immediate:
             case format_t::a_type_constant:
@@ -607,7 +608,7 @@ namespace pyco_script
                    format == format_t::frame_release || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
                    format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures ||
-                   format == format_t::interface_make || format == format_t::interface_make_scalar; // their own checks hold their references (006/02)
+                   format == format_t::interface_make || format == format_t::interface_make_scalar || format == format_t::round_array; // their own checks hold their references (006/02)
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -3497,6 +3498,31 @@ namespace pyco_script
         static bool _inside_character(const _text_t *text, int64_t offset)
         {
             return offset < _length_of(text) && (_bytes_of(text)[offset] & 0xC0) == 0x80;
+        }
+
+        // The length of the array that a round goes over (plans/008-speed 04 E), whose reference it reads as an array's
+        // row does: live, to a written slot of an array's record; its counter an int32's. False where one doesn't hold.
+        static bool _walked_length(_machine_t *machine, const uint64_t *registers, const uint8_t *shadows, const instruction_t &instruction, uint32_t *length)
+        {
+            _referred_t referred = {};
+            _array_t *array = nullptr;
+            if (!_assumed(machine, assumption_t::types, _is_set(shadows[instruction.a]) && bytecode::set_within(_set_of(shadows[instruction.a]), bytecode::type_t::int32)))
+            {
+                return false;
+            }
+            const bool live = _is_reference(shadows[instruction.b]) && _resolve(machine, registers[instruction.b], &referred) && *referred.written != 0;
+            if (!_assumed(machine, assumption_t::memory, live && bytecode::record(machine->program, referred.record).kind == bytecode::record_kind_t::array))
+            {
+                return false;
+            }
+            uint64_t word = 0;
+            memcpy(&word, referred.bytes, sizeof(word));
+            if (!_array_of(machine, word, &array))
+            {
+                return false;
+            }
+            *length = _length_of(array);
+            return true;
         }
 
         // A string's row (plans/005-data 05): each reference live, to a slot of a string's record, written but where a
@@ -7859,22 +7885,35 @@ namespace pyco_script
                 }
                 case format_t::round_registers:
                 case format_t::round_short:
+                case format_t::round_array:
                 {
                     // A loop's round (plans/008-speed 01 C1): the counter one more, and, where that is below its end,
                     // the `step` at the target spent, where a refusal traps, and gone past. What the counter then holds
                     // is wrapped, which the largest int's one more, below no end, alone is (04 U12).
+                    // Its end: its immediate, its register's, or the length of the array it goes over, whose next
+                    // element the row after the `step` takes (04 E), which this machine runs as it stands.
+                    uint32_t walked = 0;
+                    if (info.format == format_t::round_array && !_walked_length(&machine, registers, shadows, instruction, &walked))
+                    {
+                        break;
+                    }
                     const int64_t counted = static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(registers[instruction.a]))) + 1;
                     if (!_write(&machine, registers, shadows, instruction, static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(counted))))))
                     {
                         break;
                     }
-                    const int32_t end = static_cast<int32_t>(static_cast<uint32_t>(info.format == format_t::round_short ? bytecode::short_immediate(instruction) : registers[instruction.b]));
+                    const int32_t end = static_cast<int32_t>(info.format == format_t::round_array ? walked : info.format == format_t::round_short ? static_cast<uint32_t>(bytecode::short_immediate(instruction)) : static_cast<uint32_t>(registers[instruction.b]));
                     if (counted >= end || !_jump(&machine, frame, running, at, words, instruction.word))
                     {
                         break;
                     }
                     const uint32_t step = frame->at;
                     if (!_assumed(&machine, assumption_t::targets, (running.code.data[step] & 0xFF) == bytecode::CODE<opcode_t::step>))
+                    {
+                        break;
+                    }
+                    if (info.format == format_t::round_array &&
+                        !_assumed(&machine, assumption_t::targets, step + 2 < running.code.count && bytecode::takes_element(instruction.opcode, running.code.data[step + 1], running.code.data[step + 2], instruction.a, instruction.b)))
                     {
                         break;
                     }
@@ -9391,6 +9430,7 @@ namespace pyco_script
             case format_t::step:
             case format_t::inlined: // the steps of the calls it counts
             case format_t::round_registers: // the step it goes back to
+            case format_t::round_array:
             case format_t::round_short:
                 return unpaid_t::step;
             case format_t::string_pair:

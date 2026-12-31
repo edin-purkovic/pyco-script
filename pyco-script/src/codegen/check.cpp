@@ -156,7 +156,7 @@ namespace pyco_script
                 uint32_t length = bytecode::instruction_words(instruction.opcode);
                 bytecode::format_t format = bytecode::opcode_info(instruction.opcode).format;
                 bool control = format == bytecode::format_t::jump || format == bytecode::format_t::branch_registers || format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_short ||
-                               format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short || format == bytecode::format_t::switch_table || format == bytecode::format_t::return_values ||
+                               format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short || format == bytecode::format_t::round_array || format == bytecode::format_t::switch_table || format == bytecode::format_t::return_values ||
                                format == bytecode::format_t::trap || format == bytecode::format_t::trap_message;
                 if (control && at + length < words)
                 {
@@ -294,7 +294,7 @@ namespace pyco_script
                     uint32_t successor_count = 0;
                     const uint32_t *table = nullptr;
                     bool branches = format == bytecode::format_t::branch_registers || format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_bool ||
-                                    format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short;
+                                    format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::round_registers || format == bytecode::format_t::round_short || format == bytecode::format_t::round_array;
                     if (format == bytecode::format_t::switch_table)
                     {
                         table = builder->tables.data + builder->table_directory.data[record.tables_first + last.word];

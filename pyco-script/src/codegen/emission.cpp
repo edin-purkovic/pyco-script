@@ -2436,6 +2436,84 @@ namespace pyco_script
             return last ? counter.owner : _NONE;
         }
 
+        // Whether a row may leave the array at `place`, in no element's slot, with another length than it had: it
+        // writes what holds the array, or lends it for writing. An element's store or binding leaves the length, as a
+        // swap and a sort do.
+        static bool _changes_length(const _function_state_t *state, const ir::instruction_t &row, const ir::access_t &place)
+        {
+            const ir::function_t *function = state->function;
+            const ir::form_t form = ir::operation_info(row.opcode).form;
+            const bool leaves = form == ir::form_t::array_store || form == ir::form_t::array_record_store || form == ir::form_t::element_reference || row.opcode == ir::opcode_t::array_swap || row.opcode == ir::opcode_t::array_sort;
+            for (uint32_t index = 0; index < row.access_count && !leaves; index++)
+            {
+                const ir::access_t &touched = function->accesses.data[row.first_access + index];
+                if (touched.slot != place.slot)
+                {
+                    continue;
+                }
+                const ir::touch_t touch = ir::touch_of(state->ir, function, row, index);
+                const bool writes = touch == ir::touch_t::writes || touch == ir::touch_t::refers_mutable || touch == ir::touch_t::binds_mutable;
+                if (writes && ir::paths_meet(0, {.data = function->path.data + touched.first_index, .count = touched.index_count}, 0, {.data = function->path.data + place.first_index, .count = place.index_count}))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // The most rows looked over for one that gives an array another length: past them a round takes no element.
+        constexpr uint32_t _LOOKED_OVER = 1024;
+
+        // The array that a round takes the next element of (plans/008-speed 04 E, U5), by the value that its address is
+        // read as, or _NONE. Its loop's header begins with that element, after its `step`; the loop's end is the
+        // array's length, taken by a row on every way here; and no row between that one and the round, in its loops'
+        // blocks, changes the length. So the round may ask the array for it: it reads what stands in `end`.
+        static uint32_t _walked_array(const _function_state_t *state, uint32_t block, uint32_t header, uint32_t end)
+        {
+            const ir::function_t *function = state->function;
+            const ir::value_row_t &length = function->values.data[end];
+            const ir::block_t &first = function->blocks.data[header];
+            if (length.kind != ir::value_kind_t::result || _instruction(state, length.owner).opcode != ir::opcode_t::array_length || first.instruction_count < 3)
+            {
+                return _NONE;
+            }
+            const ir::instruction_t &takes = _instruction(state, first.first_instruction + 1);
+            if (takes.opcode != ir::opcode_t::array_load && takes.opcode != ir::opcode_t::element_reference)
+            {
+                return _NONE;
+            }
+            const uint32_t taken = takes.first_access + (takes.opcode == ir::opcode_t::element_reference ? 1 : 0); // past the element's own slot
+            const ir::access_t &walked = function->accesses.data[taken];
+            const ir::access_t &measured = function->accesses.data[_instruction(state, length.owner).first_access];
+            bool same = walked.slot == measured.slot && walked.index_count == measured.index_count && function->slots.data[walked.slot].kind != ir::slot_kind_t::element;
+            for (uint32_t step = 0; step < walked.index_count && same; step++)
+            {
+                same = function->path.data[walked.first_index + step] == function->path.data[measured.first_index + step];
+            }
+            // The outermost loop around the round that doesn't hold the measure: its blocks stand together, after it,
+            // and every way from the one to the other keeps to them.
+            const uint32_t from = state->position.data[length.owner];
+            uint32_t until = state->position.data[_terminator_of(state, block)];
+            for (uint32_t loop = state->innermost_loop.data[block]; loop != _NONE && from < state->block_start.data[function->regions.data[loop].header]; loop = state->innermost_loop.data[function->blocks.count + loop])
+            {
+                until = state->region_last.data[loop];
+            }
+            uint32_t looked = 0;
+            for (uint32_t place = state->rank.data[_instruction(state, length.owner).block]; place < state->order.count && same; place++)
+            {
+                const ir::block_t &row = function->blocks.data[state->order.data[place]];
+                if (state->block_start.data[state->order.data[place]] > until)
+                {
+                    break;
+                }
+                for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count && same; instruction++)
+                {
+                    same = ++looked <= _LOOKED_OVER && (state->position.data[instruction] <= from || !_changes_length(state, _instruction(state, instruction), walked));
+                }
+            }
+            return same ? state->access_feeds.data[taken] : _NONE;
+        }
+
         // Emits a branch that jumps to `label` when its condition holds, or when it fails (R4).
         static bool _conditional(_function_state_t *state, uint32_t terminator, bool when_holds, uint32_t label)
         {
@@ -2458,6 +2536,22 @@ namespace pyco_script
             {
                 // The round: what stood in the counter's register read there, one more written.
                 emitted.opcode = form.immediate ? bytecode::opcode_t::round_less_int32_short : bytecode::opcode_t::round_less_int32;
+                // Its loop's header stands already, and is on every way here: the calls taken that it counts next are
+                // spent by the round too (plans/008-speed 04 U3).
+                if (!form.immediate && label < state->labels.count && bytecode::counts_after_step(state->builder, state->labels.data[label]))
+                {
+                    emitted.opcode = bytecode::opcode_t::round_less_int32_counted;
+                }
+                // Its end the length of the array that the header takes an element of next: the round asks for it, and
+                // takes the element.
+                const uint32_t array = !form.immediate && label < state->function->blocks.count ? _walked_array(state, branch.block, label, form.right) : _NONE;
+                const bytecode::opcode_t walks = array == _NONE ? emitted.opcode : bytecode::round_after_step(state->builder, state->labels.data[label], emitted.a, _register(state, array));
+                if (array != _NONE && walks != bytecode::opcode_t::round_less_int32)
+                {
+                    emitted.opcode = walks;
+                    emitted.b = _register(state, array);
+                    right = array;
+                }
             }
             if (!_put(state, emitted, branch.range))
             {

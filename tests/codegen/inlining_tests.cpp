@@ -106,6 +106,67 @@ void inlined_calls_are_counted_together(test::context_t *context)
     }
 }
 
+// The rows of `main`, its calls taken, that are of the opcode.
+static uint32_t _rows_in(test::context_t *context, const char *text, bytecode::opcode_t opcode)
+{
+    built_program_t built = {};
+    build_text(context->allocator, text, &built);
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bytecode::verified_program_t program = {};
+    uint32_t found = UINT32_MAX;
+    if (built.built && optimize_program(&built) && generate_bytecode(context, &built, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated)
+    {
+        found = 0;
+        const bytecode::function_t main = _function_of(bytecode::program(&program), "main");
+        for (uint32_t at = 0; at < main.code.count;)
+        {
+            bytecode::instruction_t row = {};
+            uint32_t words = 0;
+            if (!bytecode::decode(main.code.data, main.code.count, at, &row, &words))
+            {
+                found = UINT32_MAX;
+                break;
+            }
+            found += row.opcode == opcode ? 1 : 0;
+            at += words;
+        }
+    }
+    bytecode::destroy(&program);
+    core::destroy(&message.bytes);
+    destroy(&built);
+    return found;
+}
+
+// A loop's round spends what the calls taken next after its step count, where nothing that may trap stands between them
+// (plans/008-speed 04 U3): each program's rounds that do, whose loop has `n` for its end, a value of its register.
+void a_round_spends_the_steps_of_the_calls_after_it(test::context_t *context)
+{
+    struct loop_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t counted;
+    };
+    static const loop_t LOOPS[] = {
+        {"a call at once", "leaf :: function(x int) int {\n    return x ^ 5\n}\n\nmain :: function() int {\n    n := 0\n    for _ in 0 ..< 9 { n += 3 }\n    total := 0\n    for index in 0 ..< n {\n        total = total ^ leaf(index)\n    }\n    return total\n}\n", 1},
+        {"two calls that nothing stands between", "leaf :: function(x int) int {\n    return x ^ 5\n}\n\nmain :: function() int {\n    n := 0\n    for _ in 0 ..< 9 { n += 3 }\n    total := 0\n    for index in 0 ..< n {\n        total = total ^ leaf(index) ^ leaf(total)\n    }\n    return total\n}\n", 1},
+        {"a sum that may trap before the call", "leaf :: function(x int) int {\n    return x ^ 5\n}\n\nmain :: function() int {\n    n := 0\n    for _ in 0 ..< 9 { n += 3 }\n    total := 0\n    for index in 0 ..< n {\n        total += index\n        total = leaf(total)\n    }\n    return total\n}\n", 0},
+        {"a call on one way alone", "leaf :: function(x int) int {\n    return x ^ 5\n}\n\nmain :: function() int {\n    n := 0\n    for _ in 0 ..< 9 { n += 3 }\n    total := 0\n    for index in 0 ..< n {\n        if index % 3 == 0 { total = total ^ leaf(index) }\n    }\n    return total\n}\n", 0},
+        {"no call", "leaf :: function(x int) int {\n    return x ^ 5\n}\n\nmain :: function() int {\n    n := 0\n    for _ in 0 ..< 9 { n += 3 }\n    total := 0\n    for index in 0 ..< n {\n        total = total ^ index\n    }\n    return total\n}\n", 0},
+    };
+    for (const loop_t &loop : LOOPS)
+    {
+        const uint32_t counted = _rows_in(context, loop.text, bytecode::opcode_t::round_less_int32_counted);
+        const uint32_t plain = _rows_in(context, loop.text, bytecode::opcode_t::round_less_int32);
+        if (counted != loop.counted || counted + plain != 1)
+        {
+            printf("%s: %u rounds that count and %u that don't, %u expected of the first\n", loop.name, counted, plain, loop.counted);
+        }
+        PYCO_SCRIPT_CHECK(context, counted == loop.counted && counted + plain == 1);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, loop.text, loop.name));
+    }
+}
+
 // `kept` calls a function of many rows many times, so its own code is far shorter with its calls standing.
 static bool _write_grown(core::string_builder_t *text, uint32_t calls)
 {

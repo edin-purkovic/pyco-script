@@ -344,6 +344,7 @@ namespace pyco_script
             core::hash_map_t<uint64_t, uint32_t> place_index;
             core::array_t<_pin_count_t> pin_counts;
             bool audit_pins; // the tests' audit of the pins' counts (`verify_options_t`)
+            bool rounds_counted; // whether the function in hand has a round that goes past a `call_inlined` (008/04 U3)
             uint32_t *places; // null, or each function's slots and targets, for a case (`verify_options_t`)
             core::array_t<uint32_t> block_call;
             core::array_t<uint32_t> entering_first;
@@ -3844,6 +3845,7 @@ namespace pyco_script
             case format_t::branch_bool_unless:
             case format_t::round_registers:
             case format_t::round_short:
+            case format_t::round_array:
             case format_t::jump:
                 return true;
             default:
@@ -4247,6 +4249,7 @@ namespace pyco_script
             case format_t::branch_bool_unless:
             case format_t::round_registers:
             case format_t::round_short:
+            case format_t::round_array:
             case format_t::jump:
             {
                 int64_t target = target_of(at, words, instruction.word);
@@ -4257,10 +4260,31 @@ namespace pyco_script
                 // A round goes past the `step` it goes back to, having spent it (plans/008-speed 01 L8). Its edge ends
                 // at that `step` here, whose state is the next instruction's, so every cycle by it passes one
                 // (`_check_counts`).
-                bool rounds = info.format == format_t::round_registers || info.format == format_t::round_short;
+                bool rounds = info.format == format_t::round_registers || info.format == format_t::round_short || info.format == format_t::round_array;
                 if (rounds && (verifier->code[record.code_first + static_cast<uint64_t>(target)] & 0xFF) != CODE<opcode_t::step>)
                 {
                     return _rejected(verifier, rule_t::round_step, index, at);
+                }
+                // One over an array does the row after it that takes an element, by that row's own words: of the same
+                // array by the same counter, which the round itself has held to the array's length (008/04 E).
+                if (info.format == format_t::round_array)
+                {
+                    const uint64_t takes = record.code_first + static_cast<uint64_t>(target) + 1;
+                    if (takes + 1 >= record.code_first + uint64_t{count} || !takes_element(instruction.opcode, verifier->code[takes], verifier->code[takes + 1], instruction.a, instruction.b))
+                    {
+                        return _rejected(verifier, rule_t::round_loaded, index, at);
+                    }
+                }
+                // One that goes past the `call_inlined` after it too asks no level, so that row is one that every way
+                // here has passed (`_check_written`), where it was asked (plans/008-speed 04 U3).
+                if (instruction.opcode == opcode_t::round_less_int32_counted)
+                {
+                    const uint64_t counted = record.code_first + static_cast<uint64_t>(target) + 1;
+                    if (counted >= record.code_first + uint64_t{count} || (verifier->code[counted] & 0xFF) != CODE<opcode_t::call_inlined>)
+                    {
+                        return _rejected(verifier, rule_t::round_counted, index, at);
+                    }
+                    verifier->rounds_counted = true;
                 }
                 if (!_add_successor(verifier, target))
                 {
@@ -4456,6 +4480,7 @@ namespace pyco_script
 
         static bool _check_code(_verifier_t *verifier, uint32_t index)
         {
+            verifier->rounds_counted = false;
             const _function_record_t &record = verifier->records[index];
             uint32_t count = record.code_count;
             if (!_resized(verifier, count))
@@ -4852,6 +4877,7 @@ namespace pyco_script
             case format_t::narrow_ab_immediate:
             case format_t::round_registers:
             case format_t::round_short:
+            case format_t::round_array:
                 return true;
             case format_t::branch_registers:
             case format_t::branch_registers_unless:
@@ -6026,7 +6052,7 @@ namespace pyco_script
 
         static bool _is_array_row(format_t format)
         {
-            return format == format_t::array_measure || format == format_t::array_at || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop || format == format_t::array_slice ||
+            return format == format_t::array_measure || format == format_t::round_array || format == format_t::array_at || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop || format == format_t::array_slice ||
                    format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop || format == format_t::array_split ||
                    format == format_t::array_call || format == format_t::array_insert || format == format_t::array_reserve;
         }
@@ -6551,6 +6577,11 @@ namespace pyco_script
             case format_t::array_measure:
                 references[reference_count++] = instruction.b;
                 break;
+            case format_t::round_array: // and its counter
+                references[reference_count++] = instruction.b;
+                values[value_count] = instruction.a;
+                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                break;
             case format_t::array_at:
                 references[reference_count++] = instruction.b;
                 index_register = instruction.c;
@@ -6861,6 +6892,7 @@ namespace pyco_script
                 // An array row's array of its element's type; a record row's element slot of its record; split's
                 // []string and its two strings.
                 case format_t::array_measure:
+                case format_t::round_array:
                     fits = _is_array(verifier, held);
                     break;
                 case format_t::array_at:
@@ -7825,6 +7857,7 @@ namespace pyco_script
             // An array's rows (plans/005-data 06): each reads the array it reads or grows, which stays
             // written; a slice, a record's load or pop and a split write their slot whole, as a copy does.
             case format_t::array_measure:
+            case format_t::round_array:
             case format_t::array_at:
             case format_t::array_put:
             case format_t::array_pop:
@@ -8259,6 +8292,8 @@ namespace pyco_script
             uint32_t logged = 0;
             uint32_t first_violation = UINT32_MAX;
             rule_t first_rule = rule_t::slot_unwritten;
+            // The blocks on the walk's way down, which every way to the one in hand passes.
+            memset(d.placed, 0, sizeof(uint32_t) * blocks);
             _state_t frame[FRAME_REGISTERS_MAXIMUM] = {};
             instruction_t instruction = {};
             uint32_t words = 0;
@@ -8275,6 +8310,7 @@ namespace pyco_script
                 if (entering)
                 {
                     // The block's own walk: its reads checked, its whole writes set at this level.
+                    d.placed[block] = 1;
                     const _state_t *in = &verifier->in_states.data[static_cast<uint64_t>(block) * frame_size];
                     for (uint32_t register_index = 0; register_index < frame_size; register_index++)
                     {
@@ -8286,6 +8322,10 @@ namespace pyco_script
                         if (!_slot_uses(verifier, record, index, at, instruction, frame, &uses))
                         {
                             return false;
+                        }
+                        if (instruction.opcode == opcode_t::round_less_int32_counted && d.placed[verifier->in_degree.data[target_of(at, words, instruction.word)]] == 0)
+                        {
+                            _note(at, rule_t::round_counted, &first_violation, &first_rule);
                         }
                         for (uint32_t slot = first_result; slot < slots && opcode_info(instruction.opcode).format == format_t::return_values; slot++)
                         {
@@ -8335,6 +8375,7 @@ namespace pyco_script
                 {
                     d.written[d.log[--logged]] = _UNWRITTEN;
                 }
+                d.placed[block] = 0;
                 depth -= 3;
             }
             _check_joined(verifier, index, blocks, &d, first_result, &first_violation, &first_rule);
@@ -9483,7 +9524,7 @@ namespace pyco_script
                 }
                 return false;
             }
-            return verifier->records[index].slots_count == 0 || _check_written(verifier, index, blocks);
+            return (verifier->records[index].slots_count == 0 && !verifier->rounds_counted) || _check_written(verifier, index, blocks);
         }
 
         // The debug entries, with the block's flag: strictly increasing, each at an instruction's first word, one for

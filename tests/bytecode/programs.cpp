@@ -1749,6 +1749,61 @@ const hand_function_t SORT_BY_FUNCTIONS[1] = {
      .code = {SORT_CODE, PYCO_SCRIPT_COUNT_OF(SORT_CODE)}, .name_range = {}, .modes = {}, .slots = {SORT_SLOTS, 3}, .memory_size = 28, .counted_first = 0, .counted_count = 2},
 };
 
+// ---- rounds over an array (plans/008-speed 04 E) --------------------------------------------------------------------
+//
+// Records: 0 point { int32 }, 1 []int32, 2 []point. Constants: 0 the array [10, 20, 30], 1 the same of points. Three
+// functions of `(start int32) (int32, int32)`, by ROUNDS_OVER_AN_ARRAY: each comes into its loop at the round, so its
+// counter is any int before the first, and returns the sum of the elements from `start + 1` on, and its counter. Their
+// words: the array's address at 0, its constant at 2, the sum's 0 at 4, the jump to the round at 6, the step at 8, the
+// element at 9, the sum at 11, the round at 12, the counter beside the sum at 14 and the return at 15; a point's
+// field is loaded at 11 first, and what follows stands 2 on.
+
+namespace
+{
+    const uint32_t WALKED_POINT_ELEMENT[] = {bytecode::RECORD_BASE};
+    const hand_record_t WALKED_RECORDS[] = {{{SORT_INT32_ELEMENT, 1}}, {{SORT_INT32_ELEMENT, 1}, bytecode::record_kind_t::array}, {{WALKED_POINT_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    const hand_array_t WALKED_ARRAYS[] = {{static_cast<uint32_t>(type_t::int32), 3, {SORT_ELEMENT_BYTES, 12}}, {bytecode::RECORD_BASE, 3, {SORT_ELEMENT_BYTES, 12}}};
+    const hand_constant_t WALKED_CONSTANTS[] = {{1, {SORT_ARRAY_0_WORD, 8}}, {2, {SORT_ARRAY_1_WORD, 8}}};
+    const type_t WALKED_TYPES[] = {type_t::int32, type_t::int32};
+    const bytecode::slot_t WALKED_SLOTS[] = {{slot_kind_t::memory, 1, 0}, {slot_kind_t::memory, 2, 0}};
+    const instruction_t WALKED_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = SORT_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_load, .a = 3, .b = 1, .c = 0, .d = 0, .word = SORT_INT32},
+        {.opcode = opcode_t::add_int32, .a = 2, .b = 2, .c = 3, .d = 0, .word = 0},
+        {.opcode = opcode_t::round_array_load, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(-6)},
+        {.opcode = opcode_t::move, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 2, .b = 2, .c = 0, .d = 0, .word = 0},
+    };
+    template <opcode_t element, opcode_t round> constexpr instruction_t WALKED_POINT_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = SORT_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 6},
+        {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = element, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_through, .a = 4, .b = 3, .c = SORT_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::add_int32, .a = 2, .b = 2, .c = 4, .d = 0, .word = 0},
+        {.opcode = round, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(-8)},
+        {.opcode = opcode_t::move, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 2, .b = 2, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t WALKED_MEMORY = {.records = {WALKED_RECORDS, 3}, .constants = {WALKED_CONSTANTS, 2}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {WALKED_ARRAYS, 2}, .maps = {}, .signatures = {}};
+
+const hand_function_t WALKED_FUNCTIONS[3] = {
+    {.name = "loaded", .parameters = {WALKED_TYPES, 1}, .results = {WALKED_TYPES, 2}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {WALKED_CODE, PYCO_SCRIPT_COUNT_OF(WALKED_CODE)}, .name_range = {}, .modes = {}, .slots = {WALKED_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+    {.name = "read", .parameters = {WALKED_TYPES, 1}, .results = {WALKED_TYPES, 2}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {WALKED_POINT_CODE<opcode_t::array_element, opcode_t::round_array_element>, 11}, .name_range = {}, .modes = {}, .slots = {WALKED_SLOTS + 1, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+    {.name = "written", .parameters = {WALKED_TYPES, 1}, .results = {WALKED_TYPES, 2}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {WALKED_POINT_CODE<opcode_t::array_element_mutable, opcode_t::round_array_element_mutable>, 11}, .name_range = {}, .modes = {}, .slots = {WALKED_SLOTS + 1, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+};
+
 // ---- a host's program (plans/007-boundary 01) -----------------------------------------------------------------------
 //
 // Of a host's module `test`. Records: 0 a string; 1 vec3; 2 spot { int32 x at 0, int32 y at 12 }, 16 bytes; 3 the

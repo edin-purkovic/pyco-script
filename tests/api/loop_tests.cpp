@@ -169,3 +169,51 @@ void a_loop_ends_at_the_step_that_is_refused(test::context_t *context)
     }
     destroy(host);
 }
+
+void a_loop_over_an_array_ends_as_its_plain_form(test::context_t *context)
+{
+    // plans/008-speed 04 E: the round spends the loop's step and does the load after it at once. So each budget ends
+    // these at the step, and each trap at the row, that the plain form's rows, one after another, end them at.
+    static const run_shape_t SHAPES[] = {
+        {"an array by value and by index",
+         "export main :: function(n int) int {\n    items := []int{}\n    for index in 0 ..< n { items.push(index * 3 - 4) }\n    total := 0\n    for item in items { total += item }\n    for index in 0 ..< items.length() { total = total * 2 - items[index] }\n    return total\n}\n",
+         {0, 1, 5, 0}, 3, 0, 1},
+        {"one that a sum past the largest int ends",
+         "export main :: function(n int) int {\n    items := []int{}\n    for index in 0 ..< n { items.push(index * 3 - 4) }\n    total := 0\n    for item in items { total += item * 700000000 }\n    return total\n}\n",
+         {2, 4, 5, 0}, 3, 0, 1},
+        {"one from an index given, below 0 too",
+         "export main :: function(n int) int {\n    items := []int{}\n    for index in 0 ..< n { items.push(index * 3 - 4) }\n    total := 0\n    for index in n - 3 ..< items.length() { total += items[index] }\n    return total\n}\n",
+         {2, 3, 6, 0}, 3, 0, 1},
+        {"one that loses its last in the loop",
+         "export main :: function(n int) int {\n    items := []int{}\n    for index in 0 ..< n { items.push(index * 3 - 4) }\n    total := 0\n    for index in 0 ..< items.length() {\n        total += items[index]\n        if index % 2 == 0 { total += items.pop() }\n    }\n    return total\n}\n",
+         {1, 4, 7, 0}, 3, 0, 1},
+        {"one passed over on some ways",
+         "export main :: function(n int) int {\n    items := []int{}\n    for index in 0 ..< n { items.push(index * 3 - 4) }\n    total := 0\n    for item in items {\n        if item % 2 == 0 { continue }\n        if item > 14 { break }\n        total += item\n    }\n    return total\n}\n",
+         {0, 6, 8, 0}, 3, 0, 1},
+        {"two in one another, and one around a call",
+         "added :: function(x int, y int) int {\n    return x + y\n}\n\nexport main :: function(n int) int {\n    items := []int{}\n    for index in 0 ..< n { items.push(index * 3 - 4) }\n    total := 0\n    for item in items {\n        for other in items { total += item ^ other }\n    }\n    for item in items { total = added(total, item) }\n    return total\n}\n",
+         {0, 2, 4, 0}, 3, 1, 3},
+        {"in a function that lends it for writing",
+         "last :: function(&mutable items []int, n int) int {\n    total := 0\n    for index in 0 ..< items.length() {\n        total += items[index]\n        if index == n { items.push(9) }\n        items[index] = 0\n    }\n    return total * 100 + items.length()\n}\n\nexport main :: function(n int) int {\n    items := []int{}\n    for index in 0 ..< n { items.push(index * 3 - 4) }\n    total := 0\n    total = last(&mutable items, 1)\n    for item in items { total += item }\n    return total\n}\n",
+         {0, 1, 4, 0}, 3, 0, 3},
+        {"structs, read and written where they stand",
+         "point :: struct { x int, y int }\n\nexport main :: function(n int) int {\n    items := []point{}\n    for index in 0 ..< n { items.push(point { .x = index, .y = index * 3 - 4 }) }\n    total := 0\n    for &item in items { total += 12 / item.y }\n    for &mutable item in items {\n        item.x -= 1\n        total += 12 / item.x\n    }\n    return total\n}\n",
+         {0, 1, 2, 5}, 4, 0, 1},
+        {"structs that a copy made in the loop holds too",
+         "point :: struct { x int, y int }\n\nexport main :: function(n int) int {\n    items := []point{}\n    for index in 0 ..< n { items.push(point { .x = index, .y = index * 3 - 4 }) }\n    total := 0\n    kept := items\n    for index in 0 ..< items.length() {\n        items[index].x = 100\n        total += kept[index].x\n        kept = items\n    }\n    return total\n}\n",
+         {0, 2, 5, 0}, 3, 0, 1},
+        {"structs that another array holds too",
+         "point :: struct { x int, y int }\n\nexport main :: function(n int) int {\n    items := []point{}\n    for index in 0 ..< n { items.push(point { .x = index, .y = index * 3 - 4 }) }\n    total := 0\n    other := items\n    for &mutable item in items { item.y = total }\n    for &item in other { total += item.y }\n    kept := items\n    for index in 0 ..< items.length() { items[index].x = items[index].y + 1 }\n    for index in 0 ..< kept.length() { total += kept[index].x * 100 + items[index].x }\n    return total\n}\n",
+         {0, 1, 5, 0}, 3, 0, 1},
+        {"one of each type",
+         "export main :: function(n int) int {\n    total := 0\n    all_bool := []bool{}\n    for index in 0 ..< n { all_bool.push(index % 2 == 1) }\n    for item in all_bool { if item { total += 1 } }\n    all_int8 := []int8{}\n    for index in 0 ..< n { all_int8.push(int8(index * 9)) }\n    for item in all_int8 { total += int(item) }\n    all_int16 := []int16{}\n    for index in 0 ..< n { all_int16.push(int16(index * 9)) }\n    for item in all_int16 { total += int(item) }\n    all_int64 := []int64{}\n    for index in 0 ..< n { all_int64.push(int64(index * 9)) }\n    for item in all_int64 { total += int(item) }\n    all_uint8 := []uint8{}\n    for index in 0 ..< n { all_uint8.push(uint8(index * 9)) }\n    for item in all_uint8 { total += int(item) }\n    all_uint16 := []uint16{}\n    for index in 0 ..< n { all_uint16.push(uint16(index * 9)) }\n    for item in all_uint16 { total += int(item) }\n    all_uint32 := []uint32{}\n    for index in 0 ..< n { all_uint32.push(uint32(index * 9)) }\n    for item in all_uint32 { total += int(item) }\n    all_uint64 := []uint64{}\n    for index in 0 ..< n { all_uint64.push(uint64(index * 9)) }\n    for item in all_uint64 { total += int(item) }\n    all_float := []float{}\n    for index in 0 ..< n { all_float.push(float(index * 9)) }\n    for item in all_float { total += int(item) }\n    all_float64 := []float64{}\n    for index in 0 ..< n { all_float64.push(float64(index * 9)) }\n    for item in all_float64 { total += int(item) }\n    return total\n}\n",
+         {0, 3, 0, 0}, 2, 0, 1},
+    };
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    for (const run_shape_t &shape : SHAPES)
+    {
+        ends_as_its_plain_form(context, compiler, shape);
+    }
+    destroy(compiler);
+}

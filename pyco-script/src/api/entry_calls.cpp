@@ -208,14 +208,28 @@ namespace pyco_script
         return right;
     }
 
+    // Whether a value is a scalar that its entry reads before it writes anything: it lies over nothing then, no entry
+    // holds it, and its size and its place are all that can be wrong (plans/008-speed 03 T15). A batch reads the next
+    // element's once it has written this one's.
+    static bool _is_read_first(const _asked_t *asked, uint32_t index)
+    {
+        const bytecode::host_place_t &place = asked->callee->places[index];
+        return place.record == bytecode::NO_RECORD && !place.writes && asked->spans == nullptr;
+    }
+
     // Whether a value stands where one of its type does: its size, its address, a text for a string, a span's elements.
     static bool _stands(_asked_t *asked, uint32_t index)
     {
         const bytecode::host_place_t &place = asked->callee->places[index];
         const argument_t &value = asked->values[index];
         bool scalar = place.record == bytecode::NO_RECORD;
-        bytecode::layout_t layout = scalar ? bytecode::scalar_layout(place.type) : bytecode::record_layout(asked->program, place.record);
+        bytecode::layout_t layout = {.size = place.size, .alignment = place.alignment, .depth = 0};
         bool text = value.kind == argument_kind_t::text;
+        if (scalar && !text && asked->spans == nullptr && value.size == layout.size && value.address != nullptr && reinterpret_cast<uintptr_t>(value.address) % layout.alignment == 0 &&
+            reinterpret_cast<uintptr_t>(value.address) <= UINTPTR_MAX - layout.size) [[likely]]
+        {
+            return true; // a scalar as most are given; what isn't is told below
+        }
         if (text)
         {
             bool string = !scalar && !place.writes && bytecode::record(bytecode::program(asked->program), place.record).kind == bytecode::record_kind_t::string;
@@ -281,8 +295,12 @@ namespace pyco_script
     static bool _is_apart(_asked_t *asked)
     {
         const bytecode::entry_callee_t &callee = *asked->callee;
+        if (callee.written_count == 0 || (asked->spans == nullptr && callee.lent_count < 2))
+        {
+            return true; // no two that could meet, one of them written
+        }
         uint32_t count = callee.parameter_count + callee.declared_count;
-        for (uint32_t index = 0; index < count && callee.written_count > 0; index++)
+        for (uint32_t index = 0; index < count; index++)
         {
             if (!callee.places[index].writes)
             {
@@ -292,7 +310,7 @@ namespace pyco_script
             for (uint32_t other = 0; other < count; other++)
             {
                 bool before = other < index && callee.places[other].writes; // that pair is asked already
-                if (other != index && !before && api::overlaps(written, _range(asked, other)))
+                if (other != index && !before && !_is_read_first(asked, other) && api::overlaps(written, _range(asked, other)))
                 {
                     _begin(asked, index);
                     core::append(&asked->why, " is written, and lies over ");
@@ -314,6 +332,10 @@ namespace pyco_script
         const bytecode::entry_callee_t &callee = *asked->callee;
         for (uint32_t index = 0; index < callee.parameter_count + callee.declared_count; index++)
         {
+            if (_is_read_first(asked, index))
+            {
+                continue;
+            }
             const api::range_t range = _range(asked, index);
             const api::standing_t standing = api::standing_of(asked->context->machine, range, false);
             switch (standing.how)
@@ -400,6 +422,10 @@ namespace pyco_script
     // Whether what the entry is given is of its own program, as far as a build tells (T3).
     static bool _is_its_own(_asked_t *asked)
     {
+        if (!asked->callee->holds)
+        {
+            return true;
+        }
         uint32_t index = 0;
         bytecode::record_kind_t kind = bytecode::record_kind_t::structure;
         bool anothers = vm::is_given_anothers(asked->program, *asked->callee, _given(asked), &index, &kind);

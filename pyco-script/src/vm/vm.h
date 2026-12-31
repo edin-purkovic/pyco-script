@@ -377,7 +377,9 @@ namespace pyco_script
             uint32_t chunk;   // in use
             uint64_t used;    // bytes of it
             // The steps the run is held to: the innermost entry's budget, UINT64_MAX without one, and 0 once it was
-            // interrupted, which stays until the outermost entry takes it back (plans/008-speed 03 T14).
+            // interrupted, which stays until the outermost entry takes it back (plans/008-speed 03 T14). Between
+            // entries it is what the last one left, or 0 where one was interrupted since: each holds its own as it
+            // begins.
             uint64_t _step_limit;
             // The last entry's report: its trap, `none` when it returned, the trapping instruction's function and word
             // offset and its debug range (for a trap at the entry, the function's name range, the offset 0, and

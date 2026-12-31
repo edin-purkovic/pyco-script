@@ -10319,7 +10319,7 @@ namespace pyco_script
             for (uint32_t at = 0; at < taken.forms.count; at++)
             {
                 uint32_t form = taken.forms.data[at];
-                host_place_t place = {.form = form, .record = NO_RECORD, .type = type_t::address, .mode = at < parameters ? taken.modes.data[at] : parameter_mode_t::value, .result = at >= parameters, .writes = at >= parameters, .checked = verified->_checked_forms[form], .counted = false, .at = static_cast<uint8_t>(at), .back = 0};
+                host_place_t place = {.size = 0, .alignment = 1, .form = form, .record = NO_RECORD, .type = type_t::address, .mode = at < parameters ? taken.modes.data[at] : parameter_mode_t::value, .result = at >= parameters, .writes = at >= parameters, .checked = verified->_checked_forms[form], .counted = false, .at = static_cast<uint8_t>(at), .back = 0};
                 if (at < parameters)
                 {
                     place.type = taken.parameters.data[at];
@@ -10357,6 +10357,9 @@ namespace pyco_script
                     uint32_t held = shown.kind == record_kind_t::span ? shown.fields.data[0] : RECORD_BASE + place.record;
                     place.counted = held >= RECORD_BASE && record_counted(verified, held - RECORD_BASE);
                 }
+                const layout_t layout = place.record == NO_RECORD ? scalar_layout(place.type) : record_layout(verified, place.record);
+                place.size = layout.size;
+                place.alignment = layout.alignment;
                 places[at] = place;
             }
         }
@@ -10368,7 +10371,7 @@ namespace pyco_script
             const program_t *program = &verified->_program;
             const uint32_t parameters = _declared_parameters(taken);
             _place_values(verified, taken, next);
-            entry_callee_t made = {.function = function, .parameter_count = parameters, .declared_count = taken.forms.count - parameters, .places = next, .written_count = 0, .form = form, .captures = taken.parameters.count, .plain = true, .writes = false, .counted = false, .own_size = 0};
+            entry_callee_t made = {.function = function, .parameter_count = parameters, .declared_count = taken.forms.count - parameters, .places = next, .written_count = 0, .lent_count = 0, .form = form, .captures = taken.parameters.count, .plain = true, .writes = false, .counted = false, .holds = false, .own_size = 0};
             for (uint32_t at = 0; at < taken.forms.count; at++)
             {
                 host_place_t &place = next[at];
@@ -10379,8 +10382,10 @@ namespace pyco_script
                 made.own_size += place.own ? place_aligned(record_layout(verified, place.record).size) : 0;
                 made.plain = made.plain && (place.result || !place.checked);
                 made.written_count += place.writes ? 1 : 0;
+                made.lent_count += record || place.writes ? 1 : 0;
                 made.writes = made.writes || (record && place.writes);
                 made.counted = made.counted || (place.counted && place.writes);
+                made.holds = made.holds || (place.counted && !place.result);
             }
             return made;
         }

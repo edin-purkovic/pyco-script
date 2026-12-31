@@ -106,6 +106,11 @@ export spun :: function(n int) int {
 }
 
 export within :: function(n int) int { return nest.entered(n) }
+
+export onward :: function(n int) int {
+    inside := nest.entered(n)
+    return spun(100) + inside
+}
 )";
 
     // A function of TEXT's by its depth: `each` levels for each of its n, and `first` for none.
@@ -124,13 +129,14 @@ export within :: function(n int) int { return nest.entered(n) }
         const char *name; // the entry that `entered` starts
         call_status_t ended;
         int32_t gave;
+        uint64_t budget = 0; // of steps, its own; 0 for what the entry around it has left
     };
 
     int32_t _entered(host_call_t *call_of, int32_t n)
     {
         nest_t *nest = static_cast<nest_t *>(user_data(call_of));
         nest->gave = 0;
-        nest->ended = call(context_of(call_of), find_entry<int32_t(int32_t)>(nest->program, nest->name), &nest->gave, n);
+        nest->ended = call(context_of(call_of), {.run_allocator = nullptr, .step_budget = nest->budget}, find_entry<int32_t(int32_t)>(nest->program, nest->name), &nest->gave, n);
         return nest->gave;
     }
 
@@ -346,8 +352,66 @@ void an_interrupt_ends_one_entry(test::context_t *context)
         printf("of %u interrupts %u were lost, %u ended a second entry and %u came late\n", sender.rounds, lost, twice, late);
     }
     PYCO_SCRIPT_CHECK(context, lost == 0 && twice == 0 && late == 0 && begun >= sender.rounds);
+    // And some that are sent for certain between two entries, whatever limit the last one left (T17): the next ends by
+    // it at its first step, and the one after it returns.
+    uint32_t wrong = 0;
+    for (uint32_t round = 0; round < 1000; round++)
+    {
+        int32_t gave = 0;
+        const call_options_t options = {.run_allocator = nullptr, .step_budget = round % 4 == 0 ? uint64_t{0} : uint64_t{4000} * (round % 4)};
+        const bool before = call(running, options, entries[round % 2], &gave, 5) == call_status_t::returned && gave == 2;
+        interrupt(running);
+        const bool ended = call(running, options, entries[round / 2 % 2], &gave, 5) == call_status_t::trapped && spent(running).steps == 1 && same_text(trap_message(running), "it was interrupted");
+        wrong += before && ended && call(running, entries[round % 2], &gave, 5) == call_status_t::returned && gave == 2 ? 0 : 1;
+    }
+    PYCO_SCRIPT_CHECK(context, wrong == 0);
     destroy(running);
     destroy(program);
     destroy(compiler);
+    destroy(host);
+}
+
+void an_entry_leaves_the_one_around_it_its_own_limit(test::context_t *context)
+{
+    // One inside another, with a budget of its own that is enough or isn't, or with none: the outer one goes on for as
+    // many steps as its own budget has, and not one more (T17).
+    host_t *host = create_host(context->allocator);
+    PYCO_SCRIPT_REQUIRE(context, add_function(add_module(host, "nest"), "entered", _entered, {.effect = effect_t::may_call_script, .traps = {}}) && is_valid(host));
+    struct inside_t
+    {
+        uint64_t budget;
+        call_status_t ended;
+        int32_t gave;
+        uint64_t steps; // of the outer entry's: its call, `spun`'s and its rounds, and the inner's where they count on
+    };
+    const inside_t INSIDE[] = {{0, call_status_t::returned, 2, 107}, {5, call_status_t::returned, 2, 102}, {3, call_status_t::trapped, 0, 102}};
+    for (uint32_t form = 0; form < 4; form++)
+    {
+        compiler_t *compiler = create_compiler();
+        program_t *program = _compiled(context, compiler, host, form);
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        for (const inside_t &inside : INSIDE)
+        {
+            nest_t nest = {.program = program, .name = "spun", .ended = call_status_t::returned, .gave = 0, .budget = inside.budget};
+            context_t *running = create_context({.allocator = context->allocator, .user_data = &nest});
+            const uint64_t plenty = (form & 2) != 0 ? uint64_t{1} << 40 : 0;
+            const uint64_t BUDGETS[] = {0, inside.steps, inside.steps - 1};
+            for (const uint64_t budget : BUDGETS)
+            {
+                int32_t gave = 0;
+                const call_status_t status = call(running, {.run_allocator = nullptr, .step_budget = budget, .work_budget = plenty}, find_entry<int32_t(int32_t)>(program, "onward"), &gave, 4);
+                const bool returns = budget != inside.steps - 1;
+                const bool right = nest.ended == inside.ended && spent(running).steps == inside.steps && (returns ? status == call_status_t::returned && gave == 50 + inside.gave : status == call_status_t::trapped && trap(running).kind == trap_kind_t::budget_exhausted);
+                if (!right)
+                {
+                    printf("form %u, a budget of %llu inside and %llu outside: status %d and %d inside, %d given, %llu steps\n", form, static_cast<unsigned long long>(inside.budget), static_cast<unsigned long long>(budget), static_cast<int>(status), static_cast<int>(nest.ended), gave, static_cast<unsigned long long>(spent(running).steps));
+                }
+                PYCO_SCRIPT_CHECK(context, right);
+            }
+            destroy(running);
+        }
+        destroy(program);
+        destroy(compiler);
+    }
     destroy(host);
 }

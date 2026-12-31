@@ -13,6 +13,7 @@ Written by the compiler's author from the specification."""
 import copy
 import math
 import random
+import re
 from program import program_t
 
 DRAWN = 400
@@ -291,6 +292,8 @@ class writer_t:
         """What may trap in the middle of all that."""
         text, holder, last = self.field(self.drawn.choice(("count", "small")))
         (a, one), (b, two) = self.integer(), self.integer()
+        while not re.search("[a-z]", a + b):  # by a constant 0 it is refused, never run
+            (a, one), (b, two) = self.integer(), self.integer()
         if last == "count":
             line = self.put(f"{text} = abs(100 / ({a} - {b} + 1))")
 

@@ -2612,6 +2612,8 @@ namespace pyco_script
         // section.
         struct host_place_t
         {
+            uint64_t size;      // its value's bytes, a scalar's or its record's
+            uint32_t alignment; // and what they stand at a multiple of
             uint32_t form;
             uint32_t record; // its record, or NO_RECORD for a scalar
             type_t type;     // a scalar's; `address` for a record's
@@ -2652,11 +2654,13 @@ namespace pyco_script
             uint32_t declared_count;
             const host_place_t *places;
             uint32_t written_count; // what the entry writes: its results, and its `&mutable` parameters
+            uint32_t lent_count;    // those and its parameters by `&` and of records: all but what is read first of all
             uint32_t form;     // of a function that is given, `function` then UINT32_MAX; else NO_TYPE_FORM
             uint32_t captures; // the register past its values', where the address of what a given function captured goes
             bool plain;   // each parameter holds nothing T4's walk tests
             bool writes;  // a record is written, in place or as a result
             bool counted; // something written is `counted`, so what the entry makes may outlive it (T1)
+            bool holds;   // a parameter is `counted`, so whose program its blocks are of is asked (T3)
             uint64_t own_size; // the bytes of its `own` places, each from a multiple of PLACE_ALIGNMENT
         };
 

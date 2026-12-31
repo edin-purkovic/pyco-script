@@ -176,8 +176,8 @@ namespace pyco_script
         {
             return copied != _copied_t::waits;
         }
-        const bytecode::host_place_t place = {.form = own.form, .record = own.type - bytecode::RECORD_BASE, .type = bytecode::type_t::address, .mode = bytecode::parameter_mode_t::mutable_reference, .result = false, .writes = true, .checked = false, .counted = true, .own = false, .at = 0, .back = 0};
-        const bytecode::entry_callee_t callee = {.function = 0, .parameter_count = 1, .declared_count = 0, .places = &place, .written_count = 1, .plain = true, .writes = true, .counted = true, .own_size = 0};
+        const bytecode::host_place_t place = {.size = own.layout.size, .alignment = own.layout.alignment, .form = own.form, .record = own.type - bytecode::RECORD_BASE, .type = bytecode::type_t::address, .mode = bytecode::parameter_mode_t::mutable_reference, .result = false, .writes = true, .checked = false, .counted = true, .own = false, .at = 0, .back = 0};
+        const bytecode::entry_callee_t callee = {.function = 0, .parameter_count = 1, .declared_count = 0, .places = &place, .written_count = 1, .lent_count = 1, .form = own.form, .captures = 0, .plain = true, .writes = true, .counted = true, .holds = true, .own_size = 0};
         const argument_t value = {.address = at, .size = static_cast<uint32_t>(own.layout.size), .kind = argument_kind_t::owned};
         uint32_t index = 0;
         bytecode::record_kind_t kind = bytecode::record_kind_t::structure;

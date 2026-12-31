@@ -1170,14 +1170,29 @@ namespace pyco_script
                 // A budget of a few steps for some, so a trap at a limit is met at the same place.
                 const call_options_t options = {.run_allocator = nullptr, .step_budget = test::below(&walk->random, 8) == 0 ? 1 + test::below(&walk->random, 60) : 0};
                 bool kept_lent = false;
+                // What an echo is judged by past the call: what was made for the call alone is gone by then, so a value
+                // of the host's own, drawn as that one was, stands for it (AQ829).
+                const uint32_t gave = shape.echo == echo_t::put ? 1 : 0;
+                lent_t given = {};
                 for (uint32_t index = 0; index < shape.parameter_count; index++)
                 {
                     const place_t &place = shape.places[index];
                     // One kept value at most, since two parameters lent the same one would lie over each other.
                     kept_lent = kept_lent || (test::below(&walk->random, 3) == 0 && _lend_kept(walk, place, &lents[index]));
-                    if (lents[index].bytes[0] == nullptr && !_lend(walk, place, 1, true, owned, &lents[index]))
+                    const bool drawn = lents[index].bytes[0] == nullptr;
+                    const test::random_t before = walk->random;
+                    if (drawn && !_lend(walk, place, 1, true, owned, &lents[index]))
                     {
                         return false;
+                    }
+                    if (shape.echo != echo_t::none && index == gave)
+                    {
+                        walk->random = drawn && !owned ? before : walk->random;
+                        given = lents[index];
+                        if (drawn && !owned && !_lend(walk, place, 1, true, true, &given))
+                        {
+                            return false;
+                        }
                     }
                 }
                 for (uint32_t index = shape.parameter_count; index < place_count; index++)
@@ -1251,6 +1266,7 @@ namespace pyco_script
                         return false;
                     }
                 }
+                lents[gave] = shape.echo == echo_t::none ? lents[gave] : given;
                 return shape.echo == echo_t::none || statuses[0] != call_status_t::returned || _echoes(walk, shape, lents, 0, false);
             }
 

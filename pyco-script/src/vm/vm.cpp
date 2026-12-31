@@ -6431,6 +6431,7 @@ namespace pyco_script
         // run does, only to be seen.
         static inline uint64_t _step_limit(const context_t *context)
         {
+            PYCO_SCRIPT_ASSERT(context->entry != nullptr, "a limit read by an entry, which holds its own (plans/008-speed 03 T17)");
             return core::load_relaxed(&context->_step_limit);
         }
 
@@ -6439,8 +6440,9 @@ namespace pyco_script
             return _step_limit(context) == 0;
         }
 
-        // The limit written from the budget, wherever that changed. An interrupt that stood there is put back, and one
-        // sent between the two writes is that same 0, so none is lost, and one ends no more than it stands for.
+        // The limit written from the budget, as an entry begins and as one inside another ends: between entries nothing
+        // reads it. An interrupt that stood there is put back, and one sent between the two writes is that same 0, so
+        // none is lost, and one ends no more than it stands for.
         static void _hold_steps(context_t *context)
         {
             const uint64_t limit = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
@@ -8533,8 +8535,7 @@ namespace pyco_script
             static_assert(PYCO_SCRIPT_COUNT_OF(_PRIMARY) == _rows(page_t::primary) && PYCO_SCRIPT_COUNT_OF(_EXTENDED) == _rows(page_t::extended), "a handler for each row of each page");
 #endif
             frame_t *frame = &context->frames[context->frame_count - 1];
-            bytecode::function_t entry = bytecode::function(program, frame->function);
-            const uint32_t *pc = entry.code.data;
+            const uint32_t *pc = context->callees[frame->function].code;
             uint64_t *registers = context->registers + frame->base;
             const uint64_t *constants = frame->constants;
             // The run's step count, which every `step` row bumps, held in a register across the dispatch: no body takes
@@ -9086,7 +9087,6 @@ namespace pyco_script
             }
             context->recursion_limit = _limit(recursion_limit);
             context->step_budget = step_budget;
-            _hold_steps(context);
         }
 
         bool shrink(context_t *context)
@@ -9211,10 +9211,10 @@ namespace pyco_script
         // ---- the entry ----------------------------------------------------------------------------------------------
 
         // A trap at the entry, before its first instruction: at the function's name, offset 0 (R5).
-        static ran_t _entry_trapped(context_t *context, const bytecode::function_t &entry, bytecode::trap_t trap)
+        PYCO_SCRIPT_NOINLINE static ran_t _entry_trapped(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, bytecode::trap_t trap)
         {
             context->trap = trap;
-            context->trap_range = entry.name_range;
+            context->trap_range = bytecode::function(bytecode::program(verified), function).name_range;
             context->trap_at_entry = true;
             return ran_t::trapped;
         }
@@ -9374,7 +9374,7 @@ namespace pyco_script
                 }
                 const uint8_t *given = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(arguments_of(call)[place.at]));
                 const bytecode::span_slot_t span = _is_span(program, place) ? _span_at(given) : bytecode::span_slot_t{};
-                uint64_t bytes = _is_span(program, place) ? uint64_t{span.length} * span.size : bytecode::record_layout(program, place.record).size;
+                uint64_t bytes = _is_span(program, place) ? uint64_t{span.length} * span.size : place.size;
                 given = _is_span(program, place) ? span.address : given;
                 lent = from >= given && from + size <= given + bytes;
             }
@@ -9675,7 +9675,7 @@ namespace pyco_script
                 if (place.writes && place.record == bytecode::NO_RECORD)
                 {
                     // The host's own memory, which it gave for writing; little-endian.
-                    memcpy(const_cast<void *>(values[at].address), &registers[place.result ? place.at : place.back], values[at].size);
+                    _store_field(static_cast<uint8_t *>(const_cast<void *>(values[at].address)), static_cast<uint8_t>(place.type), registers[place.result ? place.at : place.back]);
                 }
             }
         }
@@ -9703,7 +9703,7 @@ namespace pyco_script
                     memcpy(span.address, reinterpret_cast<const bytecode::array_header_t *>(from)->elements, static_cast<size_t>(uint64_t{span.length} * span.size));
                     continue;
                 }
-                memcpy(to, from, static_cast<size_t>(bytecode::record_layout(verified, place.record).size));
+                memcpy(to, from, static_cast<size_t>(place.size));
             }
         }
 
@@ -9712,9 +9712,8 @@ namespace pyco_script
         // nothing has run yet, or the trap it ends by.
         static ran_t _open_entry(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, const allocator_t *run_allocator, uint64_t own_size, uint8_t **own_bytes, uint32_t *registers)
         {
-            const bytecode::program_t *program = bytecode::program(verified);
-            PYCO_SCRIPT_ASSERT(function < bytecode::function_count(program), "a function of the program (V8: the API checks it)");
-            bytecode::function_t entry = bytecode::function(program, function);
+            // By its call record alone (plans/008-speed 03 T15): its views are made where it traps, and nowhere else.
+            const bytecode::callee_t &callee = bytecode::callee(verified, function);
             entry_t *own = context->entry;
             const frame_t *below = own->first_frame == 0 ? nullptr : &context->frames[own->first_frame - 1];
             uint32_t base = below == nullptr ? 0 : below->base + bytecode::callee(own->program, below->function).frame_size;
@@ -9744,24 +9743,24 @@ namespace pyco_script
             // which no frame holds.
             if (below != nullptr && (own->depth > VM_NESTED_ENTRIES || context->frame_count >= context->recursion_limit))
             {
-                return _entry_trapped(context, entry, bytecode::trap_t::stack_overflow); // a call not made is no step
+                return _entry_trapped(context, verified, function, bytecode::trap_t::stack_overflow); // a call not made is no step
             }
             bool stopped = ++context->steps > _step_limit(context);
             PYCO_SCRIPT_VM_ENTERED(stopped, function)
             if (below != nullptr && !stopped && !_hold_frames(context))
             {
-                return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
+                return _entry_trapped(context, verified, function, bytecode::trap_t::out_of_memory);
             }
             if (below == nullptr || !stopped)
             {
-                context->frames[own->first_frame] = {.function = function, .base = base, .call = nullptr, .constants = entry.constants.data, .memory = nullptr, .chunk = 0, .used = 0, .counted = 0};
+                context->frames[own->first_frame] = {.function = function, .base = base, .call = nullptr, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = 0};
                 context->frame_count = own->first_frame;
                 _count_frame(context);
             }
             if (stopped)
             {
                 _meet_interrupt(context);
-                return _entry_trapped(context, entry, bytecode::trap_t::budget_exhausted);
+                return _entry_trapped(context, verified, function, bytecode::trap_t::budget_exhausted);
             }
             // The frames' memory from its first chunk again, the chunks kept, or in `relocate_at_every_call` all freed;
             // an entry inside another's goes on where that one stands.
@@ -9772,20 +9771,20 @@ namespace pyco_script
 #if PYCO_SCRIPT_VM_CHARGING
             if (!_hold_pages(context))
             {
-                return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
+                return _entry_trapped(context, verified, function, bytecode::trap_t::out_of_memory);
             }
 #endif
             frame_t below_frame = {}; // what the entry's own bytes are held as, closed with the entry
-            if (own_size > UINT32_MAX || !_hold_registers(context, base + entry.frame_size, base) || !_hold_memory(context, &below_frame, static_cast<uint32_t>(own_size)) ||
-                !_hold_memory(context, &context->frames[own->first_frame], entry.memory_size))
+            if (own_size > UINT32_MAX || !_hold_registers(context, base + callee.frame_size, base) || !_hold_memory(context, &below_frame, static_cast<uint32_t>(own_size)) ||
+                !_hold_memory(context, &context->frames[own->first_frame], callee.memory_size))
             {
-                return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
+                return _entry_trapped(context, verified, function, bytecode::trap_t::out_of_memory);
             }
             *own_bytes = below_frame.memory;
             frame_t &made = context->frames[own->first_frame];
-            _zero_counted(bytecode::callee(verified, function), made.memory);
-            made.counted = entry.counted_count;
-            PYCO_SCRIPT_ASSERT(uint64_t{base} + entry.frame_size <= context->register_capacity, "the entry's frame inside the registers held (09 R2)");
+            _zero_counted(callee, made.memory);
+            made.counted = callee.counted_count;
+            PYCO_SCRIPT_ASSERT(uint64_t{base} + callee.frame_size <= context->register_capacity, "the entry's frame inside the registers held (09 R2)");
             *registers = base;
             return ran_t::returned;
         }
@@ -9794,8 +9793,8 @@ namespace pyco_script
         static ran_t _run_open(context_t *context, uint32_t base, uint64_t *results)
         {
             const bytecode::program_t *program = bytecode::program(context->program);
-            const bytecode::function_t entry = bytecode::function(program, context->frames[context->entry->first_frame].function);
-            _poison(context->registers + base, entry.parameters.count, entry.frame_size);
+            [[maybe_unused]] const bytecode::callee_t &callee = bytecode::callee(context->program, context->frames[context->entry->first_frame].function);
+            _poison(context->registers + base, callee.parameter_count, callee.frame_size);
             // The run computes in Pyco Script's float environment, whatever the host set, and the host's is back when
             // it returns or traps (R7): _execute has no other way out.
             core::float_environment_t entered = core::enter_float_environment();
@@ -9861,7 +9860,7 @@ namespace pyco_script
             context->step_budget = step_budget != 0 ? step_budget : context->step_budget;
             _hold_steps(context);
             context->steps = entry->own_steps ? 0 : context->steps;
-            _set_deepest(context, outer == nullptr ? 0 : context->deepest);
+            _set_deepest(context, outer == nullptr ? 1 : context->deepest); // the outermost's own frame, which always stands
             return true;
         }
 
@@ -9885,7 +9884,6 @@ namespace pyco_script
             }
             context->entry = outer;
             context->step_budget = entry.step_budget;
-            _hold_steps(context);
             context->elements_done = entry.batch != nullptr ? entry.batch->element : 0;
             context->trap_has_element = entry.batch != nullptr && ran == ran_t::trapped;
             if (outer != nullptr || ran != ran_t::trapped)
@@ -9899,6 +9897,7 @@ namespace pyco_script
                 context->callees = bytecode::callees(entry.program);
                 context->run_allocator = entry.run_allocator;
                 context->steps = entry.own_steps ? entry.steps : context->steps;
+                _hold_steps(context); // the outer's again
                 return;
             }
             if (context->interrupt_met) [[unlikely]]
@@ -9955,7 +9954,7 @@ namespace pyco_script
             ran_t ran = _open_entry(context, verified, entered.function, run_allocator, callee.own_size, &own, &base);
             if (ran == ran_t::returned && !_take_values(context, entered, values, base, own))
             {
-                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), entered.function), bytecode::trap_t::out_of_memory);
+                ran = _entry_trapped(context, verified, entered.function, bytecode::trap_t::out_of_memory);
             }
             ran = ran == ran_t::returned ? _run_open(context, base, nullptr) : ran;
             if (ran == ran_t::returned)
@@ -10074,8 +10073,7 @@ namespace pyco_script
                 }
                 context->trap_function = frame->function;
                 context->trap_offset = 0;
-                const bytecode::function_t entry = bytecode::function(bytecode::program(context->program), frame->function);
-                context->batch_ended = _entry_trapped(context, entry, stopped ? bytecode::trap_t::budget_exhausted : bytecode::trap_t::out_of_memory);
+                context->batch_ended = _entry_trapped(context, context->program, frame->function, stopped ? bytecode::trap_t::budget_exhausted : bytecode::trap_t::out_of_memory);
                 return nullptr;
             }
             _zero_counted(callee, frame->memory);
@@ -10263,7 +10261,7 @@ namespace pyco_script
             ran_t ran = _open_entry(context, verified, entered.function, run_allocator, callee.own_size + rows, &own, &base);
             if (ran == ran_t::returned && !_take_values(context, entered, values, base, own))
             {
-                ran = _entry_trapped(context, bytecode::function(bytecode::program(verified), entered.function), bytecode::trap_t::out_of_memory);
+                ran = _entry_trapped(context, verified, entered.function, bytecode::trap_t::out_of_memory);
             }
             if (ran == ran_t::returned)
             {

@@ -159,7 +159,7 @@ namespace pyco_script
     static uint8_t *_argument_at(host_call_t *call, uint32_t index, uint32_t size, bool writes)
     {
         const bytecode::host_place_t *place = _argument_place(call, index, true);
-        bool same = place != nullptr && !_is_given(call, index) && (place->writes || !writes) && bytecode::record_layout(call->context->program, place->record).size == size;
+        bool same = place != nullptr && !_is_given(call, index) && (place->writes || !writes) && place->size == size;
         if (!same)
         {
             _wrong_argument(call, index);
@@ -207,7 +207,7 @@ namespace pyco_script
             }
             return at != nullptr;
         }
-        if (bytecode::scalar_layout(place->type).size != size)
+        if (place->size != size)
         {
             _wrong_argument(call, index);
             return false;
@@ -273,7 +273,7 @@ namespace pyco_script
     void write_bytes(host_call_t *call, uint32_t index, const void *value, uint32_t size)
     {
         const bytecode::host_place_t *place = _argument_place(call, index, false);
-        if (place != nullptr && place->writes && bytecode::scalar_layout(place->type).size == size)
+        if (place != nullptr && place->writes && place->size == size)
         {
             write(call, index, _scalar_from(place->type, value));
             return;
@@ -663,12 +663,12 @@ namespace pyco_script
     {
         const bytecode::host_callee_t &callee = *call->callee;
         const bytecode::host_place_t *place = index < callee.declared_count ? &callee.places[callee.parameter_count + index] : nullptr;
-        if (place != nullptr && place->record == bytecode::NO_RECORD && bytecode::scalar_layout(place->type).size == size)
+        if (place != nullptr && place->record == bytecode::NO_RECORD && place->size == size)
         {
             give(call, index, _scalar_from(place->type, result));
             return;
         }
-        if (place == nullptr || place->record == bytecode::NO_RECORD || bytecode::record_layout(call->context->program, place->record).size != size)
+        if (place == nullptr || place->record == bytecode::NO_RECORD || place->size != size)
         {
             vm::breach(call->context, vm::breach_t::result, index);
             return;

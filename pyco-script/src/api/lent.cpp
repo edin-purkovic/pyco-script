@@ -60,15 +60,11 @@ namespace pyco_script
             return place.counted && vm::is_reached(&machine, program, vm::elements_given(program, place, given, index), range.from, range.to);
         }
 
-        // What the script lent to the host's function in progress, at `place`; empty for a scalar.
+        // What the script lent to the host's function in progress, at `place`, a record's: a scalar is never lent.
         static range_t _lent_on(const vm::context_t &machine, const bytecode::host_place_t &place, const uint8_t **address, uint64_t *size)
         {
-            if (place.record == bytecode::NO_RECORD)
-            {
-                return {};
-            }
             *address = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(vm::arguments_of(machine.host_call)[place.at]));
-            *size = bytecode::record_layout(machine.program, place.record).size;
+            *size = place.size;
             // By value too: the function has the script's own memory for it, to read.
             return is_span(machine.program, place) ? range_of(machine.program, place, *address, *size) : range_t{.from = *address, .to = *address + *size, .writes = place.writes, .stride = 0, .size = *size};
         }
@@ -80,7 +76,12 @@ namespace pyco_script
             const uint32_t parameters = machine.host_call != nullptr ? machine.host_call->callee->parameter_count : 0;
             for (uint32_t at = 0; at < parameters && range.from != range.to; at++)
             {
-                const range_t given = _lent_on(machine, machine.host_call->callee->places[at], &address, &size);
+                const bytecode::host_place_t &place = machine.host_call->callee->places[at];
+                if (place.record == bytecode::NO_RECORD)
+                {
+                    continue;
+                }
+                const range_t given = _lent_on(machine, place, &address, &size);
                 if (overlaps(range, given))
                 {
                     bool inside = given.from <= range.from && range.to <= given.to;
@@ -110,6 +111,10 @@ namespace pyco_script
                     const bytecode::host_place_t &place = entry->callee->places[at];
                     const argument_t &value = entry->values[at];
                     const vm::given_t given = {.values = entry->values, .spans = entry->batch != nullptr ? entry->batch->spans : nullptr, .count = entry->batch != nullptr ? entry->batch->count : 1};
+                    if (place.record == bytecode::NO_RECORD && !place.writes && given.spans == nullptr)
+                    {
+                        continue; // read as the entry began
+                    }
                     const uint32_t stride = given.spans != nullptr ? given.spans[at].stride : 0;
                     const range_t held = stride != 0 ? range_of_elements(place, value.address, value.size, stride, given.count) : range_of(program, place, value.address, value.size);
                     if (((range.writes || held.writes) && overlaps(range, held)) || (reached && _is_reached(machine, program, place, given, at, range)))

@@ -22,20 +22,20 @@ namespace pyco_script
             return product.low ^ product.high;
         }
 
-        // Words are read little-endian on every machine, so the hash is the same everywhere.
-        static uint64_t _read64(const uint8_t *bytes)
+        // Words are read as they lie: every target is little-endian (D18), so the hash is the same everywhere. By one
+        // load, which clang makes of eight bytes joined only where all of them are asked for at once.
+        static PYCO_SCRIPT_INLINE uint64_t _read64(const uint8_t *bytes)
         {
             uint64_t value = 0;
-            for (uint32_t index = 0; index < 8; index++)
-            {
-                value |= static_cast<uint64_t>(bytes[index]) << (8 * index);
-            }
+            memcpy(&value, bytes, sizeof(value));
             return value;
         }
 
-        static uint64_t _read32(const uint8_t *bytes)
+        static PYCO_SCRIPT_INLINE uint64_t _read32(const uint8_t *bytes)
         {
-            return static_cast<uint64_t>(bytes[0]) | static_cast<uint64_t>(bytes[1]) << 8 | static_cast<uint64_t>(bytes[2]) << 16 | static_cast<uint64_t>(bytes[3]) << 24;
+            uint32_t value = 0;
+            memcpy(&value, bytes, sizeof(value));
+            return value;
         }
 
         uint64_t hash_bytes(const void *bytes, size_t length, uint64_t seed)
@@ -152,6 +152,43 @@ namespace pyco_script
 
         // ---- UTF-8 --------------------------------------------------------------------------------------------------
 
+        // The size of the code point past ASCII that `word`, a text's next four bytes with zeros past its end, begins
+        // with; 0 when none does. One mask asks for the lead byte and its continuation bytes, another for the bits that
+        // tell what is refused all the same.
+        static PYCO_SCRIPT_INLINE uint32_t _sequence_size(uint32_t word)
+        {
+            if ((word & 0xC0E0) == 0x80C0)
+            {
+                return (word & 0x1E) != 0 ? 2 : 0; // C0 and C1 are overlong
+            }
+            if ((word & 0xC0C0F0) == 0x8080E0)
+            {
+                const uint32_t highest = word & 0x200F;           // the value's highest five bits
+                return highest != 0 && highest != 0x200D ? 3 : 0; // overlong; a surrogate
+            }
+            if ((word & 0xC0C0C0F8) == 0x808080F0)
+            {
+                const uint32_t plane = (word & 7) << 2 | (word >> 12 & 3);
+                return plane != 0 && plane <= 16 ? 4 : 0; // overlong; above U+10FFFF
+            }
+            return 0;
+        }
+
+        // A text's last `left` bytes, 1 to 7 and all of a text shorter than eight, as a word with zeros above them.
+        static PYCO_SCRIPT_INLINE uint64_t _last_bytes(const uint8_t *at, uint32_t length, uint32_t left)
+        {
+            if (length >= 8)
+            {
+                return _read64(at + length - 8) >> (64 - 8 * left);
+            }
+            if (length >= 4)
+            {
+                return _read32(at) | _read32(at + length - 4) << (8 * (length - 4));
+            }
+            const uint32_t middle = length / 2;
+            return static_cast<uint64_t>(at[0]) | static_cast<uint64_t>(at[middle]) << (8 * middle) | static_cast<uint64_t>(at[length - 1]) << (8 * (length - 1));
+        }
+
         uint32_t decode_utf8(const char *bytes, uint32_t length, uint32_t *code_point)
         {
             if (length == 0)
@@ -159,68 +196,80 @@ namespace pyco_script
                 return 0;
             }
             const uint8_t *at = reinterpret_cast<const uint8_t *>(bytes);
-            uint8_t lead = at[0];
-            if (lead < 0x80)
+            if (at[0] < 0x80)
             {
-                *code_point = lead;
+                *code_point = at[0];
                 return 1;
             }
-            uint32_t size = 0;
-            uint32_t value = 0;
-            uint32_t smallest = 0; // below this the form is overlong
-            if (lead >= 0xC2 && lead <= 0xDF)
+            const uint32_t word = static_cast<uint32_t>(length >= 4 ? _read32(at) : _last_bytes(at, length, length));
+            const uint32_t size = _sequence_size(word);
+            // The lead byte's own bits, then six of each byte after it.
+            const uint32_t second = word >> 8 & 0x3F;
+            const uint32_t third = word >> 16 & 0x3F;
+            const uint32_t fourth = word >> 24 & 0x3F;
+            if (size == 2)
             {
-                size = 2;
-                value = lead & 0x1F;
-                smallest = 0x80;
+                *code_point = (word & 0x1F) << 6 | second;
             }
-            else if (lead >= 0xE0 && lead <= 0xEF)
+            else if (size == 3)
             {
-                size = 3;
-                value = lead & 0x0F;
-                smallest = 0x800;
+                *code_point = (word & 0xF) << 12 | second << 6 | third;
             }
-            else if (lead >= 0xF0 && lead <= 0xF4)
+            else if (size == 4)
             {
-                size = 4;
-                value = lead & 0x07;
-                smallest = 0x10000;
+                *code_point = (word & 7) << 18 | second << 12 | third << 6 | fourth;
             }
-            else
-            {
-                return 0; // a continuation byte, an overlong 2-byte lead (C0, C1), or F5 to FF
-            }
-            if (length < size)
-            {
-                return 0;
-            }
-            for (uint32_t index = 1; index < size; index++)
-            {
-                if ((at[index] & 0xC0) != 0x80)
-                {
-                    return 0;
-                }
-                value = (value << 6) | (at[index] & 0x3F);
-            }
-            if (value < smallest || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF))
-            {
-                return 0;
-            }
-            *code_point = value;
             return size;
         }
 
         uint32_t valid_utf8_length(const char *bytes, uint32_t length)
         {
+            constexpr uint64_t HIGH_BITS = 0x8080808080808080ull; // set in no byte of ASCII
+            const uint8_t *at = reinterpret_cast<const uint8_t *>(bytes);
             uint32_t offset = 0;
-            while (offset < length)
+            while (length - offset >= 8)
             {
-                uint32_t code_point = 0;
-                uint32_t size = decode_utf8(bytes + offset, length - offset, &code_point);
+                const uint64_t word = _read64(at + offset);
+                if ((word & 0x80) != 0)
+                {
+                    const uint32_t size = _sequence_size(static_cast<uint32_t>(word));
+                    if (size == 0)
+                    {
+                        return offset;
+                    }
+                    offset += size;
+                    continue;
+                }
+                const uint64_t high = word & HIGH_BITS;
+                if (high != 0)
+                {
+                    offset += trailing_zeros(high) / 8; // the ASCII before the first byte past it
+                    continue;
+                }
+                offset += 8;
+                while (length - offset >= 16 && ((_read64(at + offset) | _read64(at + offset + 8)) & HIGH_BITS) == 0)
+                {
+                    offset += 16;
+                }
+            }
+            if (offset == length)
+            {
+                return length;
+            }
+
+            // The last bytes, fewer than eight, the same way out of one word.
+            uint64_t word = _last_bytes(at, length, length - offset);
+            for (uint64_t high = word & HIGH_BITS; high != 0; high = word & HIGH_BITS)
+            {
+                const uint32_t ascii = trailing_zeros(high) / 8;
+                word >>= 8 * ascii;
+                offset += ascii;
+                const uint32_t size = _sequence_size(static_cast<uint32_t>(word));
                 if (size == 0)
                 {
                     return offset;
                 }
+                word >>= 8 * size;
                 offset += size;
             }
             return length;

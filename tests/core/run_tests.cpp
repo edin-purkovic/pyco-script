@@ -369,6 +369,8 @@ static const test::case_t CASES[] = {
     {"utf8_matches_the_reference_for_every_short_sequence", utf8_matches_the_reference_for_every_short_sequence},
     {"utf8_encodes_every_scalar_value", utf8_encodes_every_scalar_value},
     {"utf8_validation_names_the_first_bad_byte", utf8_validation_names_the_first_bad_byte},
+    {"utf8_matches_the_reference_for_every_two_bytes_and_two_edges", utf8_matches_the_reference_for_every_two_bytes_and_two_edges},
+    {"utf8_validation_matches_the_reference_over_drawn_texts", utf8_validation_matches_the_reference_over_drawn_texts},
     {"builder_appends_and_ends_with_a_nul", builder_appends_and_ends_with_a_nul},
     {"builder_refusal_changes_nothing", builder_refusal_changes_nothing},
     {"interner_gives_dense_stable_names", interner_gives_dense_stable_names},

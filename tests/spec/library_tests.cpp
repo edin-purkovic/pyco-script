@@ -1742,6 +1742,20 @@ guests :: function(&mutable rooms []room) int {
     return total
 }
 
+# A struct whose fields a function compares before it has touched the struct any other way (AQ839): the second first, so
+# that what stands at 8 can't be taken for what stands at the start, and the whole of a part before an element of it.
+apart :: struct { first point, second point }
+
+compared :: function(a apart, b apart) bool {
+    return a.second == b.second && a.first == b.first
+}
+
+listed :: struct { x int, places [2]int }
+
+compared_whole :: function(a listed, b listed) bool {
+    return a.places == b.places && a.places[1] == 3
+}
+
 main :: function() int {
     one := inner{ .first = point{ .x = 1, .y = 2 }, .second = point{ .x = 3, .y = 4 } }
     whole := outer{ .near = one, .far = one, .points = [point{}, point{}], .inners = [one, one], .maybe = one }
@@ -1759,6 +1773,7 @@ main :: function() int {
     total += spans(values, &mutable whole.points)
     rooms := [room{ .guest = pet{ .ages = [1, 2] } }]
     total += guests(&mutable rooms)
+    total += if compared(apart{}, apart{}) && !compared_whole(listed{ .x = total }, listed{}) then 1 else 0
     return total + captured(whole) + constants(1) + parts(1)
 }
 )"},

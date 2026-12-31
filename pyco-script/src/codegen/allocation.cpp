@@ -763,6 +763,13 @@ namespace pyco_script
                             continue; // a slot's own offsets, or an element's own address
                         }
                         taken.index_count = references ? taken.index_count : 0; // a constant's part, at its offset
+                        // The slot's record first: `_made_access` asks its fields' offsets, which are known once it is
+                        // made (AQ839).
+                        uint32_t root = 0;
+                        if (!_record_of(state, function->slots.data[taken.slot].type, &root))
+                        {
+                            return false;
+                        }
                         const ir::access_t made = references && !binds ? _made_access(state, row, taken) : taken;
                         if (!_place_of(state, slots, made, &held))
                         {

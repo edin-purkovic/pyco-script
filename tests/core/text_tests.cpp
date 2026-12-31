@@ -151,6 +151,100 @@ void utf8_validation_names_the_first_bad_byte(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, core::count_code_points(core::text("aé€😀")) == 4);
 }
 
+// How many of the bytes are whole code points from the start on, by the test's own decoder.
+static uint32_t _reference_valid_length(const uint8_t *bytes, uint32_t length)
+{
+    uint32_t at = 0;
+    while (at < length)
+    {
+        uint32_t size = 1;
+        uint32_t code_point = 0;
+        while (size <= 4 && size <= length - at && !_reference_valid(bytes + at, size, &code_point))
+        {
+            size++;
+        }
+        if (size > 4 || size > length - at)
+        {
+            return at;
+        }
+        at += size;
+    }
+    return at;
+}
+
+void utf8_matches_the_reference_for_every_two_bytes_and_two_edges(test::context_t *context)
+{
+    // plans/008-speed 06 V8: a code point's size is told by masks over its four bytes. The first two are every pair,
+    // the other two a byte to either side of a continuation byte's ends; alone, where the text's last bytes are read,
+    // and before eight more.
+    static const uint8_t EDGES[] = {0x7F, 0x80, 0xBF, 0xC0};
+    uint32_t apart = 0;
+    uint8_t bytes[12] = {};
+    memset(bytes, 'a', sizeof(bytes));
+    for (uint32_t pattern = 0; pattern < 256 * 256 * 16; pattern++)
+    {
+        bytes[0] = static_cast<uint8_t>(pattern >> 12);
+        bytes[1] = static_cast<uint8_t>(pattern >> 4);
+        bytes[2] = EDGES[pattern >> 2 & 3];
+        bytes[3] = EDGES[pattern & 3];
+        uint32_t expected = 0;
+        uint32_t size = 1;
+        while (size <= 4 && !_reference_valid(bytes, size, &expected))
+        {
+            size++;
+        }
+        size = size <= 4 ? size : 0;
+        uint32_t decoded = 0;
+        const char *text = reinterpret_cast<const char *>(bytes);
+        const bool same = core::decode_utf8(text, 4, &decoded) == size && (size == 0 || decoded == expected);
+        const uint32_t valid = _reference_valid_length(bytes, 4);
+        const uint32_t before_more = valid == 4 ? 12 : valid;
+        apart += same && core::valid_utf8_length(text, 4) == valid && core::valid_utf8_length(text, 12) == before_more ? 0 : 1;
+    }
+    PYCO_SCRIPT_CHECK(context, apart == 0);
+}
+
+void utf8_validation_matches_the_reference_over_drawn_texts(test::context_t *context)
+{
+    // The texts are of runs, each of one kind and up to 200 code points long, since ASCII is read by words, and end
+    // where their array does. Half of them have a byte changed or are cut inside a code point.
+    test::random_t random = {test::seed(context)};
+    uint32_t apart = 0;
+    uint32_t whole = 0;
+    uint32_t broken = 0;
+    const uint32_t texts = test::iterations(context, 20000);
+    for (uint32_t text = 0; text < texts; text++)
+    {
+        uint8_t bytes[600] = {};
+        uint32_t made = 0;
+        while (made + 4 <= sizeof(bytes) && (made == 0 || test::below(&random, 4) != 0))
+        {
+            static const uint32_t SMALLEST[] = {0x20, 0x20, 0xA0, 0x800, 0x10000};
+            static const uint32_t KINDS[] = {0x60, 0x60, 0x700, 0xD000, 0x100000};
+            const uint32_t kind = test::below(&random, 5);
+            const uint32_t run = 1 + test::below(&random, test::below(&random, 2) != 0 ? 200 : 20);
+            for (uint32_t point = 0; point < run && made + 4 <= sizeof(bytes); point++)
+            {
+                made += core::encode_utf8(SMALLEST[kind] + test::below(&random, KINDS[kind]), reinterpret_cast<char *>(bytes + made));
+            }
+        }
+        const uint32_t change = test::below(&random, 4);
+        if (change == 0)
+        {
+            bytes[test::below(&random, made)] = static_cast<uint8_t>(test::next(&random));
+        }
+        made -= change == 1 ? test::below(&random, made < 4 ? made : 4) : 0;
+        uint8_t *at = bytes + (sizeof(bytes) - made);
+        memmove(at, bytes, made);
+        const uint32_t expected = _reference_valid_length(at, made);
+        apart += core::valid_utf8_length(reinterpret_cast<const char *>(at), made) == expected ? 0 : 1;
+        whole += expected == made ? 1 : 0;
+        broken += expected == made ? 0 : 1;
+    }
+    PYCO_SCRIPT_CHECK(context, apart == 0);
+    PYCO_SCRIPT_CHECK(context, whole > texts / 4 && broken > texts / 20);
+}
+
 // ---- the builder ----------------------------------------------------------------------------------------------------
 
 void builder_appends_and_ends_with_a_nul(test::context_t *context)

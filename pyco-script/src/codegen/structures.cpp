@@ -426,6 +426,7 @@ namespace pyco_script
             }
             const ir::program_t *ir = state->ir;
             ir::type_t type = state->function->slots.data[taken.slot].type;
+            PYCO_SCRIPT_ASSERT(state->structure_records.data[_structure_index(type)] != _NONE, "a struct laid out before its fields' offsets are asked");
             made.index_count = 0;
             for (uint32_t step = 0; step < taken.index_count; step++)
             {

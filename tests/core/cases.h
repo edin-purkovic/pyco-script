@@ -75,6 +75,8 @@ void strings_module_sizes_never_wrap(pyco_script::test::context_t *context);
 void utf8_matches_the_reference_for_every_short_sequence(pyco_script::test::context_t *context);
 void utf8_encodes_every_scalar_value(pyco_script::test::context_t *context);
 void utf8_validation_names_the_first_bad_byte(pyco_script::test::context_t *context);
+void utf8_matches_the_reference_for_every_two_bytes_and_two_edges(pyco_script::test::context_t *context);
+void utf8_validation_matches_the_reference_over_drawn_texts(pyco_script::test::context_t *context);
 void builder_appends_and_ends_with_a_nul(pyco_script::test::context_t *context);
 void builder_refusal_changes_nothing(pyco_script::test::context_t *context);
 void interner_gives_dense_stable_names(pyco_script::test::context_t *context);

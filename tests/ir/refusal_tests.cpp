@@ -434,7 +434,7 @@ static bool _whole_sweep(test::context_t *context, const char *text, bool moves)
 
 // Functions of every shape that is taken: one of a single row, one that branches and one that loops, one with memory of
 // its own that is zeroed at each turn, one with several results and a write-back, one that takes and gives a struct,
-// and one that calls the others.
+// one that calls the others, and one that takes a function, given by name and written there.
 static const char TAKEN_PATHS[] = "point :: struct { x int, y int }\n\nadd :: function(a int, b int) int {\n    return a + b\n}\n\n"
                                   "least :: function(a int, b int) int {\n    if a < b {\n        return a\n    }\n    return b\n}\n\n"
                                   "summed :: function(n int) int {\n    total := 0\n    for index in 0 ..< n {\n        total += index\n    }\n    return total\n}\n\n"
@@ -442,8 +442,9 @@ static const char TAKEN_PATHS[] = "point :: struct { x int, y int }\n\nadd :: fu
                                   "both :: function(a int, &mutable total int) (int, int) {\n    total += a\n    return a + 1, a * 2\n}\n\n"
                                   "moved :: function(p point, far int) point {\n    return point { .x = p.x + far, .y = p.y }\n}\n\n"
                                   "over :: function(a int) int {\n    return add(least(a, 3), summed(a))\n}\n\n"
+                                  "twice :: function(x int, step function(int) int) int {\n    return step(x) + step(x + 1)\n}\n\n"
                                   "main :: function() int {\n    total := 0\n    p := point{}\n    for index in 0 ..< 6 {\n        one, two := both(index, &mutable total)\n"
-                                  "        p = moved(p, one)\n        total += marked(two) + over(index)\n    }\n    return total + p.x + p.y\n}\n";
+                                  "        p = moved(p, one)\n        total += marked(two) + over(index) + twice(index, over) + twice(two, function(x int) int { return x + one })\n    }\n    return total + p.x + p.y\n}\n";
 
 void a_refusal_in_a_whole_programs_passes_ends_clean(test::context_t *context)
 {

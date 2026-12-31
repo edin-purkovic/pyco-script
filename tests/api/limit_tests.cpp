@@ -63,7 +63,7 @@ wide :: function(n int) int {
     return cells[n]
 }
 
-applied :: function(f function(int) int, n int) int { return f(n) }
+applied :: function(f function(int) int, n int) int { return if n < 0 then applied(f, -n) else f(n) }
 
 two :: struct { k int }
 

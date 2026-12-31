@@ -1309,6 +1309,7 @@ namespace pyco_script
             core::array_t<uint8_t> cyclic;
             core::array_t<uint32_t> callers;
             core::array_t<uint32_t> rows;
+            core::array_t<uint32_t> applies;  // the rows of one whose every call goes through its own parameters, or 0
             core::array_t<uint64_t> bytes;    // what its own slots hold in its frame's memory
             core::array_t<uint32_t> ways; // how many of its slots more than one way writes
         };

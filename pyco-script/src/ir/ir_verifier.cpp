@@ -4083,12 +4083,15 @@ namespace pyco_script
             {
                 kept = _check_ranges(&verifier, instruction) && _check_types(&verifier, instruction);
                 const instruction_t &row = checked->instructions.data[instruction];
-                // A function with no source has none: every range empty, and no host calls it (006/01 R24).
-                if (kept && checked->no_source && (row.range.start._value != 0 || row.range.end._value != 0 || checked->callable))
+                // A function with no source has none: every range empty, and no host calls it (006/01 R24). A row of a
+                // body taken from one has none either, whoever took it, and is told at the call (plans/008-speed 03).
+                const bool taken = row.inlined != 0 && row.inlined < checked->inlined.count && checked->inlined.data[row.inlined].callee < program->functions.count;
+                const bool no_source = taken ? program->functions.data[checked->inlined.data[row.inlined].callee].no_source : checked->no_source;
+                if (kept && ((no_source && (row.range.start._value != 0 || row.range.end._value != 0)) || (checked->no_source && checked->callable)))
                 {
                     kept = _fail(&verifier, row.block, instruction, "a function with no source has a range, or is callable");
                 }
-                if (kept && !checked->no_source && (operation_info(row.opcode).traps != 0 || row.opcode == opcode_t::call) && (row.range.start._value == 0 || row.range.end._value < row.range.start._value))
+                if (kept && !no_source && (operation_info(row.opcode).traps != 0 || row.opcode == opcode_t::call) && (row.range.start._value == 0 || row.range.end._value < row.range.start._value))
                 {
                     kept = _fail(&verifier, row.block, instruction, "an instruction that may trap has no range");
                 }

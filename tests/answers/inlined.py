@@ -1,6 +1,7 @@
 """tests/answers/inlined.py: drawn programs of small functions that call each other, against a model of the specification
 written here: scalars, structs lent for reading and for writing, methods, an optional's and a result's value, more than
-one return, a branch and a loop in some of them, and calls among a call's own arguments. 20: "one step is one iteration
+one return, a branch and a loop in some of them, calls among a call's own arguments, and functions given to others (12),
+by name or written there with what they capture. 20: "one step is one iteration
 of a loop body, one call of a script function", and depth counts the calls of script functions as written, inlined ones
 included. So a compiler may put a function's code in its caller's place, and what a host sees is what the calls would
 have been: the steps, the depth, and where a trap or a limit ends the run, with every call that it stands in.
@@ -22,7 +23,7 @@ HEAD = """spot :: struct { x int, y int }
 
 problem :: enum { odd, big }
 """
-KINDS = ("int", "int", "int", "bool", "spot", "read", "read", "write", "both", "grow", "maybe", "held")
+KINDS = ("int", "int", "int", "one", "one", "apply", "apply", "bool", "spot", "read", "read", "write", "both", "grow", "maybe", "held")
 
 
 class trapped_t(Exception):
@@ -70,6 +71,10 @@ class function_t:
         held = {"a": 0, "b": 0, "more": 0, "t": 0}
         if self.kind in ("int", "bool", "maybe", "held"):
             held["a"], held["b"] = given
+        elif self.kind == "one":
+            held["a"] = given[0]
+        elif self.kind == "apply":
+            held["a"], held["go"] = given
         elif self.kind == "grow":
             held["this"], held["more"] = given
         else:
@@ -81,14 +86,37 @@ class function_t:
         return None
 
 
+class written_t:
+    """A function written as an argument: `held`, what its caller has, copied as it is made."""
+
+    def __init__(self, place, held, gives):
+        self.name, self.gives = place["name"], gives
+        self.held = {name: dict(value) if isinstance(value, dict) else value for name, value in held.items()}
+
+    def run(self, r, given):
+        self.held["v"] = given[0]
+        return self.gives(r, self.held)
+
+
 class writer_t:
     def __init__(self, drawn):
         self.drawn = drawn
         self.lines = HEAD.split("\n")
         self.depth = 0
         self.done = []
+        self.name = "main"  # the function in the making
+        self.given = False  # it is given one, `go`
+        self.within = False  # in a function written as an argument
+        self.places = []  # each such function's name, once its line stands
 
     def put(self, text):
+        # Such a function is named by its place, which is known once its whole line is.
+        while "\x01" in text:
+            at = text.index("\x01")
+            past = text.index("\x02")
+            place = self.places[int(text[at + 1:past])]
+            place["name"] = f"{self.name}.function@{self.here()}:{self.depth * 4 + at + 1}"
+            text = text[:at] + text[past + 1:]
         self.lines.append("    " * self.depth + text if text else "")
 
     def here(self):
@@ -109,7 +137,10 @@ class writer_t:
                 return name, lambda r, h: h[name]
             number = drawn.choice((0, 1, 2, 3, 5, 9, 40, 300))
             return str(number), lambda r, h: number
-        calls = [f for f in self.done if f.kind in ("int", "maybe", "held") or (f.kind in ("read", "spot") and spots)]
+        if self.given and not self.within and drawn.random() < 0.3:
+            text, much = self.value(ints, spots, deep - 1)
+            return f"go({text})", lambda r, h: r.call(h["go"], [much(r, h)], line)
+        calls = [f for f in self.done if f.kind in ("int", "one", "maybe", "held") or (f.kind in ("read", "spot") and spots) or (f.kind == "apply" and not self.within)]
         if calls and kind < 0.68:
             return self.called(drawn.choice(calls), ints, spots, deep - 1)
         left, one = self.value(ints, spots, deep - 1)
@@ -121,7 +152,7 @@ class writer_t:
             sign = drawn.choice("^&|")
             work = {"^": lambda x, y: x ^ y, "&": lambda x, y: x & y, "|": lambda x, y: x | y}[sign]
             return f"({left} {sign} {right})", lambda r, h: work(one(r, h), other(r, h))
-        if kind < 0.95 and re.search(r"[a-z]", right):  # by a constant 0 it is refused, never run
+        if kind < 0.95 and re.search(r"\b(?!(if|then|else)\b)[a-z]", right):  # by a constant 0 it is refused, never run
             sign = drawn.choice("/%")
 
             def divided(r, h):
@@ -140,15 +171,20 @@ class writer_t:
             place = drawn.choice(spots)
             more, much = self.value(ints, spots, deep)
             if function.kind == "read":
-                return f"{function.name}({place}, {more})", lambda r, h: self.given(r, function, lambda: [h[place], much(r, h)], line)
+                return f"{function.name}({place}, {more})", lambda r, h: self.given_to(r, function, lambda: [h[place], much(r, h)], line)
             field = drawn.choice("xy")
-            return f"{function.name}({place}, {more}).{field}", lambda r, h: self.given(r, function, lambda: [h[place], much(r, h)], line)[field]
+            return f"{function.name}({place}, {more}).{field}", lambda r, h: self.given_to(r, function, lambda: [h[place], much(r, h)], line)[field]
         left, one = self.value(ints, spots, deep)
+        if function.kind == "one":
+            return f"{function.name}({left})", lambda r, h: self.given_to(r, function, lambda: [one(r, h)], line)
+        if function.kind == "apply":
+            text, made = self.function_given(ints, spots)
+            return f"{function.name}({left}, {text})", lambda r, h: self.given_to(r, function, lambda: [one(r, h), made(h)], line)
         right, other = self.value(ints, spots, deep)
         text = f"{function.name}({left}, {right})"
 
         def made(r, h):
-            return self.given(r, function, lambda: [one(r, h), other(r, h)], line)
+            return self.given_to(r, function, lambda: [one(r, h), other(r, h)], line)
         if function.kind in ("int", "bool"):
             return text, made
         otherwise, last = self.value(ints, spots, min(deep, 1))
@@ -159,8 +195,24 @@ class writer_t:
         return f"({text} ?? {otherwise})", held
 
     @staticmethod
-    def given(r, function, arguments, line):
+    def given_to(r, function, arguments, line):
         return r.call(function, arguments(), line)
+
+    def function_given(self, ints, spots):
+        """A function of an int as an argument: its text, and what stands for it in a run that has `h`."""
+        named = [f for f in self.done if f.kind == "one"]
+        if self.given and self.drawn.random() < 0.3:
+            return "go", lambda h: h["go"]
+        if named and self.drawn.random() < 0.4:
+            function = self.drawn.choice(named)
+            return function.name, lambda h: function
+        place = {}
+        self.places.append(place)
+        number = len(self.places) - 1
+        self.within = True
+        text, gives = self.value(["v"] + ints, spots, 2)
+        self.within = False
+        return f"\x01{number}\x02function(v int) int {{ return {text} }}", lambda h: written_t(place, h, gives)
 
     def asked(self, ints, spots, deep):
         calls = [f for f in self.done if f.kind == "bool"]
@@ -263,13 +315,14 @@ class writer_t:
         kind = drawn.choice(KINDS)
         name = f"spot.f{number}" if kind == "grow" else f"f{number}"
         made = function_t(name, kind)
-        whole = {"int": "(a int, b int) int", "bool": "(a int, b int) bool", "maybe": "(a int, b int) ?int", "held": "(a int, b int) int or problem", "spot": "(at spot, more int) spot", "read": "(at spot, more int) int",
+        whole = {"int": "(a int, b int) int", "one": "(a int) int", "apply": "(a int, go function(int) int) int", "bool": "(a int, b int) bool", "maybe": "(a int, b int) ?int", "held": "(a int, b int) int or problem", "spot": "(at spot, more int) spot", "read": "(at spot, more int) int",
                  "write": "(&mutable at spot, more int)", "both": "(&mutable at spot, more int) int", "grow": "(more int) int"}[kind]
         self.put("")
         self.put(f"{name} :: {'mutable ' if kind == 'grow' else ''}function{whole} {{")
         self.depth = 1
-        ints = ["a", "b"] if kind in ("int", "bool", "maybe", "held") else ["more"]
-        spots = [] if ints == ["a", "b"] else ["this" if kind == "grow" else "at"]
+        self.name, self.given = name, kind == "apply"
+        ints = ["a", "b"] if kind in ("int", "bool", "maybe", "held") else ["a"] if kind in ("one", "apply") else ["more"]
+        spots = [] if ints[0] == "a" else ["this" if kind == "grow" else "at"]
         written = spots if kind in ("write", "both", "grow") else []
         if drawn.random() < 0.55:
             text, one = self.value(ints, spots, 1)
@@ -277,7 +330,7 @@ class writer_t:
             made.body.append(lambda r, h, one=one: h.__setitem__("t", one(r, h)))
             ints = ints + ["t"]
             made.body += self.statements(ints, spots, written, drawn.randrange(0, 3))
-            if drawn.random() < 0.15:
+            if drawn.random() < (0.5 if self.given else 0.15):
                 made.body.append(self.loop(ints, spots, written))
         if drawn.random() < 0.5 or kind in ("maybe", "held"):
             text, holds = self.asked(ints, spots, 1)
@@ -288,6 +341,7 @@ class writer_t:
             self.put("}")
             made.body.append(lambda r, h, holds=holds, early=early: early(r, h) if holds(r, h) else None)
         made.body.append(self.ending(kind, ints, spots, False))
+        self.name, self.given = "main", False
         self.depth = 0
         self.put("}")
         self.done.append(made)

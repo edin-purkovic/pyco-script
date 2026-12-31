@@ -232,15 +232,21 @@ namespace
     }
 
     // Holds the last trap's frames to `leaf<inner:10<main:14`: each one's function, and, past the innermost, whose line
-    // is the trap's, the line that it called at. Where they differ it says which frame.
+    // is the trap's, the line that it called at, after the frame's last colon, since a function written as an argument
+    // has one in its name. Where they differ it says which frame.
     bool _add_frames(answer_t *answer, const context_t *context, const char *told)
     {
         const uint32_t count = trap_frame_count(context);
         for (uint32_t frame = 0; told != nullptr; frame++)
         {
-            const uint32_t length = static_cast<uint32_t>(strcspn(told, ":< \n"));
-            const char *end = told + length;
-            const uint32_t line = *end == ':' ? static_cast<uint32_t>(strtoul(end + 1, nullptr, 10)) : 0;
+            const char *end = told + strcspn(told, "< \n");
+            uint32_t length = static_cast<uint32_t>(end - told);
+            while (frame > 0 && length > 0 && told[length - 1] != ':')
+            {
+                length--;
+            }
+            const uint32_t line = length > 0 && frame > 0 ? static_cast<uint32_t>(strtoul(told + length, nullptr, 10)) : 0;
+            length -= length > 0 && frame > 0 ? 1 : 0;
             const trap_t stands = trap_frame(context, frame);
             if (frame >= count || !_equal(stands.function, {.data = told, .length = length}) || (line != 0 && stands.position.line != line))
             {
@@ -252,7 +258,6 @@ namespace
                 _add(answer, {.data = told, .length = static_cast<uint32_t>(strcspn(told, "< \n"))});
                 return false;
             }
-            end += strcspn(end, "< \n");
             told = *end == '<' ? end + 1 : nullptr;
             if (told == nullptr && frame + 1 != count)
             {

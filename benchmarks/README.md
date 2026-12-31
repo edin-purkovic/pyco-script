@@ -247,9 +247,9 @@ The note of a stage that measures sets the three side by side.
 - **M6's kernels of calls** (plans/008-speed 03), `counted/`: small functions are taken into their callers, so
   `calls_0`, `calls_1` and `calls_4` time the function's own work and no call. `calls_kept` and `calls_through_kept`
   keep one: their callee, or what calls through the value, is in a cycle of calls by a branch that no input takes.
-- **M6's kernel of a struct** (plans/008-speed 02 P), `totals/`: a record kept in a struct of four fields while a loop goes over an
-  array, as a script keeps its own totals. The plain reference takes several numbers at once, so its ratio is past the
-  floors' and the ceiling sets its size; the checked one's additions each hold, so it takes one at a time.
+- **M6's kernel of a struct** (plans/008-speed 02 P), `totals/`: a record kept in a struct of four fields while a loop
+  goes over an array, as a script keeps its own totals. The plain reference takes several numbers at once, so its ratio
+  is past the floors' and the ceiling sets its size; the checked one's additions each hold, so it takes one at a time.
 - **M5's kernels** (plans/007-boundary 02), `hosted/`: what a script's call of its host costs. The host's functions do
   nearly nothing and are offered by `pyco_script.h`'s typed lines, as an embedder offers them; the references call the
   same functions, noinline, a method through a table of one, a function of the script's through a pointer to one of

@@ -74,6 +74,16 @@ namespace
          "problem :: enum { odd }\n\nkept :: function(a int, b int) int or problem {\n    if a <= b {\n        fail problem.odd\n    }\n    return a\n}\n\nover :: function(a int, b int) int {\n    return a / (kept(2, b) ?? b)\n}\n\n"
          "export main :: function(n int) int {\n    at := 0\n    while at < 2 && over(at, 1) < 2000 {\n        at += 1\n    }\n    return over(n, kept(n, 9) ?? 4) + at\n}\n",
          {5, 20, 0, 0}, 2, 5, 4},
+        // Taken with the function that it is given (T22), whose frame says the place that it is written at.
+        {"functions given to a loop, by name and written there",
+         "over :: function(n int, step function(int) int) int {\n    total := 0\n    for index in 0 ..< n {\n        total += step(index - 2)\n    }\n    return total\n}\n\nshared :: function(x int) int {\n    return 12 / x\n}\n\n"
+         "export main :: function(n int) int {\n    k := n + 1\n    return over(n, shared) + over(n, function(x int) int { return 60 / (x + k) })\n}\n",
+         {2, 3, 1, 0}, 4, 4, 5},
+        // A built-in's trap is told at the call through the value.
+        {"a built-in function given",
+         "applied :: function(n int, step function(int) int) int {\n    return step(n) + step(n / 2)\n}\n\n"
+         "export main :: function(n int) int {\n    return applied(n, abs) - applied(n + 1, function(x int) int { return x })\n}\n",
+         {-5, -2147483648, 3, 0}, 4, 4, 4},
     };
 } // namespace
 

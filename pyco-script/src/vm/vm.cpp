@@ -9952,7 +9952,6 @@ namespace pyco_script
             return true;
         }
 
-        // The innermost entry, of `verified`, ended as `ran`: its report made, and the context as it stood before it.
         // How many frames the report has up to each that stands, from the innermost: its own, and one for each inlined
         // call that its row stands in (plans/008-speed 03 T3). A trap at the entry has its own alone.
         static void _tell_frames(context_t *context)
@@ -9977,6 +9976,7 @@ namespace pyco_script
             }
         }
 
+        // The innermost entry, of `verified`, ended as `ran`: its report made, and the context as it stood before it.
         static void _end_entry(context_t *context, const bytecode::verified_program_t *verified, ran_t ran)
         {
             const entry_t &entry = *context->entry;

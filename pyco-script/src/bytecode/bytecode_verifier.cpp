@@ -4377,6 +4377,14 @@ namespace pyco_script
             return _ends(info.format) || _add_successor(verifier, at + words);
         }
 
+        // ---- inlined calls (plans/008-speed 03 T3, T19) -------------------------------------------------------------
+
+        // The place of what stands nowhere in the source.
+        static bool _is_nowhere(source::range_t range, const debug_position_t &position)
+        {
+            return range.start._value == 0 && range.end._value == 0 && position.file == 0 && position.line == 0 && position.column == 0 && position.end_line == 0 && position.end_column == 0;
+        }
+
         // Whether the function of a function's inlined call `call`, counted from 1, has no source (006/01 R24).
         static bool _is_sourceless(const _verifier_t *verifier, const _function_record_t &record, uint32_t call)
         {
@@ -4396,7 +4404,7 @@ namespace pyco_script
                 bool held = row.callee < verifier->header->function_count && row.around <= call && row.level == (row.around == 0 ? 1 : calls[row.around - 1].level + 1) && (record.flags & FUNCTION_NO_SOURCE) == 0;
                 rule_t broken = rule_t::inlined_call;
                 const bool placed = held && verifier->debug && (row.around == 0 || !_is_sourceless(verifier, record, row.around));
-                held = held && (placed ? _placed(verifier, row.position, &broken) && row.range.start._value <= row.range.end._value : row.range.start._value == 0 && row.range.end._value == 0 && row.position.file == 0 && row.position.line == 0 && row.position.column == 0 && row.position.end_line == 0 && row.position.end_column == 0);
+                held = held && (placed ? _placed(verifier, row.position, &broken) && row.range.start._value <= row.range.end._value : _is_nowhere(row.range, row.position));
                 if (!held)
                 {
                     return _rejected(verifier, rule_t::inlined_call, index, NO_OFFSET);
@@ -4440,6 +4448,7 @@ namespace pyco_script
             return true;
         }
 
+        // ---- a function's instructions ------------------------------------------------------------------------------
 
         static bool _check_code(_verifier_t *verifier, uint32_t index)
         {
@@ -9471,13 +9480,6 @@ namespace pyco_script
                 return false;
             }
             return verifier->records[index].slots_count == 0 || _check_written(verifier, index, blocks);
-        }
-
-        // ---- inlined calls (plans/008-speed 03 T3, T19) -------------------------------------------------------------
-
-        static bool _is_nowhere(source::range_t range, const debug_position_t &position)
-        {
-            return range.start._value == 0 && range.end._value == 0 && position.file == 0 && position.line == 0 && position.column == 0 && position.end_line == 0 && position.end_column == 0;
         }
 
         // The debug entries, with the block's flag: strictly increasing, each at an instruction's first word, one for

@@ -603,11 +603,16 @@ namespace pyco_script
         [[nodiscard]] bool make_string(context_t *context, const char *bytes, uint64_t length, uint64_t *word);
         [[nodiscard]] bool make_array(context_t *context, const bytecode::verified_program_t *program, uint32_t form, const uint8_t *elements, uint64_t count, uint64_t stride, uint64_t *word);
         [[nodiscard]] bool insert_entry(context_t *context, const bytecode::verified_program_t *program, uint32_t form, const uint8_t *key, const uint8_t *value, uint64_t *word);
-        // Gives the call in progress its declared result `index`: a scalar's bits, tested once the function has
-        // returned, or a record's value copied, with a count for what it holds. One of another type, or a record's
-        // value its type does not hold, is a breach, nothing written.
+        // The place of the call in progress's declared result `index`, where it is one of `record`'s sort; else the
+        // breach, and null. Whoever gives a result asks for it once, and then gives by one of the three below: a
+        // scalar's bits, tested once the function has returned where its type leaves any to test;
+        const bytecode::host_place_t *result_place(host_call_t *call, uint32_t index, bool record);
         void give_scalar(host_call_t *call, uint32_t index, uint64_t bits);
+        // a record's value copied, with a count for what it holds, where one its type does not hold is a breach;
         void give_record(host_call_t *call, uint32_t index, const uint8_t *value);
+        // and a string of `length` bytes copied: the program's own from the start, by the one count that it is made
+        // with, so nothing of it is walked (plans/008-speed 04 U9). False as `make_string` is.
+        [[nodiscard]] bool give_string(host_call_t *call, uint32_t index, const char *bytes, uint64_t length);
         // A value of `form` written over the one at `to`, lent for writing: what it holds counted, then what `to` held
         // released: `wrong`, and nothing written, for one its type does not hold; `refused` where the run's allocator
         // gives no memory to hold it apart from what the script may write (`renew_value`).
@@ -674,4 +679,27 @@ namespace pyco_script
         uint64_t given[(bytecode::RESULTS_MAXIMUM + bytecode::PARAMETERS_MAXIMUM + 63) / 64];
         uint64_t results[bytecode::RESULTS_MAXIMUM];
     };
+
+#if !defined(PYCO_SCRIPT_VM_CHARGING)
+    namespace vm
+    {
+        inline const bytecode::host_place_t *result_place(host_call_t *call, uint32_t index, bool record)
+        {
+            const bytecode::host_callee_t &callee = *call->callee;
+            const bytecode::host_place_t *place = index < callee.declared_count ? &callee.places[callee.parameter_count + index] : nullptr;
+            if (place == nullptr || (place->record != bytecode::NO_RECORD) != record)
+            {
+                breach(call->context, breach_t::result, index);
+                return nullptr;
+            }
+            return place;
+        }
+
+        inline void give_scalar(host_call_t *call, uint32_t index, uint64_t bits)
+        {
+            call->results[call->callee->places[call->callee->parameter_count + index].at] = bits;
+            call->given[index / 64] |= uint64_t{1} << (index % 64);
+        }
+    } // namespace vm
+#endif
 } // namespace pyco_script

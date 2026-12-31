@@ -37,6 +37,12 @@ void a_value_nothing_reads_holds_nothing_back(pyco_script::test::context_t *cont
 void a_value_that_is_read_later_is_a_holder(pyco_script::test::context_t *context);
 void a_value_beside_a_write_of_its_own_is_what_it_was(pyco_script::test::context_t *context);
 
+// word_tests.cpp: what a host's function takes and gives a word at a time (plans/008-speed 04 U8, U9).
+void every_number_comes_and_goes_as_it_is(pyco_script::test::context_t *context);
+void a_struct_as_small_as_a_handle_is_read_where_it_stands(pyco_script::test::context_t *context);
+void what_a_host_gives_is_held_to_its_type(pyco_script::test::context_t *context);
+void a_types_size_is_held_where_a_name_alone_says_it(pyco_script::test::context_t *context);
+
 // compile_tests.cpp: compiling through the API, its diagnostics, an unsupported construct, and the float environment
 // at compile (plans/003 09 R13).
 void a_host_compiles_a_program_of_its_files(pyco_script::test::context_t *context);
@@ -246,6 +252,7 @@ void a_frames_memory_is_its_own_by_each_way(pyco_script::test::context_t *contex
 void an_interrupt_ends_one_entry(pyco_script::test::context_t *context);
 void an_entry_leaves_the_one_around_it_its_own_limit(pyco_script::test::context_t *context);
 void inlined_calls_end_as_calls_do(pyco_script::test::context_t *context);
+void a_way_not_taken_asks_for_no_memory(pyco_script::test::context_t *context);
 void a_taken_call_asks_for_no_memory(pyco_script::test::context_t *context);
 
 // scalar_tests.cpp: what an entry is given by value, and where it may lie (plans/008-speed 03 T15).

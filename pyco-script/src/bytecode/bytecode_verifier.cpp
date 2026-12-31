@@ -10747,11 +10747,18 @@ namespace pyco_script
                 _place_values(verified, taken, next);
                 host_callee_t &made = verified->_host_callees[index];
                 made = {.called = nullptr, .function_data = nullptr, .results = signed_as.results.data, .places = next, .parameter_count = parameters, .declared_count = called.forms.count - parameters,
-                        .argument_count = signed_as.parameters.count, .result_count = signed_as.results.count, .scalar_count = taken.scalars, .walked = false, .nests = called.effect == host_effect_t::may_call_script, .takes_function = false, .traps = called.traps};
+                        .argument_count = signed_as.parameters.count, .result_count = signed_as.results.count, .scalar_count = taken.scalars, .scalars = 0, .all = 0, .settled = called.forms.count - parameters <= 64, .walked = false, .nests = called.effect == host_effect_t::may_call_script, .takes_function = false, .traps = called.traps};
                 for (uint32_t at = 0; at < parameters; at++)
                 {
                     made.walked = made.walked || (next[at].writes && next[at].record != NO_RECORD && next[at].checked);
                     made.takes_function = made.takes_function || text_form(program, next[at].form).kind == text_kind_t::function;
+                    made.scalars |= at < 64 && next[at].record == NO_RECORD ? uint64_t{1} << at : 0;
+                }
+                for (uint32_t at = 0; at < called.forms.count; at++)
+                {
+                    const bool declared = at >= parameters;
+                    made.all |= declared && at - parameters < 64 ? uint64_t{1} << (at - parameters) : 0;
+                    made.settled = made.settled && !(next[at].checked && next[at].writes && (!declared || next[at].record == NO_RECORD));
                 }
                 next += called.forms.count;
             }

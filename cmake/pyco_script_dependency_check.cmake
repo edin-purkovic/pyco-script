@@ -41,7 +41,8 @@ set(allowed
 # as a substitution, and any use of what they name is a needed symbol of its own that starts so, so a mangled name
 # serves; the namespaces below are found anywhere in a name, and are read demangled (AQ46).
 set(forbidden_pattern "^(_ZSt|_ZNSt|_ZNKSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|__gxx_personality|_Unwind_|_ZTI|_ZTS|_ZTV)")
-# Every namespace under pyco_script, anywhere in a name, needed or defined, is one of the library's modules: the library
+# Every namespace under pyco_script, anywhere in a name, needed or defined, is one of the library's modules, or `typed`,
+# the public header's own, two of whose functions the library defines for its lines (plans/008-speed 04 U8): the library
 # never holds a test oracle, the generator, the fuzzer or any other test library (plans/003 06 R10, 07 R10, 10 R1,
 # AQ49), and a test library added later is refused with no list to keep. Matched in demangled names (`nm -C`): a
 # second `pyco_script` in one mangled name is a substitution, so `pyco_script::ir::planted(pyco_script::test::probe_t
@@ -133,7 +134,7 @@ foreach(line IN LISTS demangled_lines)
         string(REGEX MATCHALL "${namespace_pattern}" found "${stripped}")
         foreach(name IN LISTS found)
             string(REGEX REPLACE "^pyco_script::(.*)::$" "\\1" name "${name}")
-            if(NOT name IN_LIST MODULES)
+            if(NOT name IN_LIST MODULES AND NOT name STREQUAL "typed")
                 list(APPEND violations "${member} ${stripped} (pyco_script::${name}, no module of the library's: a test's, which the library never holds)")
                 break()
             endif()

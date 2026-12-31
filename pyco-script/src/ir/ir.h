@@ -1324,7 +1324,12 @@ namespace pyco_script
             uint32_t rows_of_one = 96;
             uint32_t growth = 4;
             uint32_t least_growth = 256;
-            uint32_t cyclic_bytes = 128; // what the bodies' slots add to a caller that is in a cycle of calls (T6)
+            // A caller holds a body's slots in its frame's memory on every way, whether or not it comes by the call
+            // (T26): a callee of so many bytes of its own, and so many into one caller, less where it is in a cycle of
+            // calls, whose every level pays them (T6).
+            uint32_t bytes = 256;
+            uint32_t caller_bytes = 1024;
+            uint32_t cyclic_bytes = 128;
         };
 
         void destroy(calls_t *calls);

@@ -219,9 +219,12 @@ namespace pyco_script
         constexpr uint8_t _TAKEN = 1;
         constexpr uint8_t _USED_UP = 2; // a function value's make whose call is taken with what it gives
 
-        static uint32_t _cap_of(const program_t *program, const calls_t *calls, const inline_limits_t &limits, uint32_t callee)
+        // Whether a function that is taken as `rows` rows, or as none, is small enough: by them, and by the memory of
+        // its own slots (T26).
+        static bool _is_small(const program_t *program, const calls_t *calls, const inline_limits_t &limits, uint32_t callee, uint32_t rows)
         {
-            return calls->callers.data[callee] == 1 && !program->functions.data[callee].callable ? limits.rows_of_one : limits.rows;
+            const bool alone = calls->callers.data[callee] == 1 && !program->functions.data[callee].callable;
+            return rows != 0 && rows <= (alone ? limits.rows_of_one : limits.rows) && calls->bytes.data[callee] <= limits.bytes;
         }
 
         // Which of a function's calls are taken, a mark an instruction, in its rows' order, until what they add is past
@@ -245,7 +248,7 @@ namespace pyco_script
                 const bool paid = row.inlined != 0;
                 const uint32_t rows = calls->rows.data[row.immediate];
                 PYCO_SCRIPT_ASSERT(!paid || rows != 0, "a body's call is one of a function that is taken (T22)");
-                if (!paid && (rows == 0 || rows > _cap_of(program, calls, limits, row.immediate) || rows > share->rows || calls->bytes.data[row.immediate] > share->bytes))
+                if (!paid && (!_is_small(program, calls, limits, row.immediate, rows) || rows > share->rows || calls->bytes.data[row.immediate] > share->bytes))
                 {
                     continue;
                 }
@@ -310,7 +313,7 @@ namespace pyco_script
             for (uint32_t instruction = 0; instruction < function.instructions.count; instruction++)
             {
                 const instruction_t &row = function.instructions.data[instruction];
-                if (row.opcode != opcode_t::call || calls->applies.data[row.immediate] == 0 || calls->applies.data[row.immediate] > _cap_of(program, calls, limits, row.immediate))
+                if (row.opcode != opcode_t::call || !_is_small(program, calls, limits, row.immediate, calls->applies.data[row.immediate]))
                 {
                     continue;
                 }
@@ -329,7 +332,7 @@ namespace pyco_script
                     {
                         const uint32_t maker = _given_as(function, *given, row, parameter);
                         const uint32_t made = maker == UINT32_MAX ? 0 : function.instructions.data[maker].immediate;
-                        known = maker != UINT32_MAX && calls->rows.data[made] != 0 && calls->rows.data[made] <= _cap_of(program, calls, limits, made);
+                        known = maker != UINT32_MAX && _is_small(program, calls, limits, made, calls->rows.data[made]);
                     }
                 }
                 for (uint32_t inner = 0; inner < callee.instructions.count && known; inner++)
@@ -756,7 +759,7 @@ namespace pyco_script
             core::array_t<uint8_t> taken = {.allocator = allocator};
             _given_functions_t given = {.maker = {.allocator = allocator}, .uses = {.allocator = allocator}};
             const uint64_t grown = uint64_t{row.instructions.count} * limits.growth;
-            _share_t share = {.rows = grown > limits.least_growth ? grown : limits.least_growth, .bytes = calls->cyclic.data[function] != 0 ? limits.cyclic_bytes : UINT64_MAX}; // each level of a cycle pays them (T6)
+            _share_t share = {.rows = grown > limits.least_growth ? grown : limits.least_growth, .bytes = calls->cyclic.data[function] != 0 ? limits.cyclic_bytes : limits.caller_bytes};
             *changed = false;
             uint32_t count = 0;
             // One without a source has no place to tell a trap's of (Q3). What is given goes first, since its calls

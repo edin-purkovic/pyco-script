@@ -2691,7 +2691,10 @@ namespace pyco_script
             uint32_t argument_count; // the window's, its struct results' addresses among them
             uint32_t result_count;   // the registers it gives back
             uint32_t scalar_count;   // of those, its declared results', before its write-backs
-            bool walked;             // whether what it is lent for writing holds a byte T6's walk tests
+            uint64_t scalars; // a bit for each of its first 64 parameters that a register holds, and not its address
+            uint64_t all;     // and one for each declared result, of 64 at most
+            bool settled;     // `all` says every result, and none of what it gives back can hold what its type hasn't
+            bool walked;      // whether what it is lent for writing holds a byte T6's walk tests
             bool nests;              // `may_call_script`: it may start an entry before it returns (03)
             bool takes_function; // a parameter is a script's function, so a call of it is numbered (04-3)
             core::view_t<const uint32_t> traps; // those it may raise, rising

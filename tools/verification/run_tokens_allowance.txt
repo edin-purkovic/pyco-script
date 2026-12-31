@@ -1,52 +1,29 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-03-3 (plans/008-speed 03 T1, T3, T19): a row that counts the calls taken into a body, the two tables that say
-# whose each row is, and a trap's report by them; and what every way has done, for a slot's whole write (T18)
-cut 008-03-3
-SECTION_COUNT
-_PAGES
-_check
-_end_entry
-_enter_call
-_enter_member
-_enter_value
-_execute
-_fields
-_function_record_t
-_narrow
-_next_element
-_open_entry
-_place_of_call
-_place_of_row
-_set_deep
-_set_deepest
-_sourced
-_step_out
-_take_inlined
-_taken_t
-_tell_frames
-_trapped_at
-_vector_rows
-add_inlined
-builder_t
-context_t
-counted_inlined
-create
-done_before
-forget_report
-format_t
-frame_t
-function_t
-host_call_place
-inlined_at
-inlined_call_t
-inlined_count
-inlined_level
-inlined_run_t
-may_end
-opcode_t
-rule_t
-set_inlined
-trap_frame
-trap_place
-trap_place_t
+# 008-04-1 (plans/008-speed 04 U8, U9): a call of the host's, what a line of C++'s types asks of it, what it gives and
+# what is held of that
+cut 008-04-1
+<namespace>
+IS_NUMBER
+NAMED
+_result_place
+_results_hold
+arguments_of
+arguments_t
+between_t
+call_host
+count
+give_record
+give_scalar
+give_string
+given_t
+held_t
+host_callee_t
+own
+result_place
+results_of
+sized_t
+taken_t
+type
+value
+word_of

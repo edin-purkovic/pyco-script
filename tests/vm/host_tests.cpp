@@ -181,7 +181,8 @@ static bool _make_context(test::context_t *context, vm::context_t *machine, bool
 namespace
 {
     // A value of a form: a scalar's bits, or a record's bytes; whether its type holds it; and its bytes as a script
-    // then has them, the same but where `settled` is given.
+    // then has them, the same but where `settled` is given. A number's bits are widened by its type before they come
+    // here (plans/008-speed 04 U8), so only a `bool`'s and an enum's may be no value.
     struct sample_t
     {
         uint32_t form;
@@ -199,22 +200,14 @@ namespace
         SCALAR(0, false, 2),
         SCALAR(0, false, 0x100),
         SCALAR(1, true, -128),
-        SCALAR(1, false, 0x80),
-        SCALAR(1, false, 0x1FF),
         SCALAR(2, true, -32768),
-        SCALAR(2, false, 0x8000),
         SCALAR(3, true, -7),
-        SCALAR(3, false, 0x80000000),
         SCALAR(4, true, INT64_MIN),
         SCALAR(5, true, 255),
-        SCALAR(5, false, 256),
         SCALAR(6, true, 65535),
-        SCALAR(6, false, 65536),
         SCALAR(7, true, 0xFFFFFFFF),
-        SCALAR(7, false, 0x100000000),
         SCALAR(8, true, UINT64_MAX),
         SCALAR(9, true, 0x7FC00001), // a NaN
-        SCALAR(9, false, 0x17FC00001),
         SCALAR(10, true, 0xFFF8000000000001),
         SCALAR(LEVEL, true, 1),
         SCALAR(LEVEL, true, 5),
@@ -277,6 +270,23 @@ static uint32_t _size_of(uint32_t form)
     }
 }
 
+// A result given as the API gives one: its place asked for, and then its value.
+static void _give_scalar(host_call_t *call, uint32_t index, uint64_t bits)
+{
+    if (vm::result_place(call, index, false) != nullptr)
+    {
+        vm::give_scalar(call, index, bits);
+    }
+}
+
+static void _give_record(host_call_t *call, uint32_t index, const uint8_t *value)
+{
+    if (vm::result_place(call, index, true) != nullptr)
+    {
+        vm::give_record(call, index, value);
+    }
+}
+
 static void _play(host_call_t *call, void *function_data)
 {
     play_t *play = static_cast<play_t *>(function_data);
@@ -305,11 +315,11 @@ static void _play(host_call_t *call, void *function_data)
     {
         if (callee.places[callee.parameter_count + index].record == bytecode::NO_RECORD)
         {
-            vm::give_scalar(call, index, play->gives->bits);
+            _give_scalar(call, index, play->gives->bits);
         }
         else
         {
-            vm::give_record(call, index, play->gives->bytes);
+            _give_record(call, index, play->gives->bytes);
         }
     }
 }
@@ -484,11 +494,11 @@ static void _pair(host_call_t *call, void *function_data)
     bool second = doing->deed != deed_t::gives_no_second && doing->deed != deed_t::gives_nothing && doing->deed != deed_t::gives_a_scalar_second;
     if (first)
     {
-        vm::give_scalar(call, 0, sum);
+        _give_scalar(call, 0, sum);
     }
     if (second)
     {
-        vm::give_record(call, 1, two);
+        _give_record(call, 1, two);
     }
     switch (doing->deed)
     {
@@ -498,13 +508,13 @@ static void _pair(host_call_t *call, void *function_data)
     case deed_t::gives_nothing:
         break;
     case deed_t::gives_a_record_first:
-        vm::give_record(call, 0, two);
+        _give_record(call, 0, two);
         break;
     case deed_t::gives_a_scalar_second:
-        vm::give_scalar(call, 1, 2);
+        _give_scalar(call, 1, 2);
         break;
     case deed_t::gives_past_the_last:
-        vm::give_scalar(call, 2, 2);
+        _give_scalar(call, 2, 2);
         break;
     case deed_t::raises_its_trap:
         call->raised = 1;
@@ -533,7 +543,7 @@ static void _pair(host_call_t *call, void *function_data)
         break;
     case deed_t::breaks_twice:
         vm::breach(call->context, vm::breach_t::destroyed_context);
-        vm::give_scalar(call, 7, 0);
+        _give_scalar(call, 7, 0);
         break;
     case deed_t::breaks_and_runs_out_of_memory:
         vm::breach(call->context, vm::breach_t::destroyed_context);
@@ -624,11 +634,11 @@ static void _gives_the_most(host_call_t *call, void *function_data)
         }
         if (index >= MOST)
         {
-            vm::give_record(call, index, level);
+            _give_record(call, index, level);
         }
         else
         {
-            vm::give_scalar(call, index, UINT64_MAX); // -1
+            _give_scalar(call, index, UINT64_MAX); // -1
         }
     }
 }
@@ -728,7 +738,7 @@ static void _gives_a_string(host_call_t *call, void *)
     uint64_t dropped = 0;
     if (_text(call, "never returned", &dropped) && _text(call, "héllo", &made))
     {
-        vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
+        _give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
     }
 }
 
@@ -738,16 +748,16 @@ static void _gives_one_string_twice(host_call_t *call, void *)
     uint64_t made = 0;
     if (_text(call, "shared", &made))
     {
-        vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
-        vm::give_record(call, 1, reinterpret_cast<const uint8_t *>(&made));
-        vm::give_record(call, 1, reinterpret_cast<const uint8_t *>(&made)); // written over itself
+        _give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
+        _give_record(call, 1, reinterpret_cast<const uint8_t *>(&made));
+        _give_record(call, 1, reinterpret_cast<const uint8_t *>(&made)); // written over itself
     }
 }
 
 // (string) string, the one it was given
 static void _gives_its_argument(host_call_t *call, void *)
 {
-    vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(vm::arguments_of(call)[0]));
+    _give_record(call, 0, reinterpret_cast<const uint8_t *>(vm::arguments_of(call)[0]));
 }
 
 // () []level
@@ -757,7 +767,7 @@ static void _gives_levels(host_call_t *call, void *)
     uint64_t made = 0;
     if (_or_lost(call, vm::make_array(call->context, call->context->program, LEVELS, levels, 3, 2, &made)))
     {
-        vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
+        _give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
     }
 }
 
@@ -771,7 +781,7 @@ static void _gives_strings(host_call_t *call, void *)
         words[2] = words[0];
         if (_or_lost(call, vm::make_array(call->context, call->context->program, STRINGS, reinterpret_cast<const uint8_t *>(words), 3, sizeof(uint64_t), &made)))
         {
-            vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
+            _give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
         }
     }
 }
@@ -791,7 +801,7 @@ static void _gives_a_map(host_call_t *call, void *)
             return;
         }
     }
-    vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
+    _give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
 }
 
 // ([string: level]) [string: level], its argument with a key more, the argument as it was
@@ -805,7 +815,7 @@ static void _gives_a_longer_map(host_call_t *call, void *)
     const uint8_t two = 2;
     if (_text(call, "more", &key) && _or_lost(call, vm::insert_entry(call->context, call->context->program, BY_NAME, reinterpret_cast<const uint8_t *>(&key), &two, &made)) && _or_lost(call, given != made && (given == 0 || _map_at(given)->length == length)))
     {
-        vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
+        _give_record(call, 0, reinterpret_cast<const uint8_t *>(&made));
     }
 }
 
@@ -840,7 +850,7 @@ static void _gives_a_string_or(host_call_t *call, void *)
     if (_text(call, "either", &made))
     {
         memcpy(value + 8, &made, sizeof(made));
-        vm::give_record(call, 0, value);
+        _give_record(call, 0, value);
     }
 }
 
@@ -1035,8 +1045,8 @@ static void _fills_two_maps(host_call_t *call, void *function_data)
     }
     if (_or_lost(call, kept))
     {
-        vm::give_record(call, 0, reinterpret_cast<const uint8_t *>(&maps[0]));
-        vm::give_record(call, 1, reinterpret_cast<const uint8_t *>(&maps[1]));
+        _give_record(call, 0, reinterpret_cast<const uint8_t *>(&maps[0]));
+        _give_record(call, 1, reinterpret_cast<const uint8_t *>(&maps[1]));
     }
 }
 

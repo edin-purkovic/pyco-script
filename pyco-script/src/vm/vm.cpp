@@ -8431,8 +8431,9 @@ namespace pyco_script
         }
 
         // Whether what a call gave back is what its signature and its forms say: each declared result given; each
-        // register's bits canonical and, for an enum, a case's (N4); each value lent for writing one its type holds, an
-        // empty optional's value zeroed as a program's is (T6, N1).
+        // register's bits a value of its type, which only a `bool`'s and an enum's may not be, since `give` widened
+        // every other by its type (N4, plans/008-speed 04 U8); each value lent for writing one its type holds, an empty
+        // optional's value zeroed as a program's is (T6, N1).
         static bool _results_hold(host_call_t *call)
         {
             const bytecode::verified_program_t *verified = call->context->program;
@@ -8442,7 +8443,7 @@ namespace pyco_script
             {
                 const bytecode::host_place_t &place = callee.places[callee.parameter_count + index];
                 bool given = (call->given[index / 64] >> (index % 64) & 1) != 0;
-                if (!given || (place.record == bytecode::NO_RECORD && !bytecode::scalar_holds(verified, place.form, call->results[place.at])))
+                if (!given || (place.record == bytecode::NO_RECORD && place.checked && !bytecode::scalar_holds(verified, place.form, call->results[place.at])))
                 {
                     breach(call->context, given ? breach_t::wrong_result : breach_t::missing_result, index);
                     return false;
@@ -8451,8 +8452,8 @@ namespace pyco_script
             for (uint32_t parameter = 0; parameter < callee.parameter_count && (callee.walked || callee.result_count > callee.scalar_count); parameter++)
             {
                 const bytecode::host_place_t &place = callee.places[parameter];
-                bool held = !place.writes || (place.record == bytecode::NO_RECORD ? bytecode::scalar_holds(verified, place.form, call->results[place.back])
-                                                                                  : !place.checked || bytecode::settle_value(verified, place.form, reinterpret_cast<uint8_t *>(arguments[place.at])));
+                bool held = !place.writes || !place.checked ||
+                            (place.record == bytecode::NO_RECORD ? bytecode::scalar_holds(verified, place.form, call->results[place.back]) : bytecode::settle_value(verified, place.form, reinterpret_cast<uint8_t *>(arguments[place.at])));
                 if (!held)
                 {
                     breach(call->context, breach_t::wrong_value, parameter);
@@ -8495,7 +8496,8 @@ namespace pyco_script
             call.raised = 0;
             call.breach = breach_t::none;
             call.breach_value = 0;
-            for (uint32_t word = 0; word < (callee.declared_count + 63) / 64; word++)
+            call.given[0] = 0;
+            for (uint32_t word = 1; word < (callee.declared_count + 63) / 64; word++)
             {
                 call.given[word] = 0;
             }
@@ -8546,7 +8548,8 @@ namespace pyco_script
                     breach(context, breach_t::unnamed_trap, 0);
                 }
             }
-            if (call.breach != breach_t::none || (ended == bytecode::trap_t::none && !_results_hold(&call))) [[unlikely]]
+            const bool settled = callee.settled && call.given[0] == callee.all;
+            if (call.breach != breach_t::none || (ended == bytecode::trap_t::none && !settled && !_results_hold(&call))) [[unlikely]]
             {
                 context->breach = call.breach;
                 context->breach_function = call.function;
@@ -11340,37 +11343,42 @@ namespace pyco_script
             return made;
         }
 
-        // The declared result `index` of a call, when it is one of `record`'s sort; else the breach, and null.
-        static const bytecode::host_place_t *_result_place(host_call_t *call, uint32_t index, bool record)
+        bool give_string(host_call_t *call, uint32_t index, const char *bytes, uint64_t length)
         {
-            const bytecode::host_place_t *place = index < call->callee->declared_count ? &call->callee->places[call->callee->parameter_count + index] : nullptr;
-            if (place == nullptr || (place->record != bytecode::NO_RECORD) != record)
+            context_t *context = call->context;
+            _moved_under(context);
+            uint64_t made = 0;
+            const uint32_t stood = context->made_count;
+            if (!_make_text(context, bytes, length, &made))
             {
-                breach(call->context, breach_t::result, index);
-                return nullptr;
+                return false;
             }
-            return place;
-        }
-
-        void give_scalar(host_call_t *call, uint32_t index, uint64_t bits)
-        {
-            const bytecode::host_place_t *place = _result_place(call, index, false);
-            if (place == nullptr)
-            {
-                return;
-            }
-            call->results[place->at] = bits;
+            context->made_count = stood; // the script's from here on, by the one count that it was made with
+            uint8_t *to = reinterpret_cast<uint8_t *>(arguments_of(call)[call->callee->places[call->callee->parameter_count + index].at]);
+            const uint64_t before = _word_at(to);
+            memcpy(to, &made, sizeof(made));
+            _release_text(context, before);
             call->given[index / 64] |= uint64_t{1} << (index % 64);
+            return true;
         }
 
         void give_record(host_call_t *call, uint32_t index, const uint8_t *value)
         {
-            const bytecode::host_place_t *place = _result_place(call, index, true);
-            if (place == nullptr)
+            const bytecode::host_place_t *place = &call->callee->places[call->callee->parameter_count + index];
+            uint8_t *to = reinterpret_cast<uint8_t *>(arguments_of(call)[place->at]);
+            if (!place->counted)
             {
+                // Bytes alone, any of which are a value where its form tests none, as `write_bytes` has it.
+                memcpy(to, value, static_cast<size_t>(place->size));
+                if (place->checked && !bytecode::settle_value(call->context->program, place->form, to))
+                {
+                    breach(call->context, breach_t::wrong_result, index);
+                    return;
+                }
+                call->given[index / 64] |= uint64_t{1} << (index % 64);
                 return;
             }
-            const stored_t stored = store_value(call->context, place->form, reinterpret_cast<uint8_t *>(arguments_of(call)[place->at]), value);
+            const stored_t stored = store_value(call->context, place->form, to, value);
             if (stored == stored_t::refused)
             {
                 call->raised = call->raised == 0 ? RAISED_OUT_OF_MEMORY : call->raised;

@@ -196,6 +196,53 @@ void inlined_calls_end_as_calls_do(test::context_t *context)
     destroy(compiler);
 }
 
+// A body stands in its caller on every way, but its memory is no more than the plain form asks for (AQ833): functions
+// that hold much, on ways that an entry doesn't take, one of them three calls down, one through a function given, and
+// what each entry has its context hold at the most, plain and optimized.
+void a_way_not_taken_asks_for_no_memory(test::context_t *context)
+{
+    static const char TEXT[] = "wide :: function(n int) int {\n    cells := [20000]int{}\n    cells[n] = n\n    return cells[n]\n}\n\n"
+                               "some :: function(n int) int {\n    cells := [200]int{}\n    cells[n] = n\n    return cells[n]\n}\n\n"
+                               "applied :: function(step function(int) int, n int) int {\n    return step(n)\n}\n\n"
+                               "export beside :: function(n int) int {\n    if n < 0 {\n        return wide(-n)\n    }\n    return n\n}\n\n"
+                               "export twice :: function(n int) int {\n    if n < 0 {\n        return some(-n) + some(1 - n)\n    }\n    return n\n}\n\n"
+                               "third :: function(n int) int {\n    if n < 0 {\n        return wide(-n)\n    }\n    return n\n}\n\n"
+                               "second :: function(n int) int {\n    if n < 0 {\n        return wide(1 - n)\n    }\n    return third(n)\n}\n\n"
+                               "export down :: function(n int) int {\n    if n < 0 {\n        return wide(2 - n)\n    }\n    return second(n)\n}\n\n"
+                               "export given :: function(n int) int {\n    if n < 0 {\n        return applied(wide, -n)\n    }\n    return n\n}\n";
+    static const char *const NAMES[] = {"beside", "twice", "down", "given"};
+    uint64_t asked[2][4] = {};
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        compiler_t *compiler = create_compiler();
+        program_t *program = nullptr;
+        compile_options_t options = {};
+        options.unoptimized = level == 0;
+        PYCO_SCRIPT_REQUIRE(context, compile_text(compiler, {.data = TEXT, .length = sizeof(TEXT) - 1}, options, &program) == compiled_t::compiled);
+        for (uint32_t name = 0; name < 4; name++)
+        {
+            core::tracking_allocator_t tracking = {.parent = context->allocator};
+            context_t *running = create_context({.allocator = core::allocator_of(&tracking)});
+            PYCO_SCRIPT_REQUIRE(context, running != nullptr);
+            const uint64_t before = core::live_bytes(&tracking);
+            int32_t gave = 0;
+            PYCO_SCRIPT_CHECK(context, call(running, find_entry<int32_t(int32_t)>(program, NAMES[name]), &gave, 3) == call_status_t::returned && gave == 3);
+            asked[level][name] = core::peak_bytes(&tracking) - before;
+            if (asked[1][name] > asked[0][name])
+            {
+                printf("%s: %llu bytes held, and %llu plain\n", NAMES[name], static_cast<unsigned long long>(asked[1][name]), static_cast<unsigned long long>(asked[0][name]));
+            }
+            PYCO_SCRIPT_CHECK(context, level == 0 || asked[1][name] <= asked[0][name]);
+            // The way that holds it asks for it, so the case would see it asked for.
+            PYCO_SCRIPT_CHECK(context, call(running, find_entry<int32_t(int32_t)>(program, NAMES[name]), &gave, -3) == call_status_t::returned && core::peak_bytes(&tracking) - before > asked[level][name]);
+            destroy(running);
+            core::destroy(&tracking);
+        }
+        destroy(program);
+        destroy(compiler);
+    }
+}
+
 void a_taken_call_asks_for_no_memory(test::context_t *context)
 {
     // A call taken into its caller has no record, so its level asks for no memory, however deep (AQ831); and a call

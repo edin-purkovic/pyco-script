@@ -149,7 +149,7 @@ HEAP = re.compile(r'\bheap_allocator\s*\(\s*\)|\b(?:allocate|reallocate)\s*\(\s*
 # What the public header's functions call inside a call of the host's, which a constant's run never makes
 # (plans/007-boundary 02 B8), is all of it such.
 RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'trap_frame', 'set_message', '_room_for_made', '_is_between', '_begin_making', '_end_making', '_hold_made', '_moved_under', '_made_string', '_make_text', 'make_string',
-            '_made_array', 'make_array', '_part_operand', '_inserted_entry', 'insert_entry', '_result_place', 'give_scalar', 'give_record', 'store_value', 'renew_value', '_renew_entries', 'own_elements',
+            '_made_array', 'make_array', '_part_operand', '_inserted_entry', 'insert_entry', 'give_string', 'give_record', 'store_value', 'renew_value', '_renew_entries', 'own_elements',
             'next_entry',
             # An entry by its values' addresses, which a constant's run is never (plans/007-boundary 03-2).
             '_kept_bytes', '_is_span', '_span_at', '_may_be_read', 'is_lent_on', '_is_in_place', '_kept_copy', '_take_own', '_take_values', '_give_scalars', '_give_kept', '_make_rows', 'enter', '_bound', '_is_elements', '_next_element', '_asks_program', '_flat_words', '_is_certain', '_give_plainly', '_bound_short', '_bound_plainly', '_next_plainly', '_kept_elements', '_own_text', '_take_element', 'elements_given', 'enter_batch', 'find_given', '_begin_standing', '_next_standing', '_next_listed', '_next_lent', '_keyed', '_listed_count', '_count_of', '_reach', '_meet', '_meet_held', '_read_waiting', 'is_reached', '_count_reach', '_is_anothers_block', 'is_anothers', 'is_given_anothers', '_held_as', '_held', 'held_by', 'string_held',

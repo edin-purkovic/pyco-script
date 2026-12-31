@@ -1780,23 +1780,97 @@ namespace pyco_script
             }
         }
 
+        // Whether a type of the host's is held to its size by nobody but the call: one that a `script_type` names, by
+        // itself or in what holds one. Every other is of the size that its row was made with.
+        template <typename type> inline constexpr bool NAMED = scripted<type>;
+        template <stands own> inline constexpr bool NAMED<own> = NAMED<typename stands_for<own>::type>;
+        template <typename type> inline constexpr bool NAMED<owned_t<type>> = NAMED<type>;
+        template <typename value> inline constexpr bool NAMED<optional_t<value>> = NAMED<value>;
+        template <typename element, size_t count> inline constexpr bool NAMED<element[count]> = NAMED<element>;
+
+        // How a C++ function's line reads what a call holds (plans/008-speed 04 U8). The function's row and the line
+        // are made of one C++ type here, and a program is compiled to that row. So a line asks once where a call's
+        // values lie, and nothing more of each but of one that a name alone says. A build of the library with asserts
+        // holds each to its row still.
+        //
+        // What a register holds is said here alone: a number's bytes, or a `bool`'s, are its lowest, and it is widened
+        // by its sign, or by zeros where it has none; a handle is itself; and any other value's register is its
+        // address.
+        struct sized_t
+        {
+            value_type_t kind; // a number's; none for any other
+            uint32_t size;     // 0 for one that the line asks for by itself
+        };
+        struct arguments_t
+        {
+            const uint64_t *words; // one for each parameter, good until the function calls anything
+            uint64_t scalars;      // a bit for each of the first 64 whose word is its value, and not its address
+        };
+        arguments_t arguments_of(host_call_t *call, const sized_t *passed, uint32_t count);
+        // Where the results of a function go whose every one is a number: a word each, all of them given from here on.
+        uint64_t *results_of(host_call_t *call, const sized_t *passed, uint32_t count);
+
+        template <typename type> uint64_t word_of(const type &value)
+        {
+            constexpr value_type_t KIND = number<type>();
+            uint64_t word = 0;
+            if constexpr (KIND == value_type_t::int8 || KIND == value_type_t::int16 || KIND == value_type_t::int32)
+            {
+                word = static_cast<uint64_t>(static_cast<int64_t>(value));
+            }
+            else
+            {
+                // A `bool` of 2, which only its bytes can make, stays one, so it is found once the function returns.
+                __builtin_memcpy(&word, __builtin_addressof(value), sizeof(type));
+            }
+            return word;
+        }
+
         // A value's bytes, of a type that may have no default constructor.
         template <typename type> struct held_t
         {
             static_assert(__is_trivially_copyable(type), "a script's values are copied by their bytes, so this type's copy constructor, its assignment and its destructor are the compiler's");
             alignas(type) unsigned char bytes[sizeof(type)];
 
-            held_t(host_call_t *call, uint32_t index, bool (*copied)(host_call_t *, uint32_t, void *, uint32_t) = copy_argument)
+            static constexpr sized_t PASSED = {.kind = number<type>(), .size = NAMED<type> ? 0 : static_cast<uint32_t>(sizeof(type))};
+
+            held_t(host_call_t *call, const arguments_t &given, uint32_t index)
             {
-                constexpr value_type_t KIND = number<type>();
-                if constexpr (KIND != value_type_t::none)
+                if constexpr (NAMED<type>)
                 {
-                    const scalar_t given = argument(call, index, KIND);
-                    __builtin_memcpy(bytes, &given, sizeof(type));
+                    _asked(copy_argument(call, index, bytes, sizeof(type)));
                 }
-                else if (!copied(call, index, bytes, sizeof(type)))
+                else if constexpr (number<type>() != value_type_t::none)
                 {
-                    __builtin_memset(bytes, 0, sizeof(type)); // of another size, which its row rules out
+                    __builtin_memcpy(bytes, given.words + index, sizeof(type));
+                }
+                else if constexpr (sizeof(type) > sizeof(uint64_t))
+                {
+                    __builtin_memcpy(bytes, reinterpret_cast<const void *>(given.words[index]), sizeof(type));
+                }
+                else if (index < 64)
+                {
+                    // A handle or a struct, which its host alone tells apart.
+                    const bool itself = (given.scalars >> index & 1) != 0;
+                    __builtin_memcpy(bytes, itself ? static_cast<const void *>(given.words + index) : reinterpret_cast<const void *>(given.words[index]), sizeof(type));
+                }
+                else
+                {
+                    _asked(copy_argument(call, index, bytes, sizeof(type)));
+                }
+            }
+            // A copy that the function may write over, given back after it.
+            held_t(host_call_t *call, uint32_t index)
+            {
+                _asked(hold_argument(call, index, bytes, sizeof(type)));
+            }
+
+            // A value of another size than its name's is none, and its bytes zero.
+            void _asked(bool copied)
+            {
+                if (!copied)
+                {
+                    __builtin_memset(bytes, 0, sizeof(type));
                 }
             }
 
@@ -1821,7 +1895,7 @@ namespace pyco_script
             static_assert(!same_t<type, text_t>::SAME, "a string a function writes is a `string_t &`, and `make_text` makes its next one");
             static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::mutable_reference, .in_place = false};
 
-            taken_t(host_call_t *call, uint32_t index) : held_t<type>(call, index, hold_argument)
+            taken_t(host_call_t *call, const arguments_t &, uint32_t index) : held_t<type>(call, index)
             {
             }
             void written(host_call_t *call, uint32_t index)
@@ -1833,10 +1907,20 @@ namespace pyco_script
         template <typename type> struct taken_t<const type &>
         {
             static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<type>::TYPE, .mode = parameter_mode_t::reference, .in_place = false};
+            static constexpr sized_t PASSED = {.kind = value_type_t::none, .size = NAMED<type> ? 0 : static_cast<uint32_t>(sizeof(type))};
             const type *at;
 
-            taken_t(host_call_t *call, uint32_t index) : at(static_cast<const type *>(argument_bytes(call, index, sizeof(type))))
+            taken_t(host_call_t *call, const arguments_t &given, uint32_t index) : at(reinterpret_cast<const type *>(given.words[index]))
             {
+                if constexpr (NAMED<type>)
+                {
+                    const void *asked = argument_bytes(call, index, sizeof(type));
+                    at = static_cast<const type *>(asked != nullptr ? asked : ROOM<type>.bytes); // zero bytes, for one of another size
+                }
+                else
+                {
+                    static_cast<void>(call);
+                }
             }
             const type &value()
             {
@@ -1860,12 +1944,11 @@ namespace pyco_script
         template <> struct taken_t<text_t>
         {
             static constexpr parameter_row_t ROW = {.name = nullptr, .type = shared_t<string_t>::TYPE, .mode = parameter_mode_t::value, .in_place = false};
+            static constexpr sized_t PASSED = {.kind = value_type_t::none, .size = sizeof(string_t)};
             text_t text;
 
-            taken_t(host_call_t *call, uint32_t index)
+            taken_t(host_call_t *, const arguments_t &given, uint32_t index) : text(text_of(*reinterpret_cast<const string_t *>(given.words[index])))
             {
-                const string_t *given = static_cast<const string_t *>(argument_bytes(call, index, sizeof(string_t)));
-                text = given != nullptr ? text_of(*given) : text_t{};
             }
             text_t &value()
             {
@@ -1886,12 +1969,11 @@ namespace pyco_script
             static_assert(!WRITES || !COUNTED<typename stood_for_t<element>::plain>, "a span of strings, arrays or maps is only read by its own type, `span_t<const T>`: a function that writes one is offered by a row, takes the call and writes each element by `write_element`");
             static constexpr shared_type_t SPAN = {.text = nullptr, .form = shared_form_t::span, .length = 0, .identity = nullptr, .element = &shared_t<element>::TYPE, .value = nullptr};
             static constexpr parameter_row_t ROW = {.name = nullptr, .type = SPAN, .mode = WRITES ? parameter_mode_t::mutable_reference : parameter_mode_t::reference, .in_place = WRITES};
+            static constexpr sized_t PASSED = {.kind = value_type_t::none, .size = sizeof(span_t<element>)};
             span_t<element> span;
 
-            taken_t(host_call_t *call, uint32_t index)
+            taken_t(host_call_t *, const arguments_t &given, uint32_t index) : span(*reinterpret_cast<const span_t<element> *>(given.words[index]))
             {
-                const void *given = argument_bytes(call, index, sizeof(span));
-                span = given != nullptr ? *static_cast<const span_t<element> *>(given) : span_t<element>{};
             }
             span_t<element> &value()
             {
@@ -1918,9 +2000,10 @@ namespace pyco_script
             static constexpr function_type_t TYPE = {.parameters = entry_line_t<signature>::PARAMETERS, .parameter_count = entry_line_t<signature>::PARAMETER_COUNT, .results = entry_line_t<signature>::RESULTS, .result_count = entry_line_t<signature>::RESULT_COUNT};
             static constexpr shared_type_t FUNCTION = {.text = nullptr, .form = shared_form_t::function, .length = 0, .identity = &TYPE, .element = nullptr, .value = nullptr};
             static constexpr parameter_row_t ROW = {.name = nullptr, .type = FUNCTION, .mode = parameter_mode_t::value, .in_place = false};
+            static constexpr sized_t PASSED = {.kind = value_type_t::none, .size = 0};
             entry_t<signature> entry;
 
-            taken_t(host_call_t *call, uint32_t index) : entry{.function = argument_function(call, index)}
+            taken_t(host_call_t *call, const arguments_t &, uint32_t index) : entry{.function = argument_function(call, index)}
             {
             }
             entry_t<signature> &value()
@@ -1973,15 +2056,25 @@ namespace pyco_script
             }
         }
 
+        template <typename type> inline constexpr bool IS_NUMBER = number<type>() != value_type_t::none && !NAMED<type>;
+
         // All that a C++ function gives.
         template <typename type> struct given_t
         {
             static constexpr uint32_t COUNT = 1;
             static constexpr shared_type_t ROWS[] = {result_row_t<type>::TYPE};
+            static constexpr sized_t GIVEN[] = {{.kind = number<type>(), .size = sizeof(type)}};
 
             static void give_all(host_call_t *call, const type &value)
             {
-                give_one(call, 0, value);
+                if constexpr (IS_NUMBER<type>)
+                {
+                    *results_of(call, GIVEN, COUNT) = word_of(value);
+                }
+                else
+                {
+                    give_one(call, 0, value);
+                }
             }
         };
         template <> struct given_t<void>
@@ -1993,18 +2086,37 @@ namespace pyco_script
         {
             static constexpr uint32_t COUNT = sizeof...(results);
             static constexpr shared_type_t ROWS[] = {result_row_t<results>::TYPE...};
+            static constexpr sized_t GIVEN[] = {{.kind = number<results>(), .size = sizeof(results)}...};
 
             static void give_all(host_call_t *call, const values_t<results...> &value)
             {
-                give_one(call, 0, value.first);
-                give_one(call, 1, value.second);
+                uint64_t *words = nullptr;
+                if constexpr ((IS_NUMBER<results> && ...))
+                {
+                    words = results_of(call, GIVEN, COUNT);
+                }
+                _give(call, words, 0, value.first);
+                _give(call, words, 1, value.second);
                 if constexpr (COUNT > 2)
                 {
-                    give_one(call, 2, value.third);
+                    _give(call, words, 2, value.third);
                 }
                 if constexpr (COUNT > 3)
                 {
-                    give_one(call, 3, value.fourth);
+                    _give(call, words, 3, value.fourth);
+                }
+            }
+            template <typename type> static void _give(host_call_t *call, uint64_t *words, uint32_t index, const type &value)
+            {
+                if constexpr ((IS_NUMBER<results> && ...))
+                {
+                    static_cast<void>(call);
+                    words[index] = word_of(value);
+                }
+                else
+                {
+                    static_cast<void>(words);
+                    give_one(call, index, value);
                 }
             }
         };
@@ -2024,6 +2136,7 @@ namespace pyco_script
             static_assert(takes_call || !(IS_GIVEN<taken> || ...), "a function that is given one of the script's takes the `host_call_t *` first, to call it on `context_of(call)`");
             static constexpr uint32_t PARAMETER_COUNT = sizeof...(taken);
             static constexpr parameter_row_t PARAMETERS[PARAMETER_COUNT + 1] = {taken_t<taken>::ROW..., {}};
+            static constexpr sized_t PASSED[PARAMETER_COUNT + 1] = {taken_t<taken>::PASSED..., {}};
 
             static void called(host_call_t *call, void *function_data) noexcept
             {
@@ -2032,7 +2145,15 @@ namespace pyco_script
 
             template <uint32_t... at> static void _run(host_call_t *call, function *own, counted_t<at...> places)
             {
-                _finish(call, own, places, taken_t<taken>(call, at)...);
+                if constexpr (PARAMETER_COUNT == 0)
+                {
+                    _finish(call, own, places);
+                }
+                else
+                {
+                    const arguments_t given = arguments_of(call, PASSED, PARAMETER_COUNT);
+                    _finish(call, own, places, taken_t<taken>(call, given, at)...);
+                }
             }
 
             template <uint32_t... at> static void _finish(host_call_t *call, function *own, counted_t<at...>, taken_t<taken> &&...each)

@@ -57,37 +57,14 @@ namespace pyco_script
         }
     }
 
-    // A result's value from its canonical bits.
-    static value_t _value_of(bytecode::type_t type, uint64_t bits)
+    // A scalar of the bits a register holds: its bytes are their lowest, whatever its type (D18: little-endian on every
+    // target, and N4: canonical).
+    static scalar_t _scalar_of(uint64_t bits)
     {
-        switch (type)
-        {
-        case bytecode::type_t::boolean:
-            return {.type = value_type_t::boolean, .as = {.boolean = bits != 0}};
-        case bytecode::type_t::int8:
-            return {.type = value_type_t::int8, .as = {.int8 = core::from_bits<int8_t>(bits)}};
-        case bytecode::type_t::int16:
-            return {.type = value_type_t::int16, .as = {.int16 = core::from_bits<int16_t>(bits)}};
-        case bytecode::type_t::int32:
-            return {.type = value_type_t::int32, .as = {.int32 = core::from_bits<int32_t>(bits)}};
-        case bytecode::type_t::int64:
-            return {.type = value_type_t::int64, .as = {.int64 = core::from_bits<int64_t>(bits)}};
-        case bytecode::type_t::uint8:
-            return {.type = value_type_t::uint8, .as = {.uint8 = core::from_bits<uint8_t>(bits)}};
-        case bytecode::type_t::uint16:
-            return {.type = value_type_t::uint16, .as = {.uint16 = core::from_bits<uint16_t>(bits)}};
-        case bytecode::type_t::uint32:
-            return {.type = value_type_t::uint32, .as = {.uint32 = core::from_bits<uint32_t>(bits)}};
-        case bytecode::type_t::uint64:
-            return {.type = value_type_t::uint64, .as = {.uint64 = core::from_bits<uint64_t>(bits)}};
-        case bytecode::type_t::float32:
-            return {.type = value_type_t::float32, .as = {.float32 = core::from_bits<float32_t>(bits)}};
-        case bytecode::type_t::float64:
-            return {.type = value_type_t::float64, .as = {.float64 = core::from_bits<float64_t>(bits)}};
-        case bytecode::type_t::address:
-            break; // a function with an address in its signature is never callable (plans/005-data 01 R10)
-        }
-        return {};
+        scalar_t scalar = {};
+        static_assert(sizeof(scalar) == sizeof(bits), "a scalar's bytes, at most a register's");
+        memcpy(&scalar, &bits, sizeof(bits));
+        return scalar;
     }
 
     context_t *create_context(const context_options_t &options)
@@ -187,7 +164,7 @@ namespace pyco_script
             _wrong_argument(call, index);
             return {};
         }
-        return _value_of(place->type, vm::arguments_of(call)[place->at]).as;
+        return _scalar_of(vm::arguments_of(call)[place->at]);
     }
 
     const void *argument_bytes(host_call_t *call, uint32_t index, uint32_t size)
@@ -212,7 +189,12 @@ namespace pyco_script
             _wrong_argument(call, index);
             return false;
         }
-        const scalar_t held = _value_of(place->type, vm::arguments_of(call)[place->at]).as;
+        const uint64_t held = vm::arguments_of(call)[place->at];
+        if (size == sizeof(held)) // a handle, most often
+        {
+            memcpy(to, &held, sizeof(held));
+            return true;
+        }
         memcpy(to, &held, size);
         return true;
     }
@@ -647,15 +629,18 @@ namespace pyco_script
 
     void give(host_call_t *call, uint32_t index, const value_t &result)
     {
-        const bytecode::host_callee_t &callee = *call->callee;
-        const bytecode::host_place_t *place = index < callee.declared_count ? &callee.places[callee.parameter_count + index] : nullptr;
+        const bytecode::host_place_t *place = vm::result_place(call, index, false);
         uint64_t bits = 0;
-        if (place == nullptr || place->record != bytecode::NO_RECORD || api::value_type(place->type) != result.type)
+        if (place == nullptr)
+        {
+            return;
+        }
+        if (api::value_type(place->type) != result.type)
         {
             vm::breach(call->context, vm::breach_t::result, index);
             return;
         }
-        PYCO_SCRIPT_UNUSED(_bits_of(result, &bits));
+        PYCO_SCRIPT_UNUSED(_bits_of(result, &bits)); // a `bool` of 2 is found once the function returns
         vm::give_scalar(call, index, bits);
     }
 
@@ -674,6 +659,45 @@ namespace pyco_script
             return;
         }
         vm::give_record(call, index, static_cast<const uint8_t *>(result));
+    }
+
+    // ---- a typed line's (plans/008-speed 04 U8) ---------------------------------------------------------------------
+
+    typed::arguments_t typed::arguments_of(host_call_t *call, const sized_t *passed, uint32_t count)
+    {
+        const bytecode::host_callee_t &callee = *call->callee;
+#if PYCO_SCRIPT_ASSERTS
+        PYCO_SCRIPT_ASSERT(count == callee.parameter_count, "a line's parameters, as many as its row's");
+        for (uint32_t index = 0; index < count; index++)
+        {
+            const bytecode::host_place_t &place = callee.places[index];
+            const bool number = passed[index].kind != value_type_t::none;
+            PYCO_SCRIPT_ASSERT(place.at == index, "a parameter's register, its own place in the row");
+            PYCO_SCRIPT_ASSERT(passed[index].size == 0 || (place.size == passed[index].size && (!number || (place.record == bytecode::NO_RECORD && api::value_type(place.type) == passed[index].kind))), "a line's parameter, of the type that its row says");
+        }
+#else
+        PYCO_SCRIPT_UNUSED(passed);
+        PYCO_SCRIPT_UNUSED(count);
+#endif
+        return {.words = vm::arguments_of(call), .scalars = callee.scalars};
+    }
+
+    uint64_t *typed::results_of(host_call_t *call, const sized_t *passed, uint32_t count)
+    {
+        const bytecode::host_callee_t &callee = *call->callee;
+#if PYCO_SCRIPT_ASSERTS
+        PYCO_SCRIPT_ASSERT(count == callee.declared_count, "a line's results, as many as its row's");
+        for (uint32_t index = 0; index < count; index++)
+        {
+            const bytecode::host_place_t &place = callee.places[callee.parameter_count + index];
+            PYCO_SCRIPT_ASSERT(place.at == index && place.record == bytecode::NO_RECORD && place.size == passed[index].size && api::value_type(place.type) == passed[index].kind, "a line's result, a number of the type that its row says");
+        }
+#else
+        PYCO_SCRIPT_UNUSED(passed);
+        PYCO_SCRIPT_UNUSED(count);
+#endif
+        call->given[0] = callee.all;
+        return call->results;
     }
 
     void raise(host_call_t *call, host_trap_t trap)
@@ -715,10 +739,8 @@ namespace pyco_script
             vm::breach(call->context, vm::breach_t::result, index);
             return;
         }
-        string_t string = {};
-        if (make_text(call, text, &string))
+        if (vm::give_string(call, index, text.data, text.length))
         {
-            vm::give_record(call, index, reinterpret_cast<const uint8_t *>(&string));
             return;
         }
         if (core::valid_utf8_length(text.data, text.length) != text.length)

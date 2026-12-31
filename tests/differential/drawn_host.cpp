@@ -25,20 +25,18 @@ namespace pyco_script
             return test::below(&drawing->random, 256) < drawing->host->wrong_values;
         }
 
-        // A scalar's bits: small ones, and ones at its type's ends; an enum's, a case's; or, wrongly, any 64.
+        // A scalar's bits: small ones, and ones at its type's ends; an enum's, a case's; or, wrongly, a `bool`'s or an
+        // enum's of any it has the width for, since a host's words widen each by its type (plans/008-speed 04 U8).
         static uint64_t _drawn_bits(drawing_t *drawing, uint32_t form)
         {
             const bytecode::program_t *program = bytecode::program(drawing->context->program);
-            if (_wrong(drawing))
-            {
-                return test::next(&drawing->random);
-            }
+            const bool wrong = _wrong(drawing);
             const bytecode::text_form_t *shown = &bytecode::text_form(program, form);
             while (shown->kind == bytecode::text_kind_t::distinct)
             {
                 shown = &bytecode::text_form(program, shown->operand);
             }
-            if (shown->kind == bytecode::text_kind_t::enumeration && shown->child_count > 0)
+            if (!wrong && shown->kind == bytecode::text_kind_t::enumeration && shown->child_count > 0)
             {
                 const bytecode::text_child_t &named = bytecode::text_child(program, shown->first_child + test::below(&drawing->random, shown->child_count));
                 return uint64_t{named.value_high} << 32 | named.value_low;
@@ -46,7 +44,7 @@ namespace pyco_script
             bytecode::type_t type = static_cast<bytecode::type_t>(shown->operand);
             uint32_t width = 8 * static_cast<uint32_t>(bytecode::scalar_layout(type).size);
             uint64_t bits = test::below(&drawing->random, 2) == 0 ? test::below(&drawing->random, 4) : test::next(&drawing->random);
-            if (type == bytecode::type_t::boolean)
+            if (!wrong && type == bytecode::type_t::boolean)
             {
                 return bits & 1;
             }
@@ -228,6 +226,23 @@ namespace pyco_script
             drawing->random.state ^= ended;
         }
 
+        // A result given as the API gives one: its place asked for, and then its value.
+        static void _give_scalar(host_call_t *call, uint32_t index, uint64_t bits)
+        {
+            if (vm::result_place(call, index, false) != nullptr)
+            {
+                vm::give_scalar(call, index, bits);
+            }
+        }
+
+        static void _give_record(host_call_t *call, uint32_t index, const uint8_t *value)
+        {
+            if (vm::result_place(call, index, true) != nullptr)
+            {
+                vm::give_record(call, index, value);
+            }
+        }
+
         static void _answer(host_call_t *call, void *function_data)
         {
             const drawn_host_t *host = static_cast<const drawn_host_t *>(function_data);
@@ -278,14 +293,14 @@ namespace pyco_script
                 }
                 if (place.record == bytecode::NO_RECORD)
                 {
-                    vm::give_scalar(call, index, _drawn_bits(&drawing, place.form));
+                    _give_scalar(call, index, _drawn_bits(&drawing, place.form));
                     continue;
                 }
                 alignas(16) uint8_t bytes[_VALUE_BYTES] = {};
                 if (_stride(call->context->program, bytecode::RECORD_BASE + place.record) <= sizeof(bytes))
                 {
                     _drawn_value(&drawing, place.form, bytes);
-                    vm::give_record(call, index, bytes);
+                    _give_record(call, index, bytes);
                 }
             }
             switch (broken)
@@ -297,7 +312,7 @@ namespace pyco_script
                 call->raised = callee.traps.count > 0 ? 1 + callee.traps.data[test::below(&drawing.random, callee.traps.count)] : 0;
                 break;
             case 4:
-                vm::give_scalar(call, callee.declared_count, 0);
+                _give_scalar(call, callee.declared_count, 0);
                 break;
             case 5:
                 vm::breach(call->context, vm::breach_t::destroyed_context);

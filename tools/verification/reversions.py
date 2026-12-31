@@ -21,7 +21,7 @@
 # - A row runs nothing unless its edit applied and its build passed and relinked what it runs. Every suite run is under
 #   lldb with a time limit, in a session of its own, any process of its binary left behind killed by path; every line is
 #   timestamped into one log, whose last line is RUN ENDED. The run takes one slot of pyco-script's gate, group `table`.
-import ast, atexit, json, os, re, shutil, signal, subprocess, sys, time
+import ast, atexit, glob, json, os, re, shutil, signal, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -349,8 +349,12 @@ unread = [argument for argument in sys.argv[3:] if argument not in ("preflight",
 if unread or (named is None and not preflight_only):
     sys.exit(f"not an option of a trial: {', '.join(unread)}" if unread else "name the rows to try: rows:<keys>")
 HERE = os.path.dirname(os.path.abspath(__file__))
-# The cut's own rows. A rows file leaves the repository once its cut is committed, so none reads another.
-ROWS_FILE = os.path.join(HERE, "rows", "rows_008_10.py")
+# The cut's own rows, in the one file there. It leaves the repository once its cut is committed, so none reads another;
+# named here, the last cut's stood for two cuts after it was gone (008/03-3).
+_rows_files = glob.glob(os.path.join(HERE, "rows", "rows_*.py"))
+if len(_rows_files) != 1:
+    sys.exit(f"the rows of one cut in tools/verification/rows, and there are {len(_rows_files)} files")
+ROWS_FILE = _rows_files[0]
 
 # The scratch directory made before its log opens, so a fresh one is no FileNotFoundError (AQ70).
 os.makedirs(scratch, exist_ok=True)

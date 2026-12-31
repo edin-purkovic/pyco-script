@@ -396,4 +396,5 @@ namespace pyco_script
 #include "core/vectors.h"
 #include "core/elements.h"
 #include "core/math.h"
+#include "core/lanes.h"
 #include "core/dominators.h"

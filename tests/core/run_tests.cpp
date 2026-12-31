@@ -418,6 +418,8 @@ static const test::case_t CASES[] = {
     {"a_vector_operation_reads_its_sources_before_it_writes", a_vector_operation_reads_its_sources_before_it_writes},
     {"a_float_vectors_equality_is_ieee", a_float_vectors_equality_is_ieee},
     {"vector_conversions_trap_in_order", vector_conversions_trap_in_order},
+    {"a_floats_register_is_whole_by_lanes_as_by_one", a_floats_register_is_whole_by_lanes_as_by_one},
+    {"a_vectors_float_is_a_whole_register_by_lanes", a_vectors_float_is_a_whole_register_by_lanes},
     {"a_whole_run_adds_and_compares_as_its_loop_does", a_whole_run_adds_and_compares_as_its_loop_does},
     {"a_sum_traps_where_a_total_passes_its_type_and_comes_back", a_sum_traps_where_a_total_passes_its_type_and_comes_back},
     {"a_block_of_wide_integers_is_added_whole_only_where_it_can_be", a_block_of_wide_integers_is_added_whole_only_where_it_can_be},

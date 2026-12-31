@@ -236,7 +236,7 @@ static const constant_kind_t CONSTANT_KINDS[] = {
     {"frame-map-slots",
      "slots :: function(at int) int {\n    total := 0\n    if at < 0 {\n" CONSTANT_LINES_1000("        s", " := [int: int]{}\n")
      CONSTANT_LINES_1000("        total += s", ".length()\n") "    }\n    return total\n}\n\n",
-     "", "        total += slots(step)\n", "a call of 1,000 map locals it never writes", 256, 4096, 10, {CONSTANT_CHARGE(1, 1000, FRAME_WORD), CONSTANT_FIXED_ROW(1, call), CONSTANT_FIXED_ROW(1, branch_greater_equal_signed_short), CONSTANT_FIXED_ROW(1, branch_less_signed), CONSTANT_FIXED_ROW(1, add_int32), CONSTANT_OWED(1, 1000, 0)}, 0},
+     "", "        total += slots(step)\n", "a call of 1,000 map locals it never writes", 256, 4096, 10, {CONSTANT_CHARGE(1, 1000, FRAME_WORD), CONSTANT_FIXED_ROW(1, call), CONSTANT_FIXED_ROW(1, branch_greater_equal_signed_short), CONSTANT_FIXED_ROW(1, branch_less_signed), CONSTANT_FIXED_ROW(1, add_int32)}, 0},
     {"text-form", "", "    data := strings.to_bytes(strings.repeat(\"x\", 524288))\n",
      "        form := \"{data}\"\n        total += form.length() % 7\n", "an array of 2^19 bytes", 2, 18, 12, {CONSTANT_CHARGE(1, 2621440, WRITTEN_BYTE), CONSTANT_FIXED_ROW(1, zero), CONSTANT_FIXED_ROW(1, branch_less_signed), CONSTANT_FIXED_ROW(1, remainder_immediate_int32), CONSTANT_FIXED_ROW(1, add_int32), CONSTANT_OWED(1, 1, 21), CONSTANT_CHARGE(1, 8, BYTE)}, 0},
     {"map-next", "",

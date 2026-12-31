@@ -438,6 +438,89 @@ namespace pyco_script
             }
         }
 
+        // A `float32`'s register is worked on whole, as two float lanes, where the compiler has them (core/lanes.h,
+        // plans/008-speed 06 W14). The build that dispatches by a switch, the one for a compiler without GNU's
+        // extensions, takes the scalar form, so both are built and run by the same cases. Only the rows that gained by
+        // it take it: a load, a store, a comparison, a conversion, a least and a greatest are as they were.
+#if PYCO_SCRIPT_FLOAT_LANES && !PYCO_SCRIPT_VM_SWITCH_DISPATCH
+        using _floats_t = core::float32_lanes_t;
+#else
+        using _floats_t = core::float32_scalars_t;
+#endif
+
+        // A `float32` read from its register by its own 4 bytes, the lower ones, so a float's load takes it.
+        static inline float32_t _float32_in(const uint64_t *held)
+        {
+            float32_t value = 0.0f;
+            memcpy(&value, held, sizeof(value));
+            return value;
+        }
+
+        constexpr bool _is_float_operator(core::operation_t evaluation)
+        {
+            return evaluation == core::operation_t::add || evaluation == core::operation_t::subtract || evaluation == core::operation_t::multiply || evaluation == core::operation_t::divide;
+        }
+
+        // `a = b op c` of two `float32`s.
+        template <core::operation_t E>
+        static inline uint64_t _float32_binary(uint64_t first, uint64_t second)
+        {
+            using enum core::operation_t;
+            static_assert(_is_float_operator(E), "an operator of two floats");
+            if constexpr (E == add)
+            {
+                return _floats_t::add(first, second);
+            }
+            else if constexpr (E == subtract)
+            {
+                return _floats_t::subtract(first, second);
+            }
+            else if constexpr (E == multiply)
+            {
+                return _floats_t::multiply(first, second);
+            }
+            else
+            {
+                return _floats_t::divide(first, second);
+            }
+        }
+
+        // `a = op b` of a `float32` that gives one.
+        template <core::operation_t E>
+        static inline uint64_t _float32_unary(uint64_t only)
+        {
+            using enum core::operation_t;
+            if constexpr (E == negate)
+            {
+                return _floats_t::negate(only);
+            }
+            else if constexpr (E == absolute)
+            {
+                return _floats_t::absolute(only);
+            }
+            else if constexpr (E == math_floor)
+            {
+                return _floats_t::floor(only);
+            }
+            else if constexpr (E == math_ceil)
+            {
+                return _floats_t::ceil(only);
+            }
+            else if constexpr (E == math_trunc)
+            {
+                return _floats_t::trunc(only);
+            }
+            else if constexpr (E == math_round)
+            {
+                return _floats_t::round(only);
+            }
+            else
+            {
+                static_assert(E == math_sqrt, "an operation of one float");
+                return _floats_t::square_root(only);
+            }
+        }
+
         // `a = b op c` of the row's kind: a comparison's bool, a checked operator's result or trap, or a total one's.
         template <core::operation_t E, core::scalar_kind_t K>
         static inline core::scalar_trap_t _binary(uint64_t first_bits, uint64_t second_bits, uint64_t *result)
@@ -455,6 +538,11 @@ namespace pyco_script
                     return core::scalar_trap_t::integer_overflow;
                 }
                 *result = static_cast<uint64_t>(exact);
+                return core::scalar_trap_t::none;
+            }
+            if constexpr (K == core::scalar_kind_t::float32 && _is_float_operator(E))
+            {
+                *result = _float32_binary<E>(first_bits, second_bits);
                 return core::scalar_trap_t::none;
             }
             T first = core::from_bits<T>(first_bits);
@@ -589,6 +677,11 @@ namespace pyco_script
             else
             {
                 using T = _type_of<K>;
+                if constexpr (K == core::scalar_kind_t::float32)
+                {
+                    *result = _float32_unary<E>(bits);
+                    return core::scalar_trap_t::none;
+                }
                 T value = core::from_bits<T>(bits);
                 if constexpr (E == bit_not)
                 {
@@ -748,7 +841,7 @@ namespace pyco_script
             }
             else if constexpr (R == opcode_t::vector_scale || R == opcode_t::vector_divide_scalar || R == opcode_t::vector_scalar_divide)
             {
-                return core::vector_scalar<float32_t, N, OPERATION>(left, core::from_bits<float32_t>(c), to);
+                return core::vector_scalar<float32_t, N, OPERATION>(left, _float32_in(&registers[static_cast<uint8_t>(second)]), to);
             }
             else if constexpr (R == opcode_t::ivector_scale || R == opcode_t::ivector_divide_scalar || R == opcode_t::ivector_scalar_divide || R == opcode_t::ivector_remainder_scalar ||
                                R == opcode_t::ivector_scalar_remainder)
@@ -780,20 +873,18 @@ namespace pyco_script
             }
             else if constexpr (R == opcode_t::vector_dot || R == opcode_t::vector_length || R == opcode_t::vector_distance)
             {
-                float32_t made = 0.0f;
                 if constexpr (R == opcode_t::vector_dot)
                 {
-                    made = core::vector_dot<N>(left, right);
+                    registers[_a(word)] = _floats_t::template dot<N>(left, right);
                 }
                 else if constexpr (R == opcode_t::vector_length)
                 {
-                    made = core::vector_length<N>(left);
+                    registers[_a(word)] = _floats_t::template length<N>(left);
                 }
                 else
                 {
-                    made = core::vector_distance<N>(left, right);
+                    registers[_a(word)] = _floats_t::template distance<N>(left, right);
                 }
-                registers[_a(word)] = core::to_bits(made);
                 return core::scalar_trap_t::none;
             }
             else if constexpr (R == opcode_t::vector_normalize)
@@ -3330,11 +3421,30 @@ namespace pyco_script
             }
         }
 
+        // Whether a frame's counted run is all zero, as its entry made it: then no slot of it holds anything to let go
+        // of, whatever its type.
+        static PYCO_SCRIPT_INLINE bool _holds_nothing(const bytecode::callee_t &callee, const uint8_t *memory)
+        {
+            const uint8_t *run = memory + callee.counted_place;
+            uint64_t held = 0;
+            for (uint32_t at = 0; at < callee.counted_bytes; at += 8)
+            {
+                held |= _word_at(run + at);
+            }
+            return held == 0;
+        }
+
         // Each counted slot released, then the run zeroed. A string's or an array's slot is one counted word, whose 0
         // holds nothing to release, so that word is tested before the walk (plans/005-data 06 R42): a slot the frame
         // never wrote costs a load and a compare, not a call through the record's counting.
         static void _release_counted(const context_t *context, const bytecode::callee_t &callee, uint8_t *memory)
         {
+            // Several are asked together first (plans/008-speed 06 W14), since a function that returns early has
+            // written few of them: 16 that hold nothing cost 26 instructions each when they were asked one by one.
+            if (callee.counted_count > 2 && _holds_nothing(callee, memory))
+            {
+                return;
+            }
             for (uint32_t slot = 0; slot < callee.counted_count; slot++)
             {
                 const bytecode::slot_t &held = callee.counted_slots[slot];

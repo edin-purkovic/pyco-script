@@ -135,7 +135,7 @@ target_compile_definitions(pyco-script-runner-tests PRIVATE "PYCO_SCRIPT_RUNNER_
 # The reference's own suite (plans/005-data 09 Q6, R19): the literature's digits, a sample of the auditor's results, the
 # exact cases, pi, the modes' brackets and the symmetries.
 pyco_script_add_suite(reference LIBRARIES pyco-script-reference)
-pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp vector_tests.cpp element_tests.cpp math_tests.cpp dominator_tests.cpp)
+pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp vector_tests.cpp element_tests.cpp math_tests.cpp lane_tests.cpp dominator_tests.cpp)
 # AQ300: two seeds whose 9- and 16-component float vectors meet two NaN operands, where release's vectorized routine
 # commutes add and multiply and gives the other NaN's payload; the case holds a NaN alike with any NaN (03).
 add_test(NAME pyco-script-core-vectors-nan-seed-a COMMAND pyco-script-core-tests vectors_compute_as_their_components_do --seed=13794758618500078039)

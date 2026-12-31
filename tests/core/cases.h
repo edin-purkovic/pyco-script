@@ -131,6 +131,10 @@ void a_vector_operation_reads_its_sources_before_it_writes(pyco_script::test::co
 void a_float_vectors_equality_is_ieee(pyco_script::test::context_t *context);
 void vector_conversions_trap_in_order(pyco_script::test::context_t *context);
 
+// lane_tests.cpp: core/lanes.h, a float's register worked on whole (plans/008-speed 06 W14).
+void a_floats_register_is_whole_by_lanes_as_by_one(pyco_script::test::context_t *context);
+void a_vectors_float_is_a_whole_register_by_lanes(pyco_script::test::context_t *context);
+
 // element_tests.cpp: core/elements.h, 09's `sum`, `min`, `max` and `fill` over a whole run (plans/008-speed 06 V7).
 void a_whole_run_adds_and_compares_as_its_loop_does(pyco_script::test::context_t *context);
 void a_sum_traps_where_a_total_passes_its_type_and_comes_back(pyco_script::test::context_t *context);

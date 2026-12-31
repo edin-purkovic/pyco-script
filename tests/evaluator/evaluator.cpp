@@ -7903,6 +7903,8 @@ namespace pyco_script
                         break;
                     }
                     const int32_t end = static_cast<int32_t>(info.format == format_t::round_array ? walked : info.format == format_t::round_short ? static_cast<uint32_t>(bytecode::short_immediate(instruction)) : static_cast<uint32_t>(registers[instruction.b]));
+                    // Out of the loop it is an int32 that may have wrapped, whatever it was in it (04 U13).
+                    shadows[instruction.a] = counted >= end ? _shadow_of(bytecode::type_set_t::int32) : shadows[instruction.a];
                     if (counted >= end || !_jump(&machine, frame, running, at, words, instruction.word))
                     {
                         break;

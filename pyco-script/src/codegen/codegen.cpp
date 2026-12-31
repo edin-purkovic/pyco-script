@@ -67,6 +67,8 @@ namespace pyco_script
             core::destroy(&state->header_registers);
             core::destroy(&state->edge_sunk);
             core::destroy(&state->rounds);
+            core::destroy(&state->sets);
+            core::destroy(&state->counts);
             core::destroy(&state->unread);
             core::destroy(&state->lets_go);
             core::destroy(&state->inlined_calls);
@@ -194,6 +196,8 @@ namespace pyco_script
                     .again_words = {.allocator = allocator},
                     .round = _NONE,
                     .rounds = {.allocator = allocator},
+                    .sets = {.allocator = allocator},
+                    .counts = {.allocator = allocator},
                     .unread = {.allocator = allocator},
                     .lets_go = {.allocator = allocator},
                     .inlined_calls = {.allocator = allocator},

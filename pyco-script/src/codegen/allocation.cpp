@@ -1102,6 +1102,31 @@ namespace pyco_script
             return core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction, .kind = kind, .slot = _NONE, .base = _NONE});
         }
 
+        // The value whose register holds `value`'s bits: its own, or, of a free conversion, its operand's, on from
+        // there. What reads the result reads that one, so a value read as both its types stands in one register.
+        static uint32_t _held_as(_function_state_t *state, uint32_t value)
+        {
+            const ir::function_t *function = state->function;
+            while (function->values.data[value].kind == ir::value_kind_t::result)
+            {
+                const uint32_t owner = function->values.data[value].owner;
+                const ir::instruction_t &row = _instruction(state, owner);
+                const uint32_t operand = ir::operation_info(row.opcode).form == ir::form_t::conversion ? function->operands.data[row.first_operand]._value : _NONE;
+                if (operand == _NONE || _value_is_constant(state, operand) || _select(state, owner).shape != _shape_t::free)
+                {
+                    break;
+                }
+                value = operand;
+            }
+            return value;
+        }
+
+        // Whether a result is a free conversion's, `_held_as` another's.
+        static bool _is_held_as_another(_function_state_t *state, uint32_t value)
+        {
+            return state->shapes_loops && _held_as(state, value) != value;
+        }
+
         // What feeds an operand that must be in a register, in `feed`: its value, or a constant's load.
         [[nodiscard]] static bool _register_feed(_function_state_t *state, uint32_t value, uint32_t instruction, uint32_t *feed)
         {
@@ -1109,7 +1134,7 @@ namespace pyco_script
             {
                 return _load(state, value, instruction, feed);
             }
-            *feed = value;
+            *feed = state->shapes_loops ? _held_as(state, value) : value;
             return true;
         }
 
@@ -1820,11 +1845,17 @@ namespace pyco_script
                     uint32_t position = state->position.data[at];
                     for (uint32_t result = 0; result < instruction.result_count; result++)
                     {
-                        if (!_define(state, instruction.first_result + result, position))
+                        // A free conversion's result that nothing reads by its own register has none.
+                        const uint32_t made = instruction.first_result + result;
+                        if (state->first_range.data[made] == _NONE && _is_held_as_another(state, made))
+                        {
+                            continue;
+                        }
+                        if (!_define(state, made, position))
                         {
                             return false;
                         }
-                        _make_dead(state, instruction.first_result + result);
+                        _make_dead(state, made);
                     }
                     if (!_read(state, instruction, from, position))
                     {
@@ -1995,7 +2026,7 @@ namespace pyco_script
                     if (ir::operation_info(instruction.opcode).form == ir::form_t::conversion)
                     {
                         uint32_t operand = function->operands.data[instruction.first_operand]._value;
-                        if (!_value_is_constant(state, operand) && conversion_is_free(instruction.opcode, function->values.data[operand].type, function->values.data[instruction.first_result].type))
+                        if (!_value_is_constant(state, operand) && _select(state, row.first_instruction + index).shape == _shape_t::free)
                         {
                             state->hints.data[instruction.first_result] = operand;
                         }
@@ -3253,7 +3284,7 @@ namespace pyco_script
             {
                 return true; // a plain form that can't need past r254, measured for its other limits (AQ136)
             }
-            if (!_counted_slots(state) || !_plan(state) || !_live_ranges(state))
+            if (!_counted_slots(state) || !_find_sets(state) || !_plan(state) || !_live_ranges(state))
             {
                 return false;
             }

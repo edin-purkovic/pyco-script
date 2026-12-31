@@ -47,6 +47,7 @@ void text_forms_of_many_fields_of_one_type_run_alike(pyco_script::test::context_
 void sources_meeting_their_destination_by_any_road_run_alike(pyco_script::test::context_t *context);
 void enums_and_matches_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void checked_functions_run_alike_on_bytecode(pyco_script::test::context_t *context);
+void conversions_of_every_edge_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void optionals_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void results_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void arrays_run_alike_on_bytecode(pyco_script::test::context_t *context);
@@ -188,5 +189,8 @@ void an_instance_compiles_as_its_twin(pyco_script::test::context_t *context);
 // inlining_tests.cpp: small functions taken into their callers (plans/008-speed 03 I).
 void inlined_calls_are_counted_together(pyco_script::test::context_t *context);
 void a_round_over_an_array_takes_its_next_element(pyco_script::test::context_t *context);
+void a_conversion_that_cant_fail_is_no_instruction(pyco_script::test::context_t *context);
+void a_value_read_as_both_its_types_has_one_register(pyco_script::test::context_t *context);
 void a_round_spends_the_steps_of_the_calls_after_it(pyco_script::test::context_t *context);
 void a_function_past_a_limit_takes_the_fullest_form_that_fits(pyco_script::test::context_t *context);
+void slots_that_ways_write_are_a_callers_share(pyco_script::test::context_t *context);

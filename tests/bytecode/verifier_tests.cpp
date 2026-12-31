@@ -603,7 +603,6 @@ static void _load_into_r0(bytecode::program_t *program)
     _set_byte(&_code(program, 1)[2], 1, 0);
 }
 
-// `loop`'s add an int8 row's, its immediate 200, which no int8 is: rejected before the row's read of the int32 is.
 // `loop`'s add a remainder by the two divisors that its row asks nothing of, so none may name them (plans/008-speed 04
 // U12).
 static void _remainder_of(bytecode::program_t *program, uint32_t divisor)
@@ -622,6 +621,7 @@ static void _remainder_by_minus_one(bytecode::program_t *program)
     _remainder_of(program, UINT32_MAX);
 }
 
+// `loop`'s add an int8 row's, its immediate 200, which no int8 is: rejected before the row's read of the int32 is.
 static void _add_immediate_past_int8(bytecode::program_t *program)
 {
     _add_narrow(program, static_cast<uint32_t>(type_t::int8), 200);
@@ -2095,7 +2095,7 @@ static void _record_remove_into_another_slot(uint32_t *words)
 
 static void _contains_of_another_type(uint32_t *words)
 {
-    _set_byte(&words[1], 1, 17); // a uint32 sought in the []int32
+    _set_byte(&words[1], 1, 12); // an int64 sought in the []int32
 }
 
 static const _method_case_t METHOD_CASES[] = {
@@ -6365,6 +6365,95 @@ void a_round_over_an_array_takes_by_the_row_after_its_step(test::context_t *cont
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);
             printf("a round over an array, %s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
+void a_value_that_two_types_hold_is_read_as_either(test::context_t *context)
+{
+    // The ninth set (plans/008-speed 04 U13): 0 to 2^31 - 1, an int32's and a uint32's alike. Each row that gives it
+    // makes a value that is returned as the other type, and each is broken by a value one past the set: refused at the
+    // return, or where it is read.
+    using bytecode::instruction_t;
+    constexpr uint8_t AN_INT = static_cast<uint8_t>(type_t::int32);
+    constexpr uint8_t A_UINT = static_cast<uint8_t>(type_t::uint32);
+    struct row_t
+    {
+        const char *name;
+        type_t parameters[2];
+        instruction_t code[5];
+        uint32_t count;
+        uint32_t frame;
+        type_t result;
+        bool accepted;
+        bytecode::rule_t rule;
+        uint32_t offset;
+    };
+    const row_t ROWS[] = {
+        {"the largest int's bits, a uint32", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"one more", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483648u}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, false, bytecode::rule_t::return_type, 2},
+        {"the largest int", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"one below 0", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 4294967295u), .d = 0, .word = 4294967295u}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::uint32, false, bytecode::rule_t::return_type, 2},
+        {"a uint32 under a mask of the largest int", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::bit_and, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"the mask the first of the two", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::bit_and, .a = 2, .b = 2, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"one under a mask of its highest bit", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483648u}, {.opcode = opcode_t::bit_and, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, false, bytecode::rule_t::return_type, 3},
+        {"one under another", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::bit_and, .a = 2, .b = 0, .c = 1, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, false, bytecode::rule_t::return_type, 1},
+        {"a uint32 under a constant mask", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::bit_and_immediate, .a = 2, .b = 0, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"an int64 under one", {type_t::int64, type_t::int64}, {{.opcode = opcode_t::bit_and_immediate, .a = 2, .b = 0, .c = 0, .d = 0, .word = 255}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"one of the highest bit", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::bit_and_immediate, .a = 2, .b = 0, .c = 0, .d = 0, .word = 2147483648u}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::uint32, false, bytecode::rule_t::immediate, 0},
+        {"an int under a mask", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 255u), .d = 0, .word = 255u}, {.opcode = opcode_t::bit_and, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"an int beside a mask's bits", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 255u), .d = 0, .word = 255u}, {.opcode = opcode_t::bit_or, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"a uint32 shifted right by 1", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::shift_right_immediate_uint32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"by 0", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::shift_right_immediate_uint32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, false, bytecode::rule_t::return_type, 2},
+        {"by 31", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::shift_right_immediate_uint32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 31}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"by 32", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::shift_right_immediate_uint32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 32}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::uint32, false, bytecode::rule_t::immediate, 0},
+        {"a natural's remainder by any int", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::remainder_int32, .a = 2, .b = 2, .c = 1, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"an int's by a natural", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::remainder_int32, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"a natural's by a constant", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::remainder_immediate_int32, .a = 2, .b = 2, .c = 0, .d = 0, .word = 7}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"an int's by one", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::remainder_immediate_int32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 7}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::uint32, false, bytecode::rule_t::return_type, 2},
+        {"a uint32's remainder by a natural", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::remainder_uint32, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"a natural's by any uint32", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::remainder_uint32, .a = 2, .b = 2, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"a uint32's by one past it", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483648u}, {.opcode = opcode_t::remainder_uint32, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' sum", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::add_int32, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"a natural's and an int's", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::add_int32, .a = 2, .b = 2, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"a natural and 1", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::add_immediate_int32, .a = 2, .b = 2, .c = 0, .d = 0, .word = 1}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"a natural and -1", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 0u), .d = 0, .word = 0u}, {.opcode = opcode_t::add_immediate_int32, .a = 2, .b = 2, .c = 0, .d = 0, .word = 4294967295u}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 4},
+        {"a natural less 1", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 0u), .d = 0, .word = 0u}, {.opcode = opcode_t::subtract_immediate_int32, .a = 2, .b = 2, .c = 0, .d = 0, .word = 1}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 4},
+        {"two naturals' product", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::multiply_int32, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"an int's and a natural's", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::multiply_int32, .a = 2, .b = 0, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' sum as uint32s, past them", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::add_uint32, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' product as uint32s, past them", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::multiply_uint32, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' sum as int64s, past them", {type_t::int64, type_t::int64}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::add_int64, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' product as int64s, past them", {type_t::int64, type_t::int64}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::multiply_int64, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::int32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' sum as uint64s, past them", {type_t::uint64, type_t::uint64}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::add_uint64, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' product as uint64s, past them", {type_t::uint64, type_t::uint64}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::multiply_uint64, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' quotient", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::divide_int32, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"a natural's by an int", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::divide_int32, .a = 2, .b = 2, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"two naturals' product, wrapped", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 2147483647u), .d = 0, .word = 2147483647u}, {.opcode = opcode_t::wrapping_multiply_int32, .a = 2, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 3, 3, type_t::uint32, false, bytecode::rule_t::return_type, 3},
+        {"an int made a uint32", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::convert_checked_signed_to_uint32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"an int64 made one", {type_t::int64, type_t::int64}, {{.opcode = opcode_t::convert_checked_signed_to_uint32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::int32, false, bytecode::rule_t::return_type, 1},
+        {"a uint64 made an int", {type_t::uint64, type_t::uint64}, {{.opcode = opcode_t::convert_checked_unsigned_to_int32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 2, 3, type_t::uint32, true, bytecode::rule_t::return_type, 0},
+        {"a counter from 0 in its loop", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 0u), .d = 0, .word = 0u}, {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::add_uint32, .a = 3, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::round_less_int32, .a = 2, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(-4)}, {.opcode = opcode_t::return_value, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}}, 5, 4, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"a counter from 0 past its loop", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = AN_INT, .c = bytecode::widening(type_t::int32, 0u), .d = 0, .word = 0u}, {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::round_less_int32, .a = 2, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(-3)}, {.opcode = opcode_t::add_uint32, .a = 3, .b = 2, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}}, 5, 4, type_t::int32, false, bytecode::rule_t::operand_type, 5},
+        {"a counter from an int in its loop", {type_t::int32, type_t::int32}, {{.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::add_uint32, .a = 3, .b = 1, .c = 1, .d = 0, .word = 0}, {.opcode = opcode_t::round_less_int32, .a = 1, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(-4)}, {.opcode = opcode_t::return_value, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}}, 4, 4, type_t::int32, false, bytecode::rule_t::operand_type, 1},
+        {"a natural by both ways", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::branch_less_unsigned, .a = 0, .b = 1, .c = 0, .d = 0, .word = 2}, {.opcode = opcode_t::shift_right_immediate_uint32, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 4, 3, type_t::int32, true, bytecode::rule_t::return_type, 0},
+        {"a natural by one of two", {type_t::uint32, type_t::uint32}, {{.opcode = opcode_t::load_immediate, .a = 2, .b = A_UINT, .c = 0, .d = 0, .word = 2147483647u}, {.opcode = opcode_t::branch_less_unsigned, .a = 0, .b = 1, .c = 0, .d = 0, .word = 1}, {.opcode = opcode_t::move, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = opcode_t::return_value, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}}, 4, 3, type_t::int32, false, bytecode::rule_t::return_type, 5},
+    };
+    for (const row_t &row : ROWS)
+    {
+        const hand_function_t function = {.name = "read", .parameters = {row.parameters, 2}, .results = {&row.result, 1}, .write_back_count = 0, .frame_size = row.frame, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {row.code, row.count},
+                                          .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program));
+        bytecode::rejection_t rejection = {};
+        const bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        const bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == row.rule && rejection.offset == row.offset;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);

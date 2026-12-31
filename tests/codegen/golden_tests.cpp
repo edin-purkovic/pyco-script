@@ -145,7 +145,7 @@ function 0 lend (&mutable address, int32) -> (), frame 3
      2  add_int32 r1, r2, r1
      3  store_through int32 [r0 + 0], r1
      5  return_none
-function 1 held (int32) -> (int32), frame 9, memory 40
+function 1 held (int32) -> (int32), frame 8, memory 40
   slot 0: memory, record 0 at 0
   slot 1: memory, record 0 at 8
   slot 2: memory, record 0 at 16
@@ -165,28 +165,28 @@ function 1 held (int32) -> (int32), frame 9, memory 40
     24  address_field r4, r3 + 0
     26  address_field r3, r3 + 8
     28  step
-    29  move r6, r2
-    30  move r7, r1
-    31  call 0 lend, r6, 2 in, 0 out
+    29  move r5, r2
+    30  move r6, r1
+    31  call 0 lend, r5, 2 in, 0 out
     33  branch_less_equal_signed_short r1, 0 -> 49
-    35  load_immediate r6, int32 0
+    35  load_immediate r5, int32 0
     37  step
-    38  move r7, r3
-    39  move r8, r6
-    40  call 0 lend, r7, 2 in, 0 out
-    42  move r7, r4
-    43  load_immediate r8, int32 1
-    45  call 0 lend, r7, 2 in, 0 out
-    47  round_less_int32 r6, r1 -> 37
+    38  move r6, r3
+    39  move r7, r5
+    40  call 0 lend, r6, 2 in, 0 out
+    42  move r6, r4
+    43  load_immediate r7, int32 1
+    45  call 0 lend, r6, 2 in, 0 out
+    47  round_less_int32 r5, r1 -> 37
     49  branch_not_equal_signed_short r1, 3 -> 56
-    51  address_of r6, [frame + 8]
-    53  move r7, r1
-    54  call 0 lend, r6, 2 in, 0 out
+    51  address_of r5, [frame + 8]
+    53  move r6, r1
+    54  call 0 lend, r5, 2 in, 0 out
     56  branch_not_equal_signed_short r1, 5 -> 60
     58  jump -> 65
-    60  address_of r6, [frame + 16]
-    62  move r7, r1
-    63  call 0 lend, r6, 2 in, 0 out
+    60  address_of r5, [frame + 16]
+    62  move r6, r1
+    63  call 0 lend, r5, 2 in, 0 out
     65  round_less_int32 r1, r0 -> 28
     67  load_frame r0, int32 [frame + 0]
     69  load_frame r1, int32 [frame + 8]
@@ -560,7 +560,7 @@ function 1 main () -> (int32), frame 1
      R"text(text form 0: scalar, int32
 callable find: forms 0, 0
 callable main: forms 0
-function 0 find (int32) -> (int32), frame 6
+function 0 find (int32) -> (int32), frame 5
   table 0: from 0, default 0, entries 0 4
      0  branch_less_equal_signed_short r0, 0 -> 35
      2  load_immediate r1, int32 0
@@ -569,15 +569,15 @@ function 0 find (int32) -> (int32), frame 6
      8  step
      9  branch_not_equal_signed_short r1, 3 -> 16
     11  add_int32 r2, r1, r3
-    12  load_immediate r5, uint32 1
+    12  load_immediate r4, uint32 1
     14  jump -> 25
     16  branch_not_equal_signed_short r1, 1 -> 22
-    18  load_immediate r5, uint32 3
+    18  load_immediate r4, uint32 3
     20  jump -> 25
     22  add_int32 r3, r3, r1
-    23  load_immediate r5, uint32 0
+    23  load_immediate r4, uint32 0
     25  add_immediate_int32 r3, r3, 100
-    27  jump_table r5, table 0
+    27  jump_table r4, table 0
     29  round_less_int32 r1, r0 -> 8
     31  jump -> 34
     33  return_value r2

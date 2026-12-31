@@ -53,6 +53,8 @@ PYCO_SCRIPT_OPCODE(subtract_immediate_int64, ab_immediate, primary, int64, int64
 PYCO_SCRIPT_OPCODE(subtract_immediate_uint32, ab_immediate, primary, uint32, uint32, TRAP_INTEGER_OVERFLOW, subtract, uint32, uint32, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_immediate_uint64, ab_immediate, primary, uint64, uint64, TRAP_INTEGER_OVERFLOW, subtract, uint64, uint64, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(remainder_immediate_int32, ab_immediate, primary, int32, int32, 0, remainder, int32, int32, none, "a = b % the immediate, which is neither 0 nor -1, of the dividend's sign")
+PYCO_SCRIPT_OPCODE(shift_right_immediate_uint32, ab_immediate, primary, uint32, uint32, 0, shift_right, uint32, int64, none, "a = b >> the immediate, which is under 32")
+PYCO_SCRIPT_OPCODE(bit_and_immediate, ab_immediate, primary, int32, integer, 0, bit_and, int64, int64, none, "a = b & the immediate, which is not below 0: an integer of any type of 32 bits or more")
 
 // Wrapping and saturating arithmetic (03's built-in functions), one opcode per type, the wrapping of 32 and 64 bits.
 // Saturating arithmetic on 8- and 16-bit integers is rare, so it is on the extended page (R3).

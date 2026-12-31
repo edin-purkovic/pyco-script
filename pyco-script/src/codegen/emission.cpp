@@ -2175,6 +2175,10 @@ namespace pyco_script
             case _shape_t::free:
             {
                 uint32_t operand = _feed(state, row, 0);
+                if (state->first_range.data[result] == _NONE)
+                {
+                    return true; // nothing reads it but by its operand's register (`_held_as`)
+                }
                 if (state->registers.data[operand] == state->registers.data[result])
                 {
                     state->aliases.data[result] = state->aliases.data[operand]; // the same bits in the same register
@@ -2244,8 +2248,7 @@ namespace pyco_script
             bytecode::instruction_t emitted = {.opcode = selection.opcode, .a = _register(state, result), .b = _register(state, operands[0]), .c = 0, .d = 0, .word = 0};
             emitted.c = read_count > 1 ? _register(state, operands[1]) : uint8_t{0};
             emitted.d = read_count > 2 ? _register(state, operands[2]) : uint8_t{0};
-            // A narrow row names its type, its first operand's and its result's (008/01 L1).
-            emitted.word = bytecode::is_narrow(info.format) ? bytecode::narrow_word(type_of(state->function->values.data[result].type)) : 0;
+            emitted.word = _row_word(state, selection, result);
             if (!_put(state, emitted, row.range))
             {
                 return false;

@@ -1034,8 +1034,22 @@ namespace pyco_script
                     *written = core::to_bits(static_cast<T>(core::from_bits<T>(registers[_b(word)]) % core::from_bits<T>(pc[1])));
                     return core::scalar_trap_t::none;
                 }
-                // The row's one concrete type extends its immediate, as the evaluator does.
-                return _binary<E, K>(registers[_b(word)], bytecode::extend(_type_of_class(R), pc[1]), written);
+                if constexpr (E == core::operation_t::shift_right)
+                {
+                    // Under 32 by the verifier (plans/008-speed 04 U13).
+                    *written = core::from_bits<_type_of<K>>(registers[_b(word)]) >> pc[1];
+                    return core::scalar_trap_t::none;
+                }
+                else if constexpr (E == core::operation_t::bit_and)
+                {
+                    *written = registers[_b(word)] & pc[1]; // not below 0 by the verifier, so every type's own bits
+                    return core::scalar_trap_t::none;
+                }
+                else
+                {
+                    // The row's one concrete type extends its immediate, as the evaluator does.
+                    return _binary<E, K>(registers[_b(word)], bytecode::extend(_type_of_class(R), pc[1]), written);
+                }
             }
             else
             {

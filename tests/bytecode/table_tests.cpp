@@ -359,86 +359,114 @@ void types_and_traps_are_the_irs(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, bytecode::extend(type_t::int32, 0xFFFFFFFF) == UINT64_MAX && bytecode::extend(type_t::uint32, 0xFFFFFFFF) == 0xFFFFFFFF && bytecode::extend(type_t::float32, 0x80000000) == 0x80000000);
 }
 
-// The type whose canonical bits a set is: the first of type_t's order with that set.
-static type_t _type_of_set(bytecode::type_set_t set)
+// The first type of a class: the one of a row whose immediate it extends.
+static type_t _first_of(bytecode::type_class_t type_class)
 {
-    for (uint32_t index = 0; index < bytecode::TYPE_COUNT; index++)
+    uint32_t type = 0;
+    while (type + 1 < bytecode::TYPE_COUNT && !bytecode::in_class(type_class, static_cast<type_t>(type)))
     {
-        if (bytecode::type_set(static_cast<type_t>(index)) == set)
-        {
-            return static_cast<type_t>(index);
-        }
+        type++;
     }
-    return type_t::int64;
+    return static_cast<type_t>(type);
+}
+
+// Samples of a set's values: those of the type whose canonical bits it is, the first of type_t's order with that set,
+// or, of the ninth, a uint32's without their highest bit, 0 and the largest int among them.
+static uint32_t _samples_of(bytecode::type_set_t set, test::random_t *random, uint64_t *values)
+{
+    const bool natural = set == bytecode::type_set_t::natural;
+    type_t type = natural ? type_t::uint32 : type_t::int64;
+    for (uint32_t index = bytecode::TYPE_COUNT; index > 0 && !natural; index--)
+    {
+        type = bytecode::type_set(static_cast<type_t>(index - 1)) == set ? static_cast<type_t>(index - 1) : type;
+    }
+    const uint32_t count = sample_values(type, random, values);
+    for (uint32_t index = 0; index < count && natural; index++)
+    {
+        values[index] &= INT32_MAX;
+    }
+    return count;
 }
 
 void class_rows_are_closed_on_their_sets(test::context_t *context)
 {
-    // R25: each row whose result is its class's, on operands all of one canonical set its class holds, writes a result
-    // in the set the verifier's transfer gives it, so the lift is sound for the table as it stands and a row added
-    // later that is not closed fails here. `integer` and `scalar` lift each set to itself, and the chains each set to
-    // their least member holding it, so every set a class holds is sampled: its type's samples, as G3's case takes
-    // them, each operand from them, a three-operand row's from the first 16.
+    // R25: each evaluated row writes a result in the set that the verifier's transfer gives it from its operands' sets,
+    // so the transfer is sound for the table as it stands: a class row's lift, and what makes a row of one type give a
+    // value of `natural` (plans/008-speed 04 U13). Its first two operands are of each two sets that its class holds, a
+    // third of the first's, and an immediate each sample that the row takes; each set's values its type's samples, as
+    // G3's case takes them, at most 16 of each where there are two operands or more.
     test::random_t random = {.state = test::seed(context)};
     uint32_t rows = 0;
-    uint32_t sets = 0;
+    uint32_t pairs = 0;
+    uint32_t naturals = 0;
     uint64_t evaluations = 0;
     for (uint32_t code = 0; code < bytecode::opcode_count(); code++)
     {
-        bytecode::opcode_t opcode = static_cast<bytecode::opcode_t>(code);
+        const bytecode::opcode_t opcode = static_cast<bytecode::opcode_t>(code);
         const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
-        const bytecode::instruction_t instruction = {.opcode = opcode, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
-        uint32_t count = bytecode::joined_reads(instruction);
-        // address_field joins its reference's target, not a set (plans/005-data 01 R22a), and an element's reference
-        // its array's (06 R4), as an optional's value's its optional's (006/05) and a payload's its enum's (008/02
-        // S15): the verifier's cases hold them.
-        if (count == 0 || info.format == format_t::memory_field || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::case_at)
+        const bool immediate = info.format == format_t::ab_immediate;
+        const uint32_t count = info.format == format_t::abcd ? 3 : info.format == format_t::abc || immediate ? 2 : info.format == format_t::ab ? 1 : 0;
+        const bool moves = opcode == bytecode::opcode_t::move;
+        if (count == 0 || (!info.evaluated && !moves))
         {
+            // Not sampled here: a row that joins its operands' sets and is no such one is a round, which the
+            // evaluator holds, or gives a reference, which the verifier's cases do (005/01 R22a, 06 R4, 006/05, 008/02
+            // S15).
+            const bool held = info.format == format_t::memory_field || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::case_at || info.format == format_t::round_registers ||
+                              info.format == format_t::round_short || info.format == format_t::round_array || info.format == format_t::abc_count;
+            if (!held && bytecode::joined_reads({.opcode = opcode, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}) != 0)
+            {
+                printf("%.*s: a row of a format the case does not sample\n", static_cast<int>(info.name.length), info.name.data);
+                PYCO_SCRIPT_CHECK(context, held);
+            }
             continue;
         }
         rows++;
-        bool sampled = info.format == format_t::abc || info.format == format_t::abcd || info.format == format_t::ab;
-        if (!sampled)
+        for (uint32_t pair = 0; pair < bytecode::TYPE_SET_COUNT * bytecode::TYPE_SET_COUNT; pair++)
         {
-            printf("%.*s: a class row of a format the case does not sample\n", static_cast<int>(info.name.length), info.name.data);
-        }
-        PYCO_SCRIPT_CHECK(context, sampled);
-        for (uint32_t set_index = 0; set_index < bytecode::TYPE_SET_COUNT && sampled; set_index++)
-        {
-            bytecode::type_set_t set = static_cast<bytecode::type_set_t>(set_index);
-            if (!bytecode::set_in_class(info.operands, set))
+            const bytecode::type_set_t operands[3] = {static_cast<bytecode::type_set_t>(pair % bytecode::TYPE_SET_COUNT), static_cast<bytecode::type_set_t>(pair / bytecode::TYPE_SET_COUNT), static_cast<bytecode::type_set_t>(pair % bytecode::TYPE_SET_COUNT)};
+            const bool second = count > 1 && !immediate;
+            if (!bytecode::set_in_class(info.operands, operands[0]) || (second && !bytecode::set_in_class(info.operands, operands[1])) || (!second && operands[1] != bytecode::type_set_t::all))
             {
-                continue;
+                continue; // an immediate's row, and one of one operand, once for each set of that
             }
-            sets++;
-            const bytecode::type_set_t operands[3] = {set, set, set};
-            bytecode::type_set_t written = bytecode::type_set_t::all;
-            PYCO_SCRIPT_CHECK(context, bytecode::result_set(instruction, operands, count, &written));
-            uint64_t values[SAMPLES] = {};
-            uint32_t total = sample_values(_type_of_set(set), &random, values);
-            uint32_t limit = count == 3 && total > 16 ? 16 : total;
-            uint32_t tuples = count == 1 ? limit : count == 2 ? limit * limit
-                                                              : limit * limit * limit;
+            pairs++;
+            uint64_t firsts[SAMPLES] = {};
+            uint64_t seconds[SAMPLES] = {};
+            uint32_t first_count = _samples_of(operands[0], &random, firsts);
+            uint32_t second_count = second ? _samples_of(operands[1], &random, seconds) : immediate ? _samples_of(bytecode::type_set_t::int32, &random, seconds) : 1;
+            first_count = count > 1 && first_count > 16 ? 16 : first_count;
+            second_count = second_count > 16 ? 16 : second_count;
             bool closed = true;
-            for (uint32_t tuple = 0; tuple < tuples && closed; tuple++)
+            for (uint32_t tuple = 0; tuple < first_count * second_count && closed; tuple++)
             {
-                uint64_t read[3] = {values[tuple % limit], values[(tuple / limit) % limit], values[(tuple / limit / limit) % limit]};
+                const uint32_t word = immediate ? static_cast<uint32_t>(seconds[tuple / first_count]) : 0;
+                const bool shifts = opcode == bytecode::opcode_t::shift_right_immediate_uint32;
+                const bytecode::instruction_t instruction = {.opcode = opcode, .a = 0, .b = 0, .c = 0, .d = 0, .word = shifts ? word % 32 : word};
+                if (immediate && !bytecode::takes_immediate(opcode, instruction.word))
+                {
+                    continue;
+                }
+                bytecode::type_set_t written = bytecode::type_set_t::all;
+                closed = bytecode::result_set(instruction, operands, bytecode::joined_reads(instruction), &written);
+                const uint64_t read[3] = {firsts[tuple % first_count], !immediate ? seconds[tuple / first_count] : shifts || opcode == bytecode::opcode_t::bit_and_immediate ? instruction.word : bytecode::extend(_first_of(info.operands), instruction.word), firsts[(tuple + 1) % first_count]};
                 uint64_t result = read[0];
-                if (info.evaluated && core::evaluate(info.evaluation, info.kind, info.other, {.data = read, .count = count}, &result) != core::scalar_trap_t::none)
+                if (closed && !moves && core::evaluate(info.evaluation, info.kind, info.other, {.data = read, .count = count}, &result) != core::scalar_trap_t::none)
                 {
                     continue;
                 }
                 evaluations++;
-                if (!bytecode::in_set(written, result))
+                naturals += written == bytecode::type_set_t::natural ? 1 : 0;
+                closed = closed && bytecode::in_set(written, result);
+                if (!closed)
                 {
-                    printf("%.*s on set %u: 0x%llx, 0x%llx, 0x%llx gave 0x%llx, outside set %u\n", static_cast<int>(info.name.length), info.name.data, set_index, static_cast<unsigned long long>(read[0]),
-                           static_cast<unsigned long long>(read[1]), static_cast<unsigned long long>(read[2]), static_cast<unsigned long long>(result), static_cast<uint32_t>(written));
-                    closed = false;
+                    printf("%.*s on sets %u and %u: 0x%llx, 0x%llx, 0x%llx gave 0x%llx, outside set %u\n", static_cast<int>(info.name.length), info.name.data, static_cast<uint32_t>(operands[0]), static_cast<uint32_t>(operands[1]),
+                           static_cast<unsigned long long>(read[0]), static_cast<unsigned long long>(read[1]), static_cast<unsigned long long>(read[2]), static_cast<unsigned long long>(result), static_cast<uint32_t>(written));
                 }
             }
             PYCO_SCRIPT_CHECK(context, closed);
         }
     }
-    printf("pyco-script-bytecode-tests: class rows closed: %u rows over %u of their sets, %llu evaluations\n", rows, sets, static_cast<unsigned long long>(evaluations));
-    PYCO_SCRIPT_CHECK(context, rows > 0);
+    printf("pyco-script-bytecode-tests: rows closed: %u rows over %u pairs of their sets, %llu evaluations, %u of them natural\n", rows, pairs, static_cast<unsigned long long>(evaluations), naturals);
+    PYCO_SCRIPT_CHECK(context, rows > 0 && naturals > 0);
 }

@@ -355,10 +355,52 @@ namespace pyco_script
                 }
                 return selection;
             }
-            if (info.form == ir::form_t::conversion && conversion_is_free(row.opcode, operand, result))
+            // One of integers that gives its operand's own value is free too where every value that the operand is
+            // known to have is the target's (plans/008-speed 04 U13): its bits are the target's, and they say the same
+            // value in both types, as they do where both are signed or neither is, and else only where none is below 0.
+            const bool integers = (row.opcode == ir::opcode_t::convert_checked || row.opcode == ir::opcode_t::wrapping_convert || row.opcode == ir::opcode_t::saturating_convert) && ir::is_integer(operand) && ir::is_integer(result);
+            const bytecode::type_set_t known = static_cast<bytecode::type_set_t>(state->sets.data[first]);
+            const bool alike = integers && bytecode::set_within(known, type_of(result)) && (ir::is_signed(operand) == ir::is_signed(result) || bytecode::set_within(known, bytecode::type_t::uint32));
+            if (info.form == ir::form_t::conversion && (alike || conversion_is_free(row.opcode, operand, result)))
             {
                 selection.shape = _shape_t::free;
                 return selection;
+            }
+            // A counted loop's counter, one more than what is below an int (`_find_sets`).
+            if (state->counts.data[instruction] != 0)
+            {
+                selection.shape = _shape_t::immediate;
+                selection.opcode = bytecode::opcode_t::add_immediate_int32;
+                selection.immediate_slot = _value_is_constant(state, first) ? 0 : 1;
+                selection.immediate = 1;
+                return selection;
+            }
+            // A uint32 shifted right by a constant that is a count (plans/008-speed 04 U13).
+            const uint32_t count = row.opcode == ir::opcode_t::shift_right ? function->operands.data[row.first_operand + 1]._value : _NONE;
+            if (count != _NONE && ir::same(operand, ir::TYPE_UINT32) && _value_is_constant(state, count) && _row(state, count).bits < 32)
+            {
+                selection.shape = _shape_t::immediate;
+                selection.opcode = bytecode::opcode_t::shift_right_immediate_uint32;
+                selection.immediate_slot = 1;
+                selection.immediate = static_cast<uint32_t>(_row(state, count).bits);
+                return selection;
+            }
+            // An integer's bits under a constant mask that is an int's from 0 on, which every type of 32 bits or more
+            // has the same bits for.
+            if (row.opcode == ir::opcode_t::bit_and && ir::is_integer(operand) && ir::bit_width(operand) >= 32)
+            {
+                for (uint32_t slot = 0; slot < 2; slot++)
+                {
+                    const uint32_t mask = function->operands.data[row.first_operand + slot]._value;
+                    if (_value_is_constant(state, mask) && _row(state, mask).bits <= INT32_MAX)
+                    {
+                        selection.shape = _shape_t::immediate;
+                        selection.opcode = bytecode::opcode_t::bit_and_immediate;
+                        selection.immediate_slot = slot;
+                        selection.immediate = static_cast<uint32_t>(_row(state, mask).bits);
+                        return selection;
+                    }
+                }
             }
             // `add` and `subtract` of an integer and a constant that a word holds by the type's extension, `add`'s
             // constant on either side (R2), and a remainder by one that is neither 0 nor -1 (plans/008-speed 04 U12).
@@ -464,6 +506,241 @@ namespace pyco_script
             default:
                 return core::operation_t::less; // `>=`
             }
+        }
+
+        // The word of the row that gives `result`: the constant it takes, a narrow row's type beside it, or a narrow
+        // row's type alone, its first operand's and its result's (008/01 L1). Emission writes it and what the row gives
+        // is asked by it, so the verifier says the same of both (AQ836).
+        uint32_t _row_word(const _function_state_t *state, const _selection_t &selection, uint32_t result)
+        {
+            if (selection.shape == _shape_t::immediate)
+            {
+                return selection.immediate;
+            }
+            return bytecode::is_narrow(bytecode::opcode_info(selection.opcode).format) ? bytecode::narrow_word(type_of(_row(state, result).type)) : 0;
+        }
+
+        // ---- what a value's bits are known to be (plans/008-speed 04 U13) -------------------------------------------
+        //
+        // The verifier knows each register's bits to be in a set (bytecode::type_set_t), by the row that wrote them,
+        // and reads a register as each type that holds its set. So a conversion whose operand's set the target type
+        // holds needs no instruction, where the verifier finds that set too. It does: a value's set here is what the
+        // verifier's own routine, bytecode::result_set, says of the row that `_select` gives the value's instruction,
+        // on its operands' sets; a block's parameter's holds those of all its ways' arguments; and what is not asked
+        // about is known by its type alone, which every row's result is within.
+
+        static bytecode::type_set_t _set_of(const _function_state_t *state, uint32_t value)
+        {
+            const ir::value_row_t &row = _row(state, value);
+            uint32_t word = 0;
+            if (!_value_is_constant(state, value) || !_fits_word(row.type, row.bits, &word))
+            {
+                return static_cast<bytecode::type_set_t>(state->sets.data[value]);
+            }
+            const bytecode::instruction_t load = {.opcode = bytecode::opcode_t::load_immediate, .a = 0, .b = static_cast<uint8_t>(type_of(row.type)), .c = 0, .d = 0, .word = word};
+            bytecode::type_set_t set = bytecode::type_set(type_of(row.type));
+            PYCO_SCRIPT_UNUSED(bytecode::result_set(load, nullptr, 0, &set)); // a type's own, which every load is of
+            return set;
+        }
+
+        // The add that makes `value`, the argument of `parameter` on a way back, one more than that on a way taken only
+        // where it is less than another int; or _NONE. So the parameter is less than an int in every round that began
+        // so, and one more than it never wraps.
+        static uint32_t _next_count(_function_state_t *state, uint32_t terminator, uint32_t edge, uint32_t parameter, uint32_t value)
+        {
+            const ir::function_t *function = state->function;
+            const ir::value_row_t &row = _row(state, value);
+            const ir::instruction_t &branch = function->instructions.data[terminator];
+            if (row.kind != ir::value_kind_t::result || !ir::same(row.type, ir::TYPE_INT32) || branch.opcode != ir::opcode_t::branch || function->instructions.data[row.owner].opcode != ir::opcode_t::wrapping_add)
+            {
+                return _NONE;
+            }
+            const uint32_t first = function->operands.data[function->instructions.data[row.owner].first_operand]._value;
+            const uint32_t second = function->operands.data[function->instructions.data[row.owner].first_operand + 1]._value;
+            const uint32_t one = first == parameter ? second : first;
+            const _branch_form_t form = _branch_form(state, terminator, edge == branch.first_edge);
+            const bool less = form.opcode == bytecode::opcode_t::branch_less_signed || form.opcode == bytecode::opcode_t::branch_less_signed_short;
+            return (first == parameter || second == parameter) && _value_is_constant(state, one) && _row(state, one).bits == 1 && less && form.left == value ? row.owner : _NONE;
+        }
+
+        // Whether `value` is `parameter` and a constant from 0 on, by a sum that traps past the largest int: a `while`
+        // loop's own counter.
+        static bool _is_a_sum_on(const _function_state_t *state, uint32_t parameter, uint32_t value)
+        {
+            const ir::function_t *function = state->function;
+            const ir::value_row_t &row = _row(state, value);
+            if (row.kind != ir::value_kind_t::result || !ir::same(row.type, ir::TYPE_INT32) || function->instructions.data[row.owner].opcode != ir::opcode_t::add)
+            {
+                return false;
+            }
+            const uint32_t first = function->operands.data[function->instructions.data[row.owner].first_operand]._value;
+            const uint32_t second = function->operands.data[function->instructions.data[row.owner].first_operand + 1]._value;
+            const uint32_t more = first == parameter ? second : first;
+            return (first == parameter || second == parameter) && _value_is_constant(state, more) && _row(state, more).bits <= INT32_MAX;
+        }
+
+        // The set of what an instruction gives, where its row is one that may make it less than its type's.
+        static bool _instruction_set(_function_state_t *state, uint32_t instruction, bytecode::type_set_t *set)
+        {
+            const ir::instruction_t &row = state->function->instructions.data[instruction];
+            bytecode::instruction_t made = {.opcode = bytecode::opcode_t::extended, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+            bytecode::type_set_t operands[2] = {};
+            switch (row.opcode)
+            {
+            case ir::opcode_t::array_length:
+                made.opcode = bytecode::opcode_t::array_length;
+                break;
+            case ir::opcode_t::string_length:
+                made.opcode = bytecode::opcode_t::string_length;
+                break;
+            case ir::opcode_t::span_length:
+                made.opcode = bytecode::opcode_t::span_length;
+                break;
+            case ir::opcode_t::map_length:
+                made.opcode = bytecode::opcode_t::map_length;
+                break;
+            case ir::opcode_t::add:
+            case ir::opcode_t::multiply:
+            case ir::opcode_t::divide:
+            case ir::opcode_t::remainder:
+            case ir::opcode_t::shift_right:
+            case ir::opcode_t::bit_and:
+            case ir::opcode_t::convert_checked:
+            case ir::opcode_t::wrapping_convert:
+            case ir::opcode_t::saturating_convert:
+            case ir::opcode_t::convert:
+            case ir::opcode_t::wrapping_add:
+            {
+                const _selection_t selection = _select(state, instruction);
+                const uint32_t first = state->function->operands.data[row.first_operand]._value;
+                if (state->refused)
+                {
+                    return false;
+                }
+                if (selection.shape == _shape_t::free)
+                {
+                    *set = _set_of(state, first);
+                    return true;
+                }
+                made.opcode = selection.opcode;
+                made.word = _row_word(state, selection, row.first_result);
+                uint32_t count = 0;
+                for (uint32_t slot = 0; slot < row.operand_count && count < 2; slot++)
+                {
+                    if (slot != selection.immediate_slot)
+                    {
+                        operands[count++] = _set_of(state, state->function->operands.data[row.first_operand + slot]._value);
+                    }
+                }
+                if (selection.shape == _shape_t::fused || bytecode::joined_reads(made) > count)
+                {
+                    return true;
+                }
+                break;
+            }
+            default:
+                return true;
+            }
+            PYCO_SCRIPT_UNUSED(bytecode::result_set(made, operands, bytecode::joined_reads(made), set)); // else its type's
+            return true;
+        }
+
+        // In the optimized form alone, by one pass over the ways back and one over the layout, whose blocks come after
+        // all they are reached from but by a way back.
+        bool _find_sets(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            // What a pass knows of a block's parameter: a way in that has said its set; one that gives a value it
+            // doesn't follow; one that may give the largest int; an add that counts on from it, and never wraps where
+            // none does; and a sum on from it, which traps there.
+            constexpr uint8_t SAID = 1u << 0;
+            constexpr uint8_t LOST = 1u << 1;
+            constexpr uint8_t PAST = 1u << 2;
+            constexpr uint8_t COUNTED = 1u << 3;
+            constexpr uint8_t SUMMED = 1u << 4;
+            core::array_t<uint8_t> ways = {.allocator = state->sets.allocator};
+            core::array_t<uint32_t> counter = {.allocator = state->sets.allocator}; // an add's parameter, or _NONE
+            bool kept = _fill(&state->sets, function->values.count, static_cast<uint8_t>(bytecode::type_set_t::all)) && _fill(&state->counts, function->instructions.count, uint8_t{0}) &&
+                        _fill(&ways, function->values.count, uint8_t{0}) && _fill(&counter, function->instructions.count, _NONE);
+            for (uint32_t value = 0; value < function->values.count && kept; value++)
+            {
+                const ir::type_t type = function->values.data[value].type;
+                state->sets.data[value] = static_cast<uint8_t>(ir::is_scalar(type) ? bytecode::type_set(type_of(type)) : bytecode::type_set_t::all);
+            }
+            for (uint32_t place = 0; place < state->order.count && kept && state->shapes_loops; place++)
+            {
+                const ir::block_t &from = function->blocks.data[state->order.data[place]];
+                const uint32_t terminator = from.first_instruction + from.instruction_count - 1;
+                const ir::instruction_t &leaves = function->instructions.data[terminator];
+                for (uint32_t edge = leaves.first_edge; edge < leaves.first_edge + leaves.edge_count; edge++)
+                {
+                    const ir::edge_t &way = function->edges.data[edge];
+                    for (uint32_t argument = 0; argument < way.argument_count && state->rank.data[way.target] <= place; argument++)
+                    {
+                        const uint32_t parameter = function->blocks.data[way.target].first_parameter + argument;
+                        const uint32_t value = function->arguments.data[way.first_argument + argument]._value;
+                        const uint32_t add = value == parameter ? _NONE : _next_count(state, terminator, edge, parameter, value);
+                        ways.data[parameter] |= value == parameter ? 0 : add != _NONE ? COUNTED : _is_a_sum_on(state, parameter, value) ? SUMMED : LOST;
+                        if (add != _NONE)
+                        {
+                            counter.data[add] = parameter;
+                        }
+                    }
+                }
+            }
+            for (uint32_t place = 0; place < state->order.count && kept && state->shapes_loops; place++)
+            {
+                const ir::block_t &block = function->blocks.data[state->order.data[place]];
+                const uint32_t terminator = block.first_instruction + block.instruction_count - 1;
+                for (uint32_t parameter = block.first_parameter; parameter < block.first_parameter + block.parameter_count; parameter++)
+                {
+                    const ir::type_t type = function->values.data[parameter].type;
+                    const uint8_t known = ways.data[parameter];
+                    const bool natural = bytecode::set_within(static_cast<bytecode::type_set_t>(state->sets.data[parameter]), bytecode::type_t::int32) && bytecode::set_within(static_cast<bytecode::type_set_t>(state->sets.data[parameter]), bytecode::type_t::uint32);
+                    if (ir::is_scalar(type) && ((known & SAID) == 0 || (known & LOST) != 0 || ((known & COUNTED) != 0 && (known & PAST) != 0) || ((known & (COUNTED | SUMMED)) != 0 && !natural)))
+                    {
+                        state->sets.data[parameter] = static_cast<uint8_t>(bytecode::type_set(type_of(type)));
+                        ways.data[parameter] = LOST;
+                    }
+                    else if ((known & (COUNTED | SUMMED)) != 0)
+                    {
+                        state->sets.data[parameter] = static_cast<uint8_t>(bytecode::type_set_t::natural);
+                    }
+                }
+                for (uint32_t instruction = block.first_instruction; instruction < terminator && kept; instruction++)
+                {
+                    const uint32_t result = function->instructions.data[instruction].first_result;
+                    const uint32_t parameter = counter.data[instruction];
+                    state->counts.data[instruction] = parameter != _NONE && (ways.data[parameter] & LOST) == 0 ? 1 : 0;
+                    if (function->instructions.data[instruction].result_count == 1 && ir::is_scalar(function->values.data[result].type))
+                    {
+                        bytecode::type_set_t set = static_cast<bytecode::type_set_t>(state->sets.data[result]);
+                        kept = _instruction_set(state, instruction, &set);
+                        state->sets.data[result] = static_cast<uint8_t>(set);
+                    }
+                }
+                const ir::instruction_t &leaves = function->instructions.data[terminator];
+                for (uint32_t edge = leaves.first_edge; edge < leaves.first_edge + leaves.edge_count && kept; edge++)
+                {
+                    const ir::edge_t &way = function->edges.data[edge];
+                    for (uint32_t argument = 0; argument < way.argument_count && state->rank.data[way.target] > place; argument++)
+                    {
+                        const uint32_t parameter = function->blocks.data[way.target].first_parameter + argument;
+                        const uint32_t value = function->arguments.data[way.first_argument + argument]._value;
+                        if (ir::is_scalar(function->values.data[parameter].type))
+                        {
+                            const bytecode::type_set_t set = _set_of(state, value);
+                            const bytecode::type_set_t held = static_cast<bytecode::type_set_t>(state->sets.data[parameter]);
+                            const bool below = _value_is_constant(state, value) && _row(state, value).bits < INT32_MAX;
+                            state->sets.data[parameter] = static_cast<uint8_t>((ways.data[parameter] & SAID) != 0 ? bytecode::join_sets(held, set) : set);
+                            ways.data[parameter] |= SAID | (below ? 0 : PAST);
+                        }
+                    }
+                }
+            }
+            core::destroy(&ways);
+            core::destroy(&counter);
+            return kept;
         }
 
         _branch_form_t _branch_form(_function_state_t *state, uint32_t terminator, bool when_holds)

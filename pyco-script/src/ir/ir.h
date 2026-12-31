@@ -477,6 +477,8 @@ namespace pyco_script
             uint32_t write_back_count;
         };
 
+        constexpr uint32_t SLOTS_BY_WAYS = 64; // of a function's `ways`, that both verifiers take (plans/008-speed 03 T18)
+
         // A function: what it is, from its symbol to whether it is built, which every pass keeps, and its body, from
         // `values` on, which building fills and a pass rebuilds.
         struct function_t
@@ -523,6 +525,7 @@ namespace pyco_script
             // parameters; no source name of its own and never callable. 0 for any other function.
             semantic::symbol_t constant;
             signature_t signature;
+            uint32_t ways;                     // how many of its slots more than one way writes, no write before them
             bool built;                        // false until built, and for a function E9908 stopped
             core::array_t<value_row_t> values; // [0] is none
             core::array_t<block_t> blocks;     // [0] is the entry
@@ -1311,10 +1314,7 @@ namespace pyco_script
             core::array_t<uint32_t> rows;
             core::array_t<uint32_t> applies;  // the rows of one whose every call goes through its own parameters, or 0
             core::array_t<uint64_t> bytes;    // what its own slots hold in its frame's memory
-            core::array_t<uint32_t> ways; // how many of its slots more than one way writes
         };
-
-        constexpr uint32_t SLOTS_BY_WAYS = 64; // of a function's, that both verifiers take (T18)
 
         // How much is taken (T10): a callee of so many rows, or of so many where one call names it and no host may; and
         // into one caller so many times its own rows, or so many, whichever is more.

@@ -75,7 +75,8 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   each was recoded the same way, then given two empty sections after `slots` and four zero words at the end of each
   function's record, and its sections were laid out again as `lay_out_block` lays them out, each one's bytes as they were. At version 32 (008/04-3: a row after
   `subtract_immediate_uint64`) each was recoded once more, and each load of an immediate given what stands above it. At version 33
-  (008/04-4: four rows after `round_less_int32_short`) each was recoded the same way.
+  (008/04-4: four rows after `round_less_int32_short`) and at 34 (008/04-5: two after `remainder_immediate_int32`) each was
+  recoded the same way.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

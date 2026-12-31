@@ -602,6 +602,88 @@ static bool _float_conversions_program(core::string_builder_t *out, const char *
     return written && core::append(out, core::text("    }\n    return total, nones\n}\n"));
 }
 
+// What gives a value of an integer type, of one of its edges `x`, each with no trap: `x` as it stands, and every row
+// that a type of 8 or 16 bits has (008/01 L1), whose result is known by the type that the row names.
+static const char *const _GIVEN[] = {"x", "x / 3", "x % 5", "x / 3 + x / 5", "x / 3 - x / 5", "x / 3 * 2", "x / 3 + 1", "x / 3 + 2 - 1", "abs(x / 3)", "wrapping_add(x, x)", "wrapping_sub(x, 77)", "wrapping_mul(x, 3)", "wrapping_neg(x)", "~x", "x << 3", "x >> 2", "x & 29", "x | 9", "x ^ 5", "-(x / 3)"};
+
+// `-` alone traps on what an unsigned type holds, so its way, the last, is a signed type's.
+static uint32_t _ways_of(const _integer_type_t &type)
+{
+    return PYCO_SCRIPT_COUNT_OF(_GIVEN) - (type.is_signed ? 0 : 1);
+}
+
+static bool _append(core::string_builder_t *out, const char *const *pieces, uint32_t count)
+{
+    bool written = true;
+    for (uint32_t piece = 0; piece < count; piece++)
+    {
+        written = written && core::append(out, core::text(pieces[piece]));
+    }
+    return written;
+}
+
+// Each edge of `type`, given each way, into `target` by the three conversions, the one that traps only where
+// `checked_convert` says that it gives a value; each result folded as it stands and as an operand of its own type.
+static bool _every_conversion_program(core::string_builder_t *out, const _integer_type_t &type, const _integer_type_t &target)
+{
+    core::clear(out);
+    bool written = _integer_edges(out, type) && core::append(out, core::text("mix :: function(total int64, one int64, other int64) int64 {\n    return wrapping_add(wrapping_mul(wrapping_add(wrapping_mul(total, 31), one), 37), other)\n}\n\n"));
+    for (uint32_t way = 0; way < _ways_of(type); way++)
+    {
+        const char *const pieces[] = {" :: function(before int64, x ", type.name, ") int64 {\n    y := ", _GIVEN[way], "\n    total := before\n    low := saturating_convert[", target.name, "](y)\n    total = mix(total, wrapping_convert[int64](low), wrapping_convert[int64](low % 7))\n    bits := wrapping_convert[",
+                                      target.name, "](y)\n    total = mix(total, wrapping_convert[int64](bits), wrapping_convert[int64](bits % 7))\n    if held := checked_convert[", target.name, "](y) {\n        whole := ", target.name,
+                                      "(y)\n        total = mix(total, wrapping_convert[int64](whole), wrapping_convert[int64](whole % 7 + held % 5))\n    }\n    return total\n}\n\n"};
+        written = written && core::append(out, core::text("way_")) && core::append_unsigned(out, way) && _append(out, pieces, PYCO_SCRIPT_COUNT_OF(pieces));
+    }
+    written = written && core::append(out, core::text("main :: function() int64 {\n    total := int64(0)\n    for i in 0 ..< EDGES {\n        x := edge(i)\n"));
+    for (uint32_t way = 0; way < _ways_of(type); way++)
+    {
+        written = written && core::append(out, core::text("        total = way_")) && core::append_unsigned(out, way) && core::append(out, core::text("(total, x)\n"));
+    }
+    return written && core::append(out, core::text("    }\n    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
+// `target(y)` of the edges of `type` from one on, each given one way: a trap at the first that it doesn't hold.
+static bool _failing_program(core::string_builder_t *out, const _integer_type_t &type, const _integer_type_t &target, const char *way, const char *first)
+{
+    core::clear(out);
+    const char *const pieces[] = {"to :: function(x ", type.name, ") ", target.name, " {\n    return ", target.name, "(", way, ")\n}\n\nmain :: function() int64 {\n    total := int64(0)\n    for i in ", first,
+                                  " ..< EDGES {\n        total = wrapping_add(total, wrapping_convert[int64](to(edge(i))))\n    }\n    return total\n}\n"};
+    return _integer_edges(out, type) && _append(out, pieces, PYCO_SCRIPT_COUNT_OF(pieces)) && core::append_byte(out, '\0');
+}
+
+void conversions_of_every_edge_run_alike_on_bytecode(test::context_t *context)
+{
+    // A conversion is left out only where it gives its operand's own value (plans/008-speed 04 U13), so each integer
+    // type into each other by each of the three, of values at the type's edges and of what its rows give of them, is
+    // held to the IR's; and `T(x)` from the least, the largest and -1 on, whose trap and place are the IR's.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t name = {.bytes = {.allocator = context->allocator}};
+    static const char *const FIRSTS[] = {"0", "1", "11"}; // `_integer_edges`' own order: a signed type's -1 the last
+    static const char *const WAYS[] = {"x", "x / 3"};
+    for (uint32_t pair = 0; pair < PYCO_SCRIPT_COUNT_OF(_INTEGERS) * PYCO_SCRIPT_COUNT_OF(_INTEGERS); pair++)
+    {
+        const _integer_type_t &type = _INTEGERS[pair / PYCO_SCRIPT_COUNT_OF(_INTEGERS)];
+        const _integer_type_t &target = _INTEGERS[pair % PYCO_SCRIPT_COUNT_OF(_INTEGERS)];
+        if (&type == &target)
+        {
+            continue;
+        }
+        const char *const said[] = {type.name, " to ", target.name};
+        core::clear(&name);
+        PYCO_SCRIPT_REQUIRE(context, _append(&name, said, PYCO_SCRIPT_COUNT_OF(said)) && core::append_byte(&name, '\0'));
+        PYCO_SCRIPT_REQUIRE(context, _every_conversion_program(&text, type, target));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, name.bytes.data));
+        for (uint32_t failing = 0; failing < PYCO_SCRIPT_COUNT_OF(WAYS) * (type.is_signed ? 3 : 2); failing++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, _failing_program(&text, type, target, WAYS[failing % PYCO_SCRIPT_COUNT_OF(WAYS)], FIRSTS[failing / PYCO_SCRIPT_COUNT_OF(WAYS)]));
+            PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, name.bytes.data));
+        }
+    }
+    core::destroy(&text.bytes);
+    core::destroy(&name.bytes);
+}
+
 void checked_functions_run_alike_on_bytecode(test::context_t *context)
 {
     // R7's tests in existing rows (R16), held to the IR's, whose meaning is core's: at every integer type, each of

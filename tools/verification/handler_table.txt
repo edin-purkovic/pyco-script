@@ -84,11 +84,11 @@ array_load_record 1 0 0 matrices,words                    # adrp 1 since 1a6e633
 array_push 1 0 0 arrays,sorted,sorted_by,totals  # 008/01-2: 4 3 0 before
 array_push_record 1 0 0 built,matrices,nbody,particles,shapes,sorted,sorted_by,states  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 3 2 1 before
 array_store 0 0 0 arrays  # 008/04-2: 1 0 0 before, the call that asks whether the array is its own
-bit_and 0 0 0 baked,constants,hash,sorted_by
+bit_and 0 0 0 sorted_by
 bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles
 bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,totals,words
 constant_address 0 0 0 counted,entries
-convert_checked_signed_to_uint32 0 0 0 baked,built,hash,sorted,sorted_by,states
+convert_checked_signed_to_uint32 0 0 0 baked,built,sorted,sorted_by,states
 convert_signed_to_float32 0 0 0 matrices,nbody,particles,shapes
 copy 3 0 1 nbody,particles,states        # since 1a6e633 (1d): stack 0 (better, held), adrp 1
 copy_constant 3 0 0 batches,built,matrices,states
@@ -112,6 +112,8 @@ subtract_float32 0 0 0 matrices,particles
 subtract_float64 0 0 0 mandelbrot
 subtract_immediate_int32 0 0 0 fib,sorted,states,tak
 remainder_immediate_int32 0 0 0 arrays,built,hosted,loops,matrices,nbody,particles,shapes,sorted,sorted_by,states,words  # 008/04-3: 13 instructions, 16 with the divisor in a register
+shift_right_immediate_uint32 0 0 0 baked,sorted,sorted_by,totals  # 008/04-5: 10 instructions, 13 with the count in a register
+bit_and_immediate 0 0 0 baked,constants,hash  # 008/04-5: 10 instructions, 11 with the mask in a register
 wrapping_add_int32 0 0 0 sorted_by
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
@@ -155,10 +157,10 @@ left_out string_append counted,words                      # its handler holds th
 # `_execute`'s figures, since the table held no dd85112 figure of it, or left out with its reason.
 add_float32 0 0 0 batches,entries,nbody,shapes  # leaf code, first held at 12-1
 array_length 0 0 0 sorted                                 # leaf code, first held at 12-1
-convert_checked_unsigned_to_int32 0 0 0 baked,sorted,sorted_by,totals  # leaf code, first held at 12-1
+convert_checked_unsigned_to_int32 0 0 0 -  # leaf code, first held at 12-1, 008/04-5: no kernel's loop runs it
 divide_float32 0 0 0 batches,nbody                                # leaf code, first held at 12-1
 divide_int32 0 0 0 nbody                                  # leaf code, first held at 12-1
-shift_right_uint32 0 0 0 baked,sorted,sorted_by,totals  # leaf code, first held at 12-1
+shift_right_uint32 0 0 0 -  # leaf code, first held at 12-1, 008/04-5: no kernel's loop runs it
 sqrt_float32 0 0 0 nbody                                  # leaf code, first held at 12-1
 string_byte 0 0 0 words                                   # leaf code, first held at 12-1
 wrapping_add_uint32 0 0 0 baked,sorted,sorted_by  # leaf code, first held at 12-1

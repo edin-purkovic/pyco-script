@@ -939,10 +939,21 @@ namespace pyco_script
         }
 
         // Whether a row takes the immediate: a remainder's asks nothing of its divisor (plans/008-speed 04 U12), where
-        // 0 would trap, and the least value's quotient by -1 doesn't fit.
+        // 0 would trap, and the least value's quotient by -1 doesn't fit; nor a shift's of its count, and a mask is one
+        // of any integer's type (U13).
         constexpr bool takes_immediate(opcode_t opcode, uint32_t word)
         {
-            return opcode != opcode_t::remainder_immediate_int32 || (word != 0 && word != UINT32_MAX);
+            switch (opcode)
+            {
+            case opcode_t::remainder_immediate_int32:
+                return word != 0 && word != UINT32_MAX;
+            case opcode_t::shift_right_immediate_uint32:
+                return word < 32;
+            case opcode_t::bit_and_immediate:
+                return word <= INT32_MAX;
+            default:
+                return true;
+            }
         }
 
         // What an instruction's words hold, by its format and page, in this one place: which of the bytes `a`, `b` and
@@ -2562,7 +2573,8 @@ namespace pyco_script
         // ---- types as canonical sets (bytecode_verifier.cpp) --------------------------------------------------------
 
         // What the verifier knows of a register's bits (plans/003 08 R25): that they are in a set of canonical values,
-        // one of eight that the types' canonical bits make. Several types share one: a signed type's are its
+        // one of eight that the types' canonical bits make, or the values that an int32 and a uint32 have alike (plans/
+        // 008-speed 04 U13). Several types share one: a signed type's are its
         // sign-extended bits, an unsigned type's and bool's its zero-extended ones, float32's uint32's, and int64's,
         // uint64's and float64's every 64 bits. So a free conversion (07's R1) reads a register of one type as another
         // with nothing to do. bytecode_verifier.cpp gives their order, the join and the transfer, which the evaluator
@@ -2574,6 +2586,7 @@ namespace pyco_script
             int8,
             uint16,
             int16,
+            natural, // 0 to 2^31 - 1, in every type of 32 and 64 bits an integer has
             uint32, // float32's too
             int32,
             all, // every 64 bits: int64's, uint64's and float64's

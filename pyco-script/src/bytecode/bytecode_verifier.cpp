@@ -3853,6 +3853,11 @@ namespace pyco_script
             }
         }
 
+        static bool _is_round(format_t format)
+        {
+            return format == format_t::round_registers || format == format_t::round_short || format == format_t::round_array;
+        }
+
         // Each operand rule of the instruction at `at` of the function at `index`, in rules.inc's order, then its
         // successors: where it goes on to, its fall-through and its targets. `needed` grows to the registers it names:
         // one past the highest, a call's whole window, a return's values.
@@ -4260,7 +4265,7 @@ namespace pyco_script
                 // A round goes past the `step` it goes back to, having spent it (plans/008-speed 01 L8). Its edge ends
                 // at that `step` here, whose state is the next instruction's, so every cycle by it passes one
                 // (`_check_counts`).
-                bool rounds = info.format == format_t::round_registers || info.format == format_t::round_short || info.format == format_t::round_array;
+                bool rounds = _is_round(info.format);
                 if (rounds && (verifier->code[record.code_first + static_cast<uint64_t>(target)] & 0xFF) != CODE<opcode_t::step>)
                 {
                     return _rejected(verifier, rule_t::round_step, index, at);
@@ -4689,18 +4694,20 @@ namespace pyco_script
 
         // ---- types as canonical sets (R2, R17, R25) -----------------------------------------------------------------
         //
-        // The lattice. A register's state is what the verifier knows of its bits: not reached yet; one of the eight
-        // sets of canonical bits (type_set_t), which hold one another as their values do,
+        // The lattice. A register's state is what the verifier knows of its bits: not reached yet; one of the nine
+        // sets of bits (type_set_t), which hold one another as their values do,
         //
-        //     boolean < uint8 < uint16 < uint32 < all        boolean < int8 < int16 < int32 < all
-        //     uint8 < int16                                  uint16 < int32
+        //     boolean < uint8 < uint16 < natural < uint32 < all        boolean < int8 < int16 < int32 < all
+        //     uint8 < int16                                            natural < int32
         //
+        // `natural` being no type's own but every value that an int32 and a uint32 have alike, 0 to 2^31 - 1, so a
+        // register in it is read as either (plans/008-speed 04 U13),
         // float32's set being uint32's and `all` every 64 bits; or unset, some path to it having written none, which is
         // above every set. The join of two states is the least that holds both: not reached is none, unset absorbs, and
-        // two sets join in the least set holding both, int8 and uint8 in int16. So a state only rises, at most six
-        // times (from not reached by bool, uint8, uint16, int32 and all to unset), the height h the dataflow's bound
-        // has. M4's strings, arrays, maps, handles, function references and optionals' tags will enter as states of
-        // their own, not sets, whose join with anything else is unusable: _ABOVE takes them as more bits.
+        // two sets join in the least set holding both, int8 and uint8 in int16. So a state only rises, at most
+        // seven times (from not reached by bool, uint8, uint16, natural, int32 and all to unset), the height h the
+        // dataflow's bound has. M4's strings, arrays, maps, handles, function references and optionals' tags will enter
+        // as states of their own, not sets, whose join with anything else is unusable: _ABOVE takes them as more bits.
         //
         // A register can be read as a type when its set is within the type's (set_within): the very relation that makes
         // 07's free conversions free, so a conversion needs no instruction. A row of one result type writes that type's
@@ -4712,22 +4719,24 @@ namespace pyco_script
         // rises with its operands, as a dataflow needs.
 
         // Each set's up-set: bit s of _ABOVE[t] when set s holds set t.
-        static const uint8_t _ABOVE[] = {
-            0xFF, // boolean: every set
-            0xFA, // uint8: uint8, uint16, int16, uint32, int32 and all
-            0xD4, // int8: int8, int16, int32 and all
-            0xE8, // uint16: uint16, uint32, int32 and all
-            0xD0, // int16: int16, int32 and all
-            0xA0, // uint32: uint32 and all
-            0xC0, // int32: int32 and all
-            0x80, // all
+        static const uint16_t _ABOVE[] = {
+            0x1FF, // boolean: every set
+            0x1FA, // uint8: uint8, uint16, int16, natural, uint32, int32 and all
+            0x194, // int8: int8, int16, int32 and all
+            0x1E8, // uint16: uint16, natural, uint32, int32 and all
+            0x190, // int16: int16, int32 and all
+            0x1E0, // natural: natural, uint32, int32 and all
+            0x140, // uint32: uint32 and all
+            0x180, // int32: int32 and all
+            0x100, // all
         };
         static_assert(PYCO_SCRIPT_COUNT_OF(_ABOVE) == TYPE_SET_COUNT, "an up-set for each type set (AQ470's class)");
 
-        // Each type's set, in type_t's order, and each set's one type whose canonical bits it is.
+        // Each type's set, in type_t's order, and each set's one type whose canonical bits it is, or whose non-negative
+        // values they are.
         static const type_set_t _TYPE_SETS[] = {type_set_t::boolean, type_set_t::int8, type_set_t::int16, type_set_t::int32, type_set_t::all, type_set_t::uint8, type_set_t::uint16, type_set_t::uint32, type_set_t::all, type_set_t::uint32, type_set_t::all};
         static_assert(PYCO_SCRIPT_COUNT_OF(_TYPE_SETS) == TYPE_COUNT, "a set for each type (AQ470's class)");
-        static const type_t _SET_TYPES[] = {type_t::boolean, type_t::uint8, type_t::int8, type_t::uint16, type_t::int16, type_t::uint32, type_t::int32, type_t::int64};
+        static const type_t _SET_TYPES[] = {type_t::boolean, type_t::uint8, type_t::int8, type_t::uint16, type_t::int16, type_t::int32, type_t::uint32, type_t::int32, type_t::int64};
         static_assert(PYCO_SCRIPT_COUNT_OF(_SET_TYPES) == TYPE_SET_COUNT, "a type for each type set (AQ470's class)");
 
         static uint32_t _bit(type_set_t set)
@@ -4777,7 +4786,7 @@ namespace pyco_script
 
         bool in_set(type_set_t set, uint64_t bits)
         {
-            return is_canonical(_SET_TYPES[static_cast<uint32_t>(set)], bits);
+            return is_canonical(_SET_TYPES[static_cast<uint32_t>(set)], bits) && (set != type_set_t::natural || bits <= INT32_MAX);
         }
 
         // The greatest set that holds none outside `candidates` but is held by them all, where `candidates` is a set's
@@ -4949,8 +4958,91 @@ namespace pyco_script
             return true;
         }
 
+        // What a row of one type needs to give a value of `natural` (plans/008-speed 04 U13): nothing; its first
+        // operand in it, or both, or either; or its first an int32's, of which a conversion lets no value below 0 by.
+        enum class _natural_when_t : uint8_t
+        {
+            never = 0,
+            always,
+            first,
+            both,
+            either,
+            first_an_int,
+        };
+
+        // Each is a rule of its own, of the values: a sum and a product of two in it, and a quotient, is under neither
+        // and traps past the largest int; a remainder has its dividend's sign, and one of a uint32 is no more than
+        // either operand; a uint32 shifted right loses its highest bit; a round's counter goes back one more, less than
+        // an int.
+        static _natural_when_t _natural_when(const instruction_t &instruction)
+        {
+            switch (instruction.opcode)
+            {
+            case opcode_t::array_length:
+            case opcode_t::string_length:
+            case opcode_t::span_length:
+            case opcode_t::map_length:
+            case opcode_t::convert_checked_unsigned_to_int32:
+            case opcode_t::bit_and_immediate:
+                return _natural_when_t::always;
+            case opcode_t::convert_checked_signed_to_uint32:
+                return _natural_when_t::first_an_int;
+            case opcode_t::add_int32:
+            case opcode_t::multiply_int32:
+            case opcode_t::divide_int32:
+                return _natural_when_t::both;
+            case opcode_t::add_immediate_int32:
+                return instruction.word <= INT32_MAX ? _natural_when_t::first : _natural_when_t::never;
+            case opcode_t::remainder_int32:
+            case opcode_t::remainder_immediate_int32:
+            case opcode_t::round_less_int32:
+            case opcode_t::round_less_int32_short:
+            case opcode_t::round_less_int32_counted:
+            case opcode_t::round_array_load:
+            case opcode_t::round_array_element:
+            case opcode_t::round_array_element_mutable:
+                return _natural_when_t::first;
+            case opcode_t::remainder_uint32:
+                return _natural_when_t::either;
+            case opcode_t::shift_right_immediate_uint32:
+                return instruction.word != 0 ? _natural_when_t::always : _natural_when_t::first;
+            default:
+                return _natural_when_t::never;
+            }
+        }
+
+        static bool _is_natural(type_set_t set)
+        {
+            return (_ABOVE[static_cast<uint32_t>(set)] & _bit(type_set_t::natural)) != 0;
+        }
+
+        static bool _gives_natural(const instruction_t &instruction, const type_set_t *operands)
+        {
+            switch (_natural_when(instruction))
+            {
+            case _natural_when_t::never:
+                return false;
+            case _natural_when_t::always:
+                return true;
+            case _natural_when_t::first:
+                return _is_natural(operands[0]);
+            case _natural_when_t::both:
+                return _is_natural(operands[0]) && _is_natural(operands[1]);
+            case _natural_when_t::either:
+                return _is_natural(operands[0]) || _is_natural(operands[1]);
+            case _natural_when_t::first_an_int:
+                return set_within(operands[0], type_t::int32);
+            }
+            return false;
+        }
+
         uint32_t joined_reads(const instruction_t &instruction)
         {
+            const _natural_when_t natural = _natural_when(instruction);
+            if (natural != _natural_when_t::never)
+            {
+                return natural == _natural_when_t::always ? 0 : natural == _natural_when_t::both || natural == _natural_when_t::either ? 2 : 1;
+            }
             const opcode_info_t &info = opcode_info(instruction.opcode);
             type_t type = type_t::boolean;
             // A load's type is its own, and an address its slot's (plans/005-data 01 R17): none joins its reads.
@@ -4990,6 +5082,9 @@ namespace pyco_script
                     return false;
                 }
                 *result = type_set(static_cast<type_t>(named));
+                // An immediate is known whole: an int32's or a uint32's from 0 to the largest int is the other's too.
+                const bool whole = named == static_cast<uint8_t>(type_t::int32) || named == static_cast<uint8_t>(type_t::uint32);
+                *result = info.format == format_t::a_type_immediate && whole && instruction.word <= INT32_MAX ? type_set_t::natural : *result;
                 return true;
             }
             if (info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::case_at)
@@ -5060,7 +5155,15 @@ namespace pyco_script
             }
             if (_one_type(info.result, &type))
             {
-                *result = type_set(type);
+                *result = _gives_natural(instruction, operands) ? type_set_t::natural : type_set(type);
+                return true;
+            }
+            // Of two integers' bits both set none is above either's, so a mask's are the values under it.
+            if (instruction.opcode == opcode_t::bit_and && count == 2 && (_is_natural(operands[0]) || _is_natural(operands[1])))
+            {
+                const uint32_t first = _is_natural(operands[0]) ? static_cast<uint32_t>(operands[0]) : TYPE_SET_COUNT;
+                const uint32_t second = _is_natural(operands[1]) ? static_cast<uint32_t>(operands[1]) : TYPE_SET_COUNT;
+                *result = static_cast<type_set_t>(first < second ? first : second); // each of these sets holds those before it
                 return true;
             }
             if (count == 0)
@@ -5082,7 +5185,7 @@ namespace pyco_script
         constexpr _state_t _UNSET = TYPE_SET_COUNT + 1;
         constexpr _state_t _REFERENCE_BASE = _UNSET + 1;
         static_assert(_REFERENCE_BASE == TYPE_SET_COUNT + 2, "the references' states past unset");
-        static_assert(_REFERENCE_BASE + 2 * (SLOTS_MAXIMUM - 1) + 1 == UINT16_MAX, "the last slot's mutable reference the states' top");
+        static_assert(_REFERENCE_BASE + 2 * (SLOTS_MAXIMUM - 1) + 1 <= UINT16_MAX && _REFERENCE_BASE + 2 * SLOTS_MAXIMUM + 1 > UINT16_MAX, "the last slot's mutable reference a state, and no other's after it");
 
         static _state_t _reference(uint32_t slot, bool writable)
         {
@@ -5646,6 +5749,7 @@ namespace pyco_script
         constexpr uint8_t _COMPUTED = 1u << 1; // which follows what it reads
         constexpr uint8_t _FINAL = 1u << 2;    // the block's last write of its register, carried to its successors
         constexpr uint8_t _STACKED = 1u << 3;  // waiting to be worked out again
+        constexpr uint8_t _COUNTS = 1u << 4;   // a round's, whose counter is one more, wrapped, where the loop ends
 
         // Whether an instruction of `format` is a call, the host's functions' included.
         static bool _is_call(format_t format)
@@ -5770,7 +5874,7 @@ namespace pyco_script
                             verifier->users_first.data[definition + 1]++;
                         }
                     }
-                    verifier->node_flags.data[at] = static_cast<uint8_t>(_NODE | (joined > 0 ? _COMPUTED : 0));
+                    verifier->node_flags.data[at] = static_cast<uint8_t>(_NODE | (joined > 0 ? _COMPUTED : 0) | (_is_round(format) ? _COUNTS : 0));
                     verifier->node_register.data[at] = instruction.a;
                     verifier->node_state.data[at] = joined > 0 ? _NOT_REACHED : (format == format_t::address_of ? _address_state(verifier, index, instruction) : _written(verifier, index, instruction, nullptr, 0));
                     definitions[instruction.a] = at;
@@ -5841,9 +5945,17 @@ namespace pyco_script
             return at;
         }
 
-        // A register's state leaving `block` joined into each successor's on entering; a rise marks it there and
-        // queues the successor, once.
-        static void _carry(_verifier_t *verifier, uint32_t block, uint32_t register_index, _state_t state, uint32_t frame_size)
+        // A node's state where its block goes on to the next: its own, but a round's counter that went back a natural
+        // comes out an int32, since the largest int's one more is wrapped there (plans/008-speed 04 U13).
+        static _state_t _going_on(const _verifier_t *verifier, uint32_t at)
+        {
+            const _state_t state = verifier->node_state.data[at];
+            return (verifier->node_flags.data[at] & _COUNTS) != 0 && state == _state_of(type_set_t::natural) ? _state_of(type_set_t::int32) : state;
+        }
+
+        // A register's state leaving `block` joined into each successor's on entering, `on` into that of the block
+        // after it; a rise marks it there and queues the successor, once.
+        static void _carry(_verifier_t *verifier, uint32_t block, uint32_t register_index, _state_t state, _state_t on, uint32_t frame_size)
         {
             uint32_t words_64 = (frame_size + 63u) / 64u;
             uint32_t last = _block_last(verifier, block);
@@ -5851,7 +5963,7 @@ namespace pyco_script
             {
                 uint32_t next = verifier->in_degree.data[verifier->successors.data[edge]];
                 _state_t *held = &verifier->in_states.data[static_cast<uint64_t>(next) * frame_size + register_index];
-                _state_t joined = _join(*held, state);
+                _state_t joined = _join(*held, next == block + 1 ? on : state);
                 if (joined == *held)
                 {
                     continue;
@@ -5913,7 +6025,7 @@ namespace pyco_script
                 if ((verifier->node_flags.data[at] & _FINAL) != 0 && state != verifier->node_carried.data[at])
                 {
                     verifier->node_carried.data[at] = state;
-                    _carry(verifier, block, verifier->node_register.data[at], state, frame_size);
+                    _carry(verifier, block, verifier->node_register.data[at], state, _going_on(verifier, at), frame_size);
                 }
                 for (uint32_t user = verifier->users_first.data[at]; user < verifier->users_first.data[at + 1]; user++)
                 {
@@ -5969,12 +6081,13 @@ namespace pyco_script
                         if ((flags & _FINAL) != 0)
                         {
                             verifier->node_carried.data[at] = verifier->node_state.data[at];
-                            _carry(verifier, block, verifier->node_register.data[at], verifier->node_state.data[at], frame_size);
+                            _carry(verifier, block, verifier->node_register.data[at], verifier->node_state.data[at], _going_on(verifier, at), frame_size);
                         }
                     }
                     for (uint32_t register_index = calls ? call.a : frame_size; register_index < frame_size; register_index++)
                     {
-                        _carry(verifier, block, register_index, _called(verifier, call, register_index), frame_size);
+                        const _state_t called = _called(verifier, call, register_index);
+                        _carry(verifier, block, register_index, called, called, frame_size);
                     }
                     *leader |= _PROCESSED;
                 }
@@ -5993,7 +6106,7 @@ namespace pyco_script
                         bool kept = (verifier->written.data[block * words_64 + word] & (1ull << (register_index % 64))) == 0;
                         if (kept && register_index < window)
                         {
-                            _carry(verifier, block, register_index, entering[register_index], frame_size);
+                            _carry(verifier, block, register_index, entering[register_index], entering[register_index], frame_size);
                         }
                         // The block's reads of it, by a binary search of its reads sorted by register.
                         uint32_t from = low;

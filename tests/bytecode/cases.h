@@ -306,6 +306,7 @@ void an_elements_pins_hold(pyco_script::test::context_t *context);
 void a_slot_let_go_of_is_a_counted_one_whole(pyco_script::test::context_t *context);
 void a_narrow_row_is_of_the_type_it_names(pyco_script::test::context_t *context);
 void a_round_goes_back_to_a_step(pyco_script::test::context_t *context);
+void a_value_that_two_types_hold_is_read_as_either(pyco_script::test::context_t *context);
 void a_round_over_an_array_takes_by_the_row_after_its_step(pyco_script::test::context_t *context);
 void a_constants_element_pins_nothing(pyco_script::test::context_t *context);
 void an_elements_holder_is_written(pyco_script::test::context_t *context);

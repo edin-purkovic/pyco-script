@@ -1428,3 +1428,127 @@ void a_round_over_an_array_takes_its_next_element(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_alike(context, loop.text, loop.name));
     }
 }
+
+static const bytecode::opcode_t CONVERSIONS[] = {bytecode::opcode_t::convert_checked_signed_to_int32, bytecode::opcode_t::convert_checked_signed_to_uint32, bytecode::opcode_t::convert_checked_unsigned_to_int32, bytecode::opcode_t::convert_checked_unsigned_to_uint32};
+
+// A conversion between integers whose value is known to be one that both types have alike is no instruction (plans/
+// 008-speed 04 U13). Each program's checked conversions that are left, and what it gives by every form and machine: a
+// value that the verifier didn't know so too would have the whole refused.
+void a_conversion_that_cant_fail_is_no_instruction(test::context_t *context)
+{
+    struct kept_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t conversions;
+    };
+    static const kept_t CONVERTED[] = {
+        {"a mask of a uint32",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    total = int(seed & 4095)\n    return total\n}\n", 0},
+        {"a mask of its highest bit too",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    total = int((seed & 2147483656) % 7)\n    return total\n}\n", 0},
+        {"one that is not",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    if seed < 5 { total = int(seed & 2147483656) }\n    return total\n}\n", 1},
+        {"a shift by 1",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    total = int(seed >> 1)\n    return total\n}\n", 0},
+        {"a shift by 0",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    if seed < 5 { total = int(seed >> 0) }\n    return total\n}\n", 1},
+        {"a shift by a count that is no constant",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    total = int((seed >> n) >> 9)\n    return total\n}\n", 0},
+        {"a shift by such a count alone",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    if n > 4 { total = int(seed >> n) }\n    return total\n}\n", 1},
+        {"a remainder of a uint32",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    total = int(seed % 1000)\n    return total\n}\n", 0},
+        {"a remainder of an int",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    n -= 20\n    if n > 0 { total = int(uint32(n % 7)) }\n    return total\n}\n", 1},
+        {"a counter from 0",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    for index in 0 ..< n { sum = wrapping_add(sum, uint32(index)) }\n    total = int(sum & 1023)\n    return total\n}\n", 0},
+        {"a counter from below 0",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    for index in -2 ..< n { if index > 0 { sum = wrapping_add(sum, uint32(index)) } }\n    total = int(sum & 1023)\n    return total\n}\n", 1},
+        {"a counter from an int given",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    for index in n - 3 ..< n { sum = wrapping_add(sum, uint32(index)) }\n    total = int(sum & 1023)\n    return total\n}\n", 1},
+        {"a counter from a natural that no row says is below the largest int",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    for index in int(seed & 3) ..< n { sum = wrapping_add(sum, uint32(index)) }\n    total = int(sum & 1023)\n    return total\n}\n", 1},
+        {"an int8 under a mask, and a uint16",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    small := int8(n)\n    short := uint16(n * 9)\n    total = int(small & 7) + int(short & 511)\n    return total\n}\n", 0},
+        {"an int8 under a mask, read as an int8",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    small := int8(n)\n    small = (small & 7) + int8(2)\n    total = int(small)\n    return total\n}\n", 0},
+        {"a counter of a while",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    index := 0\n    while index < n {\n        sum = wrapping_add(sum, uint32(index))\n        index += 2\n    }\n    total = int(sum & 1023)\n    return total\n}\n", 0},
+        {"a counter of a while from below 0",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    index := -4\n    while index < n {\n        if index > 0 { sum = wrapping_add(sum, uint32(index)) }\n        index += 2\n    }\n    total = int(sum & 1023)\n    return total\n}\n", 1},
+        {"one that goes down",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    index := n\n    while index > 0 {\n        sum = wrapping_add(sum, uint32(index))\n        index -= 2\n    }\n    total = int(sum & 1023)\n    return total\n}\n", 1},
+        {"one that is set anew in its loop",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    index := 0\n    while index < n {\n        sum = wrapping_add(sum, uint32(index))\n        index += 1\n        if index == 4 { index = n }\n    }\n    total = int(sum & 1023)\n    return total\n}\n", 1},
+        {"a counter that a loop goes on from in two places",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    for index in 0 ..< n {\n        if index % 2 == 0 { continue }\n        sum = wrapping_add(sum, uint32(index))\n    }\n    total = int(sum & 1023)\n    return total\n}\n", 0},
+        {"two counters, multiplied and added",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    for row in 0 ..< n {\n        for column in 0 ..< n { sum = sum ^ uint32(row * (n - 3) + column) }\n    }\n    total = int(sum & 1023)\n    return total\n}\n", 1},
+        {"two counters, by a constant's width",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    sum := uint32(0)\n    for row in 0 ..< n {\n        for column in 0 ..< n { sum = sum ^ uint32(row * 16 + column) }\n    }\n    total = int(sum & 1023)\n    return total\n}\n", 0},
+        {"an array's length",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    items := []int{}\n    for index in 0 ..< n { items.push(index) }\n    seed = seed % uint32(items.length())\n    total = int(seed)\n    return total\n}\n", 0},
+        {"an int by two ways, each in it",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    held := seed & 7\n    if n > 6 { held = seed >> 3 }\n    total = int(held % 977)\n    held = if n > 7 then held else seed & 15\n    total += int(held & 2047)\n    return total\n}\n", 0},
+        {"an int by two ways, one of them not",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    held := seed & 7\n    if n > 60 { held = seed }\n    total = int(held)\n    return total\n}\n", 1},
+        {"an int64's low bits",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    wide := int64(n) * 4294967311\n    total = int(wide & 2147483647)\n    return total\n}\n", 0},
+        {"one bit more of them",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    wide := int64(n) * 4294967311\n    if seed == 7 { total = int(wide & 4294967295) }\n    return total\n}\n", 1},
+        {"read as both at once",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 5\n    for _ in 0 ..< 3 {\n        seed = wrapping_mul(seed, uint32(2654435769))\n        n += 1\n    }\n    total := 0\n    held := seed & 4095\n    index := int(held)\n    total = index * 2 + int(wrapping_mul(held, 3) & 4095) + index\n    return total\n}\n", 0},
+    };
+    for (const kept_t &kept : CONVERTED)
+    {
+        uint32_t left = 0;
+        for (bytecode::opcode_t opcode : CONVERSIONS)
+        {
+            left += opcodes_in(context, kept.text, true, opcode);
+        }
+        if (left != kept.conversions)
+        {
+            printf("%s: %u conversions left, %u expected\n", kept.name, left, kept.conversions);
+        }
+        PYCO_SCRIPT_CHECK(context, left == kept.conversions);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, kept.text, kept.name));
+    }
+}
+
+// What reads a free conversion's result reads its operand's register, so a value that is read as both its types has one
+// and no `move` keeps the two apart (plans/008-speed 04 U13). Each program's moves, but where a call's own or an
+// edge's stand among them, and what it gives by every form and machine.
+void a_value_read_as_both_its_types_has_one_register(test::context_t *context)
+{
+    struct both_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t moves;
+    };
+    static const both_t READ[] = {
+        {"a mask of a uint32, read as both",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 9\n    total := 0\n    for _ in 0 ..< n {\n        held := seed & 4095\n        total = (total + int(held)) % 977\n        seed = wrapping_mul(seed, uint32(2654435769)) ^ held\n    }\n    return total\n}\n", 0},
+        {"a counter read as it was once it has gone on",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 9\n    total := 0\n    index := 0\n    while index < n {\n        before := uint32(index)\n        index += 3\n        seed = wrapping_mul(seed, 31) ^ before\n    }\n    total = int(seed & 1023)\n    return total\n}\n", 1},
+        {"one kept for the next round",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 9\n    total := 0\n    kept := uint32(0)\n    for index in 0 ..< n {\n        now := uint32(index)\n        seed = wrapping_mul(seed, 31) ^ kept ^ now\n        kept = now\n    }\n    total = int(seed & 1023) + int(kept)\n    return total\n}\n", UINT32_MAX},
+        {"one widened three times, and each read",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 9\n    total := 0\n    for index in 0 ..< n {\n        small := int8(index * 7 - 20)\n        short := int16(small)\n        whole := int(short)\n        wide := int64(whole)\n        total += int((wide * 3 + int64(short)) % 101) + whole + int(small % 5)\n    }\n    return total\n}\n", 0},
+        {"one given on by both ways of a branch",
+         "main :: function() int {\n    seed := uint32(3000000019)\n    n := 9\n    total := 0\n    for index in 0 ..< n {\n        held := seed >> 3\n        chosen := if index % 2 == 0 then int(held) else int(held % 7)\n        total = (total + chosen % 1000 + int(held & 3)) % 9973\n        seed = wrapping_mul(seed, uint32(2654435769)) ^ held\n    }\n    return total\n}\n", UINT32_MAX},
+        {"one handed to a function and read after it",
+         "mixed :: function(value int, times int) int {\n    if times == 0 { return value % 101 }\n    return mixed(value + 1, times - 1) + value % 3\n}\n\nmain :: function() int {\n    seed := uint32(3000000019)\n    n := 9\n    total := 0\n    for index in 0 ..< n {\n        held := seed & 65535\n        total += mixed(int(held), index) + int(held % 11)\n        seed = wrapping_mul(seed, uint32(2654435769)) ^ held\n    }\n    return total\n}\n", UINT32_MAX},
+    };
+    for (const both_t &both : READ)
+    {
+        const uint32_t moves = opcodes_in(context, both.text, true, bytecode::opcode_t::move);
+        if (both.moves != UINT32_MAX && moves != both.moves)
+        {
+            printf("%s: %u moves, %u expected\n", both.name, moves, both.moves);
+        }
+        PYCO_SCRIPT_CHECK(context, both.moves == UINT32_MAX || moves == both.moves);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, both.text, both.name));
+    }
+}

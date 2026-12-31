@@ -357,6 +357,10 @@ namespace pyco_script
             // Each block's round, known before the first is emitted, and each hoisted load that nothing reads by then:
             // a constant whose every reader is an add that a round takes in (008/02-1).
             core::array_t<uint32_t> rounds;
+            // What each value's bits are known to be (`_find_sets`, 008/04 U13), as bytecode::type_set_t; and the adds
+            // of counted loops' counters, each one more than what is below an int, by instruction.
+            core::array_t<uint8_t> sets;
+            core::array_t<uint8_t> counts;
             core::array_t<uint8_t> unread;
             core::array_t<uint8_t> lets_go; // each block that lets go of a slot before its first row
             // Each of the IR function's inlined calls by its number among the bytecode's (03 T3), the one whose rows
@@ -509,6 +513,8 @@ namespace pyco_script
         bool _fixed_index_folds(const _function_state_t *state, const ir::instruction_t &row);
         uint32_t _value_count(const _function_state_t *state); // the IR's values and the loads
         _selection_t _select(_function_state_t *state, uint32_t instruction);
+        uint32_t _row_word(const _function_state_t *state, const _selection_t &selection, uint32_t result);
+        [[nodiscard]] bool _find_sets(_function_state_t *state); // before the first `_select`
         // The form of a block's branch: its fused comparison's, or a bool branch's, jumping when it holds or fails.
         _branch_form_t _branch_form(_function_state_t *state, uint32_t terminator, bool when_holds);
 

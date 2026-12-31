@@ -34,7 +34,6 @@ namespace pyco_script
             core::destroy(&calls->rows);
             core::destroy(&calls->applies);
             core::destroy(&calls->bytes);
-            core::destroy(&calls->ways);
         }
 
         // One function on the walk's stack: the next of its calls to look at.
@@ -159,9 +158,9 @@ namespace pyco_script
         {
             const allocator_t *allocator = program->allocator;
             const uint32_t count = program->functions.count;
-            *calls = {.order = {.allocator = allocator}, .cyclic = {.allocator = allocator}, .callers = {.allocator = allocator}, .rows = {.allocator = allocator}, .applies = {.allocator = allocator}, .bytes = {.allocator = allocator}, .ways = {.allocator = allocator}};
+            *calls = {.order = {.allocator = allocator}, .cyclic = {.allocator = allocator}, .callers = {.allocator = allocator}, .rows = {.allocator = allocator}, .applies = {.allocator = allocator}, .bytes = {.allocator = allocator}};
             _call_walk_t walk = {.first = {.allocator = allocator}, .called = {.allocator = allocator}, .number = {.allocator = allocator}, .lowest = {.allocator = allocator}, .stands = {.allocator = allocator}, .component = {.allocator = allocator}, .open = {.allocator = allocator}};
-            bool kept = _fill(&calls->cyclic, count, uint8_t{0}) && _fill(&calls->callers, count, uint32_t{0}) && _fill(&calls->rows, count, uint32_t{0}) && _fill(&calls->applies, count, uint32_t{0}) && _fill(&calls->bytes, count, uint64_t{0}) && _fill(&calls->ways, count, uint32_t{0}) && _fill(&walk.number, count, uint32_t{0}) &&
+            bool kept = _fill(&calls->cyclic, count, uint8_t{0}) && _fill(&calls->callers, count, uint32_t{0}) && _fill(&calls->rows, count, uint32_t{0}) && _fill(&calls->applies, count, uint32_t{0}) && _fill(&calls->bytes, count, uint64_t{0}) && _fill(&walk.number, count, uint32_t{0}) &&
                         _fill(&walk.lowest, count, uint32_t{0}) && _fill(&walk.stands, count, uint8_t{0}) && _read_called(program, &walk, calls) && _walk(program, &walk, calls);
             _destroy(&walk);
             return kept;
@@ -213,6 +212,7 @@ namespace pyco_script
         {
             uint64_t rows;
             uint64_t bytes;
+            uint32_t ways; // of the slots that more than one way writes, which the verifiers take so many of (AQ837)
         };
 
         // How a call, or what one uses up, is taken.
@@ -248,12 +248,13 @@ namespace pyco_script
                 const bool paid = row.inlined != 0;
                 const uint32_t rows = calls->rows.data[row.immediate];
                 PYCO_SCRIPT_ASSERT(!paid || rows != 0, "a body's call is one of a function that is taken (T22)");
-                if (!paid && (!_is_small(program, calls, limits, row.immediate, rows) || rows > share->rows || calls->bytes.data[row.immediate] > share->bytes))
+                if (!paid && (!_is_small(program, calls, limits, row.immediate, rows) || rows > share->rows || calls->bytes.data[row.immediate] > share->bytes || program->functions.data[row.immediate].ways > share->ways))
                 {
                     continue;
                 }
                 share->rows -= paid ? 0 : rows;
                 share->bytes -= paid ? 0 : calls->bytes.data[row.immediate];
+                share->ways -= paid ? 0 : program->functions.data[row.immediate].ways;
                 taken->data[instruction] = _TAKEN;
                 (*count)++;
             }
@@ -324,6 +325,7 @@ namespace pyco_script
                 const function_t &callee = program->functions.data[row.immediate];
                 uint64_t rows = calls->applies.data[row.immediate];
                 uint64_t bytes = calls->bytes.data[row.immediate];
+                uint64_t ways = callee.ways;
                 bool known = true;
                 for (uint32_t slot = 0; slot < callee.slots.count && known; slot++)
                 {
@@ -344,14 +346,16 @@ namespace pyco_script
                         const uint32_t made = function.instructions.data[_given_as(function, *given, row, parameter)].immediate;
                         rows += calls->rows.data[made] - 1;
                         bytes += calls->bytes.data[made];
+                        ways += program->functions.data[made].ways;
                     }
                 }
-                if (!known || rows > share->rows || bytes > share->bytes)
+                if (!known || rows > share->rows || bytes > share->bytes || ways > share->ways)
                 {
                     continue;
                 }
                 share->rows -= rows;
                 share->bytes -= bytes;
+                share->ways -= static_cast<uint32_t>(ways);
                 taken->data[instruction] = _TAKEN;
                 (*count)++;
                 for (uint32_t slot = 0; slot < callee.slots.count; slot++)
@@ -403,7 +407,7 @@ namespace pyco_script
             core::array_t<uint32_t> ends;   // its last part
             core::array_t<access_t> slots;  // each callee's slot's place in the function: a slot, and the path to it
             uint32_t block;                 // in the making
-            uint32_t ways;                  // the slots that more than one way writes, which the verifiers take 64 of (T18)
+            _share_t *share;                // of whose `ways` the calls taken have theirs already
         };
 
         static void _destroy(_body_t *made)
@@ -576,7 +580,7 @@ namespace pyco_script
 
         // The call at `call` made its callee's blocks: the block it stands in ends in the count of it and a jump into
         // them, and the block after them goes on, its parameters the call's results.
-        static bool _take(_body_t *made, const program_t *program, const calls_t *calls, const instruction_t &call)
+        static bool _take(_body_t *made, const program_t *program, const instruction_t &call)
         {
             function_t *body = &made->body;
             const function_t *callee = &program->functions.data[call.immediate];
@@ -601,15 +605,14 @@ namespace pyco_script
             enters.edge_count = 1;
             enters.immediate = 0;
             kept = kept && core::push(&body->instructions, counted);
-            // A result that is a slot is written by each way that the body returns on, and more than 64 such slots a
-            // function the verifiers don't take: one past them is written once before the ways part.
-            made->ways += calls->ways.data[call.immediate];
+            // A result that is a slot is written by each way that the body returns on: one past what the function may
+            // have of them still is written once before the ways part.
             const uint32_t past = call.first_access + call.access_count - (captures_slot(callee) != 0 ? 1 : 0);
             for (uint32_t access = taken.first_result; access < past && taken.region != region && kept; access++)
             {
-                if (made->ways < SLOTS_BY_WAYS)
+                if (made->share->ways > 0)
                 {
-                    made->ways++;
+                    made->share->ways--;
                     continue;
                 }
                 instruction_t zeroes = counted;
@@ -640,7 +643,7 @@ namespace pyco_script
         }
 
         // The blocks of the function, each in as many parts as it has calls taken and one more.
-        static bool _make_blocks(_body_t *made, const program_t *program, const calls_t *calls, const core::array_t<uint8_t> &taken)
+        static bool _make_blocks(_body_t *made, const program_t *program, const core::array_t<uint8_t> &taken)
         {
             const function_t *old = made->old;
             bool kept = true;
@@ -652,7 +655,7 @@ namespace pyco_script
                 for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count && kept; instruction++)
                 {
                     const instruction_t &held = old->instructions.data[instruction];
-                    kept = taken.data[instruction] == _USED_UP || (taken.data[instruction] == _TAKEN ? _take(made, program, calls, held) : _push_row(made, old, held, nullptr));
+                    kept = taken.data[instruction] == _USED_UP || (taken.data[instruction] == _TAKEN ? _take(made, program, held) : _push_row(made, old, held, nullptr));
                 }
                 if (kept)
                 {
@@ -707,12 +710,12 @@ namespace pyco_script
             }
         }
 
-        static bool _make(_body_t *made, const program_t *program, const calls_t *calls, const core::array_t<uint8_t> &taken)
+        static bool _make(_body_t *made, const program_t *program, const core::array_t<uint8_t> &taken)
         {
             const function_t *old = made->old;
             function_t *body = &made->body;
             bool kept = _copied(&body->values, old->values) && _copied(&body->slots, old->slots) && _copied(&body->regions, old->regions) && (old->inlined.count > 0 ? _copied(&body->inlined, old->inlined) : core::push(&body->inlined, inlined_t{})) &&
-                        _place_blocks(made, program, taken) && _make_blocks(made, program, calls, taken);
+                        _place_blocks(made, program, taken) && _make_blocks(made, program, taken);
             for (uint32_t region = 0; region < old->regions.count && kept; region++)
             {
                 // A loop begins where its header does, and a selection where its header chooses, its last part.
@@ -734,14 +737,14 @@ namespace pyco_script
         }
 
         // The function made anew with the calls marked taken in it.
-        static bool _take_marked(program_t *program, uint32_t function, calls_t *calls, const _given_functions_t *given, const core::array_t<uint8_t> &taken)
+        static bool _take_marked(program_t *program, uint32_t function, const _given_functions_t *given, const core::array_t<uint8_t> &taken, _share_t *share)
         {
             const allocator_t *allocator = program->allocator;
             function_t *row = &program->functions.data[function];
-            _body_t made = {.old = row, .given = given, .body = *row, .starts = {.allocator = allocator}, .ends = {.allocator = allocator}, .slots = {.allocator = allocator}, .block = 0, .ways = calls->ways.data[function]};
+            _body_t made = {.old = row, .given = given, .body = *row, .starts = {.allocator = allocator}, .ends = {.allocator = allocator}, .slots = {.allocator = allocator}, .block = 0, .share = share};
             _empty_body(&made.body, allocator, row->_constants.seed);
-            const bool kept = _make(&made, program, calls, taken);
-            calls->ways.data[function] = made.ways;
+            const bool kept = _make(&made, program, taken);
+            made.body.ways = SLOTS_BY_WAYS - share->ways;
             if (kept)
             {
                 const function_t old = *row;
@@ -759,7 +762,7 @@ namespace pyco_script
             core::array_t<uint8_t> taken = {.allocator = allocator};
             _given_functions_t given = {.maker = {.allocator = allocator}, .uses = {.allocator = allocator}};
             const uint64_t grown = uint64_t{row.instructions.count} * limits.growth;
-            _share_t share = {.rows = grown > limits.least_growth ? grown : limits.least_growth, .bytes = calls->cyclic.data[function] != 0 ? limits.cyclic_bytes : limits.caller_bytes};
+            _share_t share = {.rows = grown > limits.least_growth ? grown : limits.least_growth, .bytes = calls->cyclic.data[function] != 0 ? limits.cyclic_bytes : limits.caller_bytes, .ways = SLOTS_BY_WAYS - row.ways};
             *changed = false;
             uint32_t count = 0;
             // One without a source has no place to tell a trap's of (Q3). What is given goes first, since its calls
@@ -768,13 +771,13 @@ namespace pyco_script
             if (kept && count > 0)
             {
                 *changed = true;
-                kept = _take_marked(program, function, calls, &given, taken);
+                kept = _take_marked(program, function, &given, taken, &share);
             }
             kept = kept && (row.no_source || _choose(program, calls, limits, function, &share, &taken, &count));
             if (kept && count > 0)
             {
                 *changed = true;
-                kept = _take_marked(program, function, calls, nullptr, taken);
+                kept = _take_marked(program, function, nullptr, taken, &share);
             }
             _destroy(&given);
             core::destroy(&taken);

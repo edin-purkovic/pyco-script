@@ -220,3 +220,70 @@ void a_function_past_a_limit_takes_the_fullest_form_that_fits(test::context_t *c
     destroy(&built);
     core::destroy(&text.bytes);
 }
+
+// `kept`, whose body is `counts[kind]` lines of each kind of call, every line's constants its own: one of a function
+// that keeps what a function of two ways gave it (`held`), one of that function itself, whose result is `kept`'s own
+// slot (`chosen`), and one that is given `held` to call twice (`twice`).
+static bool _write_by_ways(core::string_builder_t *text, const uint32_t *counts)
+{
+    static const char *const LINES[] = {"held(v, w, yes, t ^ ", "int(chosen(v, w, t > 0)[t & 3]) + ", "twice(v, w, yes, held) ^ "};
+    bool written = core::append(text, core::text("chosen :: function(v [4]int8, w [4]int8, yes bool) [4]int8 {\n    if yes {\n        return v\n    }\n    return w\n}\n\nheld :: function(v [4]int8, w [4]int8, yes bool, n int) int {\n"
+                                                 "    p := chosen(v, w, yes)\n    return int(p[n & 3])\n}\n\ntwice :: function(v [4]int8, w [4]int8, yes bool, step function([4]int8, [4]int8, bool, int) int) int {\n"
+                                                 "    return step(v, w, yes, 1) ^ step(w, v, yes, 2)\n}\n\nkept :: function(v [4]int8, w [4]int8, yes bool, n int) int {\n    t := n\n"));
+    for (uint32_t kind = 0; kind < 3; kind++)
+    {
+        for (uint32_t line = 0; line < counts[kind] && written; line++)
+        {
+            // Rows of its own around each call, so the caller's share of rows takes every one.
+            written = core::append(text, core::text("    t = wrapping_mul(wrapping_add(t ^ (t >> 3), ")) && core::append(text, core::text(LINES[kind])) && core::append_unsigned(text, line + 3) && core::append(text, core::text(kind == 0 ? ")), " : "), ")) &&
+                      core::append_unsigned(text, 2 * line + 3) && core::append(text, core::text(")\n    t = wrapping_mul(t ^ (t >> 2), ")) && core::append_unsigned(text, 2 * line + 7) && core::append(text, core::text(")\n"));
+        }
+    }
+    return written && core::append(text, core::text("    return t\n}\n\nfirst :: function() [4]int8 {\n    return [3, 5, -7, 11]\n}\n\nsecond :: function() [4]int8 {\n    return [-2, 9, 4, -1]\n}\n\nmain :: function() int {\n    return kept(first(), second(), true, 9) ^ kept(second(), first(), false, 6)\n}\n")) && core::append_byte(text, '\0');
+}
+
+void slots_that_ways_write_are_a_callers_share(test::context_t *context)
+{
+    // AQ837: both verifiers take 64 slots of a function that more than one way writes with no write before them. Those
+    // of a function that is taken are its caller's from then on, so a call past the caller's share stands, and what is
+    // left of it goes to the results of the calls taken, each past it zeroed first. Every program compiles and runs as
+    // the IR does; of the first kind 64 are taken and the rest stand.
+    struct shared_t
+    {
+        uint32_t counts[3];
+        uint32_t left; // of `kept`'s calls, or UINT32_MAX for some
+    };
+    static const shared_t SHARED[] = {{{64, 0, 0}, 0}, {{65, 0, 0}, 1}, {{100, 0, 0}, 36}, {{0, 100, 0}, 0}, {{40, 40, 0}, 0}, {{70, 20, 0}, UINT32_MAX}, {{0, 0, 32}, 0}, {{0, 0, 33}, UINT32_MAX}, {{10, 30, 30}, UINT32_MAX}};
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (const shared_t &shared : SHARED)
+    {
+        core::clear(&text);
+        PYCO_SCRIPT_REQUIRE(context, _write_by_ways(&text, shared.counts));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, "slots that ways write"));
+        built_program_t built = {};
+        build_text(context->allocator, text.bytes.data, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated);
+        const bytecode::function_t kept = _function_of(bytecode::program(&program), "kept");
+        uint32_t left = 0;
+        for (uint32_t at = 0; at < kept.code.count;)
+        {
+            bytecode::instruction_t row = {};
+            uint32_t words = 0;
+            PYCO_SCRIPT_REQUIRE(context, bytecode::decode(kept.code.data, kept.code.count, at, &row, &words));
+            left += row.opcode == bytecode::opcode_t::call || row.opcode == bytecode::opcode_t::call_function ? 1 : 0;
+            at += words;
+        }
+        if (shared.left == UINT32_MAX ? left == 0 : left != shared.left)
+        {
+            printf("%u, %u and %u calls: %u left\n", shared.counts[0], shared.counts[1], shared.counts[2], left);
+        }
+        PYCO_SCRIPT_CHECK(context, shared.left == UINT32_MAX ? left > 0 : left == shared.left);
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+    core::destroy(&text.bytes);
+}

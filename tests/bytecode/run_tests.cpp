@@ -71,6 +71,7 @@ static const test::case_t CASES[] = {
     {"a_slot_let_go_of_is_a_counted_one_whole", a_slot_let_go_of_is_a_counted_one_whole},
     {"a_narrow_row_is_of_the_type_it_names", a_narrow_row_is_of_the_type_it_names},
     {"a_round_goes_back_to_a_step", a_round_goes_back_to_a_step},
+    {"a_value_that_two_types_hold_is_read_as_either", a_value_that_two_types_hold_is_read_as_either},
     {"a_round_over_an_array_takes_by_the_row_after_its_step", a_round_over_an_array_takes_by_the_row_after_its_step},
     {"a_constants_element_pins_nothing", a_constants_element_pins_nothing},
     {"an_elements_holder_is_written", an_elements_holder_is_written},

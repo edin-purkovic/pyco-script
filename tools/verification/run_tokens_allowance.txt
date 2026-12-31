@@ -1,29 +1,26 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-04-1 (plans/008-speed 04 U8, U9): a call of the host's, what a line of C++'s types asks of it, what it gives and
-# what is held of that
-cut 008-04-1
-<namespace>
-IS_NUMBER
-NAMED
-_result_place
-_results_hold
-arguments_of
-arguments_t
-between_t
-call_host
-count
-give_record
-give_scalar
-give_string
-given_t
-held_t
-host_callee_t
-own
-result_place
-results_of
-sized_t
-taken_t
-type
-value
-word_of
+# 008-04-2 (plans/008-speed 04 U11): what a handler no longer asks of a type, a register or an array at every run
+cut 008-04-2
+_binary
+_element_at
+_execute
+_is_float
+_is_int
+_is_own
+_is_uint32
+_load_element_of
+_load_field
+_load_int
+_load_unsigned
+_own_array
+_pop_element
+_push_element
+_push_shared
+_store_element
+_store_element_of
+_store_field
+_store_shared
+_unique
+multiply
+scalar_t

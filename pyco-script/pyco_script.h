@@ -101,9 +101,10 @@ namespace pyco_script
         float64,
     };
 
-    // A value's own member of its type.
+    // A value's own member of its type. The widest is the first, so one made from `{}` is 0 in every byte.
     union scalar_t
     {
+        uint64_t uint64;
         bool boolean;
         int8_t int8;
         int16_t int16;
@@ -112,7 +113,6 @@ namespace pyco_script
         uint8_t uint8;
         uint16_t uint16;
         uint32_t uint32;
-        uint64_t uint64;
         float32_t float32;
         float64_t float64;
     };

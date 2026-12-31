@@ -2,4 +2,4 @@
 # had, and the digest of what the header declared then, which tests/c/names.py works out and holds to the last line.
 # Until a version of Pyco Script is released the last line's digest is written anew with each change. From the first
 # release on a line stays as it is, and a change of the header has a number and a line of its own.
-1 dd43b427fddfa5ff740e9cf1e121b78d
+1 cfa8783e4d49c01d1c53ab8653b89ab1

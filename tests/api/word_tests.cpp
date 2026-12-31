@@ -1,7 +1,7 @@
 // tests/api/word_tests.cpp - what a host's function takes and gives a word at a time (plans/008-speed 04 U8, U9): every
 // number, enum and handle by C++'s own types and by hand, its bytes a register's lowest and the register widened by its
-// type; a struct as small as a handle beside one; what a value given back is held to; and a type that a name alone
-// says, held to its size at each call.
+// type; each written to memory and read back by every row that does; a struct as small as a handle beside one; what a
+// value given back is held to; and a type that a name alone says, held to its size at each call.
 
 #include "cases.h"
 
@@ -335,6 +335,90 @@ void every_number_comes_and_goes_as_it_is(test::context_t *context)
     _hold_edges<uint16_t>(context, "uint16", "uint64");
     _hold_edges<uint32_t>(context, "uint32", "uint64");
     _hold_edges<uint64_t>(context, "uint64", "uint64");
+}
+
+static const char MEMORY[] = R"(import scene
+
+holder :: struct { before uint8, value @, after uint8 }
+several :: enum { nothing, one(value @, after uint8) }
+
+widened :: function(x @) ~ { return # }
+
+held_in :: function(&holds holder, turns int) @ {
+    value := scene.made(0)
+    for _ in 0 ..< turns { value = holds.value }
+    return value
+}
+
+put_in :: function(&mutable holds holder, value @, turns int) {
+    for _ in 0 ..< turns { holds.value = value }
+}
+
+export run :: function() int {
+    items := []@{}
+    grid := [7]@{}
+    holds := holder { .before = uint8(7), .after = uint8(9) }
+    for which in 0 ..< 6 {
+        given := scene.made(which)
+        wide := scene.wide(which)
+        items.push(given)
+        grid[which] = given
+        holds.value = given
+        if widened(holds.value) != wide || holds.before != uint8(7) || holds.after != uint8(9) { return which * 10 + 1 }
+        put_in(&mutable holds, scene.made(5 - which), 2)
+        if widened(held_in(holds, 2)) != scene.wide(5 - which) || holds.before != uint8(7) || holds.after != uint8(9) { return which * 10 + 2 }
+        kept := several.one(given, uint8(5))
+        match kept {
+            .one(value, after) => { if widened(value) != wide || after != uint8(5) { return which * 10 + 3 } }
+            .nothing => { return 4 }
+        }
+    }
+    items[2] = scene.made(3)
+    grid[2] = scene.made(3)
+    shared := items
+    items[4] = scene.made(1)
+    for which in 0 ..< 6 {
+        from := if which == 2 then 3 else which
+        if widened(shared[which]) != scene.wide(from) || widened(grid[which]) != scene.wide(from) { return which * 10 + 5 }
+        if widened(items[which]) != scene.wide(if which == 4 then 1 else from) { return which * 10 + 6 }
+    }
+    for value in shared { items.push(value) }
+    for which in 0 ..< 6 {
+        if widened(items.pop()) != scene.wide(if which == 3 then 3 else 5 - which) { return which * 10 + 7 }
+    }
+    return if items.length() == 6 && shared.length() == 6 then 0 else 8
+}
+)";
+
+template <typename type, typename wide> static void _hold_in_memory(test::context_t *context, const char *name, const char *wide_name, const char *widens)
+{
+    host_t *host = create_host(context->allocator);
+    const module_t scene = add_module(host, "scene");
+    PYCO_SCRIPT_CHECK(context, add_function(scene, "made", _made<type>) && add_function(scene, "wide", _widened<type, wide>));
+    char text[4096] = {};
+    _write_text(text, sizeof(text), MEMORY, name, wide_name, widens);
+    int32_t gives = 0;
+    const call_status_t status = _runs(context, host, text, &gives);
+    if (status != call_status_t::returned || gives != 0)
+    {
+        printf("%s in memory: ended %u, %d\n", name, static_cast<uint32_t>(status), gives); // the value's number, then where it lay
+    }
+    PYCO_SCRIPT_CHECK(context, status == call_status_t::returned && gives == 0);
+}
+
+void every_number_lies_in_memory_as_it_is(test::context_t *context)
+{
+    _hold_in_memory<bool, int64_t>(context, "bool", "int64", "if x then int64(1) else int64(0)");
+    _hold_in_memory<int8_t, int64_t>(context, "int8", "int64", "int64(x)");
+    _hold_in_memory<int16_t, int64_t>(context, "int16", "int64", "int64(x)");
+    _hold_in_memory<int32_t, int64_t>(context, "int", "int64", "int64(x)");
+    _hold_in_memory<int64_t, int64_t>(context, "int64", "int64", "x");
+    _hold_in_memory<uint8_t, uint64_t>(context, "uint8", "uint64", "uint64(x)");
+    _hold_in_memory<uint16_t, uint64_t>(context, "uint16", "uint64", "uint64(x)");
+    _hold_in_memory<uint32_t, uint64_t>(context, "uint32", "uint64", "uint64(x)");
+    _hold_in_memory<uint64_t, uint64_t>(context, "uint64", "uint64", "x");
+    _hold_in_memory<float32_t, uint32_t>(context, "float", "uint32", "bit_cast[uint32](x)");
+    _hold_in_memory<float64_t, uint64_t>(context, "float64", "uint64", "bit_cast[uint64](x)");
 }
 
 // ---- structs and handles --------------------------------------------------------------------------------------------

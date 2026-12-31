@@ -440,6 +440,19 @@ namespace pyco_script
         {
             using enum core::operation_t;
             using T = _type_of<K>;
+            if constexpr (K == core::scalar_kind_t::int32 && (E == add || E == subtract || E == multiply))
+            {
+                // A register holds an int32 as its 64 bits (R1's 9), in which the exact result fits.
+                const int64_t one = static_cast<int64_t>(first_bits);
+                const int64_t other = static_cast<int64_t>(second_bits);
+                const int64_t exact = E == add ? one + other : E == subtract ? one - other : one * other;
+                if (exact != static_cast<int32_t>(exact))
+                {
+                    return core::scalar_trap_t::integer_overflow;
+                }
+                *result = static_cast<uint64_t>(exact);
+                return core::scalar_trap_t::none;
+            }
             T first = core::from_bits<T>(first_bits);
             T second = core::from_bits<T>(second_bits);
             if constexpr (_is_comparison(E))
@@ -1145,10 +1158,49 @@ namespace pyco_script
 
         // ---- memory (plans/005-data 01 R4, R8, R17) -----------------------------------------------------------------
 
+        // An `int`, a `float` or a uint32, what most fields and elements are: a row that reads or writes one asks for
+        // the three, in this order, before any other type (plans/008-speed 04 U11).
+        static inline bool _is_int(uint8_t type)
+        {
+            return type == static_cast<uint8_t>(bytecode::type_t::int32);
+        }
+
+        static inline bool _is_float(uint8_t type)
+        {
+            return type == static_cast<uint8_t>(bytecode::type_t::float32);
+        }
+
+        static inline bool _is_uint32(uint8_t type)
+        {
+            return type == static_cast<uint8_t>(bytecode::type_t::uint32);
+        }
+
+        static inline uint64_t _load_int(const uint8_t *at)
+        {
+            int32_t value = 0;
+            memcpy(&value, at, sizeof(value));
+            return static_cast<uint64_t>(static_cast<int64_t>(value));
+        }
+
+        static inline uint64_t _load_unsigned(const uint8_t *at)
+        {
+            uint32_t value = 0;
+            memcpy(&value, at, sizeof(value));
+            return value;
+        }
+
         // A field's bits, read at `at` as its type, which the verifier holds to the field's (R17), into the canonical
         // bits a register of the type holds: a signed type's sign-extended, the rest zero-extended.
-        static inline uint64_t _load_field(const uint8_t *at, uint8_t type)
+        static PYCO_SCRIPT_INLINE uint64_t _load_field(const uint8_t *at, uint8_t type)
         {
+            if (_is_int(type)) [[likely]]
+            {
+                return _load_int(at);
+            }
+            if (_is_float(type) || _is_uint32(type)) [[likely]]
+            {
+                return _load_unsigned(at);
+            }
             switch (static_cast<bytecode::type_t>(type))
             {
             case bytecode::type_t::boolean:
@@ -1195,8 +1247,13 @@ namespace pyco_script
         // A register's canonical bits written to a field of its type: the type's width of them, the low bytes first on
         // every target M3 builds (D18). By its width and not by a copy of so many bytes, which is a call: a handler
         // that stores one calls nothing for it.
-        static inline void _store_field(uint8_t *at, uint8_t type, uint64_t bits)
+        static PYCO_SCRIPT_INLINE void _store_field(uint8_t *at, uint8_t type, uint64_t bits)
         {
+            if (_is_int(type) || _is_float(type) || _is_uint32(type)) [[likely]]
+            {
+                memcpy(at, &bits, 4);
+                return;
+            }
             switch (bytecode::scalar_shift(static_cast<bytecode::type_t>(type)))
             {
             case 0:
@@ -1219,6 +1276,30 @@ namespace pyco_script
         static inline byte_t *_element_at(byte_t *elements, uint64_t index, uint8_t type)
         {
             return elements + (index << bytecode::scalar_shift(static_cast<bytecode::type_t>(type)));
+        }
+
+        // An element of scalars of `type`, read and written as a field is.
+        static inline uint64_t _load_element_of(const uint8_t *elements, uint64_t index, uint8_t type)
+        {
+            if (_is_int(type)) [[likely]]
+            {
+                return _load_int(elements + index * sizeof(int32_t));
+            }
+            if (_is_float(type) || _is_uint32(type)) [[likely]]
+            {
+                return _load_unsigned(elements + index * sizeof(uint32_t));
+            }
+            return _load_field(_element_at(elements, index, type), type);
+        }
+
+        static inline void _store_element_of(uint8_t *elements, uint64_t index, uint8_t type, uint64_t bits)
+        {
+            if (_is_int(type) || _is_float(type) || _is_uint32(type)) [[likely]]
+            {
+                memcpy(elements + index * sizeof(int32_t), &bits, 4);
+                return;
+            }
+            _store_field(_element_at(elements, index, type), type, bits);
         }
 
         // Whether two scalar fields of `type` are equal: a float's by IEEE, -0.0 equal to 0.0 and a NaN to nothing
@@ -2778,6 +2859,29 @@ namespace pyco_script
             return made;
         }
 
+        static bytecode::array_header_t *_unique(const context_t *context, uint8_t *slot, uint32_t element, uint64_t room, bool exact = false);
+
+        // Whether the array is the slot's own, which one value alone holds and no other's block is around.
+        static PYCO_SCRIPT_INLINE bool _is_own(const bytecode::array_header_t *header)
+        {
+            return _held_alone(&header->count) && header->owner == nullptr;
+        }
+
+        // `_unique` for a row of one element, which asks in its own line whether the array is its own already, and has
+        // the room where it `grows`: it mostly is, and nothing is called then. `room` is its length, or one more where
+        // it grows, so one that doesn't has it.
+        template <bool grows>
+        static PYCO_SCRIPT_INLINE bytecode::array_header_t *_own_array(const context_t *context, uint8_t *slot, uint32_t element, uint64_t room)
+        {
+            const uint64_t word = _word_at(slot);
+            bytecode::array_header_t *header = word == 0 ? nullptr : _array(word);
+            if (header != nullptr && _is_own(header) && (!grows || header->capacity >= room)) [[likely]]
+            {
+                return header;
+            }
+            return _unique(context, slot, element, room);
+        }
+
         // The most elements of `stride` bytes an array holds, by R1's bounds on its length and its bytes.
         static uint64_t _most_elements(uint64_t stride)
         {
@@ -2792,7 +2896,7 @@ namespace pyco_script
         // slot then as it was. The caller has decided its own traps first (R16). A room past R1's bound is refused
         // before any growth is reckoned, so `reserve`'s count of up to 2^64 - 1 never overflows the doubling
         // (005/06-2c).
-        static bytecode::array_header_t *_unique(const context_t *context, uint8_t *slot, uint32_t element, uint64_t room, bool exact = false)
+        static bytecode::array_header_t *_unique(const context_t *context, uint8_t *slot, uint32_t element, uint64_t room, bool exact)
         {
             if (room > bytecode::ARRAY_LENGTH_MAXIMUM)
             {
@@ -4039,7 +4143,7 @@ namespace pyco_script
             PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, length) + bytecode::record_layout(context->program, record).size, CHARGES.byte) +
                                               steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, length), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
-            bytecode::array_header_t *header = _unique(context, slot, bytecode::RECORD_BASE + record, length);
+            bytecode::array_header_t *header = _own_array<false>(context, slot, bytecode::RECORD_BASE + record, length);
             if (header == nullptr)
             {
                 return bytecode::trap_t::out_of_memory;
@@ -4056,13 +4160,44 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
+        // A scalar stored at an index under its length, and one pushed, where the array isn't the slot's own yet or has
+        // no room: made so first.
+        PYCO_SCRIPT_NOINLINE static bytecode::trap_t _store_shared(const context_t *context, uint8_t *slot, uint64_t index, uint8_t type, uint64_t bits)
+        {
+            const uint32_t length = _array_length(_word_at(slot));
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, type, length), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, length), CHARGES.element), bytecode::trap_t::budget_exhausted)
+            bytecode::array_header_t *header = _unique(context, slot, type, length);
+            if (header == nullptr)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            PYCO_SCRIPT_VM_FAR_ELEMENT(header, bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(header->elements, index, type))
+            _store_element_of(header->elements, index, type, bits);
+            return bytecode::trap_t::none;
+        }
+
+        PYCO_SCRIPT_NOINLINE static bytecode::trap_t _push_shared(const context_t *context, uint8_t *slot, uint8_t type, uint64_t bits)
+        {
+            const uint64_t room = uint64_t{_array_length(_word_at(slot))} + 1;
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, type, room), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, room), CHARGES.element), bytecode::trap_t::budget_exhausted)
+            bytecode::array_header_t *header = _unique(context, slot, type, room);
+            if (header == nullptr)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            PYCO_SCRIPT_ASSERT(header->length < header->capacity, "an element pushed into the array's own room (08/04 U11)");
+            _store_element_of(header->elements, uint64_t{header->length}, type, bits);
+            header->length++;
+            return bytecode::trap_t::none;
+        }
+
         PYCO_SCRIPT_NOINLINE static bytecode::trap_t _push_element(const context_t *context, uint8_t *slot, const uint8_t *from, uint32_t record)
         {
             uint32_t length = _array_length(_word_at(slot));
             PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1) + bytecode::record_layout(context->program, record).size, CHARGES.byte) +
                                               steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
-            bytecode::array_header_t *header = _unique(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1);
+            bytecode::array_header_t *header = _own_array<true>(context, slot, bytecode::RECORD_BASE + record, uint64_t{length} + 1);
             if (header == nullptr)
             {
                 return bytecode::trap_t::out_of_memory;
@@ -4089,7 +4224,7 @@ namespace pyco_script
             PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, slot, bytecode::RECORD_BASE + record, length) + bytecode::record_layout(context->program, record).size, CHARGES.byte) +
                                               steps_of(_charge_unique_counted(context, slot, bytecode::RECORD_BASE + record, length), CHARGES.element),
                                           bytecode::trap_t::budget_exhausted)
-            bytecode::array_header_t *header = _unique(context, slot, bytecode::RECORD_BASE + record, length);
+            bytecode::array_header_t *header = _own_array<false>(context, slot, bytecode::RECORD_BASE + record, length);
             if (header == nullptr)
             {
                 return bytecode::trap_t::out_of_memory;
@@ -6908,14 +7043,15 @@ namespace pyco_script
             PYCO_SCRIPT_VM_ARRIVED                                                                   \
             PYCO_SCRIPT_VM_NEXT();                                                                   \
         }                                                                                            \
-        pc = _target(pc, _WORDS<format_t::format, page_t::page>, pc[1]);                             \
+        const uint32_t *before = pc + static_cast<int32_t>(pc[1]); /* the target, less this row */   \
+        pc = before + _WORDS<format_t::format, page_t::page>;                                        \
         PYCO_SCRIPT_VM_ARRIVED                                                                       \
         if (steps < _step_limit(context)) [[likely]]                                                 \
         {                                                                                            \
             PYCO_SCRIPT_VM_PASSED(step)                                                              \
             PYCO_SCRIPT_VM_HELD                                                                      \
             steps++;                                                                                 \
-            pc += _WORDS<format_t::step, page_t::primary>;                                           \
+            pc = before + _WORDS<format_t::format, page_t::page> + _WORDS<format_t::step, page_t::primary>;\
             PYCO_SCRIPT_VM_NEXT();                                                                   \
         }                                                                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                       \
@@ -7463,50 +7599,55 @@ namespace pyco_script
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         PYCO_SCRIPT_VM_FAR_ELEMENT(_array(held), bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(_array(held)->elements, index, type)) \
-        registers[_a(word)] = _load_field(_element_at(_array(held)->elements, index, type), type); \
+        registers[_a(word)] = _load_element_of(_array(held)->elements, index, type); \
         pc += _WORDS<format_t::array_at, page_t::page>;                                                                                \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
-#define PYCO_SCRIPT_VM_BODY_array_put(format, page, result, operands, evaluation, kind, other)                                         \
+#define PYCO_SCRIPT_VM_BODY_array_put(format, page, result, operands, evaluation, kind, other)                                        \
     {                                                                                                                                 \
         _check<format_t::array_put, page_t::page, type_class_t::none>(net, pc, registers);                                            \
-        uint8_t *slot = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                                              \
-        uint64_t index = registers[_c<format_t::array_put, page_t::page>(word, pc)];                                                   \
-        uint8_t type = static_cast<uint8_t>(pc[1]);                                                                                    \
-        uint32_t length = _array_length(_word_at(slot));                                                                               \
-        if (index >= length) [[unlikely]]                                                                                             \
+        const uint64_t held = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                       \
+        const uint64_t index = registers[_c<format_t::array_put, page_t::page>(word, pc)];                                            \
+        const uint8_t type = static_cast<uint8_t>(pc[1]);                                                                             \
+        if (index >= _array_length(held)) [[unlikely]]                                                                                \
         {                                                                                                                             \
             trap = bytecode::trap_t::index_out_of_bounds;                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, length), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, length), CHARGES.element)) \
-        bytecode::array_header_t *header = _unique(context, slot, type, length);                                                       \
-        if (header == nullptr) [[unlikely]]                                                                                           \
+        if (_is_own(_array(held))) [[likely]]                                                                                         \
         {                                                                                                                             \
-            trap = bytecode::trap_t::out_of_memory;                                                                                   \
+            PYCO_SCRIPT_VM_FAR_ELEMENT(_array(held), bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(_array(held)->elements, index, type))\
+            _store_element_of(_array(held)->elements, index, type, registers[_a(word)]);                                              \
+            pc += _WORDS<format_t::array_put, page_t::page>;                                                                          \
+            PYCO_SCRIPT_VM_NEXT();                                                                                                    \
+        }                                                                                                                             \
+        trap = _store_shared(context, reinterpret_cast<uint8_t *>(registers[_b(word)]), index, type, registers[_a(word)]);            \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
+        {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        PYCO_SCRIPT_VM_FAR_ELEMENT(header, bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(header->elements, index, type)) \
-        _store_field(_element_at(header->elements, index, type), type, registers[_a(word)]); \
-        pc += _WORDS<format_t::array_put, page_t::page>;                                                                               \
+        pc += _WORDS<format_t::array_put, page_t::page>;                                                                              \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
-#define PYCO_SCRIPT_VM_BODY_array_push(format, page, result, operands, evaluation, kind, other)                                        \
+#define PYCO_SCRIPT_VM_BODY_array_push(format, page, result, operands, evaluation, kind, other)                                       \
     {                                                                                                                                 \
         _check<format_t::array_push, page_t::page, type_class_t::none>(net, pc, registers);                                           \
-        uint8_t *slot = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                              \
-        uint8_t type = _c<format_t::array_push, page_t::page>(word, pc);                                                               \
-        uint32_t length = _array_length(_word_at(slot));                                                                               \
-        PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, uint64_t{length} + 1), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, uint64_t{length} + 1), CHARGES.element)) \
-        bytecode::array_header_t *header = _unique(context, slot, type, uint64_t{length} + 1);                                         \
-        if (header == nullptr) [[unlikely]]                                                                                           \
+        const uint64_t held = _word_at(reinterpret_cast<const uint8_t *>(registers[_a(word)]));                                       \
+        const uint8_t type = _c<format_t::array_push, page_t::page>(word, pc);                                                        \
+        if (held != 0 && _is_own(_array(held)) && _array(held)->length < _array(held)->capacity) [[likely]]                           \
         {                                                                                                                             \
-            trap = bytecode::trap_t::out_of_memory;                                                                                   \
+            const uint32_t length = _array(held)->length;                                                                             \
+            _store_element_of(_array(held)->elements, uint64_t{length}, type, registers[_b(word)]);                                   \
+            _array(held)->length = length + 1;                                                                                        \
+            pc += _WORDS<format_t::array_push, page_t::page>;                                                                         \
+            PYCO_SCRIPT_VM_NEXT();                                                                                                    \
+        }                                                                                                                             \
+        trap = _push_shared(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), type, registers[_b(word)]);                    \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
+        {                                                                                                                             \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
-        _store_field(_element_at(header->elements, uint64_t{length}, type), type, registers[_b(word)]); \
-        header->length = length + 1;                                                                                                  \
-        pc += _WORDS<format_t::array_push, page_t::page>;                                                                              \
+        pc += _WORDS<format_t::array_push, page_t::page>;                                                                             \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_array_pop(format, page, result, operands, evaluation, kind, other)                                         \
@@ -7521,14 +7662,14 @@ namespace pyco_script
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_unique(context, slot, type, length), CHARGES.byte) + steps_of(_charge_unique_counted(context, slot, type, length), CHARGES.element)) \
-        bytecode::array_header_t *header = _unique(context, slot, type, length);                                                       \
+        bytecode::array_header_t *header = _own_array<false>(context, slot, type, length);                                                       \
         if (header == nullptr) [[unlikely]]                                                                                           \
         {                                                                                                                             \
             trap = bytecode::trap_t::out_of_memory;                                                                                   \
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         header->length = length - 1;                                                                                                  \
-        registers[_a(word)] = _load_field(_element_at(header->elements, uint64_t{header->length}, type), type); \
+        registers[_a(word)] = _load_element_of(header->elements, uint64_t{header->length}, type); \
         pc += _WORDS<format_t::array_pop, page_t::page>;                                                                               \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
@@ -7586,7 +7727,7 @@ namespace pyco_script
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         PYCO_SCRIPT_VM_FAR(reinterpret_cast<const uint8_t *>(registers[_b(word)]), uint64_t{bytecode::fixed_shape(context->program, pc[1] >> 8).length} * bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]), index, type)) \
-        registers[_a(word)] = _load_field(_element_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]), index, type), type); \
+        registers[_a(word)] = _load_element_of(reinterpret_cast<const uint8_t *>(registers[_b(word)]), index, type); \
         pc += _WORDS<format_t::fixed_at, page_t::page>;                                                                                \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
@@ -7601,7 +7742,7 @@ namespace pyco_script
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         PYCO_SCRIPT_VM_FAR(reinterpret_cast<const uint8_t *>(registers[_b(word)]), uint64_t{bytecode::fixed_shape(context->program, pc[1] >> 8).length} * bytecode::scalar_size(static_cast<bytecode::type_t>(type)), _element_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]), index, type)) \
-        _store_field(_element_at(reinterpret_cast<uint8_t *>(registers[_b(word)]), index, type), type, registers[_a(word)]); \
+        _store_element_of(reinterpret_cast<uint8_t *>(registers[_b(word)]), index, type, registers[_a(word)]); \
         pc += _WORDS<format_t::fixed_put, page_t::page>;                                                                               \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
@@ -7630,6 +7771,21 @@ namespace pyco_script
             }                                                                                                                         \
             pc += _WORDS<format_t::element_at, page_t::page>;                                                                         \
             PYCO_SCRIPT_VM_NEXT();                                                                                                    \
+        }                                                                                                                             \
+        if constexpr (row_opcode == opcode_t::array_element_mutable)                                                                  \
+        {                                                                                                                             \
+            /* Of an array that is its own already, as it mostly is, found so here, where nothing is called. */                       \
+            const uint64_t held = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                   \
+            const uint64_t index = registers[_c<format_t::element_at, page_t::page>(word, pc)];                                       \
+            if (index < _array_length(held) && _is_own(_array(held))) [[likely]]        \
+            {                                                                                                                         \
+                const uint64_t size = bytecode::record_layout(context->program, pc[1] >> 8).size;                                     \
+                _refer(&_array(held)->count);                                                                                         \
+                PYCO_SCRIPT_VM_FAR_ELEMENT(_array(held), size, _array(held)->elements + index * size)                                 \
+                registers[_a(word)] = reinterpret_cast<uint64_t>(_array(held)->elements + index * size);                              \
+                pc += _WORDS<format_t::element_at, page_t::page>;                                                                     \
+                PYCO_SCRIPT_VM_NEXT();                                                                                                \
+            }                                                                                                                         \
         }                                                                                                                             \
         trap = _element_place(context, row_opcode, reinterpret_cast<uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::page>(word, pc)],     \
                               pc[1] >> 8, &registers[_a(word)]);                                                                      \

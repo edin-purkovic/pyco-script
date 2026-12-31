@@ -361,16 +361,15 @@ namespace pyco_script
             }
             else if constexpr (traits::is_signed)
             {
-                bool negative = (first < 0) != (second < 0);
-                uint64_t first_magnitude = first < 0 ? 0 - static_cast<uint64_t>(first) : static_cast<uint64_t>(first);
-                uint64_t second_magnitude = second < 0 ? 0 - static_cast<uint64_t>(second) : static_cast<uint64_t>(second);
-                uint128_t product = multiply_128(first_magnitude, second_magnitude);
-                uint64_t limit = negative ? (1ull << 63) : static_cast<uint64_t>(INT64_MAX);
-                if (product.high != 0 || product.low > limit)
+                // The two's bits multiplied, each negative one's high half taken back; the product fits where its high
+                // half is its low one's sign.
+                uint128_t product = multiply_128(static_cast<uint64_t>(first), static_cast<uint64_t>(second));
+                uint64_t high = product.high - (static_cast<uint64_t>(first >> 63) & static_cast<uint64_t>(second)) - (static_cast<uint64_t>(second >> 63) & static_cast<uint64_t>(first));
+                if (high != static_cast<uint64_t>(static_cast<int64_t>(product.low) >> 63))
                 {
                     return scalar_trap_t::integer_overflow;
                 }
-                *result = static_cast<T>(negative ? 0 - product.low : product.low);
+                *result = static_cast<T>(product.low);
                 return scalar_trap_t::none;
             }
             else if constexpr (traits::bits <= 32)

@@ -139,9 +139,11 @@ extern "C"
         PYCO_SCRIPT_VALUE_TYPE_FLOAT64
     };
 
-    // A number, a `bool`, an enum's integer or a handle's 64 bits, each by its own member.
+    // A number, a `bool`, an enum's integer or a handle's 64 bits, each by its own member. The widest is the first, so
+    // one made from `{0}` is 0 in every byte.
     typedef union PYCO_SCRIPT_MAY_ALIAS pyco_script_scalar_t
     {
+        uint64_t uint64;
         bool boolean;
         int8_t int8;
         int16_t int16;
@@ -150,7 +152,6 @@ extern "C"
         uint8_t uint8;
         uint16_t uint16;
         uint32_t uint32;
-        uint64_t uint64;
         float float32;
         double float64;
     } pyco_script_scalar_t;

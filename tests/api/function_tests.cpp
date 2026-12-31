@@ -567,6 +567,7 @@ namespace
         host_type_t others;  // `[]int64`, which another host alone was asked for
         host_trap_t foreign;
         uint32_t calls;
+        uint64_t left; // the bits set in what `argument` answered of another type, which is 0 (AQ834)
     };
 } // namespace
 
@@ -728,6 +729,18 @@ static void _where(host_call_t *call, void *)
 
 // ---- the functions that break their promise, each as `which` says ---------------------------------------------------
 
+// Leaves ones where the next call's frame has its first locals, so what that call leaves unset is seen.
+static uint64_t _stand_on_ones()
+{
+    volatile uint64_t first = ~uint64_t{0};
+    volatile uint64_t second = first;
+    volatile uint64_t third = second;
+    volatile uint64_t fourth = third;
+    volatile uint64_t fifth = fourth;
+    volatile uint64_t sixth = fifth;
+    return sixth;
+}
+
 static void _broken(host_call_t *call, void *)
 {
     int32_t which = argument(call, 0, value_type_t::int32).int32;
@@ -736,7 +749,8 @@ static void _broken(host_call_t *call, void *)
     switch (which)
     {
     case 0:
-        PYCO_SCRIPT_UNUSED(argument(call, 0, value_type_t::float32));
+        PYCO_SCRIPT_UNUSED(_stand_on_ones());
+        _kit(call)->left |= argument(call, 0, value_type_t::float32).uint64;
         break;
     case 1:
         PYCO_SCRIPT_UNUSED(argument_bytes(call, 1, 4));
@@ -760,7 +774,8 @@ static void _broken(host_call_t *call, void *)
         raise(call, _kit(call)->foreign);
         break;
     case 8:
-        PYCO_SCRIPT_UNUSED(argument(call, 9, value_type_t::int32));
+        PYCO_SCRIPT_UNUSED(_stand_on_ones());
+        _kit(call)->left |= argument(call, 9, value_type_t::int32).uint64;
         break;
     case 15:
         PYCO_SCRIPT_UNUSED(lent_bytes(call, 2, 1));
@@ -970,6 +985,7 @@ export told :: function(which int) int {
         }
         PYCO_SCRIPT_CHECK(context, right);
     }
+    PYCO_SCRIPT_CHECK(context, kit.left == 0);
     static const char *const TOLD[] = {"scene.told gave a value its type doesn't have as result 0", "scene.told gave result 1 as another type than its own"};
     function_t told = find(program, {.data = "told", .length = 4}, {.parameters = &which_type, .parameter_count = 1, .results = FOUR, .result_count = 1});
     for (uint32_t which = 0; which < 2; which++)

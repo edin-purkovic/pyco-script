@@ -74,12 +74,12 @@ add_int64 0 0 0 loops
 address_field 0 0 0 entries,nbody,particles,states
 address_of 0 0 0 batches,counted,shapes,states
 array_element 0 0 0 hosted,shapes,sorted,sorted_by,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
-array_element_mutable 1 0 0 nbody,particles,shapes  # adrp 0 since 1a6e633 (1d), better, held
+array_element_mutable 0 0 0 nbody,particles,shapes  # 008/04-2: 1 0 0 before, the same call; adrp 0 since 1a6e633 (1d), better, held
 array_load 0 0 0 arrays,sorted,totals  # 008/01-2: 1 0 0 before
 array_load_record 1 0 0 matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 5 3 1 before
 array_push 1 0 0 arrays,sorted,sorted_by,totals  # 008/01-2: 4 3 0 before
 array_push_record 1 0 0 built,matrices,nbody,particles,shapes,sorted,sorted_by,states  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 3 2 1 before
-array_store 1 0 0 arrays  # 008/01-2: 4 1 0 before
+array_store 0 0 0 arrays  # 008/04-2: 1 0 0 before, the call that asks whether the array is its own
 bit_and 0 0 0 baked,constants,hash,sorted_by
 bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles
 bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,totals,words
@@ -100,13 +100,14 @@ multiply_float32 0 0 0 batches,matrices,nbody,particles,shapes
 multiply_float64 0 0 0 mandelbrot
 multiply_int32 0 0 0 built,loops,primes,sorted,states,words
 multiply_int64 0 0 0 collatz,sorted_by
-remainder_int32 0 0 0 arrays,built,hosted,loops,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,words
+remainder_int32 0 0 0 primes,sorted_by
 remainder_int64 0 0 0 collatz
 store_frame 0 0 0 hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states  # 008/01-2: 2 1 0 before
 string_length 0 0 0 built,counted,entries
 subtract_float32 0 0 0 matrices,particles
 subtract_float64 0 0 0 mandelbrot
 subtract_immediate_int32 0 0 0 fib,sorted,states,tak
+remainder_immediate_int32 0 0 0 arrays,built,hosted,loops,matrices,nbody,particles,shapes,sorted,sorted_by,states,words  # 008/04-3: 13 instructions, 16 with the divisor in a register
 wrapping_add_int32 0 0 0 sorted_by
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative

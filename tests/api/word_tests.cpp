@@ -421,6 +421,135 @@ void every_number_lies_in_memory_as_it_is(test::context_t *context)
     _hold_in_memory<float64_t, uint64_t>(context, "float64", "uint64", "bit_cast[uint64](x)");
 }
 
+// ---- a remainder by a constant --------------------------------------------------------------------------------------
+
+// Every remainder worked out apart (plans/008-speed 04 U12), its signs and its ends among them; one by -1, which the
+// row doesn't take, and one by a 0 that no constant is.
+void a_remainder_by_a_constant_is_the_dividends(test::context_t *context)
+{
+    static const char TEXT[] =
+        "by_0 :: function(x int) int {\n"
+        "    return x % 1\n"
+        "}\n"
+        "\n"
+        "by_1 :: function(x int) int {\n"
+        "    return x % 2\n"
+        "}\n"
+        "\n"
+        "by_2 :: function(x int) int {\n"
+        "    return x % 3\n"
+        "}\n"
+        "\n"
+        "by_3 :: function(x int) int {\n"
+        "    return x % 7\n"
+        "}\n"
+        "\n"
+        "by_4 :: function(x int) int {\n"
+        "    return x % 8\n"
+        "}\n"
+        "\n"
+        "by_5 :: function(x int) int {\n"
+        "    return x % 10\n"
+        "}\n"
+        "\n"
+        "by_6 :: function(x int) int {\n"
+        "    return x % 97\n"
+        "}\n"
+        "\n"
+        "by_7 :: function(x int) int {\n"
+        "    return x % 65536\n"
+        "}\n"
+        "\n"
+        "by_8 :: function(x int) int {\n"
+        "    return x % 1000003\n"
+        "}\n"
+        "\n"
+        "by_9 :: function(x int) int {\n"
+        "    return x % 2147483647\n"
+        "}\n"
+        "\n"
+        "by_10 :: function(x int) int {\n"
+        "    return x % (-2)\n"
+        "}\n"
+        "\n"
+        "by_11 :: function(x int) int {\n"
+        "    return x % (-3)\n"
+        "}\n"
+        "\n"
+        "by_12 :: function(x int) int {\n"
+        "    return x % (-10)\n"
+        "}\n"
+        "\n"
+        "by_13 :: function(x int) int {\n"
+        "    return x % (-2147483647)\n"
+        "}\n"
+        "\n"
+        "export run :: function() int {\n"
+        "    wrong := 0\n"
+        "    xs := [0, 1, (-1), 2, 6, 7, (-7), 1000, (-1000), 2147483647, (-2147483647), -2147483647 - 1]\n"
+        "    of := [\n"
+        "        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],\n"
+        "    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],\n"
+        "    [0, (-1), (-1), (-1), (-1), (-1), (-1), (-1), (-1), (-1), (-1), (-1), (-1), (-1)],\n"
+        "    [0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 0, 2, 2, 2],\n"
+        "    [0, 0, 0, 6, 6, 6, 6, 6, 6, 6, 0, 0, 6, 6],\n"
+        "    [0, 1, 1, 0, 7, 7, 7, 7, 7, 7, 1, 1, 7, 7],\n"
+        "    [0, (-1), (-1), 0, (-7), (-7), (-7), (-7), (-7), (-7), (-1), (-1), (-7), (-7)],\n"
+        "    [0, 0, 1, 6, 0, 0, 30, 1000, 1000, 1000, 0, 1, 0, 1000],\n"
+        "    [0, 0, (-1), (-6), 0, 0, (-30), (-1000), (-1000), (-1000), 0, (-1), 0, (-1000)],\n"
+        "    [0, 1, 1, 1, 7, 7, 65, 65535, 477206, 0, 1, 1, 7, 0],\n"
+        "    [0, (-1), (-1), (-1), (-7), (-7), (-65), (-65535), (-477206), 0, (-1), (-1), (-7), 0],\n"
+        "    [0, 0, (-2), (-2), 0, (-8), (-66), 0, (-477207), (-1), 0, (-2), (-8), (-1)],\n"
+        "    ]\n"
+        "    for index in 0 ..< xs.length() {\n"
+        "        x := xs[index]\n"
+        "        if by_0(x) != of[index][0] { wrong += 1 }\n"
+        "        if by_1(x) != of[index][1] { wrong += 1 }\n"
+        "        if by_2(x) != of[index][2] { wrong += 1 }\n"
+        "        if by_3(x) != of[index][3] { wrong += 1 }\n"
+        "        if by_4(x) != of[index][4] { wrong += 1 }\n"
+        "        if by_5(x) != of[index][5] { wrong += 1 }\n"
+        "        if by_6(x) != of[index][6] { wrong += 1 }\n"
+        "        if by_7(x) != of[index][7] { wrong += 1 }\n"
+        "        if by_8(x) != of[index][8] { wrong += 1 }\n"
+        "        if by_9(x) != of[index][9] { wrong += 1 }\n"
+        "        if by_10(x) != of[index][10] { wrong += 1 }\n"
+        "        if by_11(x) != of[index][11] { wrong += 1 }\n"
+        "        if by_12(x) != of[index][12] { wrong += 1 }\n"
+        "        if by_13(x) != of[index][13] { wrong += 1 }\n"
+        "    }\n"
+        "    return wrong\n"
+        "}\n"
+        "\n"
+        "export zero :: function(x int) int {\n"
+        "    d := x - x\n"
+        "    return x % d\n"
+        "}\n"
+        "\n"
+        "export less :: function(x int) int {\n"
+        "    return x % (-1)\n"
+        "}\n";
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        program_t *program = nullptr;
+        compile_options_t options = {};
+        options.unoptimized = level == 1;
+        const compiled_t compiled = compile_text(compiler, {.data = TEXT, .length = sizeof(TEXT) - 1}, options, &program);
+        const text_t listed = diagnostics_text(compiler);
+        printf("%.*s", static_cast<int>(listed.length), listed.data);
+        PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled);
+        context_t *running = create_context({.allocator = context->allocator});
+        int32_t gives = -1;
+        PYCO_SCRIPT_CHECK(context, call(running, find_entry<int32_t()>(program, "run"), &gives) == call_status_t::returned && gives == 0);
+        PYCO_SCRIPT_CHECK(context, call(running, find_entry<int32_t(int32_t)>(program, "less"), &gives, INT32_MIN + 1) == call_status_t::returned && gives == 0);
+        PYCO_SCRIPT_CHECK(context, call(running, find_entry<int32_t(int32_t)>(program, "zero"), &gives, 5) == call_status_t::trapped && trap(running).kind == trap_kind_t::division_by_zero);
+        destroy(running);
+        destroy(program);
+        destroy(compiler);
+    }
+}
+
 // ---- structs and handles --------------------------------------------------------------------------------------------
 
 static ticket_t _ticket(int32_t number)

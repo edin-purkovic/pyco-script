@@ -990,7 +990,8 @@ namespace pyco_script
             uint64_t *written = &registers[_a(word)];
             if constexpr (F == format_t::a_type_immediate)
             {
-                *written = bytecode::extend(static_cast<bytecode::type_t>(_b(word)), pc[1]);
+                // What stands above it is the word's highest byte, over and over (plans/008-speed 04 U12).
+                *written = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(_c<F, P>(word, pc)))) << 32 | pc[1];
                 return core::scalar_trap_t::none;
             }
             else if constexpr (F == format_t::a_type_constant)
@@ -1022,6 +1023,13 @@ namespace pyco_script
             }
             else if constexpr (F == format_t::ab_immediate)
             {
+                if constexpr (E == core::operation_t::remainder)
+                {
+                    // Neither 0 nor -1 by the verifier (plans/008-speed 04 U12), so nothing is asked of it.
+                    using T = _type_of<K>;
+                    *written = core::to_bits(static_cast<T>(core::from_bits<T>(registers[_b(word)]) % core::from_bits<T>(pc[1])));
+                    return core::scalar_trap_t::none;
+                }
                 // The row's one concrete type extends its immediate, as the evaluator does.
                 return _binary<E, K>(registers[_b(word)], bytecode::extend(_type_of_class(R), pc[1]), written);
             }
@@ -1140,9 +1148,10 @@ namespace pyco_script
             return holds != UNLESS ? _target(pc, WORDS, pc[1]) : pc + WORDS;
         }
 
-        // A round's end (plans/008-speed 01 C1): `b`, an int32, or the 16 bits of `b` and `c`, sign-extended.
+        // A round's end (plans/008-speed 01 C1): `b`, an int32 as its register holds it, or the 16 bits of `b` and `c`,
+        // sign-extended.
         template <format_t F>
-        static inline int32_t _round_end(uint32_t word, const uint64_t *registers)
+        static inline int64_t _round_end(uint32_t word, const uint64_t *registers)
         {
             if constexpr (F == format_t::round_short)
             {
@@ -1152,7 +1161,7 @@ namespace pyco_script
             else
             {
                 static_assert(F == format_t::round_registers, "a round's format");
-                return static_cast<int32_t>(static_cast<uint32_t>(registers[_b(word)]));
+                return static_cast<int64_t>(registers[_b(word)]);
             }
         }
 
@@ -6194,6 +6203,7 @@ namespace pyco_script
                         bytecode::type_t type = static_cast<bytecode::type_t>(b);
                         uint64_t bits = F == format_t::a_type_immediate ? bytecode::extend(type, pc[1]) : net.constants[pc[1]];
                         PYCO_SCRIPT_ASSERT(bytecode::is_canonical(type, bits), "a load canonical for its type (08 R1's 7)");
+                        PYCO_SCRIPT_ASSERT(F != format_t::a_type_immediate || (_c<F, P>(word, pc)) == bytecode::widening(type, pc[1]), "an immediate's widening, its type's (08/04 U12)");
                     }
                 }
                 else if constexpr (F == format_t::branch_registers || F == format_t::branch_registers_unless || F == format_t::round_registers)
@@ -7028,21 +7038,23 @@ namespace pyco_script
         pc += _WORDS<format_t::step, page_t::page>;                                       \
         PYCO_SCRIPT_VM_NEXT();                                                            \
     }
-// A loop's round (plans/008-speed 01 C1): its counter one more, wrapped, and the compare with its end; where another
+// A loop's round (plans/008-speed 01 C1): its counter one more, which is past any end where it would wrap, so it is
+// narrowed only there, and the compare with its end; where another
 // begins, the `step` at the header is spent as its own row spends it, and the run goes on past it. A step that may not
 // be spent is left to that row, dispatched, so its trap, its place and its count are its own. The charging VM arrives
 // at that `step`, whose stretch counts it.
 #define PYCO_SCRIPT_VM_BODY_round_registers(format, page, result, operands, evaluation, kind, other) \
     {                                                                                                \
         _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);          \
-        const int32_t round = static_cast<int32_t>(static_cast<uint32_t>(registers[_a(word)]) + 1u); \
-        registers[_a(word)] = static_cast<uint64_t>(static_cast<int64_t>(round));                    \
+        const int64_t round = static_cast<int64_t>(registers[_a(word)]) + 1;                         \
         if (round >= _round_end<format_t::format>(word, registers)) [[unlikely]]                     \
         {                                                                                            \
+            registers[_a(word)] = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(round)));\
             pc += _WORDS<format_t::format, page_t::page>;                                            \
             PYCO_SCRIPT_VM_ARRIVED                                                                   \
             PYCO_SCRIPT_VM_NEXT();                                                                   \
         }                                                                                            \
+        registers[_a(word)] = static_cast<uint64_t>(round);                                          \
         const uint32_t *before = pc + static_cast<int32_t>(pc[1]); /* the target, less this row */   \
         pc = before + _WORDS<format_t::format, page_t::page>;                                        \
         PYCO_SCRIPT_VM_ARRIVED                                                                       \

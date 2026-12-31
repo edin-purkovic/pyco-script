@@ -68,6 +68,7 @@ static const test::case_t CASES[] = {
     {"typed_functions_take_and_give_every_value", typed_functions_take_and_give_every_value},
     {"every_number_comes_and_goes_as_it_is", every_number_comes_and_goes_as_it_is},
     {"every_number_lies_in_memory_as_it_is", every_number_lies_in_memory_as_it_is},
+    {"a_remainder_by_a_constant_is_the_dividends", a_remainder_by_a_constant_is_the_dividends},
     {"a_struct_as_small_as_a_handle_is_read_where_it_stands", a_struct_as_small_as_a_handle_is_read_where_it_stands},
     {"what_a_host_gives_is_held_to_its_type", what_a_host_gives_is_held_to_its_type},
     {"a_types_size_is_held_where_a_name_alone_says_it", a_types_size_is_held_where_a_name_alone_says_it},

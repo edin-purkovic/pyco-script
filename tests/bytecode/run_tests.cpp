@@ -14,6 +14,7 @@ static const test::case_t CASES[] = {
     {"types_and_traps_are_the_irs", types_and_traps_are_the_irs},
     {"class_rows_are_closed_on_their_sets", class_rows_are_closed_on_their_sets},
     {"every_opcode_encodes_and_decodes", every_opcode_encodes_and_decodes},
+    {"an_immediates_load_says_what_stands_above_it", an_immediates_load_says_what_stands_above_it},
     {"decoding_refuses_what_is_no_instruction", decoding_refuses_what_is_no_instruction},
     {"each_format_names_the_registers_it_reads_and_writes", each_format_names_the_registers_it_reads_and_writes},
     {"an_instruction_has_one_encoding", an_instruction_has_one_encoding},

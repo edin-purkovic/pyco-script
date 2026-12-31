@@ -604,6 +604,24 @@ static void _load_into_r0(bytecode::program_t *program)
 }
 
 // `loop`'s add an int8 row's, its immediate 200, which no int8 is: rejected before the row's read of the int32 is.
+// `loop`'s add a remainder by the two divisors that its row asks nothing of, so none may name them (plans/008-speed 04
+// U12).
+static void _remainder_of(bytecode::program_t *program, uint32_t divisor)
+{
+    _set_row(&_code(program, 0)[1], opcode_t::remainder_immediate_int32);
+    _code(program, 0)[2] = divisor;
+}
+
+static void _remainder_by_zero(bytecode::program_t *program)
+{
+    _remainder_of(program, 0);
+}
+
+static void _remainder_by_minus_one(bytecode::program_t *program)
+{
+    _remainder_of(program, UINT32_MAX);
+}
+
 static void _add_immediate_past_int8(bytecode::program_t *program)
 {
     _add_narrow(program, static_cast<uint32_t>(type_t::int8), 200);
@@ -3070,6 +3088,8 @@ static const _rule_case_t CASES[] = {
     {"a constant past the pool", bytecode::rule_t::constant_index, 1, 2, true, _constant_past_the_pool},
     {"a bool's immediate of 7", bytecode::rule_t::immediate, 1, 6, true, _bool_of_seven},
     {"an int8 add's immediate of 200", bytecode::rule_t::immediate, 0, 1, true, _add_immediate_past_int8},
+    {"a remainder by an immediate 0 (008/04)", bytecode::rule_t::immediate, 0, 1, true, _remainder_by_zero},
+    {"a remainder by an immediate -1 (008/04)", bytecode::rule_t::immediate, 0, 1, true, _remainder_by_minus_one},
     {"a row of 8 and 16 bits naming an int32 (008/01)", bytecode::rule_t::narrow_type, 0, 1, true, _narrow_row_of_int32},
     {"a row of 8 and 16 bits naming no type (008/01)", bytecode::rule_t::narrow_type, 0, 1, true, _narrow_row_of_no_type},
     {"a row of 8 and 16 bits with a bit past its type (008/01)", bytecode::rule_t::narrow_bits, 0, 1, true, _narrow_row_past_its_type},

@@ -52,6 +52,7 @@ PYCO_SCRIPT_OPCODE(subtract_immediate_int32, ab_immediate, primary, int32, int32
 PYCO_SCRIPT_OPCODE(subtract_immediate_int64, ab_immediate, primary, int64, int64, TRAP_INTEGER_OVERFLOW, subtract, int64, int64, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_immediate_uint32, ab_immediate, primary, uint32, uint32, TRAP_INTEGER_OVERFLOW, subtract, uint32, uint32, none, "a = b - the immediate, trapping when the difference does not fit")
 PYCO_SCRIPT_OPCODE(subtract_immediate_uint64, ab_immediate, primary, uint64, uint64, TRAP_INTEGER_OVERFLOW, subtract, uint64, uint64, none, "a = b - the immediate, trapping when the difference does not fit")
+PYCO_SCRIPT_OPCODE(remainder_immediate_int32, ab_immediate, primary, int32, int32, 0, remainder, int32, int32, none, "a = b % the immediate, which is neither 0 nor -1, of the dividend's sign")
 
 // Wrapping and saturating arithmetic (03's built-in functions), one opcode per type, the wrapping of 32 and 64 bits.
 // Saturating arithmetic on 8- and 16-bit integers is rare, so it is on the extended page (R3).
@@ -253,8 +254,8 @@ PYCO_SCRIPT_OPCODE(branch_false, branch_bool_unless, primary, none, boolean, 0, 
 // the compare with its end, and, where another round begins, the `step` at the loop's header, which `the offset`
 // names and the row goes past. A round refused by the budget or the interrupt traps at that `step`, as it did, so the
 // row itself raises nothing.
-PYCO_SCRIPT_OPCODE(round_less_int32, round_registers, primary, int32, int32, 0, none, none, none, none, "a = a + 1, wrapped to the type, then past the step at the offset, spending it, when a < b")
-PYCO_SCRIPT_OPCODE(round_less_int32_short, round_short, primary, int32, int32, 0, none, none, none, none, "a = a + 1, wrapped to the type, then past the step at the offset, spending it, when a < the immediate")
+PYCO_SCRIPT_OPCODE(round_less_int32, round_registers, primary, int32, int32, 0, none, none, none, none, "past the step at the offset, spending it, when a + 1 < b; a = a + 1 either way, wrapped to the type")
+PYCO_SCRIPT_OPCODE(round_less_int32_short, round_short, primary, int32, int32, 0, none, none, none, none, "past the step at the offset, spending it, when a + 1 < the immediate; a = a + 1 either way, wrapped to the type")
 
 // Conversions (03 "Conversions"). A conversion whose canonical bits are the same for every value of its source type, a
 // widening one, is no instruction (R1). The rest are typed by their target and by their source's class: a signed

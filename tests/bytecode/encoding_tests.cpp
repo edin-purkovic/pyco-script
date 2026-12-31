@@ -583,12 +583,15 @@ void an_instruction_has_one_encoding(test::context_t *context)
             uint32_t second = static_cast<uint32_t>(bits >> 32);
             a = layout.a || (strays & 1) ? a : 0;
             b = layout.b || (strays & 2) ? b : 0;
-            c = extended ? info.code : (layout.c || (strays & 4) ? c : 0);
             uint32_t unused_second = layout.words == 2 ? ~layout.second : 0;
             second = layout.words == 2 ? (second & (layout.second | ((strays & 8) ? unused_second : 0))) : second;
+            // What stands above an immediate as its type widens it: ones over a negative one of a signed type.
+            const bool negative = b >= static_cast<uint8_t>(bytecode::type_t::int8) && b <= static_cast<uint8_t>(bytecode::type_t::int64) && second >> 31 != 0;
+            const uint8_t above = opcode == opcode_t::load_immediate && negative ? 0xFF : 0;
+            c = extended ? info.code : (layout.c || (strays & 4) ? c : above);
             uint8_t code = extended ? extended_code : info.code;
             uint32_t words[2] = {static_cast<uint32_t>(code) | static_cast<uint32_t>(a) << 8 | static_cast<uint32_t>(b) << 16 | static_cast<uint32_t>(c) << 24, second};
-            bool clean = (layout.a || a == 0) && (layout.b || b == 0) && (extended || layout.c || c == 0) && (layout.words == 1 || (second & unused_second) == 0);
+            bool clean = (layout.a || a == 0) && (layout.b || b == 0) && (extended || layout.c || c == above) && (layout.words == 1 || (second & unused_second) == 0);
             instruction_t read = {};
             uint32_t length = 0;
             bool decoded = bytecode::decode(words, layout.words, 0, &read, &length);
@@ -602,6 +605,34 @@ void an_instruction_has_one_encoding(test::context_t *context)
         }
     }
     PYCO_SCRIPT_CHECK(context, held);
+}
+
+void an_immediates_load_says_what_stands_above_it(test::context_t *context)
+{
+    // plans/008-speed 04 U12: the highest byte of the first word is ones where the type widens the immediate by its
+    // sign and it is negative, else none; no instruction names it, and any other is refused.
+    using bytecode::type_t;
+    struct load_t
+    {
+        type_t type;
+        uint32_t word;
+        uint32_t above;
+    };
+    const load_t LOADS[] = {{type_t::boolean, 1, 0}, {type_t::int8, 0xFFFFFFFD, 0xFF}, {type_t::int16, 0xFFFF8000, 0xFF}, {type_t::int32, 0xFFFFFFFF, 0xFF}, {type_t::int32, 0x7FFFFFFF, 0}, {type_t::int64, 0x80000000, 0xFF},
+                            {type_t::uint8, 200, 0}, {type_t::uint32, 0xFFFFFFFF, 0}, {type_t::uint64, 0x80000000, 0}, {type_t::float32, 0xBF800000, 0}};
+    for (const load_t &load : LOADS)
+    {
+        uint32_t words[2] = {};
+        const instruction_t wrote = {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(load.type), .c = 0, .d = 0, .word = load.word};
+        instruction_t read = {};
+        uint32_t length = 0;
+        PYCO_SCRIPT_CHECK(context, bytecode::encode(wrote, words) == 2 && words[0] >> 24 == load.above && words[1] == load.word);
+        PYCO_SCRIPT_CHECK(context, bytecode::decode(words, 2, 0, &read, &length) && read.b == wrote.b && read.c == 0 && read.word == load.word);
+        words[0] ^= 0xFF000000u;
+        PYCO_SCRIPT_CHECK(context, !bytecode::decode(words, 2, 0, &read, &length));
+        words[0] ^= 0xFE000000u;
+        PYCO_SCRIPT_CHECK(context, !bytecode::decode(words, 2, 0, &read, &length));
+    }
 }
 
 void decoding_refuses_what_is_no_instruction(test::context_t *context)

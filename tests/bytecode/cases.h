@@ -243,6 +243,7 @@ void class_rows_are_closed_on_their_sets(pyco_script::test::context_t *context);
 // encoding_tests.cpp: every opcode's words, what decoding refuses, one encoding for each instruction, and each
 // format's registers.
 void every_opcode_encodes_and_decodes(pyco_script::test::context_t *context);
+void an_immediates_load_says_what_stands_above_it(pyco_script::test::context_t *context);
 void decoding_refuses_what_is_no_instruction(pyco_script::test::context_t *context);
 void an_instruction_has_one_encoding(pyco_script::test::context_t *context);
 void the_layout_is_the_librarys(pyco_script::test::context_t *context);

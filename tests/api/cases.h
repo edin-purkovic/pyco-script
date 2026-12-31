@@ -40,6 +40,7 @@ void a_value_beside_a_write_of_its_own_is_what_it_was(pyco_script::test::context
 // word_tests.cpp: what a host's function takes and gives a word at a time (plans/008-speed 04 U8, U9).
 void every_number_comes_and_goes_as_it_is(pyco_script::test::context_t *context);
 void every_number_lies_in_memory_as_it_is(pyco_script::test::context_t *context);
+void a_remainder_by_a_constant_is_the_dividends(pyco_script::test::context_t *context);
 void a_struct_as_small_as_a_handle_is_read_where_it_stands(pyco_script::test::context_t *context);
 void what_a_host_gives_is_held_to_its_type(pyco_script::test::context_t *context);
 void a_types_size_is_held_where_a_name_alone_says_it(pyco_script::test::context_t *context);

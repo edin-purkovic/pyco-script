@@ -4227,6 +4227,10 @@ namespace pyco_script
             }
             case format_t::ab_immediate:
             {
+                if (!takes_immediate(instruction.opcode, instruction.word))
+                {
+                    return _rejected(verifier, rule_t::immediate, index, at);
+                }
                 // The row's one concrete type, which extends its immediate.
                 PYCO_SCRIPT_ASSERT(info.result >= type_class_t::boolean && info.result <= type_class_t::float64, "an immediate's row has one type");
                 type_t type = static_cast<type_t>(static_cast<uint32_t>(info.result) - static_cast<uint32_t>(type_class_t::boolean));

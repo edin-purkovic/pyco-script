@@ -7797,7 +7797,7 @@ namespace pyco_script
                     {
                         const bool narrow = info.format == format_t::narrow_ab_immediate;
                         bytecode::type_t type = narrow ? static_cast<bytecode::type_t>(bytecode::narrow_type_of(instruction)) : static_cast<bytecode::type_t>(static_cast<uint32_t>(info.result) - 1);
-                        if (!_assumed(&machine, assumption_t::immediates, bytecode::is_canonical(type, narrow ? bytecode::narrow_immediate(type, instruction.word) : bytecode::extend(type, instruction.word))))
+                        if (!_assumed(&machine, assumption_t::immediates, bytecode::takes_immediate(instruction.opcode, instruction.word) && bytecode::is_canonical(type, narrow ? bytecode::narrow_immediate(type, instruction.word) : bytecode::extend(type, instruction.word))))
                         {
                             break;
                         }
@@ -7860,10 +7860,11 @@ namespace pyco_script
                 case format_t::round_registers:
                 case format_t::round_short:
                 {
-                    // A loop's round (plans/008-speed 01 C1): the counter one more, wrapped, and, below its end, read
-                    // after that write, the `step` at the target spent, where a refusal traps, and gone past.
-                    const int32_t counted = static_cast<int32_t>(static_cast<uint32_t>(registers[instruction.a]) + 1u);
-                    if (!_write(&machine, registers, shadows, instruction, static_cast<uint64_t>(static_cast<int64_t>(counted))))
+                    // A loop's round (plans/008-speed 01 C1): the counter one more, and, where that is below its end,
+                    // the `step` at the target spent, where a refusal traps, and gone past. What the counter then holds
+                    // is wrapped, which the largest int's one more, below no end, alone is (04 U12).
+                    const int64_t counted = static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(registers[instruction.a]))) + 1;
+                    if (!_write(&machine, registers, shadows, instruction, static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(counted))))))
                     {
                         break;
                     }

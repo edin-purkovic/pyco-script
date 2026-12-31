@@ -98,6 +98,10 @@ static void _check_row(_trap_check_t *check, bytecode::opcode_t opcode)
             {
                 for (uint32_t right = 0; right < count; right++)
                 {
+                    if (!bytecode::takes_immediate(opcode, static_cast<uint32_t>(first[right])))
+                    {
+                        continue;
+                    }
                     const uint64_t operands[3] = {first[left], first[right], first[right]};
                     _evaluate(check, info, types[type_index], operands, info.format == format_t::abcd ? 3 : 2);
                 }

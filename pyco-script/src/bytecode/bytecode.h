@@ -929,6 +929,20 @@ namespace pyco_script
         {
             return is_signed(type) ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(word))) : word;
         }
+        // What stands above an immediate's 32 bits as its type extends it, all ones or none: `load_immediate` holds it
+        // in its first word's highest byte (plans/008-speed 04 U12), so a run widens the value by no type. The encoder
+        // works it out and the decoder holds it to this, and no instruction names it.
+        constexpr uint8_t widening(type_t type, uint32_t word)
+        {
+            return static_cast<uint8_t>(extend(type, word) >> 56);
+        }
+
+        // Whether a row takes the immediate: a remainder's asks nothing of its divisor (plans/008-speed 04 U12), where
+        // 0 would trap, and the least value's quotient by -1 doesn't fit.
+        constexpr bool takes_immediate(opcode_t opcode, uint32_t word)
+        {
+            return opcode != opcode_t::remainder_immediate_int32 || (word != 0 && word != UINT32_MAX);
+        }
 
         // What an instruction's words hold, by its format and page, in this one place: which of the bytes `a`, `b` and
         // `c` are fields, how many words it takes, and which bits of the second word a field holds. Every other bit is
@@ -2732,8 +2746,8 @@ namespace pyco_script
 
         // A fixed array record's shape, as the run reads it at every element (005/06-2b-b, AQ187, as R27 (A) gave a
         // call its record): its length, its element's type word and its element's size; for any other record, an
-        // element of UINT32_MAX.
-        struct fixed_shape_t
+        // element of UINT32_MAX. In sixteen bytes, so each row finds its own by a shift (plans/008-speed 04 U12).
+        struct alignas(16) fixed_shape_t
         {
             uint32_t length;
             uint32_t element;

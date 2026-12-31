@@ -276,9 +276,10 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(info.format != format_t::extended, "an instruction is of a row, never of `extended` itself");
             _fields_t fields = _fields(info.format, info.page);
             bool extended = info.page == page_t::extended;
-            // An extended row is `extended`, its code in `c`.
+            // An extended row is `extended`, its code in `c`; an immediate's load holds its widening there.
             uint8_t code = extended ? OPCODES[static_cast<uint32_t>(opcode_t::extended)].code : info.code;
-            uint8_t c = extended ? info.code : (fields.c ? instruction.c : 0);
+            uint8_t above = info.format == format_t::a_type_immediate ? widening(static_cast<type_t>(instruction.b), instruction.word) : static_cast<uint8_t>(0);
+            uint8_t c = extended ? info.code : (fields.c ? instruction.c : above);
             out[0] = _word(code, fields.a ? instruction.a : 0, fields.b ? instruction.b : 0, c);
             if (fields.words == 1)
             {
@@ -989,10 +990,11 @@ namespace pyco_script
             {
                 return false;
             }
-            // Every bit no field holds is zero.
-            uint32_t unused = (fields.a ? 0 : 0xFF00u) | (fields.b ? 0 : 0xFF0000u) | (fields.c || extended ? 0 : 0xFF000000u);
+            // Every bit no field holds is zero, and an immediate's widening its type's.
+            const bool widens = opcode_info(opcode).format == format_t::a_type_immediate;
+            uint32_t unused = (fields.a ? 0 : 0xFF00u) | (fields.b ? 0 : 0xFF0000u) | (fields.c || extended || widens ? 0 : 0xFF000000u);
             uint32_t second = fields.words == 2 ? code[at + 1] : 0;
-            if ((first & unused) != 0 || (second & ~fields.second) != 0)
+            if ((first & unused) != 0 || (second & ~fields.second) != 0 || (widens && first >> 24 != widening(static_cast<type_t>(static_cast<uint8_t>(first >> 16)), second)))
             {
                 return false;
             }
@@ -1000,7 +1002,7 @@ namespace pyco_script
                 .opcode = opcode,
                 .a = static_cast<uint8_t>(first >> 8),
                 .b = static_cast<uint8_t>(first >> 16),
-                .c = fields.second_is_c ? static_cast<uint8_t>(second) : (extended ? static_cast<uint8_t>(0) : static_cast<uint8_t>(first >> 24)),
+                .c = fields.second_is_c ? static_cast<uint8_t>(second) : (extended || widens ? static_cast<uint8_t>(0) : static_cast<uint8_t>(first >> 24)),
                 .d = fields.second_is_d ? static_cast<uint8_t>(second) : static_cast<uint8_t>(0),
                 .word = fields.second_is_c || fields.second_is_d ? second & 0xFFFFFF00u : second,
             };

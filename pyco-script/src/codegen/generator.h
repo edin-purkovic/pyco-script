@@ -29,7 +29,7 @@ namespace pyco_script
         enum class _shape_t : uint32_t
         {
             row = 0,   // one row, its operands in order or swapped
-            immediate, // `add_immediate` or `subtract_immediate`: the operand at `immediate_slot` is the immediate
+            immediate, // `add_immediate` and its like: the operand at `immediate_slot` is the immediate
             free,      // a free conversion: a move, or nothing when its result shares its operand's register
             fused,     // a comparison fused into its block's branch, emitted there
             step,

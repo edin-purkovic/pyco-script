@@ -361,21 +361,22 @@ namespace pyco_script
                 return selection;
             }
             // `add` and `subtract` of an integer and a constant that a word holds by the type's extension, `add`'s
-            // constant on either side (R2).
-            if ((row.opcode == ir::opcode_t::add || row.opcode == ir::opcode_t::subtract) && ir::is_integer(operand))
+            // constant on either side (R2), and a remainder by one that is neither 0 nor -1 (plans/008-speed 04 U12).
+            const bool remainder = row.opcode == ir::opcode_t::remainder;
+            if ((row.opcode == ir::opcode_t::add || row.opcode == ir::opcode_t::subtract || remainder) && ir::is_integer(operand))
             {
                 uint32_t second = function->operands.data[row.first_operand + 1]._value;
                 uint32_t word = 0;
                 uint32_t slot = _NONE;
                 if (_value_is_constant(state, second) && _fits_word(operand, _row(state, second).bits, &word))
                 {
-                    slot = 1;
+                    slot = remainder && !bytecode::takes_immediate(bytecode::opcode_t::remainder_immediate_int32, word) ? _NONE : 1;
                 }
                 else if (row.opcode == ir::opcode_t::add && _value_is_constant(state, first) && _fits_word(operand, _row(state, first).bits, &word))
                 {
                     slot = 0;
                 }
-                core::operation_t evaluation = row.opcode == ir::opcode_t::add ? core::operation_t::add : core::operation_t::subtract;
+                core::operation_t evaluation = remainder ? core::operation_t::remainder : row.opcode == ir::opcode_t::add ? core::operation_t::add : core::operation_t::subtract;
                 if (slot != _NONE && _immediate_row(evaluation, operand, &selection.opcode))
                 {
                     selection.shape = _shape_t::immediate;

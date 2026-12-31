@@ -316,7 +316,7 @@ static void _value_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcod
         for (uint32_t index = 0; index < count; index++)
         {
             uint32_t word = narrow ? static_cast<uint16_t>(immediates[index]) | named : static_cast<uint32_t>(immediates[index]);
-            if (narrow || bytecode::extend(type, word) == immediates[index])
+            if (narrow || (bytecode::extend(type, word) == immediates[index] && bytecode::takes_immediate(opcode, word)))
             {
                 const type_t parameters[1] = {type};
                 const instruction_t code[2] = {_instruction(opcode, 1, 0, 0, 0, word), _return(1)};

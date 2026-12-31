@@ -142,6 +142,7 @@ namespace pyco_script
             case opcode_t::ivector_scalar_remainder:
                 return 4;
             case opcode_t::remainder_int32:
+            case opcode_t::remainder_immediate_int32:
             case opcode_t::saturating_add_int32:
             case opcode_t::saturating_add_uint8:
             case opcode_t::saturating_add_uint16:

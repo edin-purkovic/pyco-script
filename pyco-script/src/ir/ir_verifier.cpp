@@ -669,13 +669,18 @@ namespace pyco_script
             return false;
         }
 
-        // Whether a row's access at 1, or at 0 for a span's own row, is a span parameter's whole slot (005/07 R27): a
-        // caller's own span is made, sliced and passed, and only its callee reads its elements and its length.
+        // Whether an access is a parameter's whole slot, as each read of a span is (005/07 R27): a caller's own span is
+        // made, sliced and passed, and only its callee reads its elements and its length.
+        static bool _is_span_parameter(const function_t *function, const access_t &read)
+        {
+            return read.slot < function->slots.count && function->slots.data[read.slot].kind == slot_kind_t::parameter && read.index_count == 0;
+        }
+
+        // The same of a row's access at 1, or at 0 for a span's own row.
         static bool _reads_a_span_parameter(const function_t *function, const instruction_t &row)
         {
             bool element = operation_info(row.opcode).form == form_t::element_reference;
-            const access_t &read = function->accesses.data[row.first_access + (element ? 1 : 0)];
-            return read.slot < function->slots.count && function->slots.data[read.slot].kind == slot_kind_t::parameter && read.index_count == 0;
+            return _is_span_parameter(function, function->accesses.data[row.first_access + (element ? 1 : 0)]);
         }
 
         // An element by reference (plans/005-data 06 R4, R43): its first access a whole element slot, its second a
@@ -1251,20 +1256,21 @@ namespace pyco_script
         static bool _has_destination(const instruction_t &row)
         {
             opcode_t opcode = row.opcode;
-            return opcode == opcode_t::array_last || opcode == opcode_t::array_index_of || opcode == opcode_t::array_reversed || (opcode == opcode_t::array_remove && row.access_count == 2);
+            return opcode == opcode_t::array_last || opcode == opcode_t::array_index_of || opcode == opcode_t::array_reversed || opcode == opcode_t::array_least || opcode == opcode_t::array_greatest ||
+                   ((opcode == opcode_t::array_remove || opcode == opcode_t::array_sum) && row.access_count == 2);
         }
 
         // Whether an array's method changes its array.
         static bool _changes_its_array(opcode_t opcode)
         {
             return opcode == opcode_t::array_insert || opcode == opcode_t::array_remove || opcode == opcode_t::array_clear || opcode == opcode_t::array_reserve || opcode == opcode_t::array_sort ||
-                   opcode == opcode_t::array_sort_by || opcode == opcode_t::array_swap;
+                   opcode == opcode_t::array_sort_by || opcode == opcode_t::array_swap || opcode == opcode_t::array_fill;
         }
 
         // One of 09's other methods (005/06-2c, operations.inc): its array access an array's, or a fixed array's for
-        // the five a fixed array has; its accesses, operands and result by its method and its element, a scalar's value
-        // an operand and a record's a slot of the element's type; and no access it writes inside an optional or an
-        // enum.
+        // the methods a fixed array has, or a span parameter's for those a span has; its accesses, operands and result
+        // by its method and its element, a scalar's value an operand and a record's a slot of the element's type; and
+        // no access it writes inside an optional or an enum.
         // Whether an equality may compare a value of `type` (006/02 R20, AQ435): a scalar's, or a struct's that is no
         // interface value's or function value's and holds none, by the program's marks, made once at its declaration
         // and held by `verify_program` (AQ447).
@@ -1292,14 +1298,21 @@ namespace pyco_script
                 return _fail(verifier, row.block, instruction, "an array's method has another number of operands, results or accesses than its method and element");
             }
             type_t array = _access_type(verifier, row, array_access);
-            bool fixed_method = opcode == opcode_t::array_contains || opcode == opcode_t::array_index_of || opcode == opcode_t::array_sort || opcode == opcode_t::array_sort_by || opcode == opcode_t::array_reversed ||
+            const bool whole = is_whole_method(opcode);
+            bool fixed_method = whole || opcode == opcode_t::array_contains || opcode == opcode_t::array_index_of || opcode == opcode_t::array_sort || opcode == opcode_t::array_sort_by || opcode == opcode_t::array_reversed ||
                                 opcode == opcode_t::array_swap;
             bool fixed = is_fixed(program, array);
-            if (!is_array(program, array) && !(fixed && fixed_method))
+            const bool span = is_span(program, array);
+            if (!is_array(program, array) && !(fixed && fixed_method) && !(span && whole))
             {
-                return _fail(verifier, row.block, instruction, "an array's method reaches no array, or a fixed array a method it has not");
+                return _fail(verifier, row.block, instruction, "an array's method reaches no array, or a fixed array or a span a method it has not");
             }
-            type_t element = fixed ? fixed_element(program, array) : array_element(program, array);
+            const access_t &read = function->accesses.data[row.first_access + array_access];
+            if (span && !_is_span_parameter(function, read))
+            {
+                return _fail(verifier, row.block, instruction, "an array's method reads a span that is no parameter's");
+            }
+            type_t element = fixed ? fixed_element(program, array) : span ? span_element(program, array) : array_element(program, array);
             bool record = is_structure(element);
             uint32_t accesses = 1;
             uint32_t operand_count = 0;
@@ -1362,6 +1375,27 @@ namespace pyco_script
                 held = row.access_count != 2 || is_integer(key) || is_float(key) || is_string(program, key);
                 break;
             }
+            case opcode_t::array_sum:
+                // What `+` adds (09): a number, its sum the result, or a vector, a `quat` or a matrix, its sum a slot.
+                accesses = record ? 2 : 1;
+                results = record ? 0 : 1;
+                held = record ? (is_vector(program, element) || is_quaternion(program, element) || is_matrix(program, element)) && (row.access_count != 2 || same(_access_type(verifier, row, 0), element))
+                              : (is_integer(element) || is_float(element)) && (row.result_count != 1 || same(function->values.data[row.first_result].type, element));
+                break;
+            case opcode_t::array_least:
+            case opcode_t::array_greatest:
+            {
+                // What `min(a, b)` takes: a number or a vector.
+                accesses = 2;
+                const type_t optional = _access_type(verifier, row, 0);
+                held = is_optional(program, optional) && same(optional_value(program, optional), element) && (record ? is_vector(program, element) : is_integer(element) || is_float(element));
+                break;
+            }
+            case opcode_t::array_fill:
+                accesses = record ? 2 : 1;
+                operand_count = record ? 0 : 1;
+                held = record ? row.access_count != 2 || same(_access_type(verifier, row, 1), element) : row.operand_count != 1 || same(function->values.data[operands[0]._value].type, element);
+                break;
             default: // array_clear, array_sort
                 break;
             }
@@ -1373,8 +1407,9 @@ namespace pyco_script
             {
                 return _fail(verifier, row.block, instruction, "an array's method's element, index, value, result or other slot is not of the types its method holds");
             }
-            // A record inserted from a place meeting the array's chain (06 R25, AQ227), as a push's or a store's is.
-            if (opcode == opcode_t::array_insert && record && row.access_count == 2 && _source_meets_array(verifier, row, 0, 1))
+            // A record inserted, or filled with, from a place meeting the array's chain (06 R25, AQ227), as a push's or
+            // a store's is.
+            if ((opcode == opcode_t::array_insert || opcode == opcode_t::array_fill) && record && row.access_count == 2 && _source_meets_array(verifier, row, 0, 1))
             {
                 return _fail(verifier, row.block, instruction, _SOURCE_MEETS_ARRAY);
             }
@@ -2701,7 +2736,7 @@ namespace pyco_script
                 form == form_t::find || form == form_t::trim || form == form_t::strings_call || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
                 form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
                 (form == form_t::array_call &&
-                 (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
+                 _has_destination(held)) ||
                 (form == form_t::map_call && _map_has_destination(held)) ||
                 (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) || form == form_t::function_make || form == form_t::interface_make ||
                 (form == form_t::vector_call && vector_has_destination(held.opcode) && vector_shape(held.opcode) != vector_shape_t::swizzle_write))
@@ -3086,7 +3121,7 @@ namespace pyco_script
                     bool retains = row.opcode == opcode_t::array_last || row.opcode == opcode_t::array_reversed; // AQ209
                     return _changes_its_array(row.opcode) ? touch_t::writes : retains ? touch_t::copies : touch_t::reads;
                 }
-                return row.opcode == opcode_t::array_insert ? touch_t::copies : touch_t::reads;
+                return row.opcode == opcode_t::array_insert || row.opcode == opcode_t::array_fill ? touch_t::copies : touch_t::reads;
             }
             case form_t::map_call:
             {

@@ -668,6 +668,18 @@ PYCO_SCRIPT_OPCODE(member_call_mutable, member_call, primary, none, none, TRAP_B
 // nothing writes, copies or refers to the optional, whose presence can't change under it.
 PYCO_SCRIPT_OPCODE(optional_value_mutable, optional_at, extended, address, none, TRAP_NONE_UNWRAPPED, none, none, none, b, "a = a mutable reference to the value of b's optional, trapping when it is absent")
 
+// 09's `sum`, `min`, `max` and `fill` over a whole array, fixed array or span where it stands (plans/008-speed 06 V7),
+// last on the extended page: its record above the second word's low byte, which tells the three apart, and in that byte
+// a number's or a filled scalar's type. Each spends no step, as a copy spends none. An integer's sum is
+// `integer_overflow` at the first element whose total passes its type; the least and the greatest of no elements are
+// `none`; a fill makes a dynamic array its own first.
+PYCO_SCRIPT_OPCODE(whole_sum, whole_method, extended, scalar, address, TRAP_INTEGER_OVERFLOW, none, none, none, none, "a = the numbers of b's array, fixed array or span, of the type in the second word, added in their order")
+PYCO_SCRIPT_OPCODE(whole_sum_record, whole_method, extended, none, address, TRAP_INTEGER_OVERFLOW, none, none, none, a, "a's slot = the vectors, quaternions or matrices of b's array, fixed array or span added in their order")
+PYCO_SCRIPT_OPCODE(whole_least, whole_method, extended, none, address, 0, none, none, none, a, "a's optional = the least of b's array's, fixed array's or span's elements, or none")
+PYCO_SCRIPT_OPCODE(whole_greatest, whole_method, extended, none, address, 0, none, none, none, a, "a's optional = the greatest of b's array's, fixed array's or span's elements, or none")
+PYCO_SCRIPT_OPCODE(whole_fill, whole_method, extended, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, a, "every element of a's array, fixed array or writable span = b, of the type in the second word")
+PYCO_SCRIPT_OPCODE(whole_fill_record, whole_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "every element of a's array, fixed array or writable span = a copy of b's slot")
+
 // A call of a host's function (20, plans/007-boundary 02 B2), last on the primary page: the second word its index among
 // the program's `host_functions`, its window as `call`'s, by its signature. It counts no step and no level (T4), enters
 // no frame, and reads its results only once the function returned and each is what its form says (T6). It ends the

@@ -4136,15 +4136,14 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
-        static void _fill_fixed(const context_t *context, uint8_t *fixed, const uint8_t *from, uint32_t record)
+        // Every one of `length` elements at `at` a copy of the record at `from`, which its own counts outlast: retained
+        // for an element before what that one held is let go.
+        static void _fill_records(const context_t *context, uint8_t *at, const uint8_t *from, uint32_t element, uint32_t length, uint64_t size)
         {
-            bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
-            uint32_t element = shape.element - bytecode::RECORD_BASE;
-            uint64_t size = shape.stride;
             bool counted = bytecode::record_counted(context->program, element);
-            for (uint64_t index = 0; index < shape.length; index++)
+            for (uint64_t index = 0; index < length; index++)
             {
-                uint8_t *to = fixed + index * size;
+                uint8_t *to = at + index * size;
                 if (counted)
                 {
                     _count_record(context, element, const_cast<uint8_t *>(from), _counting_t::retain);
@@ -4152,6 +4151,12 @@ namespace pyco_script
                 }
                 memmove(to, from, size);
             }
+        }
+
+        static void _fill_fixed(const context_t *context, uint8_t *fixed, const uint8_t *from, uint32_t record)
+        {
+            bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
+            _fill_records(context, fixed, from, shape.element - bytecode::RECORD_BASE, shape.length, shape.stride);
         }
 
         // `a = b[first ..< end]` of a fixed array (09, AQ184): a storage of its own holding a copy of the elements
@@ -5925,6 +5930,130 @@ namespace pyco_script
             default:
                 PYCO_SCRIPT_UNREACHABLE();
             }
+        }
+
+        // The elements a row over a whole collection works on, by its collection's record at `place` (09,
+        // plans/008-speed 06 V7): a dynamic array's in its storage, a fixed array's in its place, or a span's where
+        // they stand.
+        static _elements_t _whole_elements(const context_t *context, uint8_t *place, uint32_t record)
+        {
+            const bytecode::record_t collection = bytecode::record(bytecode::program(context->program), record);
+            const uint32_t element = collection.fields.data[0];
+            if (collection.kind == bytecode::record_kind_t::fixed)
+            {
+                const bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
+                return {.at = place, .element = element, .length = shape.length, .stride = shape.stride, .counted = false};
+            }
+            if (collection.kind == bytecode::record_kind_t::span)
+            {
+                bytecode::span_slot_t view = {};
+                memcpy(&view, place, sizeof(view));
+                return {.at = view.address, .element = element, .length = view.length, .stride = view.size, .counted = false};
+            }
+            PYCO_SCRIPT_ASSERT(collection.kind == bytecode::record_kind_t::array, "a whole row's collection an array, a fixed array or a span (verify's rule)");
+            const uint64_t word = _word_at(place);
+            return {.at = word == 0 ? nullptr : _array(word)->elements, .element = element, .length = _array_length(word), .stride = _stride(context->program, element), .counted = false};
+        }
+
+        // How an element that is added or compared is made: a number of one kind, or a vector's, a quaternion's or a
+        // matrix's components of one, each of 4 bytes (15); their count.
+        static uint32_t _whole_components(const context_t *context, uint32_t element, uint64_t stride, core::scalar_kind_t *kind)
+        {
+            if (element < bytecode::TYPE_COUNT)
+            {
+                *kind = bytecode::scalar_kind(static_cast<bytecode::type_t>(element));
+                return 1;
+            }
+            const bytecode::record_t held = bytecode::record(bytecode::program(context->program), element - bytecode::RECORD_BASE);
+            const bool integers = held.kind == bytecode::record_kind_t::vector && held.fields.data[0] == static_cast<uint32_t>(bytecode::type_t::int32);
+            *kind = integers ? core::scalar_kind_t::int32 : core::scalar_kind_t::float32;
+            return static_cast<uint32_t>(stride / 4);
+        }
+
+        // `whole_fill` and `whole_fill_record`: b's value written into each of a's elements, a dynamic array's own
+        // first.
+        static bytecode::trap_t _whole_fill(const context_t *context, const uint64_t *registers, opcode_t opcode, uint32_t word, uint32_t second, uint8_t *place, _elements_t elements)
+        {
+            if (elements.length == 0)
+            {
+                return bytecode::trap_t::none;
+            }
+            if (bytecode::record(bytecode::program(context->program), second >> 8).kind == bytecode::record_kind_t::array)
+            {
+                PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(_charge_unique(context, place, elements.element, elements.length), CHARGES.byte) +
+                                                  steps_of(_charge_unique_counted(context, place, elements.element, elements.length), CHARGES.element),
+                                              bytecode::trap_t::budget_exhausted)
+                bytecode::array_header_t *header = _unique(context, place, elements.element, elements.length);
+                if (header == nullptr)
+                {
+                    return bytecode::trap_t::out_of_memory;
+                }
+                elements.at = header->elements;
+            }
+            if (opcode == opcode_t::whole_fill)
+            {
+                uint8_t value[8] = {};
+                _store_field(value, static_cast<uint8_t>(second), registers[_b(word)]);
+                core::fill_elements(elements.at, elements.length, value, elements.stride);
+                return bytecode::trap_t::none;
+            }
+            const uint8_t *from = reinterpret_cast<const uint8_t *>(registers[_b(word)]);
+            if (!_element_counted(context->program, elements.element))
+            {
+                core::fill_elements(elements.at, elements.length, from, elements.stride);
+                return bytecode::trap_t::none;
+            }
+            _fill_records(context, elements.at, from, elements.element - bytecode::RECORD_BASE, elements.length, elements.stride);
+            return bytecode::trap_t::none;
+        }
+
+        // `whole_least` and `whole_greatest`: a's optional written whole, the bytes it has beside its value among them.
+        static void _whole_bound(uint8_t *to, bool greatest, core::scalar_kind_t kind, uint32_t components, const _elements_t &elements)
+        {
+            uint64_t presence = 0;
+            const bytecode::layout_t value = {.size = elements.stride, .alignment = components == 1 ? static_cast<uint32_t>(elements.stride) : 4, .depth = 0};
+            const bytecode::layout_t optional = bytecode::lay_out_optional(value, &presence);
+            memset(to, 0, static_cast<size_t>(optional.size));
+            if (elements.length > 0)
+            {
+                core::bound_of_elements(kind, components, greatest, elements.at, elements.length, to);
+                to[presence] = 1;
+            }
+        }
+
+        // A row over a whole array, fixed array or span (09, plans/008-speed 06 V7), its collection's record above the
+        // second word's low byte: `whole_sum` b's numbers added into a, `whole_sum_record` b's vectors into a's slot;
+        // `whole_least` and `whole_greatest` a's optional from b's elements; `whole_fill` and `whole_fill_record` b's
+        // value into a's elements. Its elements read or written one after another, each charged as one moved by itself.
+        PYCO_SCRIPT_NOINLINE static bytecode::trap_t _whole_row(const context_t *context, uint64_t *registers, opcode_t opcode, uint32_t word, uint32_t second)
+        {
+            const bool fills = opcode == opcode_t::whole_fill || opcode == opcode_t::whole_fill_record;
+            uint8_t *place = reinterpret_cast<uint8_t *>(registers[fills ? _a(word) : _b(word)]);
+            const _elements_t elements = _whole_elements(context, place, second >> 8);
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(uint64_t{elements.length} * elements.stride, CHARGES.byte) + steps_of(elements.length, CHARGES.moved_element), bytecode::trap_t::budget_exhausted)
+            if (fills)
+            {
+                return _whole_fill(context, registers, opcode, word, second, place, elements);
+            }
+            core::scalar_kind_t kind = core::scalar_kind_t::boolean;
+            const uint32_t components = _whole_components(context, elements.element, elements.stride, &kind);
+            if (opcode == opcode_t::whole_least || opcode == opcode_t::whole_greatest)
+            {
+                _whole_bound(reinterpret_cast<uint8_t *>(registers[_a(word)]), opcode == opcode_t::whole_greatest, kind, components, elements);
+                return bytecode::trap_t::none;
+            }
+            uint8_t made[4 * core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            if (core::sum_of_elements(kind, components, elements.at, elements.length, made) != core::scalar_trap_t::none)
+            {
+                return bytecode::trap_t::integer_overflow;
+            }
+            if (opcode == opcode_t::whole_sum)
+            {
+                registers[_a(word)] = _load_field(made, static_cast<uint8_t>(second));
+                return bytecode::trap_t::none;
+            }
+            memcpy(reinterpret_cast<uint8_t *>(registers[_a(word)]), made, static_cast<size_t>(elements.stride));
+            return bytecode::trap_t::none;
         }
 
         // A fixed array's row (005/06-2c, R7): `fixed_contains` and `fixed_index_of` a the result, b the fixed array, c
@@ -8032,6 +8161,17 @@ namespace pyco_script
                               steps_of(_charge_fill_counted(context, pc[1] >> 8), CHARGES.element))                                     \
         _fill_fixed(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), pc[1] >> 8); \
         pc += _WORDS<format_t::fixed_record_fill, page_t::page>;                                                                              \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                        \
+    }
+#define PYCO_SCRIPT_VM_BODY_whole_method(format, page, result, operands, evaluation, kind, other)                                      \
+    {                                                                                                                                 \
+        _check<format_t::whole_method, page_t::page, type_class_t::none>(net, pc, registers);                                         \
+        trap = _whole_row(context, registers, row_opcode, word, pc[1]);                                                               \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
+        {                                                                                                                             \
+            goto _trapped;                                                                                                            \
+        }                                                                                                                             \
+        pc += _WORDS<format_t::whole_method, page_t::page>;                                                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_slice(format, page, result, operands, evaluation, kind, other)                                       \

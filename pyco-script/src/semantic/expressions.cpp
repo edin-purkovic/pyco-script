@@ -463,6 +463,8 @@ namespace pyco_script
                               _append_built_in_method(checker, note, given, built_in) &&
                               core::append(note, met == _built_in_met_t::unordered ? core::text("`, which needs its elements or its keys ordered")
                                                  : met == _built_in_met_t::unequal ? core::text("`, which needs its elements' `==`")
+                                                 : met == _built_in_met_t::unadded ? core::text("`, which needs elements that `+` adds")
+                                                 : met == _built_in_met_t::unbounded ? core::text("`, which needs elements that `min(a, b)` takes")
                                                                                    : core::text("`, and the member is `")) &&
                               (met != _built_in_met_t::differs || (_append_member(checker, note, {member}) && core::append(note, core::text("`"))));
                 }

@@ -582,6 +582,7 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::array_insert:
         case format_t::array_reserve:
         case format_t::fixed_method:
+        case format_t::whole_method:
         case format_t::map_at:
         case format_t::map_method:
         case format_t::vector: // memory rows, run by the vector programs (005/08)

@@ -633,7 +633,9 @@ namespace pyco_script
             array_pop,    // `pop()`, its receiver likewise, the element taken
             // 09's other methods (005/06-2c): `last()` a `?T`; `insert(index, value)`, `clear()`, `reserve(count)`,
             // `sort()` and `swap(i, j)` writing their receiver, no value; `remove(index)` writing it, the element;
-            // `contains(value)` a `bool`, `index_of(value)` a `?int`, `reversed()` the receiver's type.
+            // `contains(value)` a `bool`, `index_of(value)` a `?int`, `reversed()` the receiver's type. Over a whole
+            // array, fixed array or span (plans/008-speed 06 V7): `sum()` an element, `min()` and `max()` a `?T`;
+            // `fill(value)` writing its receiver, no value.
             array_last,
             array_insert,
             array_remove,
@@ -644,6 +646,10 @@ namespace pyco_script
             array_sort,
             array_sort_by, // its key's calls, then the elements sorted by the keys (plans/006-abstraction 01 R13)
             array_reversed,
+            array_sum,
+            array_least,
+            array_greatest,
+            array_fill,
             array_swap,
             // A by-value `for` over a fixed array whose body writes nothing in place from its subject's variable, on
             // the `for`: the loop walks the array where it is, with no copy (005/06 R6, AQ188).
@@ -695,6 +701,7 @@ namespace pyco_script
             case resolution_t::array_reserve:
             case resolution_t::array_sort:
             case resolution_t::array_sort_by:
+            case resolution_t::array_fill:
             case resolution_t::array_swap:
             case resolution_t::map_remove:
             case resolution_t::map_clear:

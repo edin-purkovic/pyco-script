@@ -62,6 +62,7 @@ void pushes_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 void a_struct_keys_bytes_are_its_parts(pyco_script::test::context_t *context);
 void a_lone_counted_value_owes_its_count(pyco_script::test::context_t *context);
 void elements_charged_by_their_number_owe_no_count(pyco_script::test::context_t *context);
+void a_row_over_a_whole_array_is_charged_its_elements(pyco_script::test::context_t *context);
 void a_run_holds_at_most_twice_what_it_counts(pyco_script::test::context_t *context);
 void a_block_counts_what_its_layout_says(pyco_script::test::context_t *context);
 void a_lookup_among_keys_of_one_place_is_charged_its_probes(pyco_script::test::context_t *context);

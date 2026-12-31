@@ -857,7 +857,8 @@ program, so they trap at the same place at every optimization level:
   included, and its values' comparisons count as they would anywhere; maps of two lengths count nothing;
 - **the budget bounds iterations, calls and compared pairs, never time or the bytes a program moves:** a copy of a
   string, an array or a map, an append, a map's lookup, insert, removal and `contains`, the growth of its storage, its
-  `keys()` and `values()`, and a fixed array's walk or comparison count no step, so their cost grows with the data
+  `keys()` and `values()`, an array's `sum`, `min`, `max` and `fill`, and a fixed array's walk or comparison count no
+  step, so their cost grows with the data
   they touch under any budget. A host that must bound time gives the entry a budget of [work](#work) beside it, or
   interrupts it, as the last item says;
 - *Pending user review (plans/007-boundary 06 G10):* **a map places its keys by a hash under a seed the host gives its

@@ -150,6 +150,7 @@ namespace
         {"flock", "flock", {"function(n int) uint32", 1, value_type_t::uint32}, {17500}, {2188}, {40}, {20}, 4099831516u, 1737112354, benchmarks::flock, benchmarks::flock_checked, nullptr},
         {"turrets", "turrets", {"function(n int) uint32", 1, value_type_t::uint32}, {18500}, {2313}, {100}, {50}, 4201222197u, 3944832101u, benchmarks::turrets, benchmarks::turrets_checked, nullptr},
         {"wholes", "wholes", {"function(n int) uint32", 1, value_type_t::uint32}, {3500}, {438}, {10}, {5}, 1234943965, 1836760587, benchmarks::wholes, benchmarks::wholes_checked, nullptr},
+        {"wholes_called", "wholes_called", {"function(n int) uint32", 1, value_type_t::uint32}, {3500}, {438}, {10}, {5}, 1234943965, 1836760587, benchmarks::wholes, benchmarks::wholes_checked, nullptr, "wholes/wholes.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -1673,6 +1674,11 @@ void wholes_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[51]);
 }
 
+void wholes_called_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[52]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -1728,6 +1734,7 @@ static const test::case_t CASES[] = {
     {"flock_is_benchmarked", flock_is_benchmarked, false},
     {"turrets_is_benchmarked", turrets_is_benchmarked, false},
     {"wholes_is_benchmarked", wholes_is_benchmarked, false},
+    {"wholes_called_is_benchmarked", wholes_called_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_entries_are_timed", the_entries_are_timed, false},
     {"the_batches_are_timed", the_batches_are_timed, false},

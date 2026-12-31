@@ -531,6 +531,7 @@ namespace pyco_script
             case format_t::array_insert:
             case format_t::array_reserve:
             case format_t::fixed_method:
+            case format_t::whole_method:
             case format_t::map_at:
             case format_t::map_method:
             case format_t::vector:
@@ -606,7 +607,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::frame_release || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::whole_method || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures ||
                    format == format_t::interface_make || format == format_t::interface_make_scalar || format == format_t::round_array; // their own checks hold their references (006/02)
         }
@@ -5973,6 +5974,172 @@ namespace pyco_script
             return true;
         }
 
+        // A row over a whole array, fixed array or span (09, plans/008-speed 06 V7), the loop that 09 says it is. The
+        // collection's record the one the row names, of elements the row takes, a scalar's type named for a sum and a
+        // fill of scalars and 0 for the rest; its reference live, written, never this frame's own span slot, mutable
+        // where it is filled, a span writable then; a sum's slot, a least's and a greatest's optional written whole
+        // through a mutable reference, and a record filled with a slot of the element's record, written, or a scalar
+        // within its type. An array is made its own before it is filled. False when the allocator refused.
+        static bool _whole_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            const bytecode::program_t *program = machine->program;
+            const opcode_t opcode = instruction.opcode;
+            const bool fills = opcode == opcode_t::whole_fill || opcode == opcode_t::whole_fill_record;
+            const bool sums = opcode == opcode_t::whole_sum || opcode == opcode_t::whole_sum_record;
+            const uint32_t named = bytecode::record_of(instruction);
+            if (!_assumed(machine, assumption_t::operands, named < machine->layouts.count))
+            {
+                return true;
+            }
+            const bytecode::record_t row = bytecode::record(program, named);
+            const bool dynamic = row.kind == bytecode::record_kind_t::array;
+            const uint32_t element = row.fields.count > 0 ? row.fields.data[0] : UINT32_MAX;
+            const bool scalar = element < bytecode::TYPE_COUNT;
+            const uint32_t element_record = scalar ? 0 : element - bytecode::RECORD_BASE;
+            const bytecode::record_kind_t kind = scalar || element_record >= machine->layouts.count ? bytecode::record_kind_t::structure : bytecode::record(program, element_record).kind;
+            const bool vector = kind == bytecode::record_kind_t::vector;
+            const bool number = scalar && element != static_cast<uint32_t>(bytecode::type_t::boolean);
+            const bool typed = opcode == opcode_t::whole_sum || opcode == opcode_t::whole_fill;
+            const bool taken = opcode == opcode_t::whole_sum ? number
+                               : opcode == opcode_t::whole_sum_record ? vector || kind == bytecode::record_kind_t::quaternion || kind == bytecode::record_kind_t::matrix
+                               : opcode == opcode_t::whole_fill       ? scalar
+                               : opcode == opcode_t::whole_fill_record ? !scalar
+                                                                       : number || vector;
+            if (!_assumed(machine, assumption_t::memory, dynamic || row.kind == bytecode::record_kind_t::fixed || row.kind == bytecode::record_kind_t::span) ||
+                !_assumed(machine, assumption_t::operands, taken && bytecode::element_type_of(instruction) == (typed ? element : 0u)))
+            {
+                return true;
+            }
+            const uint8_t held = fills ? instruction.a : instruction.b;
+            _referred_t collection = {};
+            if (!_assumed(machine, assumption_t::memory,
+                          (fills ? shadows[held] == _MUTABLE : _is_reference(shadows[held])) && _resolve(machine, registers[held], &collection) && collection.record == named && !collection.scalar_element &&
+                              *collection.written != 0 && !_frame_span_slot(machine, *frame, registers[held])))
+            {
+                return true;
+            }
+            // The other place: the slot written whole, or the record filled with.
+            _referred_t other = {};
+            if (opcode != opcode_t::whole_sum && opcode != opcode_t::whole_fill)
+            {
+                const uint8_t reached = fills ? instruction.b : instruction.a;
+                bool fits = (fills ? _is_reference(shadows[reached]) : shadows[reached] == _MUTABLE) && _resolve(machine, registers[reached], &other);
+                fits = fits && (*other.written != 0 || (!fills && !other.field)) && (sums || fills ? other.record == element_record : _optional_of(machine, other.record, element));
+                if (!_assumed(machine, assumption_t::memory, fits))
+                {
+                    return true;
+                }
+            }
+            if (opcode == opcode_t::whole_fill &&
+                !_assumed(machine, assumption_t::types, _is_set(shadows[instruction.b]) && bytecode::set_within(_set_of(shadows[instruction.b]), static_cast<bytecode::type_t>(element))))
+            {
+                return true;
+            }
+            // Its elements, where the collection holds them.
+            uint64_t length = 0;
+            uint8_t *elements = nullptr;
+            if (row.kind == bytecode::record_kind_t::fixed)
+            {
+                length = row.length;
+                elements = collection.bytes;
+            }
+            else if (row.kind == bytecode::record_kind_t::span)
+            {
+                uint32_t entry = 0;
+                const uint8_t *first = nullptr;
+                if (!_assumed(machine, assumption_t::memory, _span_entry(machine, collection, &entry) && (!fills || machine->spans.data[entry].writable) && _span_bytes(machine, machine->spans.data[entry], &first)))
+                {
+                    return true;
+                }
+                length = machine->spans.data[entry].length;
+                elements = const_cast<uint8_t *>(first);
+            }
+            else
+            {
+                uint64_t word = 0;
+                memcpy(&word, collection.bytes, sizeof(word));
+                _array_t *array = nullptr;
+                if (!_array_of(machine, word, &array))
+                {
+                    return true;
+                }
+                length = _length_of(array);
+                if (fills && length > 0)
+                {
+                    bool limited = false;
+                    array = _own_array(machine, collection.bytes, element, length, &limited);
+                    if (array == nullptr)
+                    {
+                        if (limited)
+                        {
+                            _trapped(machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                            return true;
+                        }
+                        return machine->broken != assumption_t::none;
+                    }
+                }
+                elements = _elements_of(machine, array);
+            }
+            const uint64_t stride = _stride_of(machine, element);
+            if (!_pay(machine, fills ? unpaid_class_t::copied : unpaid_class_t::walked, length * stride) || (fills && !scalar && !_pay_walks(machine, element_record, 2 * length)))
+            {
+                return false; // AQ201: every element; AQ204: each one's retain and release
+            }
+            if (fills)
+            {
+                const uint64_t bits = scalar ? registers[instruction.b] : 0;
+                const uint8_t *from = scalar ? reinterpret_cast<const uint8_t *>(&bits) : other.bytes;
+                for (uint64_t index = 0; index < length; index++)
+                {
+                    uint8_t *to = elements + index * stride;
+                    if (!scalar && (!_count(machine, element_record, const_cast<uint8_t *>(from), _counting_t::retain) || !_count(machine, element_record, to, _counting_t::release)))
+                    {
+                        return true;
+                    }
+                    memcpy(to, from, static_cast<size_t>(stride));
+                }
+                return true;
+            }
+            // Each component by itself, a number the one it is.
+            const uint32_t component = scalar ? element : vector ? bytecode::record(program, element_record).fields.data[0] : static_cast<uint32_t>(bytecode::type_t::float32);
+            const uint64_t size = bytecode::scalar_layout(static_cast<bytecode::type_t>(component)).size;
+            const core::scalar_kind_t scalar_kind = bytecode::scalar_kind(static_cast<bytecode::type_t>(component));
+            const core::operation_t operation = sums ? core::operation_t::add : opcode == opcode_t::whole_least ? core::operation_t::minimum : core::operation_t::maximum;
+            uint64_t made[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            for (uint64_t index = 0; index < length; index++)
+            {
+                for (uint64_t which = 0; which < stride / size; which++)
+                {
+                    const uint64_t bits[2] = {made[which], _field_bits(elements + index * stride + which * size, component)};
+                    if (!sums && index == 0)
+                    {
+                        made[which] = bits[1];
+                    }
+                    else if (core::evaluate(operation, scalar_kind, scalar_kind, {.data = bits, .count = 2}, &made[which]) != core::scalar_trap_t::none)
+                    {
+                        _trapped(machine, outcome, bytecode::trap_t::integer_overflow, frame->function, at, false);
+                        return true;
+                    }
+                }
+            }
+            if (opcode == opcode_t::whole_sum)
+            {
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, made[0]));
+                return true;
+            }
+            memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
+            for (uint64_t which = 0; which < stride / size && (sums || length > 0); which++)
+            {
+                memcpy(other.bytes + which * size, &made[which], static_cast<size_t>(size));
+            }
+            if (!sums && length > 0)
+            {
+                other.bytes[_presence_of(machine, other.record)] = 1;
+            }
+            *other.written = 1;
+            return true;
+        }
+
         static bool _string_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
         {
             format_t format = bytecode::opcode_info(instruction.opcode).format;
@@ -9314,6 +9481,9 @@ namespace pyco_script
                 case format_t::fixed_method:
                     ran = _method_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
                     break;
+                case format_t::whole_method:
+                    ran = _whole_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    break;
                 case format_t::map_at:
                 case format_t::map_method:
                     ran = _map_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
@@ -9526,6 +9696,7 @@ namespace pyco_script
                 return unpaid_t::element;
             case format_t::fixed_fill:
             case format_t::fixed_record_fill:
+            case format_t::whole_method:
                 return unpaid_t::elements;
             case format_t::array_insert:
                 return unpaid_t::moved;

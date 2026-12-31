@@ -309,11 +309,14 @@ are an error (E0911) whose fix writes `length()`.
 | `sort()` | Sorts ascending, stably (equal elements keep their order); needs `T` ordered. On floats it orders by `<`, with every NaN after every number and equal to every other NaN, and `-0.0` equal to `0.0`, so the result is fully determined |
 | `sort_by(key)` | Sorts stably by `key(element)`, where `key` is a function from the element to an ordered type ([12](12-functions-as-parameters.md)); a float key orders as in `sort()`. This is how an array of structs is sorted |
 | `reversed()` | A copy in reverse order |
+| `sum()` | The elements added in their order, from zero on ([below](#whole-arrays)); needs a `T` that `+` adds: a number, a vector, a quaternion, a matrix ([15](15-vectors-and-matrices.md#operators)) or a distinct type over one. An integer's **traps with `integer_overflow`** where the loop would |
+| `min()`, `max()` | The least and the greatest element as a `?T`, `none` when there is none; need a `T` that `min(a, b)` takes ([03](03-scalars-and-operators.md#built-in-functions)): a number, a vector ([15](15-vectors-and-matrices.md#operators)) or a distinct type over one |
+| `fill(value)` | Every element made `value`; the length stays. Any `T` |
 | `swap(i, j)` | Exchanges two elements, which two `&mutable` arguments could not ([11](11-values-and-references.md#exclusivity)). Each index is one as `items[i]` takes, and one outside the array traps with `index_out_of_bounds`; on a fixed array a constant one outside its length is E0901, as in `[i]` |
 | `race()` | On an array of tasks, an async method: waits for the first to finish, returns its index and results, and cancels the rest ([23](23-coroutines.md#race)) |
 
-A fixed array has `length()`, indexing, slicing, `contains`, `index_of`, `sort`, `reversed` and `swap`; it never
-changes length.
+A fixed array has `length()`, indexing, slicing, `contains`, `index_of`, `sort`, `sort_by`, `reversed`, `swap`,
+`sum`, `min`, `max` and `fill`; it never changes length.
 
 | Maps | |
 |---|---|
@@ -343,9 +346,13 @@ changes length.
 | `sort_by` | `mutable function(key function(T) K)` or `function(&T) K`, `K` ordered | yes | | |
 | `reversed` | `function() []T`, a fixed array's its own type | yes | | |
 | `swap` | `mutable function(i I, j I)` | yes | | |
+| `sum` | `function() T`, `T` added by `+`, no string | yes | | |
+| `min`, `max` | `function() ?T`, `T` taken by `min(a, b)` | yes | | |
+| `fill` | `mutable function(value T)` | yes | | |
 
 A distinct array, fixed array or map keeps none of them ([16](16-type-definitions.md#distinct-types)), a span has
-`length()` alone and satisfies no interface, since converting it would store it (E1103), and `race()` is 23's.
+`length`, `sum`, `min`, `max` and `fill` and satisfies no interface, since converting it would store it (E1103), and
+`race()` is 23's.
 
 **Map order is insertion order.** Iteration, `keys()` and `values()` give the keys in the order they were first
 inserted. Removing a key keeps the others in order, and assigning to a key that is present keeps its place. A
@@ -450,6 +457,102 @@ main :: function() int {
 main :: function() int {
     numbers := [1, 2, 3]
     return numbers.len()   # expect error E0911 at "len"
+}
+```
+
+### Whole arrays
+
+`sum`, `min`, `max` and `fill` do over a whole array, a fixed array or a span ([11](11-values-and-references.md#spans))
+what a loop over it does, to the bit, and faster:
+
+- **`values.sum()`** is `total` after `total := T{}` and `for value in values { total += value }`, with `T{}` made of
+  zeros only, a quaternion's and a matrix's too, whose defaults aren't that ([15](15-vectors-and-matrices.md)). So an
+  empty array's sum is zero, `[-0.0].sum()` is `0.0`, a float's sum is rounded at each element in their order, and an
+  integer's or an integer vector's traps with `integer_overflow`, at the call, when the total passes the type at any
+  element, though a later one might bring it back.
+- **`values.min()`** begins at the first element and goes on by `least = min(least, value)`, and `max` by `max`. So a
+  NaN among the elements gives NaN, `-0.0` is less than `0.0`, and of vectors each component is the least, or the
+  greatest, of its own, whichever elements they come from.
+- **`values.fill(value)`** works out `value` once, before it writes any element, so `cells.fill(cells[0])` fills with
+  what `cells[0]` held. The receiver is assignable, as `sort`'s is (E0609 otherwise), and a span is a `&mutable` one.
+- **An element type that has no `+`**, or that `min(a, b)` doesn't take, is an error (E0302) at the method's name, its
+  note naming the type. `+` joins strings, but no `sum` does: `strings.join(parts, "")` is the one that says how
+  ([22](22-strings.md)). Under a type parameter `sum`, `min` and `max` need `[T: numeric]`
+  ([14](14-generics.md#constraints)).
+- **A distinct type's** sum, least and greatest are of that type: `[meters(1.0), meters(2.0)].sum()` is `meters(3.0)`.
+
+```pyco
+main :: function() (int, ?int, ?int, []int) {
+    heights := [3, 9, 4]
+    total := heights.sum()
+    heights.fill(1)
+    return total, [3, 9, 4].max(), []int{}.min(), heights
+}
+# expect: 16, 9, none, [1, 1, 1]
+```
+
+```pyco
+main :: function() (float, float, ?float, vec3, ?vec3) {
+    places := [vec3(1.0, 2.0, 3.0), vec3(0.5, 0.0, -3.0)]
+    return [-0.0].sum(), []float{}.sum(), [2.0, -1.5].min(), places.sum(), places.max()
+}
+# expect: 0.0, 0.0, -1.5, vec3(1.5, 2.0, 0.0), vec3(1.0, 2.0, 3.0)
+```
+
+```pyco
+# A part of an array, by a span, with no copy of it.
+clear :: function(&mutable cells span[int]) {
+    cells.fill(0)
+}
+
+main :: function() []int {
+    board := [1, 2, 3, 4, 5]
+    clear(&mutable board[1 ..< 4])
+    return board
+}
+# expect: [1, 0, 0, 0, 5]
+```
+
+```pyco
+meters :: distinct float
+route :: struct { name string, stops [3]meters }
+
+WEIGHTS :: [0.25, 0.5, 0.25]
+TOTAL :: WEIGHTS.sum()
+
+main :: function() (meters, float, []string, [2]quat) {
+    way := route { .name = "north", .stops = [meters(1.0), meters(2.5), meters(0.5)] }
+    names := ["a", "b"]
+    names.fill(way.name)
+    turns := [2]quat{}
+    turns.fill(turns.sum())
+    return way.stops.sum(), TOTAL, names, turns
+}
+# expect: meters(4.0), 1.0, ["north", "north"], [quat(0.0, 0.0, 0.0, 2.0), quat(0.0, 0.0, 0.0, 2.0)]
+```
+
+```pyco
+main :: function() int8 {
+    small := [int8(100), int8(27), int8(1), int8(-5)]
+    return small.sum()   # expect trap integer_overflow
+}
+```
+
+```pyco
+main :: function() string {
+    parts := ["a", "b"]
+    return parts.sum()   # expect error E0302 at "sum"
+}
+```
+
+```pyco
+total :: function(values []int) int {
+    values.fill(0)   # expect error E0609 at "values"
+    return values.sum()
+}
+
+main :: function() int {
+    return total([1, 2])
 }
 ```
 

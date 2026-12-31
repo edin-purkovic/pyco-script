@@ -310,6 +310,10 @@ void a_value_that_two_types_hold_is_read_as_either(pyco_script::test::context_t 
 void a_round_over_an_array_takes_by_the_row_after_its_step(pyco_script::test::context_t *context);
 void a_constants_element_pins_nothing(pyco_script::test::context_t *context);
 void an_elements_holder_is_written(pyco_script::test::context_t *context);
+// The rows over a whole array, fixed array or span (plans/008-speed 06 V7): whole_tests.cpp.
+void a_row_over_a_whole_collection_names_its_elements(pyco_script::test::context_t *context);
+void a_fill_writes_what_nothing_else_holds(pyco_script::test::context_t *context);
+
 // A span below the checker (plans/005-data 07 R23, R27, R28): span_tests.cpp.
 void spans_live_from_their_make_to_their_call(pyco_script::test::context_t *context);
 void a_spans_elements_hold_inside_its_callee(pyco_script::test::context_t *context);

@@ -501,6 +501,55 @@ void elements_charged_by_their_number_owe_no_count(test::context_t *context)
     }
 }
 
+void a_row_over_a_whole_array_is_charged_its_elements(test::context_t *context)
+{
+    // 09's `sum`, `min`, `max` and `fill` (plans/008-speed 06 V7): each element's bytes, and each element as one moved
+    // by itself, 1,024 of them against 512, so no charge leaves a part of a step; a filled array that shares its
+    // storage, that storage's bytes besides, since it is made its own first; one filled with a string, two counts an
+    // element, the new one's and the old one's. By hand, of 4-byte elements, 512 x (4 x 94 + 4128) / 1024 = 2,252.
+    struct row_t
+    {
+        const char *name;
+        const char *element;
+        const char *made;
+        const char *before; // what `work` does before it asks `on`
+        const char *work;
+        uint64_t size;   // an element's bytes
+        uint64_t copied; // of them, those a shared array's copy moves
+        bool counts;
+    };
+    const row_t ROWS[] = {
+        {"an array of ints summed", "int", "at % 7", "", "total = data.sum()", 4, 0, false},
+        {"an array of vectors summed", "vec3", "vec3(1.0, float(at % 7), 2.0)", "", "total = int(data.sum().x) % 7", 12, 0, false},
+        {"the greatest of an array of int64s", "int64", "int64(at)", "", "total = int(data.max() ?? 0)", 8, 0, false},
+        {"the least of a span of bytes", "uint8", "uint8(at % 100)", "", "total = least(data)", 1, 0, false},
+        {"an array of ints filled", "int", "at", "", "data.fill(5)", 4, 0, false},
+        {"a shared array of ints filled", "int", "at", "    kept := data\n", "data.fill(5)\n        total = kept[0]", 4, 4, false},
+        {"an array of strings filled", "string", "\"a\"", "", "data.fill(\"b\")", 8, 0, true},
+    };
+    for (const row_t &row : ROWS)
+    {
+        static char text[4096];
+        const int written = snprintf(text, sizeof text,
+                                     "least :: function(&values span[uint8]) int {\n    return int(values.min() ?? 0)\n}\n\nwork :: function(on bool, count int) int {\n    total := 0\n    data := []%s{}\n    data.reserve(count)\n"
+                                     "    for at in 0 ..< count {\n        data.push(%s)\n    }\n%s    if on {\n        %s\n    }\n    return total + data.length()\n}\n\n"
+                                     "main :: function() int {\n    return work(false, 1) + least([1])\n}\n",
+                                     row.element, row.made, row.before, row.work);
+        PYCO_SCRIPT_REQUIRE(context, written > 0 && static_cast<size_t>(written) < sizeof text);
+        const uint64_t MANY[2] = {0, 1024};
+        const uint64_t FEW[2] = {0, 512};
+        uint64_t expected = 0;
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            const uint64_t count = which == 0 ? MANY[1] : FEW[1];
+            const uint64_t steps = steps_of(count * row.size, CHARGES.byte) + steps_of(count, CHARGES.moved_element) + steps_of(count * row.copied, CHARGES.byte) + (row.counts ? steps_of(2 * count, CHARGES.counted_visit) : 0);
+            expected = which == 0 ? steps : expected - steps;
+        }
+        _counted(context, text, MANY, FEW, 2, expected, row.name);
+    }
+    PYCO_SCRIPT_CHECK(context, steps_of(512 * 4, CHARGES.byte) + steps_of(512, CHARGES.moved_element) == 2252);
+}
+
 void a_run_holds_at_most_twice_what_it_counts(test::context_t *context)
 {
     // 18's memory limit counts bytes by a type's layout and a fixed number for each block (AQ664), so that no constant

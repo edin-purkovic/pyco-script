@@ -32,7 +32,7 @@ branch_equal_float32 0 0 0 -
 branch_equal_float64 0 0 0 -
 branch_equal_signed_short 0 0 0 -  # 008/01-3: no kernel's loop runs it, each `while`'s test turned at its end
 branch_equal_unsigned_short 0 0 0 -
-branch_false 0 0 0 built,chosen,flock,mandelbrot,sorted,states,words
+branch_false 0 0 0 built,chosen,flock,mandelbrot,sorted,states,wholes,words
 branch_greater_equal_signed_short 0 0 0 counted,fib,mandelbrot
 branch_greater_equal_unsigned_short 0 0 0 -
 branch_greater_signed_short 0 0 0 sorted
@@ -59,7 +59,7 @@ branch_unless_less_equal_float32 0 0 0 -
 branch_unless_less_equal_float64 0 0 0 -
 branch_unless_less_float32 0 0 0 chosen,flock,turrets
 branch_unless_less_float64 0 0 0 -
-jump 0 0 0 built,chosen,collatz,counted,flock,mandelbrot,shapes,sorted,states,turrets,words
+jump 0 0 0 built,chosen,collatz,counted,flock,mandelbrot,shapes,sorted,states,turrets,wholes,words
 move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by,states,tak,totals
 
 # A loop's round (008/01-3), first held there by its own figures: the add, the compare and the `step` it goes past, 22
@@ -85,10 +85,10 @@ array_push 0 0 0 arrays,sorted,sorted_by,totals,wholes  # 008/06-1: 30 instructi
 array_push_record 1 0 0 built,chosen,flock,matrices,nbody,particles,shapes,sorted,sorted_by,states,turrets  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 3 2 1 before
 array_store 0 0 0 arrays,wholes  # 008/04-2: 1 0 0 before, the call that asks whether the array is its own
 bit_and 0 0 0 sorted_by
-bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles
+bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles,wholes
 bit_xor 0 0 0 baked,built,flock,hash,matrices,nbody,particles,sorted,sorted_by,totals,wholes,words
 constant_address 0 0 0 counted,entries
-convert_checked_signed_to_uint32 0 0 0 baked,built,sorted,sorted_by,states
+convert_checked_signed_to_uint32 0 0 0 baked,built,sorted,sorted_by,states,wholes
 convert_signed_to_float32 0 0 0 chosen,flock,matrices,nbody,particles,shapes,turrets,wholes
 copy 2 0 1 chosen,flock,nbody,particles,states  # 008/06-2: a record of 8 to 64 bytes in line; 3 0 1 before
 copy_constant 3 0 0 batches,built,chosen,matrices,states
@@ -97,8 +97,8 @@ fixed_load 0 0 0 arrays,baked  # 008/01-2: 1 0 0 before
 fixed_store 0 0 0 arrays,baked  # 008/01-2: 3 1 0 before
 less_equal_float64 0 0 0 mandelbrot
 less_signed 0 0 0 sorted
-load_frame 0 0 0 built,chosen,flock,states,words
-load_immediate 0 0 0 boundary,built,counted,flock,hosted,mandelbrot,matrices,shapes,sorted,sorted_by,states,words
+load_frame 0 0 0 built,chosen,flock,states,wholes,words
+load_immediate 0 0 0 boundary,built,counted,flock,hosted,mandelbrot,matrices,shapes,sorted,sorted_by,states,wholes,words
 load_through 0 0 0 batches,chosen,entries,hosted,matrices,nbody,particles,shapes,sorted,sorted_by,states,turrets
 multiply_float32 0 0 0 batches,chosen,flock,matrices,nbody,particles,shapes,turrets,wholes
 multiply_float64 0 0 0 mandelbrot
@@ -113,7 +113,7 @@ subtract_float64 0 0 0 mandelbrot
 subtract_immediate_int32 0 0 0 fib,sorted,states,tak
 remainder_immediate_int32 0 0 0 arrays,built,chosen,hosted,loops,matrices,nbody,particles,shapes,sorted,sorted_by,states,turrets,words  # 008/04-3: 13 instructions, 16 with the divisor in a register
 shift_right_immediate_uint32 0 0 0 baked,flock,sorted,sorted_by,totals,wholes  # 008/04-5: 10 instructions, 13 with the count in a register
-bit_and_immediate 0 0 0 baked,constants,flock,hash  # 008/04-5: 10 instructions, 11 with the mask in a register
+bit_and_immediate 0 0 0 baked,constants,flock,hash,wholes  # 008/04-5: 10 instructions, 11 with the mask in a register
 wrapping_add_int32 0 0 0 sorted_by
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
@@ -194,6 +194,10 @@ less_float32 0 0 0 flock  # leaf code, 14
 math_float32 0 0 1 turrets  # 22, its function called by a table of them (a `blr`)
 maximum_float32 0 0 0 wholes  # leaf code, 19
 minimum_signed 0 0 0 wholes  # leaf code, 12
+whole_sum 1 0 0 wholes  # 008/06-4: 11 instructions, its routine's call
+whole_least 1 0 0 wholes  # 008/06-4: 11 instructions, its routine's call
+whole_greatest 1 0 0 wholes  # 008/06-4: 11 instructions, its routine's call
+whole_fill 1 0 0 wholes  # 008/06-4: 11 instructions, its routine's call
 negate_float32 0 0 0 chosen,flock  # leaf code, 9
 vector_length 0 0 0 flock  # in place, 20
 vector_normalize 0 0 0 flock  # in place, 25

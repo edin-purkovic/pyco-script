@@ -182,7 +182,10 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             bool divided = opcode == bytecode::opcode_t::integer_division && info.traps == (bytecode::TRAP_INTEGER_OVERFLOW | bytecode::TRAP_DIVISION_BY_ZERO);
             // An interface value's make from a scalar allocates its block (006/02 R2), its one trap.
             bool made = opcode == bytecode::opcode_t::interface_make_scalar && info.traps == bytecode::TRAP_OUT_OF_MEMORY;
-            PYCO_SCRIPT_CHECK(context, control || string || integer_vector || converted || divided || made || info.traps == 0);
+            // A sum over a whole array overflows as its additions do (008/06 V7); a fill makes its array its own.
+            const bool summed = (opcode == bytecode::opcode_t::whole_sum || opcode == bytecode::opcode_t::whole_sum_record) && info.traps == bytecode::TRAP_INTEGER_OVERFLOW;
+            const bool filled = (opcode == bytecode::opcode_t::whole_fill || opcode == bytecode::opcode_t::whole_fill_record) && info.traps == bytecode::TRAP_OUT_OF_MEMORY;
+            PYCO_SCRIPT_CHECK(context, control || string || integer_vector || converted || divided || made || summed || filled || info.traps == 0);
             continue;
         }
         _trap_check_t check = {.random = random, .reported = 0, .foreign = false, .evaluations = 0};
@@ -315,7 +318,7 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::string_call || info.format == format_t::trap_message || info.format == format_t::array_record_at || info.format == format_t::array_record_put ||
                         info.format == format_t::array_record_push || info.format == format_t::array_record_pop || info.format == format_t::array_split || info.format == format_t::fixed_record_at ||
                         info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill || info.format == format_t::array_call ||
-                        info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
+                        info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method || info.format == format_t::whole_method ||
                         info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::map_method ||
                         info.format == format_t::vector || info.format == format_t::math_call || info.format == format_t::integer_division || info.format == format_t::function_make ||
                         info.format == format_t::function_make_captures || info.format == format_t::interface_make || info.format == format_t::interface_make_scalar || bytecode::is_narrow(info.format));

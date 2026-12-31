@@ -196,3 +196,6 @@ void records_of_every_size_are_copied_whole(pyco_script::test::context_t *contex
 void a_round_spends_the_steps_of_the_calls_after_it(pyco_script::test::context_t *context);
 void a_function_past_a_limit_takes_the_fullest_form_that_fits(pyco_script::test::context_t *context);
 void slots_that_ways_write_are_a_callers_share(pyco_script::test::context_t *context);
+
+// whole_array_tests.cpp (plans/008-speed 06 V7)
+void whole_array_methods_do_what_their_loops_do(pyco_script::test::context_t *context);

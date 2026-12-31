@@ -291,6 +291,9 @@ namespace pyco_script
                                // second word's low byte RESERVE_UNSIGNED or 0, the element's type or record above it
             fixed_method,      // extended: a fixed array's five methods, a row each (R7): a and b, `c` the second word's
                                // low byte, the fixed array's record above it, each register by the row
+            whole_method,      // extended: a method over a whole array, fixed array or span (008/06 V7): a and b; the
+                               // second word's low byte a scalar element's type for `whole_sum` and `whole_fill`, 0 for
+                               // the rest; the collection's record above it
             fixed_slice,       // a a mutable reference, the `[]T` made; b a reference read, the fixed array; c the first
                                // index; the second word's low byte the end's register; each index's bits a uint64
                                // (005/06-2b-b, AQ184: codegen gives `..=`'s end and an index's sign in them)
@@ -1122,6 +1125,9 @@ namespace pyco_script
             case format_t::fixed_method:
                 // `c`, and the fixed array's record above it, as fixed_record_at's.
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::whole_method:
+                // A scalar element's type or 0, and the collection's record above it.
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::fixed_slice:
                 // The end's register, and the fixed array's record above it.
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};

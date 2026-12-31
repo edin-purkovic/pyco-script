@@ -965,6 +965,8 @@ namespace pyco_script
             differs,   // another signature, or `mutable` where the member is not, or the other way
             unordered, // `sort` of elements no order holds, or `sort_by` of a key no order holds
             unequal,   // `contains` or `index_of` of elements that have no `==` (R20)
+            unadded,   // `sum` of elements that `+` doesn't add (09, plans/008-speed 06 V7)
+            unbounded, // `min` or `max` of elements that `min(a, b)` doesn't take
         };
         // The built-in method of `held`'s type named `name` (09, 10; R16): a string's, a distinct string's, an array's,
         // a fixed array's or a map's, by the table semantic_calls.cpp holds, which their calls are checked by too.

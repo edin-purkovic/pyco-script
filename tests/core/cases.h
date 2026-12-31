@@ -130,6 +130,12 @@ void a_vector_traps_at_its_first_component_and_writes_nothing(pyco_script::test:
 void a_vector_operation_reads_its_sources_before_it_writes(pyco_script::test::context_t *context);
 void a_float_vectors_equality_is_ieee(pyco_script::test::context_t *context);
 void vector_conversions_trap_in_order(pyco_script::test::context_t *context);
+
+// element_tests.cpp: core/elements.h, 09's `sum`, `min`, `max` and `fill` over a whole run (plans/008-speed 06 V7).
+void a_whole_run_adds_and_compares_as_its_loop_does(pyco_script::test::context_t *context);
+void a_sum_traps_where_a_total_passes_its_type_and_comes_back(pyco_script::test::context_t *context);
+void a_block_of_wide_integers_is_added_whole_only_where_it_can_be(pyco_script::test::context_t *context);
+void a_fill_writes_each_element_and_nothing_past_them(pyco_script::test::context_t *context);
 void evaluate_reads_each_kind_as_its_c_type(pyco_script::test::context_t *context);
 
 // math_tests.cpp: core/math.h, the one routine of 21's `math` module (plans/005-data 09 N11, R15).

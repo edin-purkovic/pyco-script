@@ -861,6 +861,19 @@ namespace pyco_script
                     _record_of(disassembly, instruction);
                 }
                 return;
+            case format_t::whole_method:
+                // `whole_sum r1, r2, int32, record 4`: a scalar element's type, then the collection's record.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                if (instruction.opcode == opcode_t::whole_sum || instruction.opcode == opcode_t::whole_fill)
+                {
+                    _text(disassembly, core::text(", "));
+                    _type_word(disassembly, element_type_of(instruction));
+                }
+                _record_of(disassembly, instruction);
+                return;
             case format_t::fixed_method:
                 // `fixed_contains r1, r2, r3, record 4`: the registers its row uses, the fixed array's record.
                 _text(disassembly, core::text(" "));

@@ -122,10 +122,18 @@ namespace pyco_script
             return pass->bound.root.data[slot] == slot && _is_own(pass, slot);
         }
 
-        // Whether a row may run what this function doesn't see: another function, or a store through a span.
-        static bool _is_away(form_t form)
+        // Whether a row may run what this function doesn't see: another function, or a store through a span, an array's
+        // method over a whole one (plans/008-speed 06 V7) among them.
+        static bool _is_away(const _forwarding_t *pass, const instruction_t &row)
         {
-            return is_call(form) || form == form_t::span_call;
+            const form_t form = operation_info(row.opcode).form;
+            bool away = is_call(form) || form == form_t::span_call;
+            for (uint32_t index = 0; index < row.access_count && form == form_t::array_call && !away; index++)
+            {
+                const access_t &access = pass->function->accesses.data[row.first_access + index];
+                away = access.index_count == 0 && is_span(pass->program, pass->function->slots.data[access.slot].type);
+            }
+            return away;
         }
 
         // Whether a row may end the function: one whose operation may trap, but for an element of a fixed array at a
@@ -298,7 +306,7 @@ namespace pyco_script
             // A call writes what the caller lent by its arguments alone, and may copy it, so it is read past one, but
             // not by a reference that writes (S13).
             const form_t form = operation_info(row.opcode).form;
-            bool leaves = !_is_away(form) || _is_own(pass, place.slot) || (is_call(form) && pass->open.data[pass->bound.root.data[place.slot]] == 0 && !_is_through_writing(&pass->bound, place));
+            bool leaves = !_is_away(pass, row) || _is_own(pass, place.slot) || (is_call(form) && pass->open.data[pass->bound.root.data[place.slot]] == 0 && !_is_through_writing(&pass->bound, place));
             // An element that a row binds is none that the copy's source, read before, lies in.
             for (uint32_t index = form == form_t::element_reference ? 1 : 0; index < row.access_count && leaves; index++)
             {
@@ -387,7 +395,7 @@ namespace pyco_script
         static bool _passes(const _forwarding_t *pass, const instruction_t &row, uint32_t slot, const access_t &place)
         {
             const form_t form = operation_info(row.opcode).form;
-            bool passes = !_is_away(form) || _is_own(pass, place.slot);
+            bool passes = !_is_away(pass, row) || _is_own(pass, place.slot);
             for (uint32_t index = 0; index < row.access_count && passes; index++)
             {
                 const access_t touched = _place(pass, row.first_access + index);
@@ -420,7 +428,7 @@ namespace pyco_script
         // place.
         static bool _makes_alone(const _forwarding_t *pass, const instruction_t &row)
         {
-            bool alone = operation_info(row.opcode).traps == 0 && row.result_count == 0 && !_is_away(operation_info(row.opcode).form);
+            bool alone = operation_info(row.opcode).traps == 0 && row.result_count == 0 && !_is_away(pass, row);
             for (uint32_t index = 1; index < row.access_count && alone; index++)
             {
                 const touch_t touch = touch_of(pass->program, pass->function, row, index);

@@ -128,6 +128,7 @@ static const test::case_t CASES[] = {
     {"a_struct_keys_bytes_are_its_parts", a_struct_keys_bytes_are_its_parts},
     {"a_lone_counted_value_owes_its_count", a_lone_counted_value_owes_its_count},
     {"elements_charged_by_their_number_owe_no_count", elements_charged_by_their_number_owe_no_count},
+    {"a_row_over_a_whole_array_is_charged_its_elements", a_row_over_a_whole_array_is_charged_its_elements},
     {"a_run_holds_at_most_twice_what_it_counts", a_run_holds_at_most_twice_what_it_counts},
     {"a_block_counts_what_its_layout_says", a_block_counts_what_its_layout_says},
     {"a_lookup_among_keys_of_one_place_is_charged_its_probes", a_lookup_among_keys_of_one_place_is_charged_its_probes},

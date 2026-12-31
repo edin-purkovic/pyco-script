@@ -325,6 +325,8 @@ static const test::case_t CASES[] = {
     {"strings_are_values_of_their_own", strings_are_values_of_their_own},
     {"array_literals_take_one_element_type", array_literals_take_one_element_type},
     {"array_methods_hold_their_rules", array_methods_hold_their_rules},
+    {"whole_array_methods_give_their_elements_types", whole_array_methods_give_their_elements_types},
+    {"whole_array_methods_hold_their_rules", whole_array_methods_hold_their_rules},
     {"array_elements_and_slices_are_checked", array_elements_and_slices_are_checked},
     {"array_methods_and_loops_are_checked", array_methods_and_loops_are_checked},
     {"arrays_are_fields_of_structs", arrays_are_fields_of_structs},

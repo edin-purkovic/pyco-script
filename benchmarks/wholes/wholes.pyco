@@ -1,5 +1,6 @@
 # Whole arrays (plans/008-speed 06 W3, V7): 4,096 ints and as many floats, and n times over them their sums, the least and
-# the greatest, and another filled anew, each a loop of its own over the whole. The C++ references are in wholes.cpp.
+# the greatest, and another filled anew: `wholes` each by a loop of its own over the whole, `wholes_called` by 09's
+# `sum`, `min`, `max` and `fill`, which give the same. The C++ references of both are in wholes.cpp.
 
 export wholes :: function(n int) uint32 {
     numbers := []int{}
@@ -33,6 +34,33 @@ export wholes :: function(n int) uint32 {
         for index in 0 ..< marks.length() {
             marks[index] = walk
         }
+        at := walk & 4095
+        numbers[at] = (sum ^ least) & 262143
+        heights[at] = highest * 0.5
+        h = wrapping_mul(h ^ uint32(sum + marks[at]), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](total), uint32(16777619))
+    }
+    return h
+}
+
+export wholes_called :: function(n int) uint32 {
+    numbers := []int{}
+    heights := []float{}
+    marks := []int{}
+    drawn := uint32(2463534242)
+    for _ in 0 ..< 4096 {
+        drawn = wrapping_mul(drawn ^ (drawn >> 15), uint32(2654435769))
+        numbers.push(int(drawn >> 14))
+        heights.push(float(int(drawn >> 20)) * 0.25)
+        marks.push(0)
+    }
+    h := uint32(2166136261)
+    for walk in 0 ..< n {
+        sum := numbers.sum()
+        least := numbers.min() ?? 0
+        highest := heights.max() ?? 0.0
+        total := heights.sum()
+        marks.fill(walk)
         at := walk & 4095
         numbers[at] = (sum ^ least) & 262143
         heights[at] = highest * 0.5

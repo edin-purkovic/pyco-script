@@ -641,6 +641,40 @@ namespace pyco_script
             return record_holds_fields(record_shape(static_cast<record_kind_t>(verifier->record_words[_RECORD_WORDS * record + 2])));
         }
 
+        static uint32_t _components_of(const _verifier_t *verifier, uint32_t record, uint32_t *component);
+
+        // Whether a row over a whole collection names one, an array's, a fixed array's or a span's record, of elements
+        // that it takes (plans/008-speed 06 V7): a sum of numbers and a fill of scalars their type in the second word's
+        // low byte; and 0 there for a sum of vectors, quaternions or matrices, a least and a greatest of numbers or
+        // vectors, and a fill of records.
+        static bool _takes_the_whole(const _verifier_t *verifier, const instruction_t &instruction)
+        {
+            const uint32_t named = record_of(instruction);
+            if (named >= verifier->record_count || !(_is_array(verifier, named) || _is_fixed(verifier, named) || _is_span(verifier, named)))
+            {
+                return false;
+            }
+            const uint32_t element = _fields_of(verifier, named).data[0];
+            const uint8_t type = element_type_of(instruction);
+            const bool scalar = element < TYPE_COUNT;
+            const bool number = scalar && element != static_cast<uint32_t>(type_t::boolean);
+            uint32_t component = 0;
+            switch (instruction.opcode)
+            {
+            case opcode_t::whole_sum:
+                return number && type == element;
+            case opcode_t::whole_fill:
+                return scalar && type == element;
+            case opcode_t::whole_sum_record:
+                return type == 0 && !scalar && _components_of(verifier, element - RECORD_BASE, &component) > 0;
+            case opcode_t::whole_least:
+            case opcode_t::whole_greatest:
+                return type == 0 && (number || (!scalar && _is_vector(verifier, element - RECORD_BASE)));
+            default: // whole_fill_record
+                return type == 0 && !scalar;
+            }
+        }
+
         // Whether a row is a span's (07 R23, R28): its make, its slice, its element's reference or its length.
         static bool _is_span_row(opcode_t opcode)
         {
@@ -4164,6 +4198,14 @@ namespace pyco_script
                 }
                 break;
             }
+            case format_t::whole_method:
+                // A collection's record whose elements the row takes, a scalar element's type in the low byte for a sum
+                // or a fill of scalars, 0 for the rest (plans/008-speed 06 V7).
+                if (!_takes_the_whole(verifier, instruction))
+                {
+                    return _rejected(verifier, rule_t::record_index, index, at);
+                }
+                break;
             case format_t::map_at:
             case format_t::map_method:
             {
@@ -4834,6 +4876,10 @@ namespace pyco_script
             {
                 return instruction.opcode == opcode_t::fixed_contains;
             }
+            if (format == format_t::whole_method)
+            {
+                return instruction.opcode == opcode_t::whole_sum; // a number's; every other writes through `a`
+            }
             if (format == format_t::vector)
             {
                 // `vector_equal`'s bool, `vector_dot`'s, `vector_length`'s, `vector_distance`'s and
@@ -4938,6 +4984,7 @@ namespace pyco_script
             case format_t::array_insert:
             case format_t::array_reserve:
             case format_t::fixed_method:
+            case format_t::whole_method:
             case format_t::fixed_slice:
             case format_t::map_at:
             case format_t::map_method:
@@ -5052,7 +5099,7 @@ namespace pyco_script
             }
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load || info.format == format_t::case_load ||
                 info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at ||
-                info.format == format_t::array_call || info.format == format_t::fixed_method || info.format == format_t::map_at || info.format == format_t::map_method ||
+                info.format == format_t::array_call || info.format == format_t::fixed_method || info.format == format_t::whole_method || info.format == format_t::map_at || info.format == format_t::map_method ||
                 info.format == format_t::integer_division || is_narrow(info.format) || _one_type(info.result, &type))
             {
                 return 0;
@@ -5118,6 +5165,17 @@ namespace pyco_script
                     return false;
                 }
                 *result = type_set(removes ? static_cast<type_t>(array_method_type(instruction)) : type_t::boolean);
+                return _writes_value(instruction);
+            }
+            if (info.format == format_t::whole_method)
+            {
+                // `whole_sum`'s, its element's, which the row names (plans/008-speed 06 V7).
+                const uint8_t named = element_type_of(instruction);
+                if (named >= TYPE_COUNT)
+                {
+                    return false;
+                }
+                *result = type_set(static_cast<type_t>(named));
                 return _writes_value(instruction);
             }
             if (info.format == format_t::integer_division)
@@ -6330,7 +6388,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::whole_method || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::function_make || format == format_t::function_make_captures || format == format_t::interface_make ||
                    format == format_t::interface_make_scalar;
         }
@@ -6952,6 +7010,23 @@ namespace pyco_script
                 }
                 break;
             }
+            // Over a whole array, fixed array or span (plans/008-speed 06 V7): the slot written whole or the collection
+            // filled first, then the collection read, a record's slot, or a scalar's register of the row's type.
+            case format_t::whole_method:
+                if (instruction.opcode != opcode_t::whole_sum)
+                {
+                    references[reference_count++] = instruction.a;
+                }
+                if (instruction.opcode == opcode_t::whole_fill)
+                {
+                    values[value_count] = instruction.b;
+                    value_types[value_count++] = element_type_of(instruction);
+                }
+                else
+                {
+                    references[reference_count++] = instruction.b;
+                }
+                break;
             // `insert` and `reserve` (005/06-2c): the array first; a record's value its slot, a scalar's a register of
             // the row's type; `insert`'s index and `reserve`'s count of any integer type.
             case format_t::array_insert:
@@ -7201,6 +7276,18 @@ namespace pyco_script
                         fits = collection;
                         break;
                     }
+                    break;
+                }
+                case format_t::whole_method:
+                {
+                    // The collection of the record the row names, whose elements the row takes (record_index); a sum's
+                    // slot and a fill's value of its element's record, a least's and a greatest's an optional of it.
+                    const uint32_t named = record_of(instruction);
+                    const uint32_t element = _fields_of(verifier, named).data[0];
+                    const bool fills = instruction.opcode == opcode_t::whole_fill || instruction.opcode == opcode_t::whole_fill_record;
+                    const bool collection = instruction.opcode == opcode_t::whole_sum || (reference == 0) == fills;
+                    const bool optional = instruction.opcode == opcode_t::whole_least || instruction.opcode == opcode_t::whole_greatest;
+                    fits = collection ? held == named : optional ? _is_optional_of(verifier, held, element) : held == element - RECORD_BASE;
                     break;
                 }
                 // `insert`'s and `reserve`'s array of the element the row names, a record's value slot of its record
@@ -8099,6 +8186,34 @@ namespace pyco_script
             case format_t::fixed_fill:
                 uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
                 break;
+            case format_t::whole_method:
+            {
+                // The collection is read, a filled one too, whose elements let go of what they held; a sum's, a least's
+                // and a greatest's slot is written whole; a record filled with is read, and meets no place of the
+                // collection's chain, since each element is written while it is read (plans/008-speed 06 V7).
+                const bool fills = instruction.opcode == opcode_t::whole_fill || instruction.opcode == opcode_t::whole_fill_record;
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[fills ? instruction.a : instruction.b]);
+                if (instruction.opcode == opcode_t::whole_fill_record)
+                {
+                    if (_source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.b]))
+                    {
+                        return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
+                    }
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                }
+                if (!fills && instruction.opcode != opcode_t::whole_sum)
+                {
+                    if (_is_field_target(record, frame[instruction.a]))
+                    {
+                        uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                    else
+                    {
+                        uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                }
+                break;
+            }
             case format_t::array_call:
             case format_t::fixed_method:
             {

@@ -1359,8 +1359,7 @@ namespace pyco_script
             {
                 uint32_t last = syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1);
                 resolution_t resolution = core::at(&context.side->resolutions, _place(context, last));
-                bool array_method = (resolution >= resolution_t::array_length && resolution <= resolution_t::array_swap) || resolution == resolution_t::string_split ||
-                                    (resolution >= resolution_t::map_length && resolution <= resolution_t::map_values);
+                bool array_method = is_array_method(resolution) || resolution == resolution_t::string_split || is_map_method(resolution);
                 if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::call_through || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call ||
                                                                                     array_method))
                 {

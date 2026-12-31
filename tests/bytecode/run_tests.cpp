@@ -78,6 +78,8 @@ static const test::case_t CASES[] = {
     {"an_elements_holder_is_written", an_elements_holder_is_written},
     {"spans_live_from_their_make_to_their_call", spans_live_from_their_make_to_their_call},
     {"a_spans_elements_hold_inside_its_callee", a_spans_elements_hold_inside_its_callee},
+    {"a_row_over_a_whole_collection_names_its_elements", a_row_over_a_whole_collection_names_its_elements},
+    {"a_fill_writes_what_nothing_else_holds", a_fill_writes_what_nothing_else_holds},
     {"no_record_holds_a_span", no_record_holds_a_span},
     {"a_made_span_is_apart_from_every_reference", a_made_span_is_apart_from_every_reference},
     {"two_references_into_one_array_are_apart_by_their_places", two_references_into_one_array_are_apart_by_their_places},

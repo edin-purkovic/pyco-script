@@ -252,6 +252,7 @@ static instruction_t _sample(opcode_t opcode)
         instruction.word = 0xABCDEF00; // a record above c's byte
         break;
     case format_t::fixed_fill:
+    case format_t::whole_method: // over a whole array, fixed array or span (008/06 V7), its record above the same
         instruction.a = 1;
         instruction.b = 2;
         instruction.word = 0xABCDEF07; // a record above an element's type
@@ -504,6 +505,7 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::fixed_record_put:
         return {true, true, false, 2, UINT32_MAX};
     case format_t::fixed_fill:
+    case format_t::whole_method:
         return {true, true, false, 2, UINT32_MAX};
     case format_t::fixed_record_fill:
         return {true, true, false, 2, 0xFFFFFF00};
@@ -805,6 +807,14 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::fixed_sort, .a = 1, .b = 0, .c = 0, .d = 0, .word = 4u << 8}, "1", "", -1},
         {{.opcode = opcode_t::fixed_reversed, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u << 8}, "12", "", -1},
         {{.opcode = opcode_t::fixed_swap, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "123", "", -1},
+        // Over a whole collection (008/06 V7): a number's sum written, every other `a` read, a reference; b a
+        // reference, or a scalar filled with; the element's type and the record no register.
+        {{.opcode = opcode_t::whole_sum, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8}, "2", "1", -1},
+        {{.opcode = opcode_t::whole_sum_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::whole_least, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::whole_greatest, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::whole_fill, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::whole_fill_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "12", "", -1},
         // A map's rows (005/07): `a` written where the row gives a scalar, else read, a reference; then b and c as the
         // row reads them; the map's record, and a scalar part's type, no register.
         {{.opcode = opcode_t::map_lookup, .a = 1, .b = 2, .c = 3, .d = 0, .word = 5u << 8}, "123", "", -1},
@@ -878,9 +888,9 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         opcode_t opcode = static_cast<opcode_t>(index);
         format_t format = bytecode::opcode_info(opcode).format;
         // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's,
-        // a map's and a vector's by its row: each held by its own rows above.
+        // a map's, a vector's and one over a whole collection by its row: each held by its own rows above.
         if (format == format_t::extended || format == format_t::call || format == format_t::call_function || format == format_t::member_call || format == format_t::host_call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
-            format == format_t::map_method || format == format_t::vector || format == format_t::math_call)
+            format == format_t::map_method || format == format_t::vector || format == format_t::math_call || format == format_t::whole_method)
         {
             continue;
         }

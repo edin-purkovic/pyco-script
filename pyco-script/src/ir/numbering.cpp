@@ -486,7 +486,7 @@ namespace pyco_script
                     const bool stays = touch == touch_t::reads || form == form_t::zero || ((touch == touch_t::binds || touch == touch_t::binds_mutable) && form == form_t::element_reference) ||
                                        (touch == touch_t::writes && (form == form_t::array_store || form == form_t::array_push || form == form_t::array_pop || form == form_t::array_record_store || form == form_t::array_record_push ||
                                                                      form == form_t::fixed_store || form == form_t::fixed_fill || form == form_t::fixed_record_store || form == form_t::fixed_record_fill || row.opcode == opcode_t::array_swap ||
-                                                                     row.opcode == opcode_t::array_sort || row.opcode == opcode_t::array_reserve || row.opcode == opcode_t::array_remove || row.opcode == opcode_t::array_clear));
+                                                                     row.opcode == opcode_t::array_sort || row.opcode == opcode_t::array_reserve || row.opcode == opcode_t::array_remove || row.opcode == opcode_t::array_clear || row.opcode == opcode_t::array_fill));
                     if (!stays)
                     {
                         pass->own.data[access.slot] = 0;

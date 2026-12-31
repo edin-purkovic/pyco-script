@@ -230,11 +230,12 @@ provides, which is what a host's batches are built on ([20](20-the-host.md#batch
   anywhere but a parameter is the escaping error (E1103).
 - **An array binds to a span parameter without a copy**, as the argument of the call; for a `&mutable` span the array
   is first given storage of its own if it shares any, and the argument is marked `&mutable` as usual.
-- **What a span has:** `length()`, indexing and assigning elements (trapping with `index_out_of_bounds`), slicing to a
-  smaller span (passed on as an argument, since it is a span too), the four `for` forms, `==` and the text form, an
-  array's ([10](10-strings.md#the-text-form-of-a-value)). A part of a span stands only as the whole of an argument a
-  span parameter takes: compared, looped over, indexed, written into text or kept, it would be a span outside a
-  parameter, the escaping error (E1103) at the slice. Pass it on and read it in the callee.
+- **What a span has:** `length()`, `sum()`, `min()`, `max()` and, a `&mutable` one, `fill(value)`
+  ([09](09-arrays-and-maps.md#whole-arrays)), indexing and assigning elements (trapping with `index_out_of_bounds`),
+  slicing to a smaller span (passed on as an argument, since it is a span too), the four `for` forms, `==` and the text
+  form, an array's ([10](10-strings.md#the-text-form-of-a-value)). A part of a span stands only as the whole of an
+  argument a span parameter takes: compared, looped over, indexed, written into text or kept, it would be a span outside
+  a parameter, the escaping error (E1103) at the slice. Pass it on and read it in the callee.
 - **A part of an array is a span too:** `total(numbers[1 ..< 3])` passes those elements where they stand, and
   `zero_first(&mutable numbers[2 ..< 4])` writes them. A part outside its array traps with `index_out_of_bounds`, as
   a slice does ([09](09-arrays-and-maps.md#indexing-and-slicing)). A fixed array and a span bind to a span parameter

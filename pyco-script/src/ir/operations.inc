@@ -196,7 +196,10 @@ PYCO_SCRIPT_OPERATION(array_split, "array_split", array_split, none, TRAP_EMPTY_
 // two indexes; `array_sort_by` the array, then its keys' array, of its length, which the key's calls filled in index
 // order (plans/006-abstraction 01 R13), keys of another length `index_out_of_bounds`, which no built program gives.
 // An index is compared in full, `insert`'s may equal the length; `contains` and `index_of` spend a step a pair they
-// compare and `sort` and `sort_by` its count before it starts (R33).
+// compare and `sort` and `sort_by` its count before it starts (R33). Over a whole array, fixed array or span parameter
+// (09, plans/008-speed 06 V7), spending no step: `array_sum` the array, a number's sum its result and a vector's, a
+// `quat`'s or a matrix's written whole before it; `array_least` and `array_greatest` the `?T` written whole, then the
+// array; `array_fill` the array (a record's value slot after it; a scalar's value its operand).
 PYCO_SCRIPT_OPERATION(array_last, "array_last", array_call, none, 0, none, apart)
 PYCO_SCRIPT_OPERATION(array_insert, "array_insert", array_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, apart)
 PYCO_SCRIPT_OPERATION(array_remove, "array_remove", array_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, apart)
@@ -208,6 +211,10 @@ PYCO_SCRIPT_OPERATION(array_sort, "array_sort", array_call, none, TRAP_BUDGET_EX
 PYCO_SCRIPT_OPERATION(array_sort_by, "array_sort_by", array_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_BUDGET_EXHAUSTED | TRAP_OUT_OF_MEMORY, none, apart)
 PYCO_SCRIPT_OPERATION(array_reversed, "array_reversed", array_call, none, TRAP_OUT_OF_MEMORY, none, apart)
 PYCO_SCRIPT_OPERATION(array_swap, "array_swap", array_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, apart)
+PYCO_SCRIPT_OPERATION(array_sum, "array_sum", array_call, none, TRAP_INTEGER_OVERFLOW, none, apart)
+PYCO_SCRIPT_OPERATION(array_least, "array_least", array_call, none, 0, none, apart)
+PYCO_SCRIPT_OPERATION(array_greatest, "array_greatest", array_call, none, 0, none, apart)
+PYCO_SCRIPT_OPERATION(array_fill, "array_fill", array_call, none, TRAP_OUT_OF_MEMORY, none, apart)
 // A fixed array's element (005/06 R2), its index compared in full against the length, outside it `index_out_of_bounds`;
 // in place, so nothing is made and nothing refused: a record element's counted words retained where it is copied.
 PYCO_SCRIPT_OPERATION(fixed_load, "fixed_load", fixed_load, none, TRAP_INDEX_OUT_OF_BOUNDS, none, apart)

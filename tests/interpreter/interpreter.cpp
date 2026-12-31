@@ -1776,6 +1776,36 @@ namespace pyco_script
             return true;
         }
 
+        // The elements a method over a whole collection reads or writes (09, plans/008-speed 06 V7): a dynamic array's,
+        // a fixed array's, or a span's where they stand.
+        struct _whole_t
+        {
+            ir::type_t element;
+            uint32_t stride; // an element's leaves
+            uint64_t length;
+            uint64_t *at; // the collection's own leaves
+            uint64_t *elements;
+            bool dynamic;
+        };
+
+        static _whole_t _whole_of(const _machine_t *machine, const _frame_t &frame, const ir::instruction_t &row)
+        {
+            const ir::program_t *program = machine->program;
+            const uint32_t access = row.opcode != ir::opcode_t::array_fill && row.access_count == 2 ? 1 : 0;
+            const ir::type_t type = _access_type(machine, frame, row, access);
+            const bool fixed = ir::is_fixed(program, type);
+            const bool span = ir::is_span(program, type);
+            uint64_t *at = _leaf(machine, frame, row, access);
+            const ir::type_t element = fixed ? ir::fixed_element(program, type) : span ? ir::span_element(program, type) : ir::array_element(program, type);
+            const uint64_t length = fixed ? ir::structure(program, type).length : span ? at[1] : _array_length(*at);
+            return {.element = element,
+                    .stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1,
+                    .length = length,
+                    .at = at,
+                    .elements = length == 0 ? nullptr : fixed ? at : span ? _span_elements(machine, at) : _elements(_array(*at)),
+                    .dynamic = !fixed && !span};
+        }
+
         // 09's other methods (005/06-2c), on a dynamic array or, for the five it has, a fixed array: each decides its
         // trap first (an index's bounds, `insert`'s up to the length; a negative count; the budget, `sort`'s count
         // charged before it starts, `contains`' and `index_of`'s a step a pair), then a writing one makes its array its
@@ -1847,6 +1877,15 @@ namespace pyco_script
             case unpaid_t::method:
             {
                 ir::opcode_t opcode = row.opcode;
+                if (ir::is_whole_method(opcode))
+                {
+                    // Each element read, or written and what it held released, the value retained for it.
+                    const _whole_t whole = _whole_of(machine, frame, row);
+                    const bool fills = opcode == ir::opcode_t::array_fill;
+                    *kind = fills ? *kind : unpaid_class_t::walked;
+                    *counted = fills && ir::is_structure(whole.element) ? 2 * whole.length * LEAF * _strings_of(machine, whole.element).count : 0;
+                    return whole.length * LEAF * whole.stride;
+                }
                 bool destination = opcode == ir::opcode_t::array_last || opcode == ir::opcode_t::array_index_of || opcode == ir::opcode_t::array_reversed || (opcode == ir::opcode_t::array_remove && row.access_count == 2);
                 ir::type_t type = _access_type(machine, frame, row, destination ? 1 : 0);
                 bool fixed = ir::is_fixed(program, type);
@@ -2365,8 +2404,85 @@ namespace pyco_script
             return kept;
         }
 
+        // `sum`, `min`, `max` and `fill`, each the loop that 09 says it is: a scalar's operation for each element, and
+        // for each component of one, in their order. False when refused.
+        static bool _whole_method(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            _whole_t whole = _whole_of(machine, *frame, row);
+            const bool record = ir::is_structure(whole.element);
+            if (row.opcode == ir::opcode_t::array_fill)
+            {
+                if (whole.dynamic && whole.length > 0)
+                {
+                    bool limited = false;
+                    _array_t *own = _own_array(machine, whole.at, whole.element, whole.length, &limited);
+                    if (own == nullptr)
+                    {
+                        if (limited)
+                        {
+                            _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                        }
+                        return limited;
+                    }
+                    whole.elements = _elements(own);
+                }
+                const uint64_t scalar = record ? 0 : _read(machine, *frame, function.operands.data[row.first_operand]);
+                const uint64_t *from = record ? _leaf(machine, *frame, row, 1) : &scalar;
+                for (uint64_t index = 0; index < whole.length; index++)
+                {
+                    uint64_t *to = whole.elements + index * whole.stride;
+                    if (record)
+                    {
+                        _retain_all(machine, whole.element, from);
+                        _release_all(machine, whole.element, to);
+                    }
+                    memcpy(to, from, sizeof(uint64_t) * whole.stride);
+                }
+                return true;
+            }
+            const bool sums = row.opcode == ir::opcode_t::array_sum;
+            const core::operation_t operation = sums ? core::operation_t::add : row.opcode == ir::opcode_t::array_least ? core::operation_t::minimum : core::operation_t::maximum;
+            const ir::type_t component = !record ? whole.element : ir::is_vector(program, whole.element) ? ir::vector_component(program, whole.element) : ir::TYPE_FLOAT32;
+            const core::scalar_kind_t kind = ir::scalar_kind(component);
+            uint64_t made[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            for (uint64_t index = 0; index < whole.length; index++)
+            {
+                for (uint32_t leaf = 0; leaf < whole.stride; leaf++)
+                {
+                    const uint64_t bits[2] = {made[leaf], whole.elements[index * whole.stride + leaf]};
+                    if (!sums && index == 0)
+                    {
+                        made[leaf] = bits[1];
+                    }
+                    else if (core::evaluate(operation, kind, kind, {.data = bits, .count = 2}, &made[leaf]) != core::scalar_trap_t::none)
+                    {
+                        _trapped(outcome, ir::trap_t::integer_overflow, row.range, frame->function);
+                        return true;
+                    }
+                }
+            }
+            if (sums && !record)
+            {
+                machine->values.data[frame->base + row.first_result] = made[0];
+                return true;
+            }
+            uint64_t *to = _leaf(machine, *frame, row, 0);
+            memcpy(to, made, sizeof(uint64_t) * whole.stride);
+            if (!sums)
+            {
+                to[whole.stride] = whole.length > 0 ? 1 : 0; // a `?T`'s presence, after its value (005/04 R5)
+            }
+            return true;
+        }
+
         static bool _array_call(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome, uint64_t budget)
         {
+            if (ir::is_whole_method(row.opcode))
+            {
+                return _whole_method(machine, frame, row, outcome);
+            }
             const ir::program_t *program = machine->program;
             const ir::function_t &function = program->functions.data[frame->function];
             const ir::value_t *operands = function.operands.data + row.first_operand;

@@ -1587,6 +1587,51 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // 09's `sum`, `min`, `max` and `fill` over a whole array, fixed array or span (plans/008-speed 06 V7): one row,
+        // which names the collection's record, and a scalar element's type for a sum or a fill of scalars. Each access
+        // is a reference in a register; a sum of numbers writes one, and a scalar filled with is read from one.
+        static bool _whole_method(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::function_t *function = state->function;
+            const bool fills = row.opcode == ir::opcode_t::array_fill;
+            const bool sums = row.opcode == ir::opcode_t::array_sum;
+            uint32_t leaf = 0;
+            const uint32_t collection_access = fills || row.access_count == 1 ? 0 : 1;
+            const ir::type_t collection = ir::access_type(state->ir, function, function->accesses.data[row.first_access + collection_access], &leaf);
+            const ir::type_t element = ir::is_fixed(state->ir, collection)  ? ir::fixed_element(state->ir, collection)
+                                       : ir::is_span(state->ir, collection) ? ir::span_element(state->ir, collection)
+                                                                            : ir::array_element(state->ir, collection);
+            const bool record = ir::is_structure(element);
+            uint32_t named = 0;
+            if (!_record_of(state, collection, &named))
+            {
+                state->refused = true;
+                return false;
+            }
+            const bool writes_a = sums && !record;
+            const uint32_t first = state->access_feeds.data[row.first_access];
+            const uint32_t values[2] = {writes_a ? row.first_result : first, writes_a ? first : fills && !record ? _feed(state, row, 0) : state->access_feeds.data[row.first_access + 1]};
+            const uint8_t registers[2] = {_register(state, values[0]), _register(state, values[1])};
+            const uint32_t type = !record && (sums || fills) ? static_cast<uint32_t>(type_of(element)) : 0;
+            const bytecode::opcode_t opcode = sums    ? (record ? bytecode::opcode_t::whole_sum_record : bytecode::opcode_t::whole_sum)
+                                              : fills ? (record ? bytecode::opcode_t::whole_fill_record : bytecode::opcode_t::whole_fill)
+                                              : row.opcode == ir::opcode_t::array_least ? bytecode::opcode_t::whole_least
+                                                                                        : bytecode::opcode_t::whole_greatest;
+            if (!_put(state, {.opcode = opcode, .a = registers[0], .b = registers[1], .c = 0, .d = 0, .word = type | named << 8}, row.range))
+            {
+                return false;
+            }
+            for (uint32_t index = writes_a ? 1 : 0; index < 2; index++)
+            {
+                _read(state, registers[index], values[index]);
+            }
+            if (writes_a)
+            {
+                _write(state, registers[0], row.first_result);
+            }
+            return !state->refused;
+        }
+
         // A map's operation (005/07, operations.inc), as its row (opcodes.inc): the IR's accesses, a destination
         // written whole first, then the map, then a record key's and a record value's slots, and its operands, a scalar
         // key, a scalar value and a position, placed in a, b and c as the row reads them; the map's record above the
@@ -1777,7 +1822,7 @@ namespace pyco_script
             case ir::form_t::array_call:
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
-                return _array_method(state, row);
+                return ir::is_whole_method(row.opcode) ? _whole_method(state, row) : _array_method(state, row);
             case ir::form_t::map_call:
             case ir::form_t::map_measure:
                 PYCO_SCRIPT_UNUSED(offset);
@@ -2441,12 +2486,12 @@ namespace pyco_script
 
         // Whether a row may leave the array at `place`, in no element's slot, with another length than it had: it
         // writes what holds the array, or lends it for writing. An element's store or binding leaves the length, as a
-        // swap and a sort do.
+        // swap, a sort and a fill do.
         static bool _changes_length(const _function_state_t *state, const ir::instruction_t &row, const ir::access_t &place)
         {
             const ir::function_t *function = state->function;
             const ir::form_t form = ir::operation_info(row.opcode).form;
-            const bool leaves = form == ir::form_t::array_store || form == ir::form_t::array_record_store || form == ir::form_t::element_reference || row.opcode == ir::opcode_t::array_swap || row.opcode == ir::opcode_t::array_sort;
+            const bool leaves = form == ir::form_t::array_store || form == ir::form_t::array_record_store || form == ir::form_t::element_reference || row.opcode == ir::opcode_t::array_swap || row.opcode == ir::opcode_t::array_sort || row.opcode == ir::opcode_t::array_fill;
             for (uint32_t index = 0; index < row.access_count && !leaves; index++)
             {
                 const ir::access_t &touched = function->accesses.data[row.first_access + index];

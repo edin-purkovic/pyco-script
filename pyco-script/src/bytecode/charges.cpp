@@ -231,6 +231,7 @@ namespace pyco_script
             case opcode_t::fixed_load:
             case opcode_t::vector_maximum:
             case opcode_t::sqrt_float32:
+            case opcode_t::whole_sum:
                 return 8;
             case opcode_t::branch_not_equal_signed_short:
             case opcode_t::branch_less_equal_signed_short:
@@ -272,10 +273,13 @@ namespace pyco_script
             case opcode_t::branch_less_equal_float32:
             case opcode_t::array_pop_record:
             case opcode_t::array_insert_record:
+            case opcode_t::whole_sum_record:
                 return 13;
             case opcode_t::array_store:
             case opcode_t::array_element_mutable:
             case opcode_t::vector_length:
+            case opcode_t::whole_fill:
+            case opcode_t::whole_fill_record:
                 return 14;
             case opcode_t::make_case:
             case opcode_t::unpack_case:
@@ -290,6 +294,8 @@ namespace pyco_script
                 return 18;
             case opcode_t::span_slice:
             case opcode_t::vector_dot:
+            case opcode_t::whole_least:
+            case opcode_t::whole_greatest:
                 return 19;
             case opcode_t::span_make_mutable:
                 return 20;
@@ -588,6 +594,8 @@ namespace pyco_script
             case opcode_t::fixed_fill:
             case opcode_t::fixed_fill_record:
             case opcode_t::fixed_reversed:
+            case opcode_t::whole_least:
+            case opcode_t::whole_greatest:
             case opcode_t::map_lookup:
             case opcode_t::map_next:
             case opcode_t::map_contains:

@@ -1,13 +1,23 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-06-2 (plans/008-speed 06 W8): a record of 8 to 64 bytes copied and made zero in its handler's line
-cut 008-06-2
-_copy_bytes
-_copy_ends
+# 008-06-4 (plans/008-speed 06 V7): six rows over a whole array, fixed array or span
+cut 008-06-4
+<namespace>
+_PAGES
 _execute
-_load_element
-_load_fixed
-_push_element
-_store_element
-_words_t
-_zero_bytes
+_fields
+_fill_fixed
+_fill_records
+_map_row
+_narrow
+_vector_rows
+_whole_bound
+_whole_components
+_whole_elements
+_whole_fill
+_whole_row
+bound_of_elements
+fill_elements
+format_t
+opcode_t
+sum_of_elements

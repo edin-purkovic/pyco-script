@@ -4888,6 +4888,23 @@ namespace pyco_script
             return is_integer(types, ordered) || is_float(types, ordered) || is_string(types, ordered);
         }
 
+        // Whether `+` adds two of a type, and gives it, so that an array of them has a `sum` (09, 15): a number, a
+        // vector, a quaternion, a matrix, or a distinct type of one; a type parameter's under `numeric` (14).
+        static bool _summed(const _checker_t *checker, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            const type_t held = representation(types, type);
+            return is_parameter(types, type) ? _parameter_has(checker, type, CONSTRAINT_NUMERIC) : is_numeric(types, operand_representation(types, type)) || is_vector(types, held) || is_quaternion(types, held) || is_matrix(types, held);
+        }
+
+        // Whether `min(a, b)` takes two of a type, so that an array of them has a least and a greatest (03, 15): a
+        // number, a vector, or a distinct type of one; a type parameter's under `numeric`.
+        static bool _bounded(const _checker_t *checker, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            return is_parameter(types, type) ? _parameter_has(checker, type, CONSTRAINT_NUMERIC) : is_numeric(types, operand_representation(types, type)) || is_vector(types, representation(types, type));
+        }
+
         // ---- built-in methods as members (plans/006-abstraction 02 R16, U1)
         // ------------------------------------------
 
@@ -4926,6 +4943,8 @@ namespace pyco_script
             none,
             equality, // its elements' `==` (R20)
             order,    // its elements ordered, as `sort` orders them (11)
+            addition, // its elements added by `+` (`_summed`)
+            bounds,   // its elements taken by `min(a, b)` (`_bounded`)
         };
 
         // A built-in method of 09 and 10 as a member sees it (the reading's U1 table): its receiver, its name, its
@@ -4964,6 +4983,10 @@ namespace pyco_script
             {_owner_t::array, "sort", resolution_t::array_sort, 0, {}, _part_t::none, _need_t::order},
             {_owner_t::array, "sort_by", resolution_t::array_sort_by, 1, {_part_t::key_function}, _part_t::none, _need_t::none},
             {_owner_t::array, "reversed", resolution_t::array_reversed, 0, {}, _part_t::own, _need_t::none},
+            {_owner_t::array, "sum", resolution_t::array_sum, 0, {}, _part_t::element, _need_t::addition},
+            {_owner_t::array, "min", resolution_t::array_least, 0, {}, _part_t::optional_element, _need_t::bounds},
+            {_owner_t::array, "max", resolution_t::array_greatest, 0, {}, _part_t::optional_element, _need_t::bounds},
+            {_owner_t::array, "fill", resolution_t::array_fill, 1, {_part_t::element}, _part_t::none, _need_t::none},
             {_owner_t::array, "swap", resolution_t::array_swap, 2, {_part_t::integer, _part_t::integer}, _part_t::none, _need_t::none},
             // A fixed array's, those that change no length (09, 005/06 R2).
             {_owner_t::fixed, "length", resolution_t::array_length, 0, {}, _part_t::int32, _need_t::none},
@@ -4972,6 +4995,10 @@ namespace pyco_script
             {_owner_t::fixed, "sort", resolution_t::array_sort, 0, {}, _part_t::none, _need_t::order},
             {_owner_t::fixed, "sort_by", resolution_t::array_sort_by, 1, {_part_t::key_function}, _part_t::none, _need_t::none},
             {_owner_t::fixed, "reversed", resolution_t::array_reversed, 0, {}, _part_t::own, _need_t::none},
+            {_owner_t::fixed, "sum", resolution_t::array_sum, 0, {}, _part_t::element, _need_t::addition},
+            {_owner_t::fixed, "min", resolution_t::array_least, 0, {}, _part_t::optional_element, _need_t::bounds},
+            {_owner_t::fixed, "max", resolution_t::array_greatest, 0, {}, _part_t::optional_element, _need_t::bounds},
+            {_owner_t::fixed, "fill", resolution_t::array_fill, 1, {_part_t::element}, _part_t::none, _need_t::none},
             {_owner_t::fixed, "swap", resolution_t::array_swap, 2, {_part_t::integer, _part_t::integer}, _part_t::none, _need_t::none},
             {_owner_t::map, "length", resolution_t::map_length, 0, {}, _part_t::int32, _need_t::none},
             {_owner_t::map, "contains", resolution_t::map_contains, 1, {_part_t::key}, _part_t::boolean, _need_t::none},
@@ -5164,6 +5191,14 @@ namespace pyco_script
             {
                 return _built_in_met_t::unequal;
             }
+            if (row->need == _need_t::addition && !_summed(checker, parts.element))
+            {
+                return _built_in_met_t::unadded;
+            }
+            if (row->need == _need_t::bounds && !_bounded(checker, parts.element))
+            {
+                return _built_in_met_t::unbounded;
+            }
             if (row->resolution == resolution_t::array_sort_by)
             {
                 if (!_ordered(types, key_result))
@@ -5333,28 +5368,43 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             // 09's array methods (005/06-2c): each its arguments, and whether a fixed array, which never changes
-            // length, has it (`length()`, `contains`, `index_of`, `sort`, `reversed`, `swap`).
+            // length, has it (`length()`, `contains`, `index_of`, `sort`, `reversed`, `swap` and the four over a whole
+            // array), and whether a span has (11, 005/07 R11, plans/008-speed 06 V7): `length()` and those four, none
+            // of which changes its length.
             struct method_t
             {
                 const char *name;
                 resolution_t resolution;
                 uint32_t arguments;
                 bool fixed_has;
+                bool span_has;
             };
             static const method_t METHODS[] = {
-                {"length", resolution_t::array_length, 0, true},     {"push", resolution_t::array_push, 1, false},      {"pop", resolution_t::array_pop, 0, false},     {"last", resolution_t::array_last, 0, false},
-                {"insert", resolution_t::array_insert, 2, false},    {"remove", resolution_t::array_remove, 1, false},  {"clear", resolution_t::array_clear, 0, false}, {"reserve", resolution_t::array_reserve, 1, false},
-                {"contains", resolution_t::array_contains, 1, true}, {"index_of", resolution_t::array_index_of, 1, true}, {"sort", resolution_t::array_sort, 0, true},    {"reversed", resolution_t::array_reversed, 0, true},
-                {"swap", resolution_t::array_swap, 2, true},         {"sort_by", resolution_t::array_sort_by, 1, true},
+                {"length", resolution_t::array_length, 0, true, true},
+                {"push", resolution_t::array_push, 1, false, false},
+                {"pop", resolution_t::array_pop, 0, false, false},
+                {"last", resolution_t::array_last, 0, false, false},
+                {"insert", resolution_t::array_insert, 2, false, false},
+                {"remove", resolution_t::array_remove, 1, false, false},
+                {"clear", resolution_t::array_clear, 0, false, false},
+                {"reserve", resolution_t::array_reserve, 1, false, false},
+                {"contains", resolution_t::array_contains, 1, true, false},
+                {"index_of", resolution_t::array_index_of, 1, true, false},
+                {"sort", resolution_t::array_sort, 0, true, false},
+                {"reversed", resolution_t::array_reversed, 0, true, false},
+                {"swap", resolution_t::array_swap, 2, true, false},
+                {"sort_by", resolution_t::array_sort_by, 1, true, false},
+                {"sum", resolution_t::array_sum, 0, true, true},
+                {"min", resolution_t::array_least, 0, true, true},
+                {"max", resolution_t::array_greatest, 0, true, true},
+                {"fill", resolution_t::array_fill, 1, true, true},
             };
-            // A span has `length()` alone (11, 005/07 R11): nothing it does changes its length, and 11 gives it no
-            // other.
             bool fixed = is_fixed(types, value.type);
             bool span = is_span(types, value.type);
             const method_t *method = nullptr;
             for (const method_t &candidate : METHODS)
             {
-                method = method == nullptr && core::equal(text, core::text(candidate.name)) && (!fixed || candidate.fixed_has) && (!span || candidate.resolution == resolution_t::array_length) ? &candidate : method;
+                method = method == nullptr && core::equal(text, core::text(candidate.name)) && (!fixed || candidate.fixed_has) && (!span || candidate.span_has) ? &candidate : method;
             }
             bool coroutine = core::equal(text, core::text("race"));
             if (method == nullptr && !coroutine)
@@ -5433,6 +5483,37 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 }
             }
+            const bool summed = resolution == resolution_t::array_sum;
+            if (summed || resolution == resolution_t::array_least || resolution == resolution_t::array_greatest)
+            {
+                // Elements that `+` adds, or that `min(a, b)` takes (09, plans/008-speed 06 V7): E0302 at the method's
+                // name otherwise, its note naming the element type; E1404 for a type parameter without `numeric`.
+                bool allowed = same(element, TYPE_ERROR) || (summed ? _summed(checker, element) : _bounded(checker, element));
+                if (!allowed && is_parameter(types, element))
+                {
+                    _parameter_lacks(checker, element, CONSTRAINT_NUMERIC, _token_range(context, token));
+                }
+                else if (!allowed)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, _token_range(context, token));
+                    core::string_builder_t *note = _scratch(checker);
+                    const bool joined = summed && is_string(types, operand_representation(types, element));
+                    if (!core::append(note, core::text("`")) || !core::append(note, text) || !core::append(note, summed ? core::text("` adds its elements, and `") : core::text("` compares its elements as `min(a, b)` does, and `")) ||
+                        !append_type_name(note, types, element) ||
+                        !core::append(note, joined ? core::text("` is joined by `+` and not added: `strings.join(parts, \"\")` joins an array of them")
+                                            : summed ? core::text("` has no `+`: a number, a vector, a quaternion and a matrix have one")
+                                                     : core::text("` is none that it takes: a number or a vector is")))
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                }
+                if (!allowed)
+                {
+                    _suffix_parts(checker, context, node, index + 2);
+                    return ERROR_OPERAND;
+                }
+            }
             // `contains` and `index_of` compare elements by `==`, which an element holding an interface value has not
             // (plans/006-abstraction 02 R20, AQ431): E0302 at the method's name, its note naming the place.
             if ((resolution == resolution_t::array_contains || resolution == resolution_t::array_index_of) &&
@@ -5441,8 +5522,8 @@ namespace pyco_script
                 _suffix_parts(checker, context, node, index + 2);
                 return ERROR_OPERAND;
             }
-            // A writing method changes its receiver: a `&mutable` argument, assignable and written; `push` does not
-            // use it, as `op=` does not (02's W0202), while the others read it.
+            // A writing method changes its receiver: a `&mutable` argument, assignable and written; `push` and `fill`
+            // do not use it, as `op=` does not (02's W0202), while the others read it.
             symbol_t variable = {0};
             uint32_t serial = 0;
             uint32_t first_held = checker->held.count;
@@ -5464,7 +5545,7 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 }
                 symbol_row_t &row = _row(checker, variable);
-                row.uses -= row.uses > 0 && resolution == resolution_t::array_push ? 1 : 0;
+                row.uses -= row.uses > 0 && (resolution == resolution_t::array_push || resolution == resolution_t::array_fill) ? 1 : 0;
                 row.writes++;
                 _wrote_in_place(checker, context, node, variable);
                 serial = ++checker->calls;
@@ -5525,8 +5606,11 @@ namespace pyco_script
             {
             case resolution_t::array_pop:
             case resolution_t::array_remove:
+            case resolution_t::array_sum:
                 return {.type = element, .value = {0}};
             case resolution_t::array_last:
+            case resolution_t::array_least:
+            case resolution_t::array_greatest:
                 return {.type = _optional_type(checker, element), .value = {0}};
             case resolution_t::array_contains:
                 return {.type = TYPE_BOOL, .value = {0}};

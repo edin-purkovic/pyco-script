@@ -45,7 +45,7 @@ adds the constraint it needs.
 | none | Assignment, copying, and passing it on; *pending user review (03 R15):* a `[]T`, a `?T` and its `== none`, a struct holding one, a map's value, a `for` over a `[]T` |
 | `comparable` | `==` and `!=` |
 | `ordered` | Comparable, and `<`, `<=`, `>`, `>=` |
-| `numeric` | Ordered, and `+`, `-`, `*`, `/`, unary `-`, `min`, `max`, `clamp`, `abs`, and its limits (`T.MAXIMUM` and the rest, [03](03-scalars-and-operators.md#limits)) |
+| `numeric` | Ordered, and `+`, `-`, `*`, `/`, unary `-`, `min`, `max`, `clamp`, `abs`, its limits (`T.MAXIMUM` and the rest, [03](03-scalars-and-operators.md#limits)), and the `sum`, `min` and `max` of an array of it ([09](09-arrays-and-maps.md#whole-arrays)) |
 | `integer` | Numeric, and `%`, the bitwise operators and shifts |
 | `hashable` | Comparable, and usable as a map key ([09](09-arrays-and-maps.md#operations)) |
 | `defaulted` | *Pending user review (03 R7).* `T{}`, a definition of a `T` without a value, a literal that leaves out a `T` field: every type but an interface and what holds one |

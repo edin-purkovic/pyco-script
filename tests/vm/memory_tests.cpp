@@ -2496,10 +2496,10 @@ void retaining_rows_are_the_irs_copies(test::context_t *context)
     // in one table and reads in the other fails every compile that selects it. These programs reach every row that
     // retains, at both levels, each compile its own check: a struct's copy, a case made and unpacked, a record element
     // loaded, stored, pushed and inserted, an array's and a fixed array's slice, `last`, `reversed` of each, and a
-    // fixed array's repeated record.
+    // fixed array's repeated record, and an array filled with a record that counts.
     static const char *const PROGRAMS[] = {
         "cell :: struct { x int, y int }\n\n"
-        "bag :: struct { rows []cell, n int }\n\nf :: function(n int) int {\n    a := bag{ .rows = [cell{ .x = n }] }\n    b := a\n    b.rows.push(cell{ .x = 2 })\n    c := b.rows[0]\n    b.rows[1] = c\n    b.rows.insert(0, c)\n    d := b.rows[0 ..< 2]\n    e := b.rows.reversed()\n    last := b.rows.last()\n    return a.rows.length() + b.rows.length() + d.length() + e.length() + c.x + (last ?? cell{}).x\n}\n\nmain :: function() int {\n    return f(1)\n}\n",
+        "bag :: struct { rows []cell, n int }\n\nf :: function(n int) int {\n    a := bag{ .rows = [cell{ .x = n }] }\n    b := a\n    b.rows.push(cell{ .x = 2 })\n    c := b.rows[0]\n    bags := [a, b]\n    bags.fill(a)\n    b.n = bags[1].rows.length()\n    b.rows[1] = c\n    b.rows.insert(0, c)\n    d := b.rows[0 ..< 2]\n    e := b.rows.reversed()\n    last := b.rows.last()\n    return a.rows.length() + b.rows.length() + d.length() + e.length() + c.x + (last ?? cell{}).x\n}\n\nmain :: function() int {\n    return f(1)\n}\n",
         "cell :: struct { x int, y int }\n\n"
         "shape :: enum { empty, full(rows []cell, n int) }\n\nsize :: function(s shape) int {\n    return match s {\n        .full(rows, n) => rows.length() + n\n        .empty => 0\n    }\n}\n\nf :: function(n int) int {\n    rows := [cell{ .x = n }]\n    s := shape.full(rows, 3)\n    t := s\n    return size(s) + size(t) + size(shape.empty)\n}\n\nmain :: function() int {\n    return f(1)\n}\n",
         "cell :: struct { x int, y int }\n\n"
@@ -2544,7 +2544,8 @@ void retaining_rows_are_the_irs_copies(test::context_t *context)
     }
     const bytecode::opcode_t REACHED[] = {bytecode::opcode_t::copy, bytecode::opcode_t::make_case, bytecode::opcode_t::unpack_case, bytecode::opcode_t::array_load_record, bytecode::opcode_t::array_store_record,
                                           bytecode::opcode_t::array_push_record, bytecode::opcode_t::array_insert_record, bytecode::opcode_t::array_slice, bytecode::opcode_t::fixed_load_record,
-                                          bytecode::opcode_t::fixed_store_record, bytecode::opcode_t::fixed_slice, bytecode::opcode_t::fixed_reversed, bytecode::opcode_t::fixed_fill_record};
+                                          bytecode::opcode_t::fixed_store_record, bytecode::opcode_t::fixed_slice, bytecode::opcode_t::fixed_reversed, bytecode::opcode_t::fixed_fill_record,
+                                          bytecode::opcode_t::whole_fill_record};
     printf("pyco-script-vm-tests: the rows that retain, as compiled:");
     for (bytecode::opcode_t opcode : REACHED)
     {

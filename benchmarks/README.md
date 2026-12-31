@@ -164,6 +164,7 @@ The note of a stage that measures sets the three side by side.
 | 48 birds that look at eight others each: `length`, `dot`, `distance` and `normalize`, `flock/` | `flock(steps int) uint32` | 17500 | 40, 4099831516 | 20, 1737112354 |
 | 64 turrets that aim: `atan2`, `sin` and `cos`, `turrets/` | `turrets(steps int) uint32` | 18500 | 100, 4201222197 | 50, 3944832101 |
 | sums, a least, a greatest and a fill over whole arrays of 4,096, `wholes/` | `wholes(walks int) uint32` | 3500 | 10, 1234943965 | 5, 1836760587 |
+| the same by `sum`, `min`, `max` and `fill` (008/06-4), `wholes/` | `wholes_called(walks int) uint32` | 3500 | 10, 1234943965 | 5, 1836760587 |
 
 - **Full sizes:** each is set to give the plain C++ reference 15 ms or more and Pyco Script optimized 1 s or less, on
   `release` (Apple M4 Pro). A kernel is sized again once its reference has read under 10.5 ms, the floor and 5%, at a
@@ -263,7 +264,8 @@ The note of a stage that measures sets the three side by side.
   - `turrets`: 64 turrets a step, an `atan2`, a `sin` and a `cos` each, over angles of a few turns. A `float`'s are
     correctly rounded here, which C's float functions don't promise, so the references take the double ones and round.
   - `wholes`: five loops over arrays of 4,096: two sums, a least, a greatest and a fill. The plain reference takes
-    several ints at once, and never the floats' sum, whose order is the program's.
+    several ints at once, and never the floats' sum, whose order is the program's. `wholes_called` is the same work by
+    09's `sum`, `min`, `max` and `fill`, over the same references.
 - **M5's kernels** (plans/007-boundary 02), `hosted/`: what a script's call of its host costs. The host's functions do
   nearly nothing and are offered by `pyco_script.h`'s typed lines, as an embedder offers them; the references call the
   same functions, noinline, a method through a table of one, a function of the script's through a pointer to one of

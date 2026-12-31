@@ -93,7 +93,7 @@ below, "fix" names what the fix does, and which kind it is.
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
 | E0301 | The operands of a binary operator (or a range's bounds) have different types, the labels naming each type | manual: a conversion | [Operand types](03-scalars-and-operators.md#operand-types) |
-| E0302 | An operator applied to a type it is not defined for; the note names the likely intent, and for `==`, `!=`, an array's `contains` or `index_of` on a type that is or holds an interface value, the place that blocks it; `maybe == none` asks presence alone and is never refused | manual: `x == 0` for `!` on an integer | [Operand types](03-scalars-and-operators.md#operand-types) |
+| E0302 | An operator applied to a type it is not defined for; the note names the likely intent, and for `==`, `!=`, an array's `contains` or `index_of` on a type that is or holds an interface value, the place that blocks it; `maybe == none` asks presence alone and is never refused. An array's `sort`, `sum`, `min` or `max` over elements that have no order, no `+`, or that `min(a, b)` doesn't take | manual: `x == 0` for `!` on an integer | [Operand types](03-scalars-and-operators.md#operand-types) |
 | E0303 | Unary `-` on an unsigned type | manual: `0 - x` or `wrapping_neg(x)` | [Integers](03-scalars-and-operators.md#integers) |
 | E0304 | A constant that does not fit the type it takes, an integer constant not exactly representable in the float type it takes, or a conversion of a constant that would trap | | [Untyped constants](03-scalars-and-operators.md#untyped-constants) |
 | E0305 | A float constant where an integer type is required | | [Untyped constants](03-scalars-and-operators.md#untyped-constants) |

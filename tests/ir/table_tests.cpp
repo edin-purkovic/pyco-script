@@ -216,6 +216,10 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
                 // 22's functions by core's routines (005-data 10 R5): `repeat`'s count, a padding's fill.
                 own = ir::TRAP_NEGATIVE_COUNT | ir::TRAP_CONVERSION_OUT_OF_RANGE;
             }
+            if (opcode == ir::opcode_t::array_sum)
+            {
+                own = ir::TRAP_INTEGER_OVERFLOW; // its additions' (09, plans/008-speed 06 V7)
+            }
             PYCO_SCRIPT_CHECK(context, (info.traps & EVALUATED_TRAPS & ~own) == 0);
             continue;
         }

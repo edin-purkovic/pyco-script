@@ -1133,6 +1133,9 @@ namespace pyco_script
         bool vector_has_destination(opcode_t opcode);
         // Whether an operation is one of 21's `math` operations, which the capability `math` covers (09 R15).
         bool is_math_operation(opcode_t opcode);
+        // Whether an array's method is one over a whole array, `sum`, `min`, `max` or `fill` (09, plans/008-speed 06
+        // V7), which a fixed array and a span parameter have too.
+        bool is_whole_method(opcode_t opcode);
         // A product's or a resize's routine (core/vectors.h, 08-2), by its opcode and its first source's type.
         core::product_t vector_product(const program_t *program, opcode_t opcode, type_t first);
         // Whether a vector operation's vectors are of `int`, which traps per component (Q4); a conversion's, its

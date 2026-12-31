@@ -179,7 +179,7 @@ namespace pyco_script
                    format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at || format == format_t::string_slice || format == format_t::string_call ||
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
-                   format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
+                   format == format_t::array_call || format == format_t::fixed_method || format == format_t::whole_method || format == format_t::array_insert || format == format_t::array_reserve ||
                    format == format_t::constant_address || format == format_t::element_at || format == format_t::optional_at || format == format_t::map_method || format == format_t::vector ||
                    format == format_t::math_call || format == format_t::integer_division || is_narrow(format) || format == format_t::function_make || format == format_t::function_make_captures ||
                    format == format_t::interface_make || format == format_t::interface_make_scalar;
@@ -480,6 +480,9 @@ namespace pyco_script
             // `fixed_reversed` copies b's elements into a's fixed array; the rest compare, sort or swap in place.
             case format_t::fixed_method:
                 return instruction.opcode == opcode_t::fixed_reversed ? retains_t::b : retains_t::none;
+            // A record filled with is copied into each element; the rest make numbers and vectors, which hold no count.
+            case format_t::whole_method:
+                return instruction.opcode == opcode_t::whole_fill_record ? retains_t::b : retains_t::none;
             // A map's rows (005/07): a lookup, `keys`, `values` and an entry's key or value copy out of b's map; an
             // insert copies its key and its value in, each a record's slot or a register (whose bits hold no place);
             // a removal moves its value out, b written; the rest read lengths, keys and positions.
@@ -936,6 +939,18 @@ namespace pyco_script
                 break;
             case format_t::array_reserve:
                 registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::whole_method:
+                // `whole_sum` writes `a`; the rest read it, a reference; b a reference, or `whole_fill`'s value.
+                if (instruction.opcode == opcode_t::whole_sum)
+                {
+                    registers->writes[registers->write_count++] = instruction.a;
+                }
+                else
+                {
+                    registers->reads[registers->read_count++] = instruction.a;
+                }
                 registers->reads[registers->read_count++] = instruction.b;
                 break;
             case format_t::fixed_method:

@@ -333,6 +333,14 @@ namespace pyco_script
                 return core::text("array_sort_by");
             case resolution_t::array_reversed:
                 return core::text("array_reversed");
+            case resolution_t::array_sum:
+                return core::text("array_sum");
+            case resolution_t::array_least:
+                return core::text("array_least");
+            case resolution_t::array_greatest:
+                return core::text("array_greatest");
+            case resolution_t::array_fill:
+                return core::text("array_fill");
             case resolution_t::array_swap:
                 return core::text("array_swap");
             case resolution_t::fixed_walk_in_place:

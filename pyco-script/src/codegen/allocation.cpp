@@ -2788,6 +2788,12 @@ namespace pyco_script
             case ir::opcode_t::array_last:
             case ir::opcode_t::array_index_of:
             case ir::opcode_t::array_reversed:
+            // A vector's sum writes its slot, its first access; a number's writes none, and its array, its first access
+            // then, is only read, which errs by a zero more.
+            case ir::opcode_t::array_sum:
+            case ir::opcode_t::array_least:
+            case ir::opcode_t::array_greatest:
+            case ir::opcode_t::array_fill: // the array written, a record filled with only read
             case ir::opcode_t::fixed_load_record:
             case ir::opcode_t::fixed_slice:
             // A record stored, pushed or filled is only read: its row writes the array alone (R41's pushed string).
@@ -2957,7 +2963,8 @@ namespace pyco_script
                 return !(form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::make_case || form == ir::form_t::make_case_of || form == ir::form_t::unpack_case || form == ir::form_t::vector_call ||
                          row.opcode == ir::opcode_t::array_load_record || row.opcode == ir::opcode_t::fixed_load_record || row.opcode == ir::opcode_t::fixed_store_record ||
                          row.opcode == ir::opcode_t::fixed_fill_record || row.opcode == ir::opcode_t::string_find || row.opcode == ir::opcode_t::map_lookup || row.opcode == ir::opcode_t::map_key_at ||
-                         row.opcode == ir::opcode_t::map_value_at || row.opcode == ir::opcode_t::array_last || row.opcode == ir::opcode_t::array_index_of || row.opcode == ir::opcode_t::function_make);
+                         row.opcode == ir::opcode_t::map_value_at || row.opcode == ir::opcode_t::array_last || row.opcode == ir::opcode_t::array_index_of || row.opcode == ir::opcode_t::array_sum || row.opcode == ir::opcode_t::array_least ||
+                         row.opcode == ir::opcode_t::array_greatest || row.opcode == ir::opcode_t::function_make);
             }
             case _slot_effect_t::unlisted:
                 return true;

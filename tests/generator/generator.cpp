@@ -5073,8 +5073,8 @@ namespace pyco_script
             if (pick == 4)
             {
                 // `index_of`, `last` or `reversed` (005/06-2c): an index, an `int` or a length through `??`, or an
-                // element's index in the reversed copy.
-                uint32_t form = _below(state, 3);
+                // element's index in the reversed copy; and of an `[]int` `min` or `max` (008/06-4).
+                uint32_t form = _below(state, counted ? 3 : 5);
                 _write(state, "(");
                 _write_name(state, "v_", variable.number);
                 if (form == 0)
@@ -5083,9 +5083,9 @@ namespace pyco_script
                     _element_expression(state, _element_of(read));
                     _write(state, ") ?? -1)");
                 }
-                else if (form == 1)
+                else if (form != 2)
                 {
-                    _write(state, ".last() ?? ");
+                    _write(state, form == 1 ? ".last() ?? " : form == 3 ? ".min() ?? " : ".max() ?? ");
                     _element_expression(state, _element_of(read));
                     _write(state, counted ? ").length()" : ")");
                 }
@@ -5155,13 +5155,13 @@ namespace pyco_script
 
         // An array method's statement on a local (005/06-2c): `insert` of an element at an index the length allows, or
         // at one past it where traps are planted; `remove` or `swap` guarded by the length, or past it; `clear`;
-        // `reserve` of a small count, or of a negative one where traps are planted; and `sort` of `[]int` or
-        // `[]string`.
+        // `reserve` of a small count, or of a negative one where traps are planted; `fill` with any element, one of an
+        // `[]int` twice, the second with what the first left added up; and `sort` of `[]int` or `[]string`.
         static void _array_method_statement(_state_t *state, const _variable_t &variable, type_t type, type_t element)
         {
             bool sortable = ir::same(type, _ARRAY_INT) || ir::same(type, _ARRAY_STRING);
-            uint32_t which = _below(state, sortable ? 6 : 5);
-            bool planted = which != 3 && _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
+            uint32_t which = _below(state, sortable ? 7 : 6);
+            bool planted = which != 3 && which != 5 && _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
             uint32_t at = _below(state, 2);
             if (which == 3)
             {
@@ -5171,6 +5171,25 @@ namespace pyco_script
                 return;
             }
             if (which == 5)
+            {
+                // Bounded, so no sum of them passes an `int`: no program holds a million elements.
+                bool added = ir::same(type, _ARRAY_INT);
+                _write_name(state, "v_", variable.number);
+                _write(state, added ? ".fill((" : ".fill(");
+                _element_expression(state, element);
+                _write(state, added ? ") & 1023)" : ")");
+                if (added)
+                {
+                    _write(state, "\n");
+                    _write_indent(state);
+                    _write_name(state, "v_", variable.number);
+                    _write_name(state, ".fill(v_", variable.number);
+                    _write(state, ".sum())");
+                }
+                _count(state, construct_t::array_method);
+                return;
+            }
+            if (which == 6)
             {
                 _write_name(state, "v_", variable.number);
                 _write(state, ".sort()");
@@ -7068,7 +7087,17 @@ namespace pyco_script
                 _fold_into(state, sink.number);
                 _write_name(state, "v_", array);
                 _write_name(state, "[0] ^ v_", array);
-                _write(state, "[3])\n");
+                _write_name(state, "[3] ^ (v_", array);
+                _write_name(state, ".max() ?? 0) ^ (v_", array);
+                _write(state, ".min() ?? 0))\n");
+                _write_indent(state);
+                _write_name(state, "v_", array);
+                _write(state, ".fill((");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ") & 1023)\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", array);
+                _write(state, ".sum())\n");
                 uint32_t row = _wide_local(state);
                 _write_name(state, "f_", fixed[_FIXED_ROW]);
                 _write(state, "{}\n");
@@ -7095,6 +7124,15 @@ namespace pyco_script
                 _write_name(state, "v_", row);
                 _write_name(state, ".contains(v_", flipped);
                 _write(state, "[0]) then 1 else 2))\n");
+                _write_indent(state);
+                _write_name(state, "v_", row);
+                _write_name(state, ".fill(v_", flipped);
+                _write(state, "[1])\n");
+                _fold_into(state, sink.number);
+                _write(state, "(");
+                _write_name(state, "v_", row);
+                _write_name(state, ".index_of(v_", flipped);
+                _write(state, "[1]) ?? -1))\n");
                 _count(state, construct_t::fixed_method);
             }
             else if (form == 7)

@@ -873,6 +873,7 @@ void the_verifier_holds_an_elements_pin(test::context_t *context)
         slice,       // the first array_slice's source (AQ209)
         load_record, // the first array_load_record's array (AQ209)
         reversed,    // the first array_reversed's array (AQ209)
+        filled,      // the first array_fill's array (plans/008-speed 06 V7)
     };
     struct row_t
     {
@@ -898,6 +899,8 @@ void the_verifier_holds_an_elements_pin(test::context_t *context)
         {"a record element loaded out under a read pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        o := others[0]\n        total += c.x + o.x\n    }\n    return total\n}\n", change_t::load_record, nullptr},
         {"a reversal under a writable pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        r := others.reversed()\n        c.x += r.length()\n    }\n    return cells[0].x\n}\n", change_t::reversed, COPIES},
         {"a reversal under a read pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        r := others.reversed()\n        total += c.x + r.length()\n    }\n    return total\n}\n", change_t::reversed, nullptr},
+        {"a fill under a read pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        others.fill(cell{ .x = 4 })\n        total += c.x\n    }\n    return total + others.length()\n}\n", change_t::filled, WRITES},
+        {"a fill after the element's last access", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        c.x += 1\n        others.fill(cell{ .x = 4 })\n    }\n    return cells[0].x + others.length()\n}\n", change_t::filled, nullptr},
         {"a pass by `&` under a writable pin", PYCO_SCRIPT_CELL "look :: function(&items []cell) int {\n    return items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        c.x += look(others)\n    }\n    return cells[0].x\n}\n", change_t::call, COPIES},
         {"a pass by `&` under a read pin", PYCO_SCRIPT_CELL "look :: function(&items []cell) int {\n    return items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x + look(others)\n    }\n    return total\n}\n", change_t::call, nullptr},
         {"a pass by `&mutable` beside a read element argument", PYCO_SCRIPT_CELL "both :: function(&mutable items []cell, &first cell) int {\n    return first.x + items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return both(&mutable others, cells[0])\n}\n", change_t::call, WRITES},
@@ -954,6 +957,9 @@ void the_verifier_holds_an_elements_pin(test::context_t *context)
                     break;
                 case change_t::reversed:
                     changed = _retarget(main, ir::opcode_t::array_reversed, 1);
+                    break;
+                case change_t::filled:
+                    changed = _retarget(main, ir::opcode_t::array_fill, 0);
                     break;
                 case change_t::rebind:
                 {
@@ -1399,6 +1405,8 @@ void the_verifier_refuses_a_record_from_its_arrays_holder(test::context_t *conte
          ir::opcode_t::array_store_record, 0, 1},
         {"an insert of the tree into its children", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children.insert(0, tree)\n    return tree.children.length()\n}\n",
          ir::opcode_t::array_insert, 0, 1},
+        {"a fill of its children with the tree", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children.fill(tree)\n    return tree.children.length()\n}\n",
+         ir::opcode_t::array_fill, 0, 1},
         // 07 R12: a map's insert likewise, its map access 0, its string key 1 and its value 2.
         {"a map insert of the tree into its children", "node :: struct { value int, children [string: node] }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children[\"self\"] = tree\n    return tree.children.length()\n}\n",
          ir::opcode_t::map_insert, 0, 2},
@@ -1807,6 +1815,37 @@ void the_verifier_holds_a_quaternion_to_mix_alone(test::context_t *context)
     }
 }
 
+// The operation `which` of those named `opcode` in `function`, in their order, or UINT32_MAX.
+static uint32_t _find_nth(const ir::function_t *function, ir::opcode_t opcode, uint32_t which)
+{
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        if (function->instructions.data[index].opcode == opcode && which-- == 0)
+        {
+            return index;
+        }
+    }
+    return UINT32_MAX;
+}
+
+// Whether a changed program's function `function` is refused by a message that holds `rule`, or held where `rule` is
+// null; `found` says that the change was made. It destroys the program.
+static bool _refused_as(test::context_t *context, const char *name, built_program_t *built, uint32_t function, bool found, const char *rule)
+{
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    const ir::verified_t verified = found ? ir::verify(&built->ir, function, &message) : ir::verified_t::refused;
+    uint32_t at = 0;
+    const bool held = found && (rule == nullptr ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(rule), &at));
+    if (!held)
+    {
+        printf("%s: built %d, found %d, verified %u: %.*s%.*s\n", name, built->built ? 1 : 0, found ? 1 : 0, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), reinterpret_cast<const char *>(message.bytes.data),
+               static_cast<int>(built->violation.bytes.count), reinterpret_cast<const char *>(built->violation.bytes.data));
+    }
+    core::destroy(&message.bytes);
+    destroy(built);
+    return held;
+}
+
 void the_verifier_holds_a_matrix_function_to_its_places(test::context_t *context)
 {
     // 005/09-4 (R26): `matrix_math` and `matrix_determinant` as built verify; then each refused: `quat_axis_angle`'s
@@ -1849,6 +1888,117 @@ void the_verifier_holds_a_matrix_function_to_its_places(test::context_t *context
         PYCO_SCRIPT_CHECK(context, held);
         core::destroy(&message.bytes);
         destroy(&built);
+    }
+}
+
+void the_verifier_holds_a_whole_method_to_its_elements(test::context_t *context)
+{
+    // plans/008-speed 06 V7: `sum`, `min`, `max` and `fill` as built verify over arrays and spans; then one access of
+    // one of them turned onto another slot, or its operation made another, each refused: elements that `+` doesn't add
+    // or `min(a, b)` doesn't take, a sum's or a bound's slot of another type, a value of another type than the element,
+    // an element's record where a number stood, a method that no span has, and a span that is no parameter's.
+    static const char TYPES[] = "an array's method's element, index, value, result or other slot is not of the types its method holds";
+    static const char COUNTS[] = "an array's method has another number of operands, results or accesses than its method and element";
+    static const char TEXT[] = "point :: struct { x int }\n\nmain :: function() (int, ?int, vec3, ?vec3) {\n    ints := [1, 2]\n    flags := [true]\n    points := [point{}]\n    turns := [quat{}]\n    places := [vec3(1.0, 2.0, 3.0)]\n"
+                               "    flags.clear()\n    points.clear()\n    turns.clear()\n    ints.clear()\n    places.clear()\n"
+                               "    ints.fill(5)\n    places.fill(vec3(0.0, 1.0, 2.0))\n    return ints.sum(), ints.min(), places.sum(), places.max()\n}\n";
+    enum class held_t : uint32_t // the slot that the access is turned onto: the one that this `clear` empties
+    {
+        flags,
+        points,
+        turns,
+        ints,
+        places,
+    };
+    struct trial_t
+    {
+        const char *name;
+        ir::opcode_t opcode;
+        uint32_t which; // of the operations of this name
+        uint32_t access;
+        held_t other;
+        const char *rule;
+    };
+    static const trial_t TRIALS[] = {
+        {"a sum of bools", ir::opcode_t::array_sum, 0, 0, held_t::flags, TYPES},
+        {"a number's sum of vectors", ir::opcode_t::array_sum, 0, 0, held_t::places, COUNTS},
+        {"a sum of structs", ir::opcode_t::array_sum, 1, 1, held_t::points, TYPES},
+        {"a sum of quaternions into a vector", ir::opcode_t::array_sum, 1, 1, held_t::turns, TYPES},
+        {"a vector's sum of numbers", ir::opcode_t::array_sum, 1, 1, held_t::ints, COUNTS},
+        {"a least of bools", ir::opcode_t::array_least, 0, 1, held_t::flags, TYPES},
+        {"a least of vectors into a number's", ir::opcode_t::array_least, 0, 1, held_t::places, TYPES},
+        {"a greatest of quaternions", ir::opcode_t::array_greatest, 0, 1, held_t::turns, TYPES},
+        {"a greatest of structs", ir::opcode_t::array_greatest, 0, 1, held_t::points, TYPES},
+        {"bools filled with a number", ir::opcode_t::array_fill, 0, 0, held_t::flags, TYPES},
+        {"vectors filled with a number", ir::opcode_t::array_fill, 0, 0, held_t::places, COUNTS},
+        {"structs filled with a vector", ir::opcode_t::array_fill, 1, 0, held_t::points, TYPES},
+        {"numbers filled with a vector", ir::opcode_t::array_fill, 1, 0, held_t::ints, COUNTS},
+        {"as built", ir::opcode_t::array_sum, 0, 0, held_t::ints, nullptr},
+    };
+    for (const trial_t &trial : TRIALS)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        ir::function_t *function = built.built && built.ir.functions.count == 1 ? &built.ir.functions.data[0] : nullptr;
+        const uint32_t row = function != nullptr ? _find_nth(function, trial.opcode, trial.which) : UINT32_MAX;
+        const uint32_t clear = function != nullptr ? _find_nth(function, ir::opcode_t::array_clear, static_cast<uint32_t>(trial.other)) : UINT32_MAX;
+        const bool found = row != UINT32_MAX && clear != UINT32_MAX;
+        if (found)
+        {
+            function->accesses.data[function->instructions.data[row].first_access + trial.access] = function->accesses.data[function->instructions.data[clear].first_access];
+        }
+        PYCO_SCRIPT_CHECK(context, _refused_as(context, trial.name, &built, 0, found, trial.rule));
+    }
+
+    // Methods that any element has, each made one of these, its slots and its result of the element's own type.
+    static const char ANY[] = "point :: struct { x int }\n\nmain :: function() (bool, ?bool, point, ?point) {\n    flags := [true, false]\n    points := [point{}, point{}]\n"
+                              "    return flags.pop(), flags.last(), points.pop(), points.last()\n}\n";
+    struct made_t
+    {
+        const char *name;
+        ir::opcode_t from;
+        uint32_t which;
+        ir::opcode_t to;
+    };
+    static const made_t MADE[] = {{"a sum of bools that is one", ir::opcode_t::array_pop, 0, ir::opcode_t::array_sum},
+                                  {"a sum of structs that is one", ir::opcode_t::array_pop_record, 0, ir::opcode_t::array_sum},
+                                  {"a least of bools that is one", ir::opcode_t::array_last, 0, ir::opcode_t::array_least},
+                                  {"a greatest of structs that is one", ir::opcode_t::array_last, 1, ir::opcode_t::array_greatest}};
+    for (const made_t &made : MADE)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, ANY, &built);
+        ir::function_t *function = built.built && built.ir.functions.count == 1 ? &built.ir.functions.data[0] : nullptr;
+        const uint32_t row = function != nullptr ? _find_nth(function, made.from, made.which) : UINT32_MAX;
+        if (row != UINT32_MAX)
+        {
+            function->instructions.data[row].opcode = made.to;
+        }
+        PYCO_SCRIPT_CHECK(context, _refused_as(context, made.name, &built, 0, row != UINT32_MAX, TYPES));
+    }
+
+    static const char SPANS[] = "filled :: function(&mutable values span[int]) {\n    values.fill(1)\n}\n\ntotal :: function(&mutable values span[int]) int {\n    filled(&mutable values)\n    return values.sum()\n}\n\n"
+                                "main :: function() int {\n    numbers := [1, 2]\n    return total(&mutable numbers)\n}\n";
+    for (uint32_t trial = 0; trial < 3; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, SPANS, &built);
+        const bool whole = built.built && built.ir.functions.count == 3;
+        const uint32_t changed = trial == 1 ? 0 : 1; // `filled`, or `total`
+        ir::function_t *function = whole ? &built.ir.functions.data[changed] : nullptr;
+        const uint32_t row = whole ? _find(function, trial == 1 ? ir::opcode_t::array_fill : ir::opcode_t::array_sum) : UINT32_MAX;
+        const uint32_t make = whole && trial == 2 ? _find(function, ir::opcode_t::span_make) : 0;
+        const bool found = row != UINT32_MAX && make != UINT32_MAX;
+        if (found && trial == 1)
+        {
+            function->instructions.data[row].opcode = ir::opcode_t::array_contains;
+        }
+        if (found && trial == 2)
+        {
+            function->accesses.data[function->instructions.data[row].first_access].slot = function->accesses.data[function->instructions.data[make].first_access].slot;
+        }
+        static const char *const RULES[3] = {nullptr, "reaches no array, or a fixed array or a span a method it has not", "an array's method reads a span that is no parameter's"};
+        PYCO_SCRIPT_CHECK(context, _refused_as(context, trial == 0 ? "spans as built" : trial == 1 ? "a method no span has" : "a span made here and summed", &built, changed, found, RULES[trial]));
     }
 }
 

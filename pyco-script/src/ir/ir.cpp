@@ -756,6 +756,11 @@ namespace pyco_script
             return is_matrix(program, type) ? matrix_count(program, type) * matrix_count(program, type) : 0;
         }
 
+        bool is_whole_method(opcode_t opcode)
+        {
+            return opcode == opcode_t::array_sum || opcode == opcode_t::array_least || opcode == opcode_t::array_greatest || opcode == opcode_t::array_fill;
+        }
+
         bool is_math_operation(opcode_t opcode)
         {
             return (opcode >= opcode_t::math_floor && opcode <= opcode_t::mod_euclid) || (opcode >= opcode_t::vector_math && opcode <= opcode_t::matrix_determinant);

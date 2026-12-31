@@ -325,3 +325,7 @@ void an_annotations_mistakes_are_each_told_once(pyco_script::test::context_t *co
 void a_constant_calls_no_host(pyco_script::test::context_t *context);
 void a_property_lends_nothing(pyco_script::test::context_t *context);
 void a_private_method_is_its_modules(pyco_script::test::context_t *context);
+
+// whole_array_tests.cpp: 09's `sum`, `min`, `max` and `fill` (plans/008-speed 06 V7).
+void whole_array_methods_give_their_elements_types(pyco_script::test::context_t *context);
+void whole_array_methods_hold_their_rules(pyco_script::test::context_t *context);

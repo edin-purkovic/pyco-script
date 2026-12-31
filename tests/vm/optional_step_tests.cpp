@@ -28,20 +28,23 @@ struct step_method_t
     gives_t gives;
     bool fixed;   // a fixed array has it too
     bool ordered; // an ordered element's alone
+    bool number;  // a number's alone
 };
 
 static const step_method_t ARRAY_METHODS[] = {
-    {resolution_t::array_length, "length()", gives_t::value, true, false},      {resolution_t::array_push, "push($3)", gives_t::nothing, false, false},     {resolution_t::array_pop, "pop()", gives_t::value, false, false},
-    {resolution_t::array_last, "last()", gives_t::optional, false, false},      {resolution_t::array_insert, "insert(1, $3)", gives_t::nothing, false, false}, {resolution_t::array_remove, "remove(1)", gives_t::value, false, false},
-    {resolution_t::array_clear, "clear()", gives_t::nothing, false, false},     {resolution_t::array_reserve, "reserve(9)", gives_t::nothing, false, false}, {resolution_t::array_contains, "contains($1)", gives_t::value, true, false},
-    {resolution_t::array_index_of, "index_of($2)", gives_t::optional, true, false}, {resolution_t::array_sort, "sort()", gives_t::nothing, true, true},     {resolution_t::array_sort_by, "sort_by(%)", gives_t::nothing, true, false},
-    {resolution_t::array_reversed, "reversed()", gives_t::value, true, false},  {resolution_t::array_swap, "swap(0, 2)", gives_t::nothing, true, false},
+    {resolution_t::array_length, "length()", gives_t::value, true, false, false},      {resolution_t::array_push, "push($3)", gives_t::nothing, false, false, false},     {resolution_t::array_pop, "pop()", gives_t::value, false, false, false},
+    {resolution_t::array_last, "last()", gives_t::optional, false, false, false},      {resolution_t::array_insert, "insert(1, $3)", gives_t::nothing, false, false, false}, {resolution_t::array_remove, "remove(1)", gives_t::value, false, false, false},
+    {resolution_t::array_clear, "clear()", gives_t::nothing, false, false, false},     {resolution_t::array_reserve, "reserve(9)", gives_t::nothing, false, false, false}, {resolution_t::array_contains, "contains($1)", gives_t::value, true, false, false},
+    {resolution_t::array_index_of, "index_of($2)", gives_t::optional, true, false, false}, {resolution_t::array_sort, "sort()", gives_t::nothing, true, true, false},     {resolution_t::array_sort_by, "sort_by(%)", gives_t::nothing, true, false, false},
+    {resolution_t::array_reversed, "reversed()", gives_t::value, true, false, false},  {resolution_t::array_swap, "swap(0, 2)", gives_t::nothing, true, false, false},
+    {resolution_t::array_sum, "sum()", gives_t::value, true, false, true},     {resolution_t::array_least, "min()", gives_t::optional, true, false, true},     {resolution_t::array_greatest, "max()", gives_t::optional, true, false, true},
+    {resolution_t::array_fill, "fill($1)", gives_t::nothing, true, false, false},
 };
 static_assert(PYCO_SCRIPT_COUNT_OF(ARRAY_METHODS) == static_cast<uint32_t>(resolution_t::array_swap) - static_cast<uint32_t>(resolution_t::array_length) + 1, "every method of an array");
 
 static const step_method_t MAP_METHODS[] = {
-    {resolution_t::map_length, "length()", gives_t::value, false, false},  {resolution_t::map_contains, "contains(\"b\")", gives_t::value, false, false}, {resolution_t::map_remove, "remove(\"b\")", gives_t::optional, false, false},
-    {resolution_t::map_clear, "clear()", gives_t::nothing, false, false}, {resolution_t::map_keys, "keys()", gives_t::value, false, false},             {resolution_t::map_values, "values()", gives_t::value, false, false},
+    {resolution_t::map_length, "length()", gives_t::value, false, false, false},  {resolution_t::map_contains, "contains(\"b\")", gives_t::value, false, false, false}, {resolution_t::map_remove, "remove(\"b\")", gives_t::optional, false, false, false},
+    {resolution_t::map_clear, "clear()", gives_t::nothing, false, false, false}, {resolution_t::map_keys, "keys()", gives_t::value, false, false, false},             {resolution_t::map_values, "values()", gives_t::value, false, false, false},
 };
 static_assert(PYCO_SCRIPT_COUNT_OF(MAP_METHODS) == static_cast<uint32_t>(resolution_t::map_values) - static_cast<uint32_t>(resolution_t::map_length) + 1, "every method of a map");
 
@@ -51,14 +54,15 @@ struct step_element_t
     const char *values[4];
     const char *key;
     bool ordered;
+    bool number;
 };
 
 static const step_element_t ELEMENTS[] = {
-    {"int", {"5", "1", "4", "9"}, "function(e int) int { return 0 - e }", true},
-    {"string", {"\"pear\"", "\"fig\"", "\"apple\"", "\"ab\""}, "function(e string) int { return e.length() }", true},
-    {"spot", {"spot { .x = 5 }", "spot { .x = 1 }", "spot { .x = 4 }", "spot { .x = 9 }"}, "function(e spot) int { return e.x }", false},
-    {"?int", {"some(5)", "nothing()", "some(4)", "some(9)"}, "function(e ?int) int { return e ?? 7 }", false},
-    {"[]int", {"[5, 5]", "[1]", "[4, 4, 4]", "[9]"}, "function(e []int) int { return e.length() }", false},
+    {"int", {"5", "1", "4", "9"}, "function(e int) int { return 0 - e }", true, true},
+    {"string", {"\"pear\"", "\"fig\"", "\"apple\"", "\"ab\""}, "function(e string) int { return e.length() }", true, false},
+    {"spot", {"spot { .x = 5 }", "spot { .x = 1 }", "spot { .x = 4 }", "spot { .x = 9 }"}, "function(e spot) int { return e.x }", false, false},
+    {"?int", {"some(5)", "nothing()", "some(4)", "some(9)"}, "function(e ?int) int { return e ?? 7 }", false, false},
+    {"[]int", {"[5, 5]", "[1]", "[4, 4, 4]", "[9]"}, "function(e []int) int { return e.length() }", false, false},
 };
 
 // Where the optional stands: how it is made, the path the step is taken on, the path it is read by afterwards, and how
@@ -125,7 +129,7 @@ void every_method_of_a_container_goes_through_an_optional_step(test::context_t *
             for (uint32_t which = 0; which < count; which++)
             {
                 const step_method_t &method = methods[which];
-                if ((fixed && !method.fixed) || (method.ordered && !element.ordered))
+                if ((fixed && !method.fixed) || (method.ordered && !element.ordered) || (method.number && !element.number))
                 {
                     continue;
                 }

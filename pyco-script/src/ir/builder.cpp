@@ -5196,9 +5196,10 @@ namespace pyco_script
 
         // What a choice between ways needs of `into`, which each way writes whole, before they part (plans/008-speed 04
         // U16): nothing, since both verifiers ask of a read only that every way to it wrote the slot (03 T18). But a
-        // write there too where a copy releases what it finds, a value that holds what is counted; where the slot holds
-        // a function value, which one row alone makes; and past as many such slots as a function may have, which are
-        // counted with the ones that inlining makes. A part of a slot has the write that its slot had.
+        // write there too where the value holds what is counted, which lets go of what the place held before the ways
+        // begin; where the slot holds a function value, which one row alone makes; and past as many such slots as a
+        // function may have, which are counted with the ones that inlining makes. A part of a slot has the write that
+        // its slot had.
         static void _before_ways(_builder_t *builder, const _place_t &into, source::range_t range)
         {
             const program_t *ir = builder->ir;
@@ -8953,9 +8954,12 @@ namespace pyco_script
                 return semantic::TYPE_BOOL;
             case resolution_t::array_pop:
             case resolution_t::array_remove:
+            case resolution_t::array_sum:
                 return element;
             case resolution_t::array_index_of:
             case resolution_t::array_last:
+            case resolution_t::array_least:
+            case resolution_t::array_greatest:
             case resolution_t::map_remove:
             {
                 bool found = semantic::find_optional(types, resolution == resolution_t::array_index_of ? semantic::TYPE_INT32 : element, &result);
@@ -9935,7 +9939,7 @@ namespace pyco_script
             using semantic::resolution_t;
             const program_t *ir = builder->ir;
             bool fixed = is_fixed(ir, collection);
-            type_t element = fixed ? fixed_element(ir, collection) : is_array(ir, collection) ? array_element(ir, collection) : TYPE_NONE;
+            type_t element = fixed ? fixed_element(ir, collection) : is_array(ir, collection) ? array_element(ir, collection) : is_span(ir, collection) ? span_element(ir, collection) : TYPE_NONE;
             bool record = is_structure(element);
             _place_t places[3] = {};
             uint32_t place_count = 0;
@@ -10089,6 +10093,38 @@ namespace pyco_script
                 places[place_count++] = receiver;
                 slot = true;
                 break;
+            case resolution_t::array_sum:
+                opcode = opcode_t::array_sum;
+                if (record)
+                {
+                    places[place_count++] = _made_into(builder, destination, element);
+                    slot = true;
+                }
+                else
+                {
+                    result = element;
+                }
+                places[place_count++] = receiver;
+                break;
+            case resolution_t::array_least:
+            case resolution_t::array_greatest:
+                opcode = resolution == resolution_t::array_least ? opcode_t::array_least : opcode_t::array_greatest;
+                places[place_count++] = _made_into(builder, destination, made);
+                places[place_count++] = receiver;
+                slot = true;
+                break;
+            case resolution_t::array_fill:
+                opcode = opcode_t::array_fill;
+                places[place_count++] = receiver;
+                if (record)
+                {
+                    places[place_count++] = arguments[0].place;
+                }
+                else
+                {
+                    operands[operand_count++] = arguments[0].value;
+                }
+                break;
             case resolution_t::array_swap:
                 opcode = opcode_t::array_swap;
                 places[place_count++] = receiver;
@@ -10159,19 +10195,20 @@ namespace pyco_script
             _place_t destination = builder->destination;
             builder->destination = _no_place(builder);
             bool fixed = is_fixed(builder->ir, array);
-            if (!_stopped(builder) && is_span(builder->ir, array))
+            const bool span = is_span(builder->ir, array);
+            if (!_stopped(builder) && span && resolution == semantic::resolution_t::array_length)
             {
-                // A span's `length()`, the one method it has (R11).
+                // A span's `length()`, a row of its own (R11).
                 _place_t place = _through_element(builder, node, end - 2) ? _written_place(builder, node, end - 2, nullptr, false) : _prefix_place(builder, node, end - 2, array);
                 type_t result = TYPE_INT32;
                 uint32_t instruction = _emit_places(builder, opcode_t::span_length, nullptr, 0, &result, 1, 0, range, &place, 1);
                 return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
             }
-            if (_stopped(builder) || (!is_array(builder->ir, array) && !fixed))
+            if (_stopped(builder) || (!is_array(builder->ir, array) && !fixed && !span))
             {
                 return {{0}, 0, 0, nullptr};
             }
-            type_t element = fixed ? fixed_element(builder->ir, array) : array_element(builder->ir, array);
+            type_t element = fixed ? fixed_element(builder->ir, array) : span ? span_element(builder->ir, array) : array_element(builder->ir, array);
             // An array reached through an element (06 R4) is the element itself, bound for writing when the method
             // writes, after every argument (11, AQ207), as a call's element argument's is.
             bool writes = semantic::writes_receiver(resolution);
@@ -10193,18 +10230,22 @@ namespace pyco_script
             bool record = is_structure(element);
             bool reading = resolution == semantic::resolution_t::array_contains || resolution == semantic::resolution_t::array_index_of;
             // A struct result's place made before the arguments, as its row's first.
-            bool pops = resolution == semantic::resolution_t::array_pop || resolution == semantic::resolution_t::array_remove;
-            type_t made = resolution == semantic::resolution_t::array_last       ? _optional_of(builder, semantic::array_element(&model->types, checked))
+            bool gives = resolution == semantic::resolution_t::array_pop || resolution == semantic::resolution_t::array_remove || resolution == semantic::resolution_t::array_sum;
+            const bool optional = resolution == semantic::resolution_t::array_last || resolution == semantic::resolution_t::array_least || resolution == semantic::resolution_t::array_greatest;
+            const semantic::type_t checked_element = semantic::is_fixed(&model->types, checked)  ? semantic::fixed_element(&model->types, checked)
+                                                     : semantic::is_span(&model->types, checked) ? semantic::span_element(&model->types, checked)
+                                                                                                 : semantic::array_element(&model->types, checked);
+            type_t made = optional                                               ? _optional_of(builder, checked_element)
                           : resolution == semantic::resolution_t::array_index_of ? _optional_of(builder, semantic::TYPE_INT32)
                           : resolution == semantic::resolution_t::array_reversed ? array
-                          : pops && record                                       ? element
+                          : gives && record                                      ? element
                                                                                  : TYPE_NONE;
             destination = same(made, TYPE_NONE) ? destination : _made_into(builder, destination, made);
             _method_operand_t operands[2] = {};
             for (uint32_t at = 0; at < count && at < 2 && !_stopped(builder); at++)
             {
                 uint32_t argument = _argument_node(builder, _child(builder, arguments, at));
-                bool written = (resolution == semantic::resolution_t::array_push && at == 0) || (resolution == semantic::resolution_t::array_insert && at == 1);
+                bool written = ((resolution == semantic::resolution_t::array_push || resolution == semantic::resolution_t::array_fill) && at == 0) || (resolution == semantic::resolution_t::array_insert && at == 1);
                 bool element_argument = written || (reading && at == 0);
                 if (element_argument && record)
                 {

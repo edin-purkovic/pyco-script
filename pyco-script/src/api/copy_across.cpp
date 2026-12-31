@@ -55,6 +55,26 @@ namespace pyco_script
             bool told;
         };
         constexpr uint32_t _EACH = UINT32_MAX;
+
+        // What a step is found by: its form too, as two types can stand in one place, a `T or E`'s two sides or a
+        // map's key beside the value's own parts.
+        struct _taken_t
+        {
+            uint32_t in;
+            uint32_t form;
+            uint32_t part;
+        };
+
+        bool equal(const _taken_t &first, const _taken_t &second)
+        {
+            return first.in == second.in && first.form == second.form && first.part == second.part;
+        }
+
+        uint64_t hash(const _taken_t &taken, uint64_t seed)
+        {
+            return core::mix64(core::mix64(taken.form ^ seed) ^ (uint64_t{taken.in} << 32 | taken.part));
+        }
+
         constexpr uint32_t _TAG_SIZE = sizeof(uint32_t); // an enum's with payloads (bytecode::lay_out_enumeration)
 
         // What waits to be made: `count` values of a pair, or parts of the old value that nothing takes, `lost`.
@@ -85,7 +105,7 @@ namespace pyco_script
             core::array_t<uint32_t> parts;
             core::array_t<_valued_t> values;
             core::array_t<_step_t> steps; // [0] the value itself
-            core::hash_map_t<uint64_t, uint32_t> by_step;
+            core::hash_map_t<_taken_t, uint32_t> by_step;
             core::array_t<_waiting_t> waiting; // the next last
             bool telling;                      // the host asks what was left
             uint32_t left;                     // the places told of
@@ -491,7 +511,7 @@ namespace pyco_script
         {
             return 0;
         }
-        const uint64_t key = _key_of(in, part);
+        const _taken_t key = {.in = in, .form = form, .part = part};
         if (const uint32_t *known = core::find(&crossing->by_step, key))
         {
             return *known;

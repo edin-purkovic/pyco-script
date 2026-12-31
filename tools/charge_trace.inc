@@ -59,8 +59,8 @@ void pyco_script_trace_row(uint32_t opcode, const uint32_t *entry)
     {
         return;
     }
-    const uint32_t *const tables[] = {CHARGES.math_float32, CHARGES.math_float64, CHARGES.vector_math, CHARGES.matrix, CHARGES.strings, CHARGES.array};
-    const uint32_t counts[] = {PYCO_SCRIPT_COUNT_OF(CHARGES.math_float32), PYCO_SCRIPT_COUNT_OF(CHARGES.math_float64), PYCO_SCRIPT_COUNT_OF(CHARGES.vector_math), PYCO_SCRIPT_COUNT_OF(CHARGES.matrix), PYCO_SCRIPT_COUNT_OF(CHARGES.strings), PYCO_SCRIPT_COUNT_OF(CHARGES.array)};
+    const uint32_t *const tables[] = {CHARGES.narrow, CHARGES.math_float32, CHARGES.math_float64, CHARGES.vector_math, CHARGES.matrix, CHARGES.strings, CHARGES.array};
+    const uint32_t counts[] = {PYCO_SCRIPT_COUNT_OF(CHARGES.narrow), PYCO_SCRIPT_COUNT_OF(CHARGES.math_float32), PYCO_SCRIPT_COUNT_OF(CHARGES.math_float64), PYCO_SCRIPT_COUNT_OF(CHARGES.vector_math), PYCO_SCRIPT_COUNT_OF(CHARGES.matrix), PYCO_SCRIPT_COUNT_OF(CHARGES.strings), PYCO_SCRIPT_COUNT_OF(CHARGES.array)};
     uint32_t at = TRACE_NO_OPERAND;
     for (uint32_t table = 0; table < PYCO_SCRIPT_COUNT_OF(tables); table++)
     {

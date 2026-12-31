@@ -376,13 +376,7 @@ bool run_text(test::context_t *context, const built_program_t *built, const inte
 
 bool optimize_program(built_program_t *built, uint32_t without)
 {
-    built->built = built->built && built->plain_count == 0 && core::resize(&built->plain, built->ir.functions.count);
-    for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
-    {
-        built->built = ir::copy_function(&built->plain.data[function], &built->ir.functions.data[function], built->plain.allocator);
-        built->plain_count += built->built ? 1 : 0;
-        built->built = built->built && (!built->ir.functions.data[function].built || ir::optimize(&built->ir, function, &built->violation, without) == ir::verified_t::held);
-    }
+    built->built = built->built && built->plain_count == 0 && ir::optimize_program(&built->ir, &built->plain, &built->plain_count, &built->violation, without) == ir::verified_t::held;
     return built->built;
 }
 
@@ -424,7 +418,7 @@ void check_shapes(test::context_t *context, const shaped_program_t &program, cor
         {
             built_program_t built = {};
             build_text(context->allocator, text.bytes.data, &built);
-            const uint32_t found = built.built && optimize_program(&built, without << static_cast<uint32_t>(pass)) ? count_operations(&built, shape.function, shape.counted) : UINT32_MAX;
+            const uint32_t found = built.built && optimize_program(&built, without << static_cast<uint32_t>(pass) | ir::WITHOUT_INLINING) ? count_operations(&built, shape.function, shape.counted) : UINT32_MAX;
             const uint32_t expected = without == 0 ? shape.with : shape.without;
             if (found != expected)
             {

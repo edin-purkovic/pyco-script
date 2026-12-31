@@ -69,6 +69,7 @@ namespace pyco_script
             core::destroy(&state->rounds);
             core::destroy(&state->unread);
             core::destroy(&state->lets_go);
+            core::destroy(&state->inlined_calls);
             core::destroy(&state->windows);
             core::destroy(&state->starting);
             core::destroy(&state->next_start);
@@ -195,6 +196,9 @@ namespace pyco_script
                     .rounds = {.allocator = allocator},
                     .unread = {.allocator = allocator},
                     .lets_go = {.allocator = allocator},
+                    .inlined_calls = {.allocator = allocator},
+                    .inlined = 0,
+                    .joined = _NONE,
                     .loop_loads = {.allocator = allocator},
                     .next_loop_load = {.allocator = allocator},
                     .ranges = {.allocator = allocator},
@@ -746,6 +750,43 @@ namespace pyco_script
             return result;
         }
 
+        // A function past a limit that its plain form fits (plans/008-speed 03 T8), in the first form between the two
+        // that fits it as well: each made from the plain one in `lesser`, which is the IR's program with rows of its
+        // own for its functions, so that nobody else's is touched. `limited` where neither does.
+        static _function_result_t _lesser_form(_generation_t *real, ir::program_t *lesser, const ir::program_t *ir, const options_t &options, uint32_t index, const source::registry_t *registry, core::string_builder_t *message)
+        {
+            constexpr uint32_t WITHOUT[] = {ir::WITHOUT_INLINING, ir::WITHOUT_INLINING | ir::WITHOUT_MEMORY};
+            if (lesser->functions.count == 0)
+            {
+                if (!core::resize(&lesser->functions, ir->functions.count))
+                {
+                    return _function_result_t::refused;
+                }
+                memcpy(lesser->functions.data, ir->functions.data, sizeof(ir::function_t) * ir->functions.count);
+            }
+            _function_result_t result = _function_result_t::limited;
+            for (uint32_t form = ir->functions.data[index].inlined.count > 0 ? 0 : 1; form < PYCO_SCRIPT_COUNT_OF(WITHOUT) && result == _function_result_t::limited; form++)
+            {
+                ir::function_t *function = &lesser->functions.data[index];
+                if (!ir::copy_function(function, &options.unoptimized.data[index], lesser->allocator))
+                {
+                    return _function_result_t::refused;
+                }
+                const ir::verified_t held = ir::optimize(lesser, index, message, WITHOUT[form]);
+                result = held == ir::verified_t::held ? _one_function(real, function, index, registry, nullptr) : held == ir::verified_t::refused ? _function_result_t::refused : _function_result_t::faulted;
+                ir::_destroy_body(function);
+                if (result == _function_result_t::limited && real->builder.functions.count > index)
+                {
+                    bytecode::abandon_function(&real->builder);
+                }
+                if (result == _function_result_t::kept && options.forms != nullptr)
+                {
+                    options.forms[index] = static_cast<generated_form_t>(static_cast<uint32_t>(generated_form_t::calls_standing) + form);
+                }
+            }
+            return result;
+        }
+
         // How a generation ended whose state's last work was not kept.
         static generated_t _state_ended(const _function_state_t *state)
         {
@@ -867,6 +908,9 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(!plain_level || options.unoptimized.count == ir->functions.count, "a plain form for each function");
             _generation_t real = {};
             _generation_t plain = {};
+            ir::program_t lesser = *ir; // `_lesser_form`'s, its functions' rows its own, made where one is needed
+            lesser.allocator = allocator;
+            lesser.functions = {.allocator = allocator};
             generated_t generated = _begin_generation(&real, allocator, ir, registry, message, options) && (!plain_level || _begin_generation(&plain, allocator, ir, registry, message, options)) ? generated_t::generated : generated_t::refused;
             real.optimized = plain_level;
             real.reads_constants = plain_level;
@@ -890,14 +934,23 @@ namespace pyco_script
                     result = _one_function(&real, &ir->functions.data[index], index, registry, plain_level ? nullptr : diagnostics);
                     if (plain_level && result == _function_result_t::limited)
                     {
-                        // Past a limit its plain form fits: that form, in the optimized one's place, as it was
-                        // measured, every `zero` and every constant's copy in it. A constant read in place is a target
-                        // of its own, so the function could pass E9917 at this level alone (006/05 AQ628).
+                        // Past a limit its plain form fits: a lesser form, and where none of them fits that one, in the
+                        // optimized one's place, as it was measured, every `zero` and every constant's copy in it. A
+                        // constant read in place is a target of its own, so the function could pass E9917 at this level
+                        // alone (006/05 AQ628).
                         if (real.builder.functions.count > index)
                         {
                             bytecode::abandon_function(&real.builder);
                         }
-                        result = _one_function(&real, &options.unoptimized.data[index], index, registry, diagnostics, true, true);
+                        result = _lesser_form(&real, &lesser, ir, options, index, registry, message);
+                        if (result == _function_result_t::limited)
+                        {
+                            result = _one_function(&real, &options.unoptimized.data[index], index, registry, diagnostics, true, true);
+                            if (options.forms != nullptr)
+                            {
+                                options.forms[index] = generated_form_t::plain;
+                            }
+                        }
                     }
                 }
                 generated = result == _function_result_t::kept ? generated_t::generated : (result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted));
@@ -956,6 +1009,7 @@ namespace pyco_script
                 generated = _verified(allocator, &built, program, message, options.stretches);
             }
             _end_generation(&real, allocator);
+            core::destroy(&lesser.functions);
             if (plain_level)
             {
                 _end_generation(&plain, allocator);

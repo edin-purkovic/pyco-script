@@ -247,6 +247,7 @@ namespace pyco_script
                 written = _append(dump, " = ");
             }
             written = written && core::append(dump->out, info.name);
+            written = written && (row.opcode != opcode_t::call_inlined || (_append(dump, " i") && _number(dump, row.immediate)));
             switch (info.form)
             {
             case form_t::call:
@@ -524,6 +525,12 @@ namespace pyco_script
                 const slot_t &row = function->slots.data[slot];
                 written = _append(&dump, "  slot s") && _number(&dump, slot) && _append(&dump, " ") && _append(&dump, SLOT_KINDS[static_cast<uint32_t>(row.kind)]) && _append(&dump, " ") && _type(&dump, row.type);
                 written = written && (!(row.kind == slot_kind_t::parameter || row.kind == slot_kind_t::result) || (_append(&dump, " ") && _number(&dump, row.index))) && _append(&dump, "\n");
+            }
+            for (uint32_t call = 1; call < function->inlined.count && written; call++)
+            {
+                const inlined_t &row = function->inlined.data[call];
+                written = _append(&dump, "  inlined i") && _number(&dump, call) && _append(&dump, " ") && _function_name(&dump, row.callee) && _append(&dump, " ") && _position(&dump, row.range) &&
+                          (row.around == 0 || (_append(&dump, " in i") && _number(&dump, row.around))) && _append(&dump, "\n");
             }
             for (uint32_t block = 0; block < function->blocks.count && written; block++)
             {

@@ -245,6 +245,8 @@ void a_call_asks_its_depth_then_its_step(pyco_script::test::context_t *context);
 void a_frames_memory_is_its_own_by_each_way(pyco_script::test::context_t *context);
 void an_interrupt_ends_one_entry(pyco_script::test::context_t *context);
 void an_entry_leaves_the_one_around_it_its_own_limit(pyco_script::test::context_t *context);
+void inlined_calls_end_as_calls_do(pyco_script::test::context_t *context);
+void a_taken_call_asks_for_no_memory(pyco_script::test::context_t *context);
 
 // scalar_tests.cpp: what an entry is given by value, and where it may lie (plans/008-speed 03 T15).
 void what_is_given_by_value_is_read_before_anything_is_written(pyco_script::test::context_t *context);

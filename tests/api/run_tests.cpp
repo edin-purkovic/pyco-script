@@ -78,6 +78,8 @@ static const test::case_t CASES[] = {
     {"a_frames_memory_is_its_own_by_each_way", a_frames_memory_is_its_own_by_each_way},
     {"an_interrupt_ends_one_entry", an_interrupt_ends_one_entry},
     {"an_entry_leaves_the_one_around_it_its_own_limit", an_entry_leaves_the_one_around_it_its_own_limit},
+    {"inlined_calls_end_as_calls_do", inlined_calls_end_as_calls_do},
+    {"a_taken_call_asks_for_no_memory", a_taken_call_asks_for_no_memory},
     {"a_batch_is_held_to_its_work_at_each_element", a_batch_is_held_to_its_work_at_each_element},
     {"what_a_host_makes_is_worked_for", what_a_host_makes_is_worked_for},
     {"a_text_of_separators_ends_within_a_piece", a_text_of_separators_ends_within_a_piece},

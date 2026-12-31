@@ -1094,7 +1094,7 @@ extern "C"
         pyco_script_trap_kind_t kind;
         pyco_script_text_t name;     // `division_by_zero`
         pyco_script_text_t function; // the function's name
-        uint32_t offset;             // in words of the function's code
+        uint32_t offset;             // in words of the code it stands in, the function's or, inlined, its caller's
         pyco_script_position_t position;
         bool has_source;  // false for a frame of a function with no source of its own
         bool has_element; // the frame is a batch's function, and `element` the one it ran for, from 0

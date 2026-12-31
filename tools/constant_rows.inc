@@ -510,6 +510,7 @@ static const constant_charge_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(return_value, "", "a return, paid by its call's fixed charge"),
     CONSTANT_OPCODE_ROW(return_none, "", "a return, paid by its call's fixed charge"),
     CONSTANT_OPCODE_ROW(step, "", "a register move or an address"),
+    CONSTANT_OPCODE_ROW(call_inlined, "", "a count that the optimized level alone writes, where no constant is worked out"),
     CONSTANT_OPCODE_ROW(trap, "", "ends the run, so it runs once"),
     CONSTANT_OPCODE_ROW(extended, "", "an extended row's first word, which spends nothing"),
     CONSTANT_OPCODE_ROW(interface_make, "row-interface-make-array-pop-record", ""),

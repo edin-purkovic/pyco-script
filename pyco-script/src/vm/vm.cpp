@@ -3186,6 +3186,7 @@ namespace pyco_script
             context->trap = bytecode::trap_t::none;
             context->trap_at_entry = false;
             context->trap_frames = 0;
+            context->trap_told = 0;
             context->breach = breach_t::none;
             const bytecode::verified_program_t *reported = context->reported;
             context->reported = nullptr;
@@ -6152,6 +6153,10 @@ namespace pyco_script
                         }
                     }
                 }
+                else if constexpr (F == format_t::inlined)
+                {
+                    PYCO_SCRIPT_ASSERT(a > 0 && b > 0 && b <= a + pc[1], "calls counted, at levels that they can stand at (008/03 T19)");
+                }
                 else if constexpr (F == format_t::return_values)
                 {
                     PYCO_SCRIPT_ASSERT(a + b <= frame && b == net.result_count, "a return's values inside the frame, as many as its results (08 R1's 5, 8)");
@@ -6348,7 +6353,15 @@ namespace pyco_script
         static PYCO_SCRIPT_INLINE void _set_deepest(context_t *context, uint32_t deepest)
         {
             context->deepest = deepest;
-            context->frame_mark = context->relocate_at_every_call ? 0 : deepest;
+            // A frame needs a record, and a level that is counted alone has none, so it may be the deepest past their
+            // room.
+            context->frame_mark = context->relocate_at_every_call ? 0 : deepest < context->frame_capacity ? deepest : context->frame_capacity;
+        }
+
+        // The same where a level is nested that may be the deepest.
+        static PYCO_SCRIPT_INLINE void _set_deep(context_t *context, uint32_t level)
+        {
+            _set_deepest(context, context->deepest > level ? context->deepest : level);
         }
 
         // A frame pushed, whose record stands past the last one's, and the deepest told where none stood so deep.
@@ -6909,6 +6922,7 @@ namespace pyco_script
     }
 #define PYCO_SCRIPT_VM_BODY_round_short PYCO_SCRIPT_VM_BODY_round_registers
 #define PYCO_SCRIPT_VM_BODY_switch_table(format, page, result, operands, evaluation, kind, other) goto _jump_table;
+#define PYCO_SCRIPT_VM_BODY_inlined(format, page, result, operands, evaluation, kind, other) goto _call_inlined;
 #define PYCO_SCRIPT_VM_BODY_call(format, page, result, operands, evaluation, kind, other) goto _call;
 #define PYCO_SCRIPT_VM_BODY_call_function(format, page, result, operands, evaluation, kind, other) goto _call_function;
 #define PYCO_SCRIPT_VM_BODY_host_call(format, page, result, operands, evaluation, kind, other) goto _host_call;
@@ -8072,7 +8086,7 @@ namespace pyco_script
             }
             context->registers[frame->base + _a(word) + _b(word)] = reinterpret_cast<uint64_t>(slot->captures);
             PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
-            frame_t made = {.function = entered, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
+            frame_t made = {.function = entered, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count, .told = 0};
             if (callee.memory_size != 0)
             {
                 if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
@@ -8087,6 +8101,38 @@ namespace pyco_script
             uint64_t *registers = context->registers + base;
             _poison(registers, callee.parameter_count, callee.frame_size);
             return {.frame = frame, .registers = registers, .code = callee.code, .steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
+        }
+
+        // The calls that a `call_inlined` counts, one by one as a call each (plans/008-speed 03 T19): its level, then
+        // its step, and the first without room is told, `trap_call`, which the report reads. A level so counted has no
+        // record, so it asks for no memory (AQ831): the deepest is told alone, by which the row counts the next ones
+        // itself.
+        struct _taken_t
+        {
+            uint64_t steps;
+            bytecode::trap_t trap; // `none` when each had room
+            bool interrupted;      // a refused step's, as `_entered_t`'s
+        };
+
+        PYCO_SCRIPT_NOINLINE static _taken_t _take_inlined(context_t *context, const uint32_t *pc, uint64_t steps)
+        {
+            const bytecode::function_t running = bytecode::function(bytecode::program(context->program), context->frames[context->frame_count - 1].function);
+            for (uint32_t call = pc[1]; call < pc[1] + _a(pc[0]); call++)
+            {
+                const uint32_t depth = context->frame_count + running.inlined.data[call].level;
+                context->trap_call = call + 1;
+                if (depth > context->recursion_limit)
+                {
+                    return {.steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
+                }
+                PYCO_SCRIPT_VM_ROUTINE_HELD((_taken_t{.steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
+                if (++steps > _step_limit(context))
+                {
+                    return {.steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true};
+                }
+                _set_deep(context, depth);
+            }
+            return {.steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
         }
 
         // `call` with more to do than push a frame (plans/008-speed 03 T13): one that traps, by the depth, by its step
@@ -8109,7 +8155,7 @@ namespace pyco_script
             const uint32_t base = frame->base + _a(word);
             const bool held = _hold_registers(context, uint64_t(base) + callee.frame_size, base + _b(word)) && _hold_frames(context);
             frame = &context->frames[context->frame_count - 1];
-            frame_t made = {.function = pc[1], .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
+            frame_t made = {.function = pc[1], .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count, .told = 0};
             if (!held || (callee.memory_size != 0 && !_hold_memory(context, &made, callee.memory_size)))
             {
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
@@ -8181,7 +8227,7 @@ namespace pyco_script
             }
             context->registers[base] = reinterpret_cast<uint64_t>(reinterpret_cast<uint8_t *>(held.block) + bytecode::INTERFACE_VALUE_OFFSET);
             PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
-            frame_t made = {.function = entered, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
+            frame_t made = {.function = entered, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count, .told = 0};
             if (callee.memory_size != 0)
             {
                 if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
@@ -8619,7 +8665,7 @@ namespace pyco_script
                 {
                     goto _call_whole;
                 }
-                _set_deepest(context, count + 1);
+                _set_deep(context, count + 1);
             }
             steps++;
             PYCO_SCRIPT_VM_CHARGE(steps_of(callee->counted_bytes / 8, CHARGES.frame_word))
@@ -8684,6 +8730,45 @@ namespace pyco_script
             pc = made.code;
             PYCO_SCRIPT_VM_ARRIVED
             constants = frame->constants;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        // Calls whose functions' rows stand in their place (plans/008-speed 03 T19), each a level and a step as
+        // `call`'s is: all at once where the last of the steps has room and a level so deep has stood in this entry
+        // already, else one by one, out of line. The charging VM asks them one by one, since each is where its work may
+        // end.
+        _call_inlined:
+        {
+            _check<format_t::inlined, page_t::primary, type_class_t::none>(net, pc, registers);
+#if PYCO_SCRIPT_VM_CHARGING
+            goto _inlined_whole;
+#endif
+            const uint64_t asked = steps + _a(word);
+            if (asked > _step_limit(context) || context->frame_count + _b(word) > context->deepest) [[unlikely]]
+            {
+                goto _inlined_whole;
+            }
+            steps = asked;
+            pc += _WORDS<format_t::inlined, page_t::primary>;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        // `call_inlined` where a call that it counts may trap, or be the deepest so far.
+        _inlined_whole:
+        {
+            const _taken_t taken = _take_inlined(context, pc, steps);
+            steps = taken.steps;
+            frame = &context->frames[context->frame_count - 1];
+            if (taken.trap != bytecode::trap_t::none) [[unlikely]]
+            {
+                if (taken.interrupted)
+                {
+                    goto _budget_trapped;
+                }
+                trap = taken.trap;
+                goto _trapped;
+            }
+            pc += _WORDS<format_t::inlined, page_t::primary>;
             PYCO_SCRIPT_VM_NEXT();
         }
 
@@ -8963,6 +9048,7 @@ namespace pyco_script
             context->trap = trap;
             context->trap_function = frame->function;
             context->trap_offset = offset;
+            context->trap_call = (pc[0] & 0xFF) == bytecode::code_of(opcode_t::call_inlined) ? context->trap_call : 0;
             context->trap_range = {};
             bool found = bytecode::debug_range(program, frame->function, offset, &context->trap_range);
             PYCO_SCRIPT_VM_UNPLACED(found, pc)
@@ -9036,6 +9122,7 @@ namespace pyco_script
                         .trap_offset = 0,
                         .trap_range = {},
                         .trap_at_entry = false,
+                        .trap_call = 0,
                         .steps = 0,
                         .deepest = 0}; // and `frame_mark` so 0, until an entry stands
             context->memory_chunk_size = options.memory_chunk_size == 0 ? VM_MEMORY_CHUNK_SIZE : options.memory_chunk_size;
@@ -9736,6 +9823,7 @@ namespace pyco_script
             context->message_word = 0;
             context->trap_function = function;
             context->trap_offset = 0;
+            context->trap_call = 0;
             context->trap_range = {};
             // The host's call is a call: one level, then one step (06 R5), its frame the first record, which create
             // always gives room for; one inside another entry's takes the next. The limit and a budget are at least 1,
@@ -9753,7 +9841,7 @@ namespace pyco_script
             }
             if (below == nullptr || !stopped)
             {
-                context->frames[own->first_frame] = {.function = function, .base = base, .call = nullptr, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = 0};
+                context->frames[own->first_frame] = {.function = function, .base = base, .call = nullptr, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = 0, .told = 0};
                 context->frame_count = own->first_frame;
                 _count_frame(context);
             }
@@ -9865,6 +9953,30 @@ namespace pyco_script
         }
 
         // The innermost entry, of `verified`, ended as `ran`: its report made, and the context as it stood before it.
+        // How many frames the report has up to each that stands, from the innermost: its own, and one for each inlined
+        // call that its row stands in (plans/008-speed 03 T3). A trap at the entry has its own alone.
+        static void _tell_frames(context_t *context)
+        {
+            const bytecode::program_t *program = bytecode::program(context->trap_program);
+            context->trap_told = 1;
+            uint32_t told = 0;
+            const uint32_t end = context->trap_first + context->trap_frames;
+            for (uint32_t frame = end; frame-- > context->trap_first && !context->trap_at_entry;)
+            {
+                const bytecode::function_t running = bytecode::function(program, context->frames[frame].function);
+                uint32_t call = 0;
+                if (running.inlined.count > 0)
+                {
+                    const uint32_t own = frame + 1 == end ? context->trap_call : 0;
+                    const uint32_t offset = frame + 1 == end ? context->trap_offset : call_offset(context, context->trap_program, frame + 1);
+                    call = own != 0 ? running.inlined.data[own - 1].around : bytecode::inlined_at(running, offset);
+                }
+                told += 1 + (call == 0 ? 0 : running.inlined.data[call - 1].level);
+                context->frames[frame].told = told;
+                context->trap_told = told;
+            }
+        }
+
         static void _end_entry(context_t *context, const bytecode::verified_program_t *verified, ran_t ran)
         {
             const entry_t &entry = *context->entry;
@@ -9881,6 +9993,7 @@ namespace pyco_script
             {
                 bytecode::hold(verified); // whose names and places the report is read by
                 context->reported = verified;
+                _tell_frames(context);
             }
             context->entry = outer;
             context->step_budget = entry.step_budget;
@@ -10073,6 +10186,7 @@ namespace pyco_script
                 }
                 context->trap_function = frame->function;
                 context->trap_offset = 0;
+                context->trap_call = 0;
                 context->batch_ended = _entry_trapped(context, context->program, frame->function, stopped ? bytecode::trap_t::budget_exhausted : bytecode::trap_t::out_of_memory);
                 return nullptr;
             }
@@ -10947,28 +11061,67 @@ namespace pyco_script
             return static_cast<uint32_t>(called.call - caller.code.data);
         }
 
-        // `place`, of the innermost frame, or that of the innermost call out of a function that has a source.
+        // The place of an inlined call of the function that the frame `frame` runs, `call`, counted from 1: where it
+        // was called, in the function whose rows hold it.
+        static trap_place_t _place_of_call(const bytecode::program_t *program, uint32_t frame, uint32_t function, uint32_t call)
+        {
+            const bytecode::function_t running = bytecode::function(program, function);
+            const bytecode::inlined_call_t &row = running.inlined.data[call - 1];
+            return {.frame = frame, .function = row.around == 0 ? function : running.inlined.data[row.around - 1].callee, .offset = row.offset, .call = row.around, .range = row.range, .position = row.position};
+        }
+
+        // The place of the row at `offset` in the code of `function`, which the frame `frame` runs.
+        static trap_place_t _place_of_row(const bytecode::program_t *program, uint32_t frame, uint32_t function, uint32_t offset)
+        {
+            const bytecode::function_t running = bytecode::function(program, function);
+            trap_place_t place = {.frame = frame, .function = function, .offset = offset, .call = bytecode::inlined_at(running, offset), .range = {}, .position = {}};
+            place.function = place.call == 0 ? function : running.inlined.data[place.call - 1].callee;
+            PYCO_SCRIPT_UNUSED(bytecode::debug_range(program, function, offset, &place.range) && bytecode::debug_position(program, function, offset, &place.position));
+            return place;
+        }
+
+        // From a place to that of the call it was reached by (plans/008-speed 03 T3): an inlined one's, or the
+        // caller's. False at an entry's own function, which stands.
+        static bool _step_out(const context_t *context, const bytecode::verified_program_t *verified, trap_place_t *place)
+        {
+            const bytecode::program_t *program = bytecode::program(verified);
+            const frame_t &frame = context->frames[place->frame];
+            if (place->call == 0 && frame.call == nullptr)
+            {
+                return false;
+            }
+            *place = place->call != 0 ? _place_of_call(program, place->frame, frame.function, place->call)
+                                      : _place_of_row(program, place->frame - 1, context->frames[place->frame - 1].function, call_offset(context, verified, place->frame));
+            return true;
+        }
+
+        // `place`, or that of the innermost call out of a function that has a source.
         static trap_place_t _sourced(const context_t *context, const bytecode::verified_program_t *verified, trap_place_t place)
         {
-            // A trap's walk alone reads it, so no handler's code holds it (plans/006-abstraction 01 R24). Each frame
+            // A trap's walk alone reads it, so no handler's code holds it (plans/006-abstraction 01 R24). Each function
             // without a source gives way to its caller's call, at its offset and its range, but an entry's own, which a
             // built-in's or a host's function's is where a script gave its host one (007-boundary 04-3).
-            const bytecode::program_t *program = bytecode::program(verified);
-            for (uint32_t frame = place.frame + 1; context->frames[frame - 1].call != nullptr && bytecode::function(program, context->frames[frame - 1].function).no_source; frame--)
+            while (bytecode::function(bytecode::program(verified), place.function).no_source && _step_out(context, verified, &place))
             {
-                place.frame = frame - 2;
-                place.function = context->frames[frame - 2].function;
-                place.offset = call_offset(context, verified, frame - 1);
-                place.range = {};
-                PYCO_SCRIPT_UNUSED(bytecode::debug_range(program, place.function, place.offset, &place.range));
             }
             return place;
         }
 
+        // Where the last entry trapped: at its function's name before its first row, at a row, or at an inlined call.
+        static trap_place_t _trapped_at(const context_t *context)
+        {
+            const bytecode::program_t *program = bytecode::program(context->trap_program);
+            const uint32_t frame = context->trap_first + context->trap_frames - 1;
+            if (context->trap_at_entry)
+            {
+                return {.frame = frame, .function = context->trap_function, .offset = 0, .call = 0, .range = context->trap_range, .position = bytecode::has_debug(program) ? bytecode::function(program, context->trap_function).name_position : bytecode::debug_position_t{}};
+            }
+            return context->trap_call != 0 ? _place_of_call(program, frame, context->trap_function, context->trap_call) : _place_of_row(program, frame, context->trap_function, context->trap_offset);
+        }
+
         trap_place_t trap_place(const context_t *context)
         {
-            trap_place_t place = {.frame = context->trap_first + context->trap_frames - 1, .function = context->trap_function, .offset = context->trap_offset, .range = context->trap_range};
-            return context->trap_at_entry ? place : _sourced(context, context->trap_program, place); // an entry's function has a source
+            return context->trap_at_entry ? _trapped_at(context) : _sourced(context, context->trap_program, _trapped_at(context)); // an entry's function has a source
         }
 
 #if !PYCO_SCRIPT_VM_CHARGING
@@ -10977,9 +11130,40 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(context->host_call != nullptr, "a call of the host's in progress");
             const bytecode::program_t *program = bytecode::program(context->program);
             uint32_t function = context->frames[context->frame_count - 1].function;
-            trap_place_t place = {.frame = context->frame_count - 1, .function = function, .offset = static_cast<uint32_t>(context->host_call_at - bytecode::function(program, function).code.data), .range = {}};
-            PYCO_SCRIPT_UNUSED(bytecode::debug_range(program, function, place.offset, &place.range));
-            return _sourced(context, context->program, place);
+            const uint32_t offset = static_cast<uint32_t>(context->host_call_at - bytecode::function(program, function).code.data);
+            return _sourced(context, context->program, _place_of_row(program, context->frame_count - 1, function, offset));
+        }
+
+        trap_place_t trap_frame(const context_t *context, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < context->trap_told, "a frame of the report's");
+            trap_place_t place = _trapped_at(context);
+            if (context->trap_at_entry)
+            {
+                return place;
+            }
+            // The innermost of those that stand whose frames of the report reach it, then outward among its own.
+            uint32_t low = context->trap_first;
+            uint32_t high = place.frame;
+            while (low < high)
+            {
+                const uint32_t middle = high - (high - low) / 2;
+                if (context->frames[middle].told > index)
+                {
+                    low = middle;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+            const bool innermost = low == place.frame;
+            place = innermost ? place : _place_of_row(bytecode::program(context->trap_program), low, context->frames[low].function, call_offset(context, context->trap_program, low + 1));
+            for (uint32_t left = index - (innermost ? 0 : context->frames[low + 1].told); left > 0; left--)
+            {
+                PYCO_SCRIPT_UNUSED(_step_out(context, context->trap_program, &place));
+            }
+            return place;
         }
 
         // ---- what the header's functions call inside a call of the host's (plans/007-boundary 02 Q1) ----------------

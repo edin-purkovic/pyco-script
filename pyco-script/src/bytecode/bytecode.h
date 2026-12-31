@@ -202,6 +202,7 @@ namespace pyco_script
             interface_make_scalar,   // extended: as interface_make, b a register read, the held scalar
             return_values,           // b registers from a
             step,                    // nothing
+            inlined,                 // a calls counted, the deepest b levels past the frame, from the second word's on
             trap,                    // a the trap_t raised
             extended,                // c the extended page's code; the row's own format says the rest
             // Memory (plans/005-data 01 R4, R17): a frame's memory at a byte offset in the second word, or a slot
@@ -1003,6 +1004,8 @@ namespace pyco_script
                 return {.a = false, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::trap:
                 return {.a = true, .b = false, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::inlined:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::step:
             case format_t::extended:
                 return {.a = false, .b = false, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
@@ -1761,7 +1764,7 @@ namespace pyco_script
         // (plans/006-abstraction 01 R3), the method tables and their functions (plans/006-abstraction 02 R3), and the
         // layouts of a host's structs (plans/007-boundary 01 H5), what the program uses of its host (01, 02), and the
         // forms of the functions a host can call and the root module's path (03-2).
-        constexpr uint32_t SECTION_COUNT = 49;
+        constexpr uint32_t SECTION_COUNT = 51;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1818,6 +1821,28 @@ namespace pyco_script
             debug_position_t position;
         };
 
+        // A call whose function's rows stand in its place (plans/008-speed 03 T3): whose they are; how many levels past
+        // its function's own frame it stands, from 1; the inlined call that it stands in, counted from 1 among the
+        // function's and before it, or 0; the `call_inlined` that counts it, by its word; and, with debug info, where
+        // the call was. A trap in one of its rows is reported as the call stack would have had it.
+        struct inlined_call_t
+        {
+            uint32_t callee;
+            uint32_t level;
+            uint32_t around;
+            uint32_t offset;
+            source::range_t range;
+            debug_position_t position;
+        };
+
+        // From word `offset` on, to the next run's, a function's rows are of its inlined call `call`, counted from 1,
+        // or its own, 0. Those before the first run are its own.
+        struct inlined_run_t
+        {
+            uint32_t offset;
+            uint32_t call;
+        };
+
         // How a parameter is passed (05 "Parameters"), a byte of the block's `modes` a parameter (plans/003 09 R14): a
         // host's signature names it, and a `&mutable` one is written back after the results. `&` is by value in M3.
         enum class parameter_mode_t : uint8_t
@@ -1854,7 +1879,12 @@ namespace pyco_script
             uint32_t counted_first;
             uint32_t counted_count;
             bool no_source; // FUNCTION_NO_SOURCE (006/01 R24): its name and entries placed nowhere
+            core::view_t<const inlined_call_t> inlined; // the calls taken into it, in their rows' order (008/03)
+            core::view_t<const inlined_run_t> inlined_runs;
         };
+
+        // Which inlined call of `function` the row at word `offset` is of, counted from 1, or 0 for its own.
+        uint32_t inlined_at(const function_t &function, uint32_t offset);
 
         // A signature (plans/006-abstraction 01 R3): a function's parameters, modes, results and write-backs, as
         // function_t gives them, and its address parameters' slots, each a `parameter` or a `result` slot numbered
@@ -2197,6 +2227,10 @@ namespace pyco_script
             uint32_t counted_first;
             uint32_t counted_count;
             uint32_t flags; // FUNCTION_* (plans/006-abstraction 01 R24)
+            uint32_t inlined_first; // its inlined calls and their runs (plans/008-speed 03 T3)
+            uint32_t inlined_count;
+            uint32_t runs_first;
+            uint32_t runs_count;
         };
 
         // A function with no source of its own (006/01 R24): a built-in's function the compiler makes. Its name's
@@ -2223,6 +2257,8 @@ namespace pyco_script
             // With debug info, an entry for each instruction a work budget can end a run at too (`ends_by_work`,
             // charges.h), for a program whose stretches will be summed (plans/007-boundary 06 B6).
             bool work_rows;
+            uint32_t inlined_call; // whose rows are emitted, of the open function's inlined calls, from 1, or 0 (008/03 T3)
+            bool inlined_no_source; // of a function with no source
             const source::registry_t *registry; // with debug info, the sources the ranges are in, which the positions are of
             uint32_t function_words_maximum;    // a function's code words, at most FUNCTION_WORDS_MAXIMUM
             uint64_t program_bytes_maximum;     // the block's bytes, at most PROGRAM_BYTES_MAXIMUM
@@ -2255,6 +2291,8 @@ namespace pyco_script
             core::array_t<uint32_t> record_alignments; // each record's, 8 at least, which a constant of it starts at
             core::array_t<uint32_t> record_layouts;    // each declared layout's words, a run
             core::array_t<slot_t> slots;
+            core::array_t<inlined_call_t> inlined;     // each function's, a run
+            core::array_t<inlined_run_t> inlined_runs; // the same
             core::array_t<uint32_t> memory_constants; // each struct constant's record, first byte, size, first reference and count
             core::array_t<uint32_t> constant_references; // each reference's offset, node and record (06 R36)
             core::array_t<uint8_t> memory_bytes;
@@ -2320,6 +2358,19 @@ namespace pyco_script
         // The function begun last marked as having no source (006/01 R24): its name's position and every entry it
         // gives from here on the no-place form, whatever range it is given. Its first call, before any `emit`.
         void mark_no_source(builder_t *builder);
+        // An inlined call of the open function's (plans/008-speed 03 T3), in the table alone: whose rows it left, the
+        // inlined call that it stood in, counted from 1, or 0, and where it was. `at` is the row that counts it (T19):
+        // the next to be emitted, a `call_inlined` of one call, or one that stands, which then counts it too.
+        [[nodiscard]] built_t add_inlined(builder_t *builder, uint32_t callee, uint32_t around, source::range_t range, uint32_t at);
+        // How many the open function has, and how deep one stands, by its index.
+        uint32_t inlined_count(const builder_t *builder);
+        uint32_t inlined_level(const builder_t *builder, uint32_t index);
+        // How many calls the open function's `call_inlined` at `at` counts.
+        uint32_t counted_inlined(const builder_t *builder, uint32_t at);
+        // Whose rows are emitted from here on: the open function's inlined call `call`, or the function itself, 0.
+        void set_inlined(builder_t *builder, uint32_t call, bool no_source);
+        // Whether a run can end at a row of the opcode: by a trap, or by the work that it counts (007-boundary 06).
+        bool may_end(const builder_t *builder, opcode_t opcode);
         // Sets the second word of the open function's instruction at `at`, a branch's offset once its target is known.
         void patch(builder_t *builder, uint32_t at, uint32_t word);
         // The open function's pool index of a constant, interned by its bits.

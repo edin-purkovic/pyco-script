@@ -39,6 +39,16 @@ namespace pyco_script
             in_two, // what lives over a call first, then the rest
         };
 
+        // Which form of an optimized function was generated (plans/008-speed 03 T8): the first of these that passes
+        // none of the encoding's limits, each made from the function as it was built.
+        enum class generated_form_t : uint8_t
+        {
+            whole = 0,       // small functions taken into it, and every pass
+            calls_standing,  // every pass
+            memory_standing, // and without those that make values live longer
+            plain,           // as at O0, which each limit is measured on
+        };
+
         struct options_t
         {
             bool debug;                      // keep debug info (R7), which changes no code word
@@ -47,10 +57,12 @@ namespace pyco_script
             uint64_t map_seed;               // every map codegen makes, the builder's pool's included (V13, plans/003 10 R8)
             uint32_t slots_maximum;          // 0, or a lower limit than the encoding's for E9917 (006/05 AQ622)
             uint32_t *places;                // null, or where each function's count for E9917 goes, by its index (AQ622)
+            generated_form_t *forms;                   // null, or where the form that each function took goes, by its index (008/03 T8)
             placing_t placing;               // `cheaper`, or a test's: one way of allocating alone (008/01 L20)
             bool stretches;                  // each stretch of its code summed (bytecode::verify_options_t), for a run that charges
             // At the optimized level, every function's form before its passes, by index: each limit is decided on that
-            // form, as at O0, and a function past one its plain form fits is generated in that form (005/05 AQ136, D6).
+            // form, as at O0, and a function past one its plain form fits is generated in the first lesser form that
+            // fits too (`generated_form_t`), the plain one the last (005/05 AQ136, D6; 008/03 T8).
             // Empty at O0.
             core::view_t<const ir::function_t> unoptimized;
         };

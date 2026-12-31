@@ -523,6 +523,7 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::interface_make_scalar:
         case format_t::return_values:
         case format_t::step:
+        case format_t::inlined: // api/inlined_tests.cpp's programs
         case format_t::trap:
         case format_t::extended:
             break;

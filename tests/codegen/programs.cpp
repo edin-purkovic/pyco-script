@@ -124,7 +124,7 @@ bool disassembles_as(test::context_t *context, const char *text, bool optimized,
     build_text(context->allocator, text, &built);
     if (optimized && built.built)
     {
-        optimize_program(&built);
+        optimize_program(&built, ir::WITHOUT_INLINING);
     }
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
     bytecode::verified_program_t program = {};
@@ -150,7 +150,7 @@ uint32_t opcodes_in(test::context_t *context, const char *text, bool optimized, 
     build_text(context->allocator, text, &built);
     if (optimized && built.built)
     {
-        optimize_program(&built);
+        optimize_program(&built, ir::WITHOUT_INLINING);
     }
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     bytecode::verified_program_t program = {};

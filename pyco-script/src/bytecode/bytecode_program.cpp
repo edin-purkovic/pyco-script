@@ -63,7 +63,28 @@ namespace pyco_script
                 .counted_first = record.counted_first,
                 .counted_count = record.counted_count,
                 .no_source = (record.flags & FUNCTION_NO_SOURCE) != 0,
+                .inlined = {.data = _section<inlined_call_t>(program, _section_t::inlined_calls) + record.inlined_first, .count = record.inlined_count},
+                .inlined_runs = {.data = _section<inlined_run_t>(program, _section_t::inlined_runs) + record.runs_first, .count = record.runs_count},
             };
+        }
+
+        uint32_t inlined_at(const function_t &function, uint32_t offset)
+        {
+            uint32_t low = 0;
+            uint32_t high = function.inlined_runs.count;
+            while (low < high)
+            {
+                const uint32_t middle = low + (high - low) / 2;
+                if (function.inlined_runs.data[middle].offset <= offset)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+            return low == 0 ? 0 : function.inlined_runs.data[low - 1].call;
         }
 
         static uint32_t _words(const program_t *program, _section_t section)
@@ -576,7 +597,12 @@ namespace pyco_script
                 .counted_first = 0,
                 .counted_count = 0,
                 .flags = 0,
+                .inlined_first = builder->inlined.count,
+                .inlined_count = 0,
+                .runs_first = builder->inlined_runs.count,
+                .runs_count = 0,
             };
+            set_inlined(builder, 0, false);
             bool kept = true;
             for (uint32_t index = 0; index < name.length && kept; index++)
             {
@@ -625,6 +651,11 @@ namespace pyco_script
             record->name_position = {};
         }
 
+        bool may_end(const builder_t *builder, opcode_t opcode)
+        {
+            return opcode_info(opcode).traps != 0 || (builder->work_rows && ends_by_work(opcode));
+        }
+
         built_t emit(builder_t *builder, const instruction_t &instruction, source::range_t range)
         {
             _function_record_t *record = _open(builder);
@@ -638,10 +669,16 @@ namespace pyco_script
             // An entry for each instruction that can trap (R7): `step` and `call` among them, by budget and depth; for
             // a program with work budgets each that one can end a run at (007/06); and in the compile-time program
             // every instruction (006/04 R30).
-            bool noted = builder->debug && (builder->every_row || info.traps != 0 || (builder->work_rows && ends_by_work(instruction.opcode)));
+            const bool ends = builder->every_row || may_end(builder, instruction.opcode);
+            const bool noted = builder->debug && ends;
+            const bool no_source = builder->inlined_call != 0 ? builder->inlined_no_source : (record->flags & FUNCTION_NO_SOURCE) != 0;
             uint32_t code = builder->code.count;
             uint32_t entries = builder->entries.count;
-            bool kept = core::push(&builder->code, words[0]) && (count == 1 || core::push(&builder->code, words[1]));
+            // A run begins at a row that a run can end at, the one place that asks whose it is.
+            const uint32_t runs = builder->inlined_runs.count;
+            const bool begins = ends && builder->inlined_call != (record->runs_count == 0 ? 0 : builder->inlined_runs.data[runs - 1].call);
+            bool kept = !begins || core::push(&builder->inlined_runs, inlined_run_t{.offset = record->code_count, .call = builder->inlined_call});
+            kept = kept && core::push(&builder->code, words[0]) && (count == 1 || core::push(&builder->code, words[1]));
             if (noted)
             {
                 // A function with no source gives each entry the no-place form (006/01 R24). A row that has no trap of
@@ -650,8 +687,8 @@ namespace pyco_script
                 // (E1802) is never the name's.
                 bool unplaced = range.start._value == 0 && range.end._value == 0;
                 range = unplaced && info.traps == 0 ? source::range_t{.start = {record->name_start}, .end = {record->name_end}} : range;
-                range = (record->flags & FUNCTION_NO_SOURCE) != 0 ? source::range_t{} : range;
-                debug_position_t position = (record->flags & FUNCTION_NO_SOURCE) != 0 ? debug_position_t{} : position_of(builder, range);
+                range = no_source ? source::range_t{} : range;
+                debug_position_t position = no_source ? debug_position_t{} : position_of(builder, range);
                 const uint32_t entry[8] = {record->code_count, range.start._value, range.end._value, position.file, position.line, position.column, position.end_line, position.end_column};
                 for (uint32_t word = 0; word < 8 && kept; word++)
                 {
@@ -662,11 +699,64 @@ namespace pyco_script
             {
                 builder->code.count = code;
                 builder->entries.count = entries;
+                builder->inlined_runs.count = runs;
                 return built_t::refused;
             }
             record->code_count += count;
             record->debug_count += noted ? 1 : 0;
+            record->runs_count += begins ? 1 : 0;
             return built_t::kept;
+        }
+
+        // The word at `at` of the open function's code.
+        static uint32_t *_word_at(const builder_t *builder, uint32_t at)
+        {
+            return &builder->code.data[builder->code.count - builder->functions.data[builder->functions.count - 1].code_count + at];
+        }
+
+        built_t add_inlined(builder_t *builder, uint32_t callee, uint32_t around, source::range_t range, uint32_t at)
+        {
+            _function_record_t *record = _open(builder);
+            PYCO_SCRIPT_ASSERT(around <= record->inlined_count && at <= record->code_count, "an inlined call in an earlier one, counted by a row that stands or by the next");
+            const inlined_call_t *calls = builder->inlined.data + record->inlined_first;
+            const uint32_t level = around == 0 ? 1 : calls[around - 1].level + 1;
+            const bool placed = builder->debug && (range.start._value != 0 || range.end._value != 0); // none where the function around it has no source
+            const inlined_call_t call = {.callee = callee, .level = level, .around = around, .offset = at, .range = placed ? range : source::range_t{}, .position = placed ? position_of(builder, range) : debug_position_t{}};
+            if (!core::push(&builder->inlined, call))
+            {
+                return built_t::refused;
+            }
+            record->inlined_count++;
+            if (at < record->code_count)
+            {
+                uint32_t *word = _word_at(builder, at);
+                const uint32_t count = (*word >> 8 & 0xFF) + 1;
+                const uint32_t deepest = *word >> 16 & 0xFF;
+                PYCO_SCRIPT_ASSERT((*word & 0xFF) == CODE<opcode_t::call_inlined> && count <= UINT8_MAX, "a row that counts inlined calls");
+                *word = CODE<opcode_t::call_inlined> | count << 8 | (level > deepest ? level : deepest) << 16;
+            }
+            return built_t::kept;
+        }
+
+        uint32_t inlined_count(const builder_t *builder)
+        {
+            return builder->functions.data[builder->functions.count - 1].inlined_count;
+        }
+
+        uint32_t inlined_level(const builder_t *builder, uint32_t index)
+        {
+            return builder->inlined.data[builder->functions.data[builder->functions.count - 1].inlined_first + index].level;
+        }
+
+        uint32_t counted_inlined(const builder_t *builder, uint32_t at)
+        {
+            return *_word_at(builder, at) >> 8 & 0xFF;
+        }
+
+        void set_inlined(builder_t *builder, uint32_t call, bool no_source)
+        {
+            builder->inlined_call = call;
+            builder->inlined_no_source = no_source;
         }
 
         void patch(builder_t *builder, uint32_t at, uint32_t word)
@@ -1093,6 +1183,8 @@ namespace pyco_script
                     .debug = debug,
                     .every_row = false,
                     .work_rows = false,
+                    .inlined_call = 0,
+                    .inlined_no_source = false,
                     .registry = registry,
                     .function_words_maximum = function_words_maximum,
                     .program_bytes_maximum = program_bytes_maximum,
@@ -1122,6 +1214,8 @@ namespace pyco_script
                     .record_alignments = {.allocator = allocator},
                     .record_layouts = {.allocator = allocator},
                     .slots = {.allocator = allocator},
+                    .inlined = {.allocator = allocator},
+                    .inlined_runs = {.allocator = allocator},
                     .memory_constants = {.allocator = allocator},
                     .constant_references = {.allocator = allocator},
                     .memory_bytes = {.allocator = allocator},
@@ -1555,6 +1649,8 @@ namespace pyco_script
             builder->table_directory.count = record.tables_first;
             builder->entries.count = record.debug_first * 8;
             builder->slots.count = record.slots_first;
+            builder->inlined.count = record.inlined_first;
+            builder->inlined_runs.count = record.runs_first;
             builder->functions.count = index;
             core::clear(&builder->_pool);
             builder->_open = false;
@@ -1702,6 +1798,8 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->records.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->record_fields.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->slots.count) * sizeof(slot_t),
+                static_cast<uint64_t>(builder->inlined.count) * sizeof(inlined_call_t),
+                static_cast<uint64_t>(builder->inlined_runs.count) * sizeof(inlined_run_t),
                 static_cast<uint64_t>(builder->memory_constants.count) * sizeof(uint32_t),
                 builder->memory_bytes.count,
                 static_cast<uint64_t>(builder->string_directory.count) * sizeof(uint32_t),
@@ -1799,6 +1897,8 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::records)], builder->records.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::record_fields)], builder->record_fields.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::slots)], builder->slots.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::inlined_calls)], builder->inlined.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::inlined_runs)], builder->inlined_runs.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::memory_constants)], builder->memory_constants.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::memory_bytes)], builder->memory_bytes.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::string_directory)], builder->string_directory.data);
@@ -1883,6 +1983,10 @@ namespace pyco_script
                 return _bytes_of(builder->record_fields);
             case _section_t::slots:
                 return _bytes_of(builder->slots);
+            case _section_t::inlined_calls:
+                return _bytes_of(builder->inlined);
+            case _section_t::inlined_runs:
+                return _bytes_of(builder->inlined_runs);
             case _section_t::memory_constants:
                 return _bytes_of(builder->memory_constants);
             case _section_t::memory_bytes:
@@ -2162,6 +2266,8 @@ namespace pyco_script
             core::destroy(&builder->tables);
             core::destroy(&builder->names);
             core::destroy(&builder->entries);
+            core::destroy(&builder->inlined);
+            core::destroy(&builder->inlined_runs);
             core::destroy(&builder->callable);
             core::destroy(&builder->entry_forms);
             core::destroy(&builder->root_path);

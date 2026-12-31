@@ -999,6 +999,14 @@ namespace pyco_script
                     _unsigned(disassembly, instruction.a);
                 }
                 return;
+            case format_t::inlined:
+                _text(disassembly, core::text(" "));
+                _unsigned(disassembly, instruction.a);
+                _text(disassembly, core::text(", level "));
+                _unsigned(disassembly, instruction.b);
+                _text(disassembly, core::text(", i"));
+                _unsigned(disassembly, uint64_t{instruction.word} + 1);
+                return;
             case format_t::step:
             case format_t::extended:
                 return;
@@ -1135,6 +1143,26 @@ namespace pyco_script
                 }
                 _text(disassembly, core::text("\n"));
             }
+            // Its inlined calls (plans/008-speed 03 T3): `inlined 2: function 0 in 1, level 2, counted at 0`.
+            for (uint32_t call = 0; call < shown.inlined.count; call++)
+            {
+                const inlined_call_t &held = shown.inlined.data[call];
+                _text(disassembly, core::text("  inlined "));
+                _unsigned(disassembly, uint64_t{call} + 1);
+                _text(disassembly, core::text(": function "));
+                _unsigned(disassembly, held.callee);
+                if (held.around != 0)
+                {
+                    _text(disassembly, core::text(" in "));
+                    _unsigned(disassembly, held.around);
+                }
+                _text(disassembly, core::text(", level "));
+                _unsigned(disassembly, held.level);
+                _text(disassembly, core::text(", counted at "));
+                _unsigned(disassembly, held.offset);
+                _position(disassembly, held.range);
+                _text(disassembly, core::text("\n"));
+            }
             for (uint32_t constant = 0; constant < shown.constants.count; constant++)
             {
                 _text(disassembly, core::text("  constant "));
@@ -1160,8 +1188,23 @@ namespace pyco_script
                 _text(disassembly, core::text("\n"));
             }
             uint32_t at = 0;
+            uint32_t run = 0;
             while (at < shown.code.count && disassembly->kept)
             {
+                // Whose rows follow, where that changes: `of 2`, or `of its own`.
+                for (; run < shown.inlined_runs.count && shown.inlined_runs.data[run].offset <= at; run++)
+                {
+                    _text(disassembly, core::text("  of "));
+                    if (shown.inlined_runs.data[run].call != 0)
+                    {
+                        _unsigned(disassembly, shown.inlined_runs.data[run].call);
+                    }
+                    else
+                    {
+                        _text(disassembly, core::text("its own"));
+                    }
+                    _text(disassembly, core::text("\n"));
+                }
                 instruction_t instruction = {};
                 uint32_t words = 0;
                 if (!decode(shown.code.data, shown.code.count, at, &instruction, &words))

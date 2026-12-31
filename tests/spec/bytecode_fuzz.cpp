@@ -4713,11 +4713,12 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         break;
     case _mutation_t::memory_section:
     {
-        // A word of the records, their fields, the slots or the struct constants' directory or bytes, nudged, so the
-        // records' and slots' block rules are met (plans/005-data 01 R17, R20).
+        // A word of the records, their fields, the slots, the struct constants' directory or bytes, or of the inlined
+        // calls and the runs of their rows, nudged, so the records' and slots' block rules are met (plans/005-data 01
+        // R17, R20), and the inlined calls' (plans/008-speed 03 T3): what is accepted is reported alike.
         const bytecode::_section_t sections[] = {bytecode::_section_t::records, bytecode::_section_t::record_fields, bytecode::_section_t::slots, bytecode::_section_t::memory_constants,
-                                                 bytecode::_section_t::memory_bytes};
-        const bytecode::_extent_t &extent = header->sections[static_cast<uint32_t>(sections[test::below(random, 5)])];
+                                                 bytecode::_section_t::memory_bytes, bytecode::_section_t::inlined_calls, bytecode::_section_t::inlined_runs};
+        const bytecode::_extent_t &extent = header->sections[static_cast<uint32_t>(sections[test::below(random, PYCO_SCRIPT_COUNT_OF(sections))])];
         if (extent.size < 4)
         {
             break;

@@ -359,6 +359,11 @@ namespace pyco_script
             core::array_t<uint32_t> rounds;
             core::array_t<uint8_t> unread;
             core::array_t<uint8_t> lets_go; // each block that lets go of a slot before its first row
+            // Each of the IR function's inlined calls by its number among the bytecode's (03 T3), the one whose rows
+            // are emitted, and the `call_inlined` that a next one joins (T19), its offset, or _NONE.
+            core::array_t<uint32_t> inlined_calls;
+            uint32_t inlined;
+            uint32_t joined;
             core::array_t<uint32_t> loop_loads;           // a loop's first hoisted load, linked by `next_loop_load`
             core::array_t<uint32_t> next_loop_load;
             // Live ranges, for the IR's values and then the loads', from one backward pass over the layout (R15).

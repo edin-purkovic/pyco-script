@@ -517,7 +517,7 @@ static bool _measure_blanks(test::context_t *context, void *user_data, uint32_t 
         kept = built.compiled && build_ir(&built);
         seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
         built.built = kept;
-        kept = kept && optimize_program(&built);
+        kept = kept && optimize_program(&built, ir::WITHOUT_INLINING); // which would leave `of` nothing to read
         started = clock();
         kept = kept && generate_bytecode(context, &built, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated;
         seconds[1] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;

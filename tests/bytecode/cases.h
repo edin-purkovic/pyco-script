@@ -348,3 +348,9 @@ void records_lay_out_as_cpp_and_lay_out_do(pyco_script::test::context_t *context
 // S15).
 void a_cases_rows_are_held_to_its_enum(pyco_script::test::context_t *context);
 void an_enum_stands_while_its_payload_is_read_in_place(pyco_script::test::context_t *context);
+
+// written_tests.cpp: a slot written whole on each way to a read (plans/008-speed 03 T18).
+void a_slot_is_written_on_every_way_to_a_read(pyco_script::test::context_t *context);
+void slots_lost_one_after_another_scale_linearly(pyco_script::test::context_t *context);
+void inlined_calls_are_kept_as_they_were_built(pyco_script::test::context_t *context);
+void each_rule_of_inlined_calls_is_held(pyco_script::test::context_t *context);

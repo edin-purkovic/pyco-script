@@ -375,6 +375,95 @@ static const char INDEX_PATHS[] = "point :: struct { x int, y int }\n"
                                   "    total += bodies[one].items[0] + bodies[one].mass + bodies[one].name.length() + int(bodies[one].force.x + bodies[one].force.y)\n"
                                   "    return total + bodies[one].twins[0].x\n}\n";
 
+// `text` built and its whole program optimized, functions taken into their callers among it (008/03), from an allocator
+// refused at each allocation in turn, and with `moves` at each move of an array: true when every refusal ends clean,
+// and when nothing is refused and a call was taken.
+static bool _whole_sweep(test::context_t *context, const char *text, bool moves)
+{
+    const ir_file_t file = {"main.pyco", text};
+    built_program_t built = {};
+    compile_program(context->allocator, context->allocator, &file, 1, true, &built);
+    core::string_builder_t why = {.bytes = {.allocator = context->allocator}};
+    bool clean = built.compiled;
+    PYCO_SCRIPT_CHECK(context, clean);
+    uint64_t refused = 1;
+    for (; refused < 100000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+#if PYCO_SCRIPT_MOVED_BELOW
+        tracking.counts_moves = moves;
+#else
+        PYCO_SCRIPT_UNUSED(moves);
+#endif
+        const allocator_t *allocator = core::allocator_of(&tracking);
+        ir::program_t ir = _empty_ir(allocator);
+        core::array_t<ir::function_t> plain = {.allocator = allocator};
+        uint32_t plain_count = 0;
+        core::clear(&why);
+        ir::built_t constructed = ir::build_program(&built.model, &built.program, &built.registry, &built.diagnostics, &ir);
+        ir::verified_t optimized = constructed == ir::built_t::built ? ir::optimize_program(&ir, &plain, &plain_count, &why) : ir::verified_t::refused;
+        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        uint32_t taken = 0;
+        for (uint32_t function = 0; function < ir.functions.count; function++)
+        {
+            taken += ir.functions.data[function].inlined.count;
+        }
+        clean = constructed != ir::built_t::faulted && optimized == (reached ? ir::verified_t::refused : ir::verified_t::held) && why.bytes.count == 0 && (reached || taken > 0);
+        for (uint32_t function = 0; function < plain_count; function++)
+        {
+            ir::_destroy_body(&plain.data[function]);
+        }
+        core::destroy(&plain);
+        ir::destroy(&ir);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        if (!clean)
+        {
+            printf("refusing allocation %llu of the whole program's: ended %u, %s, %u left, %u misused: %.*s\n%s", static_cast<unsigned long long>(refused), static_cast<uint32_t>(optimized), reached ? "refused" : "whole", core::live_count(&tracking), core::error_count(&tracking), static_cast<int>(why.bytes.count), why.bytes.data, text);
+        }
+        core::destroy(&tracking);
+        if (!reached)
+        {
+            break;
+        }
+    }
+    core::destroy(&why);
+    destroy(&built);
+    return clean && refused >= 2 && refused < 100000;
+}
+
+// Functions of every shape that is taken: one of a single row, one that branches and one that loops, one with memory of
+// its own that is zeroed at each turn, one with several results and a write-back, one that takes and gives a struct,
+// and one that calls the others.
+static const char TAKEN_PATHS[] = "point :: struct { x int, y int }\n\nadd :: function(a int, b int) int {\n    return a + b\n}\n\n"
+                                  "least :: function(a int, b int) int {\n    if a < b {\n        return a\n    }\n    return b\n}\n\n"
+                                  "summed :: function(n int) int {\n    total := 0\n    for index in 0 ..< n {\n        total += index\n    }\n    return total\n}\n\n"
+                                  "marked :: function(at int) int {\n    cells := [4]int{}\n    cells[at & 3] += at\n    return cells[(at + 1) & 3] + cells[at & 3]\n}\n\n"
+                                  "both :: function(a int, &mutable total int) (int, int) {\n    total += a\n    return a + 1, a * 2\n}\n\n"
+                                  "moved :: function(p point, far int) point {\n    return point { .x = p.x + far, .y = p.y }\n}\n\n"
+                                  "over :: function(a int) int {\n    return add(least(a, 3), summed(a))\n}\n\n"
+                                  "main :: function() int {\n    total := 0\n    p := point{}\n    for index in 0 ..< 6 {\n        one, two := both(index, &mutable total)\n"
+                                  "        p = moved(p, one)\n        total += marked(two) + over(index)\n    }\n    return total + p.x + p.y\n}\n";
+
+void a_refusal_in_a_whole_programs_passes_ends_clean(test::context_t *context)
+{
+    PYCO_SCRIPT_CHECK(context, _whole_sweep(context, TAKEN_PATHS, true));
+    // A call taken after `selections` choices of three blocks, so across them the push that grows the caller's blocks
+    // lands in its callee's (AQ832).
+    bool clean = true;
+    for (uint32_t selections = 0; selections < 16 && clean; selections++)
+    {
+        char text[2048] = "least :: function(a int, b int) int {\n    if a < b {\n        return a\n    }\n    return b\n}\n\nmain :: function() int {\n    total := 0\n";
+        for (uint32_t index = 0; index < selections; index++)
+        {
+            strcat(text, "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
+        }
+        strcat(text, "    return least(total, 4) + total\n}\n");
+        clean = _whole_sweep(context, text, false);
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+}
+
 void a_refusal_in_every_optional_step_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, STEP_FIELDS, true, 496));

@@ -746,14 +746,7 @@ namespace pyco_script
 
     position_t called_from(host_call_t *call)
     {
-        const bytecode::program_t *block = bytecode::program(call->context->program);
-        vm::trap_place_t place = vm::host_call_place(call->context);
-        bytecode::debug_position_t at = {};
-        if (!bytecode::debug_position(block, place.function, place.offset, &at))
-        {
-            return {};
-        }
-        return {.file = api::text(bytecode::debug_path(block, at.file)), .line = at.line, .column = at.column, .end_line = at.end_line, .end_column = at.end_column};
+        return api::shown_position(bytecode::program(call->context->program), vm::host_call_place(call->context).position);
     }
 
     void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget, uint64_t work_budget)
@@ -905,31 +898,16 @@ namespace pyco_script
         return static_cast<trap_kind_t>(static_cast<uint32_t>(trap));
     }
 
-    // The machine's frame at `frame` of the last trap's stack: its function, the instruction it trapped at or the call
-    // it made to the next frame, and that instruction's position, or its name's for a trap at the entry.
-    static trap_t _frame_of(const context_t *context, uint32_t frame)
+    // A frame of the last trap's stack: its function, the instruction it trapped at or the call it made to the next,
+    // and that instruction's position, or its name's for a trap at the entry.
+    static trap_t _frame_of(const context_t *context, const vm::trap_place_t &place)
     {
         const vm::context_t &machine = context->machine;
         const bytecode::program_t *block = bytecode::program(context->program);
-        bool innermost = frame + 1 == machine.trap_first + machine.trap_frames;
-        uint32_t function = innermost ? machine.trap_function : machine.frames[frame].function; // one that didn't begin has no frame
-        uint32_t offset = innermost ? machine.trap_offset : vm::call_offset(&machine, context->program, frame + 1);
-        bytecode::function_t shown = bytecode::function(block, function);
-        bool entered = frame == machine.trap_first; // the entry's own, which a batch ran for an element (04 Q6)
+        const bytecode::function_t shown = bytecode::function(block, place.function);
+        const bool of_element = place.frame == machine.trap_first && place.call == 0 && machine.trap_has_element; // the entry's own, which a batch ran for an element (04 Q6)
         // A function with no source has no place (006/01 R24): named alone.
-        if (shown.no_source)
-        {
-            return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false, .has_element = entered && machine.trap_has_element, .element = entered && machine.trap_has_element ? machine.elements_done : 0};
-        }
-        bytecode::debug_position_t at = {};
-        bool placed = innermost && machine.trap_at_entry ? bytecode::has_debug(block) : bytecode::debug_position(block, function, offset, &at);
-        at = innermost && machine.trap_at_entry ? shown.name_position : at;
-        position_t position = {};
-        if (placed)
-        {
-            position = {.file = api::text(bytecode::debug_path(block, at.file)), .line = at.line, .column = at.column, .end_line = at.end_line, .end_column = at.end_column};
-        }
-        return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = offset, .position = position, .has_source = true, .has_element = entered && machine.trap_has_element, .element = entered && machine.trap_has_element ? machine.elements_done : 0};
+        return {.kind = _kind_of(machine.trap), .name = _trap_name(machine, block), .function = api::text(shown.name), .offset = shown.no_source ? 0 : place.offset, .position = shown.no_source ? position_t{} : api::shown_position(block, place.position), .has_source = !shown.no_source, .has_element = of_element, .element = of_element ? machine.elements_done : 0};
     }
 
     // The innermost frame with a source (006/01 R24), by the VM's own walk, the one every comparison of the engines
@@ -937,12 +915,12 @@ namespace pyco_script
     // host.
     trap_t trap(const context_t *context)
     {
-        return trap_frame_count(context) == 0 ? trap_t{} : _frame_of(context, vm::trap_place(&context->machine).frame);
+        return trap_frame_count(context) == 0 ? trap_t{} : _frame_of(context, vm::trap_place(&context->machine));
     }
 
     uint32_t trap_frame_count(const context_t *context)
     {
-        return context->program && context->machine.trap != bytecode::trap_t::none ? context->machine.trap_frames : 0;
+        return context->program && context->machine.trap != bytecode::trap_t::none ? context->machine.trap_told : 0;
     }
 
     trap_t trap_frame(const context_t *context, uint32_t index)
@@ -952,7 +930,7 @@ namespace pyco_script
         {
             return {};
         }
-        return _frame_of(context, context->machine.trap_first + context->machine.trap_frames - 1 - index);
+        return _frame_of(context, vm::trap_frame(&context->machine, index));
     }
 
     // `main.pyco:7:12`, or `offset 4` without debug info.

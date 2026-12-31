@@ -117,5 +117,46 @@ namespace pyco_script
                 children[first_child[parent] + placed[parent]++] = node;
             }
         }
+
+        // ---- what every way has done --------------------------------------------------------------------------------
+
+        void done_before(uint32_t count, const uint32_t *first_successor, const uint32_t *successors, const uint64_t *done, uint64_t *before, uint32_t *queue, uint32_t *queued)
+        {
+            // From all that might be done down to what is: a node takes from what its successors say whatever some way
+            // through it hasn't done. The queue is a ring, which holds each node once at most.
+            for (uint32_t node = 0; node < count; node++)
+            {
+                before[node] = node == 0 ? 0 : UINT64_MAX;
+                queued[node] = node == 0 ? 1 : 0;
+            }
+            uint32_t first = 0;
+            uint32_t waiting = count > 0 ? 1 : 0;
+            queue[0] = 0;
+            while (waiting > 0)
+            {
+                const uint32_t node = queue[first];
+                first = first + 1 == count ? 0 : first + 1;
+                waiting--;
+                queued[node] = 0;
+                const uint64_t after = before[node] | done[node];
+                for (uint32_t edge = first_successor[node]; edge < first_successor[node + 1]; edge++)
+                {
+                    const uint32_t next = successors[edge];
+                    const uint64_t left = before[next] & after;
+                    if (left == before[next])
+                    {
+                        continue;
+                    }
+                    before[next] = left;
+                    if (queued[next] == 0)
+                    {
+                        const uint32_t last = first + waiting;
+                        queue[last >= count ? last - count : last] = next;
+                        queued[next] = 1;
+                        waiting++;
+                    }
+                }
+            }
+        }
     } // namespace core
 } // namespace pyco_script

@@ -71,7 +71,9 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   round, after `branch_false` on the primary page) each was recoded by name once more, every other byte but the
   version's as it was. At version 29 (008/02-3: a case's payload read where it lies and a case made of a scalar, three
   rows after `unpack_case` on the primary page) the same again, and at version 30 (008/03-1: a return of one scalar and
-  of none, two rows after `return_values`).
+  of none, two rows after `return_values`). At version 31 (008/03-3: the row that counts inlined calls, after `step`)
+  each was recoded the same way, then given two empty sections after `slots` and four zero words at the end of each
+  function's record, and its sections were laid out again as `lay_out_block` lays them out, each one's bytes as they were.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

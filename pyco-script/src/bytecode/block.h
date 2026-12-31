@@ -41,8 +41,9 @@ namespace pyco_script
         // second word, on the extended page, and 37 rows moved to the primary one; 28 from 008/01-3: the two
         // rows of a loop's round, after `branch_false`; 29 from 008/02-3: a case's payload read where it stands and a
         // case made of a scalar, after `unpack_case`; 30 from 008/03-1: a return of one scalar and of none, after
-        // `return_values`.
-        constexpr uint32_t _VERSION = 30;
+        // `return_values`; 31 from 008/03-3: the row that counts inlined calls, after `step`, and a function's table of
+        // them and of the runs of its rows.
+        constexpr uint32_t _VERSION = 31;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
         constexpr uint32_t _DEFAULT_PAST = 1u << 31; // in its field's word, of a default no program holds whole
@@ -89,6 +90,8 @@ namespace pyco_script
                               // and 0 for any other
             record_fields,    // a word a field: its type, a scalar or RECORD_BASE plus a record's index
             slots,            // slot_t's three words a slot, each function's from its record's slots_first
+            inlined_calls,    // inlined_call_t's eleven words a call, each function's from its record's inlined_first
+            inlined_runs,     // inlined_run_t's two words a run, each function's from its record's runs_first, rising
             memory_constants, // five words a struct constant, a node (06 R36): its record, its first byte in memory_bytes,
                               // its own bytes' count, its first reference in constant_references and their count
             memory_bytes,     // the struct constants' own bytes, each its record's in offset order with every
@@ -192,7 +195,8 @@ namespace pyco_script
         // What is read in place, as the builder writes it: a record and a debug entry as 32-bit words with no padding,
         // a type and a mode a byte, so a change to one of them, or to source::range_t, fails the build, not a loaded
         // file.
-        static_assert(sizeof(_function_record_t) == 29 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 29 words, read in place");
+        static_assert(sizeof(_function_record_t) == 33 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 33 words, read in place");
+        static_assert(sizeof(inlined_call_t) == 11 * sizeof(uint32_t) && sizeof(inlined_run_t) == 2 * sizeof(uint32_t) && alignof(inlined_call_t) == alignof(uint32_t), "an inlined call is eleven words and a run two, read in place");
         static_assert(sizeof(string_header_t) == 12 && alignof(string_header_t) == alignof(uint32_t), "a string's header is three words, read in place");
         static_assert(sizeof(slot_t) == 3 * sizeof(uint32_t) && alignof(slot_t) == alignof(uint32_t), "a slot is three words, read in place");
         static_assert(sizeof(text_form_t) == 6 * sizeof(uint32_t) && sizeof(text_child_t) == 5 * sizeof(uint32_t) && sizeof(text_format_t) == 3 * sizeof(uint32_t) && alignof(text_form_t) == alignof(uint32_t),
@@ -249,7 +253,7 @@ namespace pyco_script
 
         constexpr _fingerprint_member_t _FINGERPRINT_SECTIONS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, functions), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, types), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, constants), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, code), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, table_directory), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, tables),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, names), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, name_index), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, debug), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, modes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, paths), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, records),
-                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, record_fields), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, slots), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, memory_constants), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, memory_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, string_directory),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, record_fields), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, slots), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, inlined_calls), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, inlined_runs), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, memory_constants), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, memory_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, string_directory),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, strings), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_forms), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_children), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_formats), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_names),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, array_directory), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, array_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, constant_references), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, map_directory),
                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, map_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, signatures), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, signature_slots),
@@ -357,7 +361,7 @@ namespace pyco_script
             {
                 hash = _fingerprint_name(hash, name);
             }
-            const uint64_t sizes[] = {_RECORD_WORDS, _SIGNATURE_WORDS, _METHOD_TABLE_WORDS, _HOST_CONSTANT_WORDS, _HOST_FUNCTION_WORDS, _HOST_TRAP_WORDS, _CALLABLE_WORDS, _TYPE_DEFAULT_WORDS, sizeof(_header_t), sizeof(_function_record_t), sizeof(slot_t), sizeof(string_header_t), sizeof(text_form_t), sizeof(text_child_t),
+            const uint64_t sizes[] = {sizeof(inlined_call_t), sizeof(inlined_run_t), _RECORD_WORDS, _SIGNATURE_WORDS, _METHOD_TABLE_WORDS, _HOST_CONSTANT_WORDS, _HOST_FUNCTION_WORDS, _HOST_TRAP_WORDS, _CALLABLE_WORDS, _TYPE_DEFAULT_WORDS, sizeof(_header_t), sizeof(_function_record_t), sizeof(slot_t), sizeof(string_header_t), sizeof(text_form_t), sizeof(text_child_t),
                                       sizeof(text_format_t), sizeof(debug_entry_t), sizeof(array_header_t), sizeof(map_header_t), sizeof(span_slot_t), sizeof(function_slot_t)};
             for (uint64_t size : sizes)
             {
@@ -366,7 +370,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xbbbba261c3b44b15ull; // 008/03-1, version 30
+        constexpr uint64_t _FINGERPRINT = 0x4b5badacdf4c31deull; // 008/03-3, version 31
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

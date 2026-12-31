@@ -73,6 +73,7 @@ namespace pyco_script
             uint32_t chunk;      // the memory stack's chunk in use before its memory was taken, given back at its return
             uint64_t used;       // and the bytes of that chunk then used
             uint32_t counted;    // its function's counted slots (plans/005-data 05 R19), which its return releases
+            uint32_t told;       // of a trap's report: its frames from the innermost to this one's last (008/03 T3)
         };
 
         // A chunk of the frames' memory, and an entry of the record walk's stack (`==` field by field, R8, K3), which
@@ -368,8 +369,9 @@ namespace pyco_script
             uint32_t frame_capacity;
             uint32_t frame_count; // after an outermost entry's trap as they stood, the trapping one's last
             // Below how many frames a call does nothing but push one more (plans/008-speed 03 T13): the deepest that
-            // the entry has nested, since what stood before is within the depth allowed and the records' room, which
-            // neither shrink while an entry runs. 0 in the test that moves the stacks at every call.
+            // the entry has nested, since what stood before is within the depth allowed, or the records' room where an
+            // inlined call, which has no record, nested deeper (T19). Neither shrinks while an entry runs. 0 in the
+            // test that moves the stacks at every call.
             uint32_t frame_mark;
             memory_chunk_t *chunks; // the frames' memory, each chunk kept once made
             uint32_t chunk_capacity;
@@ -392,6 +394,7 @@ namespace pyco_script
             uint32_t trap_offset;
             source::range_t trap_range;
             bool trap_at_entry;
+            uint32_t trap_call; // where the trap is an inlined call's own, which of its function's, from 1; else 0
             uint64_t steps;
             uint32_t deepest;
             // A trap's message (plans/005-data 05 R28): the string a `trap_message` names, retained at the trap, then
@@ -439,6 +442,7 @@ namespace pyco_script
             uint32_t elements_done;  // of the last entry, a batch; 0 of any other
             bool trap_has_element;   // the report is a batch's, and `elements_done` the element it ended at
             uint32_t trap_frames;
+            uint32_t trap_told; // the report's frames, an inlined call's its own among them (plans/008-speed 03 T3)
         };
 
         // The functions below are the run's VM's (vm.cpp.o). The charging VM (vm_charging.h,
@@ -625,16 +629,20 @@ namespace pyco_script
         // Where the last entry's trap is reported (plans/006-abstraction 01 R24): the innermost frame whose function
         // has a source, its function, the trapping instruction's offset or its call's, and that instruction's debug
         // range (empty without debug info). A trap inside a function with no source, a built-in's, is its caller's
-        // call's.
+        // call's. A row of an inlined call is its own function's, whose code stands in the frame's (008/03 T3).
         struct trap_place_t
         {
             uint32_t frame; // its index in the machine's frames, the innermost `trap_first + trap_frames - 1` (AQ394)
             uint32_t function;
-            uint32_t offset;
+            uint32_t offset; // in the code of the frame's function
+            uint32_t call;   // which of that function's inlined calls it stands in, from 1, or 0
             source::range_t range;
+            bytecode::debug_position_t position; // all zero without debug info
         };
 #if !defined(PYCO_SCRIPT_VM_CHARGING)
         trap_place_t trap_place(const context_t *context);
+        // The report's frame `index` of `trap_told`, the innermost first.
+        trap_place_t trap_frame(const context_t *context, uint32_t index);
         // The same of the host's call in progress: where in the script it was called from (B3).
         trap_place_t host_call_place(const context_t *context);
 

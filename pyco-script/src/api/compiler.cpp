@@ -141,17 +141,15 @@ namespace pyco_script
         // AQ180 (c)).
         ir::verified_t held = clean ? ir::verify_program(&compiler->ir, &compiler->fault) : ir::verified_t::held;
         core::array_t<ir::function_t> plain = {.allocator = allocator};
-        bool copied = options.unoptimized || !clean || core::resize(&plain, compiler->ir.functions.count);
+        bool copied = true;
         uint32_t plain_count = 0;
-        for (uint32_t function = 0; clean && copied && held == ir::verified_t::held && function < compiler->ir.functions.count; function++)
+        for (uint32_t function = 0; clean && options.unoptimized && held == ir::verified_t::held && function < compiler->ir.functions.count; function++)
         {
             held = ir::verify(&compiler->ir, function, &compiler->fault);
-            if (held == ir::verified_t::held && !options.unoptimized)
-            {
-                copied = ir::copy_function(&plain.data[function], &compiler->ir.functions.data[function], allocator);
-                plain_count += copied ? 1 : 0;
-                held = copied ? ir::optimize(&compiler->ir, function, &compiler->fault) : held;
-            }
+        }
+        if (clean && !options.unoptimized && held == ir::verified_t::held)
+        {
+            held = ir::optimize_program(&compiler->ir, &plain, &plain_count, &compiler->fault);
         }
         compiler->refused = compiler->refused || !copied;
         bytecode::verified_program_t verified = {};

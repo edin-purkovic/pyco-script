@@ -120,8 +120,7 @@ namespace
         {"sorted_keys", "sorted_keys", {"function(n int) uint32", 1, value_type_t::uint32}, {340000}, {42500}, {100}, {50}, 3265865914u, 3521170469u, benchmarks::sorted_keys, benchmarks::sorted_keys_checked, nullptr, "sorted/sorted.pyco"},
         {"built", "built", {"function(n int) uint32", 1, value_type_t::uint32}, {80000}, {10000}, {100}, {50}, 2120311223, 3552820392u, benchmarks::built, benchmarks::built_checked, nullptr},
         {"states", "states", {"function(n int) uint32", 1, value_type_t::uint32}, {4200}, {525}, {4}, {2}, 3458304882u, 806186045, benchmarks::states, benchmarks::states_checked, nullptr},
-        // calls_1's loop through a function value (plans/006-abstraction 01 R2), its sizes calls_1's, held to 1.12 of
-        // it in the stage's window.
+        // calls_1's loop through a function value (plans/006-abstraction 01 R2), its sizes calls_1's.
         {"calls_through", "calls_through", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
         // M4b's kernels (plans/006-abstraction 05 X13), their sizes by the same rule, their results from the C++
         // references.
@@ -142,6 +141,9 @@ namespace
         // M6's kernel (plans/008-speed 02 P), past the floors' ratio, so the ceiling sets its size; its results from
         // the C++ references.
         {"totals", "totals", {"function(n int) uint32", 1, value_type_t::uint32}, {50000}, {6250}, {4}, {2}, 1712127669, 3022541311u, benchmarks::totals, benchmarks::totals_checked, nullptr},
+        // calls_1 and calls_through where no caller takes the callee (plans/008-speed 03): their sizes and references.
+        {"calls_kept", "calls_kept", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_through_kept", "calls_through_kept", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -1635,6 +1637,16 @@ void totals_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[45]);
 }
 
+void calls_kept_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[46]);
+}
+
+void calls_through_kept_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[47]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -1684,6 +1696,8 @@ static const test::case_t CASES[] = {
     {"host_callback_is_benchmarked", host_callback_is_benchmarked, false},
     {"host_emit_is_benchmarked", host_emit_is_benchmarked, false},
     {"totals_is_benchmarked", totals_is_benchmarked, false},
+    {"calls_kept_is_benchmarked", calls_kept_is_benchmarked, false},
+    {"calls_through_kept_is_benchmarked", calls_through_kept_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_entries_are_timed", the_entries_are_timed, false},
     {"the_batches_are_timed", the_batches_are_timed, false},

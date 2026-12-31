@@ -58,3 +58,86 @@ void forwarding_takes_copies_out(test::context_t *context)
     };
     check_shapes(context, program, {SHAPES, PYCO_SCRIPT_COUNT_OF(SHAPES)}, ir::pass_t::forwarding);
 }
+
+// How many rows that make a slot from nothing stand in the first block of `f`, or of a round of its loops.
+static uint32_t _made_at_first(const built_program_t *built)
+{
+    uint32_t found = 0;
+    for (uint32_t index = 0; index < built->ir.functions.count; index++)
+    {
+        const ir::function_t &function = built->ir.functions.data[index];
+        for (uint32_t instruction = 0; instruction < function.instructions.count && core::equal(source::text(&built->registry, function.name), core::text("f")); instruction++)
+        {
+            const ir::instruction_t &row = function.instructions.data[instruction];
+            const bool first = row.block == 0 || function.instructions.data[function.blocks.data[row.block].first_instruction].opcode == ir::opcode_t::step;
+            found += first && (row.opcode == ir::opcode_t::zero || row.opcode == ir::opcode_t::copy_constant) ? 1 : 0;
+        }
+    }
+    return found;
+}
+
+// What a row makes from nothing goes to the one way of a branch whose blocks touch it (plans/008-speed 03): each reason
+// to move it and each to leave it, by how many such rows stand in a first block with the pass and without it.
+void a_slot_is_made_on_the_way_that_needs_it(test::context_t *context)
+{
+    static const struct
+    {
+        const char *what;
+        const char *body; // of `f`, given a number and an array, which returns a number
+        uint32_t with;
+        uint32_t without;
+    } FORMS[] = {
+        {"a string that one way reads", "    s := \"\"\n    if x < 0 {\n        s += \"y\"\n        return s.length()\n    }\n    return 7", 0, 1},
+        {"a string of a loop's round that one way reads", "    n := 0\n    for i in 0 ..< 6 {\n        s := \"\"\n        if i % 3 == x {\n            s += \"yy\"\n            n = n * 10 + s.length()\n        }\n    }\n    return n", 0, 1},
+        {"a constant that one way adds to", "    s := \"abc\"\n    if x > 0 {\n        s += \"y\"\n        return s.length()\n    }\n    return 7", 0, 1},
+        {"a string read past an early return", "    s := \"\"\n    if x < 0 { return 1 }\n    s += \"y\"\n    if x > 1 { s += \"zz\" }\n    return s.length()", 0, 1},
+        {"a string that both ways read", "    s := \"\"\n    if x < 0 { s += \"y\" } else { s += \"zz\" }\n    return 7", 1, 1},
+        {"a string read on one way and past it", "    s := \"\"\n    if x < 0 { s += \"y\" }\n    return s.length()", 1, 1},
+        {"a string for a loop on one way", "    s := \"\"\n    if x > 0 {\n        for _ in 0 ..< x { s += \"y\" }\n        return s.length()\n    }\n    return 7", 1, 2}, // `"y"` stands in the round
+        {"a string that grows on a way of a loop's body", "    s := \"\"\n    for i in 0 ..< 5 { if i > x { s += \"y\" } }\n    return s.length()", 1, 1},
+        {"a string that grows on a way of a loop's body, and is read there", "    n := 0\n    s := \"\"\n    for i in 0 ..< 5 {\n        if i > x {\n            s += \"y\"\n            n = n * 10 + s.length()\n        }\n    }\n    return n", 1, 1},
+        {"a string that a loop's next round reads before it is made again", "    n := 0\n    s := \"a\"\n    for i in 0 ..< 4 {\n        n = n * 10 + s.length()\n        s = \"\"\n        if i == x { s += \"yy\" }\n    }\n    return n", 2, 2},
+        {"a string read before it is made again for one way", "    s := \"ab\"\n    n := s.length()\n    s = \"\"\n    if x < 0 {\n        s += \"y\"\n        return n * 10 + s.length()\n    }\n    return n", 1, 2},
+        {"a string that a loop on one way grows and reads", "    n := 0\n    s := \"\"\n    if x > 0 {\n        for _ in 0 ..< x {\n            s += \"y\"\n            n += s.length()\n        }\n    }\n    return n", 1, 2},
+        {"a string that a way of a way reads", "    s := \"\"\n    if x > 0 {\n        if x > 1 {\n            s += \"y\"\n            return s.length()\n        }\n        return 2\n    }\n    return 7", 0, 1},
+        {"a string that one case reads", "    s := \"\"\n    match x {\n        1 => { return 1 }\n        2 => {\n            s += \"y\"\n            return s.length() + 8\n        }\n        _ => { return 3 }\n    }", 0, 1},
+        {"a string that two cases read", "    s := \"\"\n    match x {\n        1 => {\n            s += \"yy\"\n            return s.length()\n        }\n        2 => {\n            s += \"y\"\n            return s.length() + 8\n        }\n        _ => { return 3 }\n    }", 1, 1},
+        {"a string made again on the way that reads it", "    s := \"\"\n    if x < 1 {\n        s += \"y\"\n        n := s.length()\n        s = \"\"\n        s += \"zz\"\n        return n * 10 + s.length()\n    }\n    return 7", 0, 1},
+        {"an array whose elements one way changes", "    c := []int{}\n    if x > 0 {\n        c.push(x)\n        c.push(5)\n        for &mutable e in c { e += 1 }\n        return c[0] * 10 + c[1]\n    }\n    return 7", 0, 1},
+        {"a struct that one way fills", "    p := cell{}\n    if x < 1 {\n        p.tag += \"y\"\n        p.marks.push(3)\n        return p.tag.length() * 10 + p.marks.length()\n    }\n    return given.length()", 0, 1},
+        {"an array that a call on one way is lent", "    c := []int{}\n    if x > 0 {\n        n := fill(&mutable c, x)\n        return n * 10 + c.length()\n    }\n    return 7", 0, 1},
+    };
+    for (uint32_t form = 0; form < PYCO_SCRIPT_COUNT_OF(FORMS); form++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        const bool written = core::append(&text, core::text("cell :: struct { tag string, marks []int }\n\nfill :: function(&mutable into []int, n int) int {\n    for i in 0 ..< n { into.push(i) }\n    return n\n}\n\nf :: function(x int, &given []int) int {\n")) &&
+                             core::append(&text, core::text(FORMS[form].body)) &&
+                             core::append(&text, core::text("\n}\n\nmain :: function() (int, int, int, int) {\n    given := [1, 2]\n    return f(-1, given), f(0, given), f(1, given), f(2, given)\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        for (uint32_t without = 0; without < 2; without++)
+        {
+            built_program_t built = {};
+            build_text(context->allocator, text.bytes.data, &built);
+            const uint32_t found = built.built && optimize_program(&built, without << static_cast<uint32_t>(ir::pass_t::forwarding) | ir::WITHOUT_INLINING) ? _made_at_first(&built) : UINT32_MAX;
+            const uint32_t expected = without == 0 ? FORMS[form].with : FORMS[form].without;
+            if (found != expected)
+            {
+                printf("%s, %s the pass: %u rows in a first block, not %u\n", FORMS[form].what, without == 0 ? "with" : "without", found, expected);
+            }
+            PYCO_SCRIPT_CHECK_EQUAL(context, found, expected);
+            destroy(&built);
+        }
+        built_program_t built = {};
+        core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+        build_text(context->allocator, text.bytes.data, &built);
+        const bool alike = built.built && optimizes_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference);
+        if (!alike)
+        {
+            printf("%s: %.*s\n", FORMS[form].what, static_cast<int>(difference.bytes.count), difference.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, alike);
+        core::destroy(&difference);
+        destroy(&built);
+        core::destroy(&text);
+    }
+}

@@ -9,6 +9,8 @@ using namespace pyco_script;
 static const test::case_t CASES[] = {
     {"every_family_runs_alike_on_bytecode", every_family_runs_alike_on_bytecode},
     {"structs_run_alike_on_bytecode", structs_run_alike_on_bytecode},
+    {"inlined_calls_are_counted_together", inlined_calls_are_counted_together},
+    {"a_function_past_a_limit_takes_the_fullest_form_that_fits", a_function_past_a_limit_takes_the_fullest_form_that_fits},
     {"nested_defaults_are_held_by_their_nodes", nested_defaults_are_held_by_their_nodes},
     {"nested_constants_run_alike", nested_constants_run_alike},
     {"the_deepest_nodes_copy_whole", the_deepest_nodes_copy_whole},

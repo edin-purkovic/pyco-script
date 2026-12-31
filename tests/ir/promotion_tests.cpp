@@ -96,7 +96,7 @@ void a_field_has_a_parameter_where_ways_differ(test::context_t *context)
         {
             built_program_t built = {};
             build_text(context->allocator, text.bytes.data, &built);
-            if (built.built && optimize_program(&built, without << static_cast<uint32_t>(ir::pass_t::promotion)))
+            if (built.built && optimize_program(&built, without << static_cast<uint32_t>(ir::pass_t::promotion) | ir::WITHOUT_INLINING))
             {
                 found[without] = _parameters(&built, "own");
                 PYCO_SCRIPT_CHECK(context, without == 1 || count_operations(&built, "own", ir::opcode_t::load) == 0);
@@ -142,7 +142,7 @@ void a_field_is_what_a_load_gives(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_as(context, text.bytes.data, ROWS[index].expected, ROWS[index].what));
         built_program_t built = {};
         build_text(context->allocator, text.bytes.data, &built);
-        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, 0));
+        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, ir::WITHOUT_INLINING));
         const uint32_t left = count_operations(&built, "own", ir::opcode_t::load) + count_operations(&built, "own", ir::opcode_t::store);
         if (left != 0)
         {
@@ -174,7 +174,7 @@ void a_constants_field_held_apart_is_found(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, runs_as(context, text.bytes.data, "returned 4560, 15090, 7090", "a constant's fields held apart"));
     built_program_t built = {};
     build_text(context->allocator, text.bytes.data, &built);
-    PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, 0));
+    PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, ir::WITHOUT_INLINING));
     PYCO_SCRIPT_CHECK_EQUAL(context, count_operations(&built, "ends", ir::opcode_t::copy_constant), 0u);
     PYCO_SCRIPT_CHECK_EQUAL(context, count_operations(&built, "within", ir::opcode_t::copy_constant), 0u);
     destroy(&built);
@@ -220,7 +220,7 @@ void promotion_leaves_the_registers_room(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, written);
         built_program_t built = {};
         build_text(context->allocator, text.bytes.data, &built);
-        const uint32_t stored = built.built && optimize_program(&built, 0) ? count_operations(&built, "kept", ir::opcode_t::store) : UINT32_MAX;
+        const uint32_t stored = built.built && optimize_program(&built, ir::WITHOUT_INLINING) ? count_operations(&built, "kept", ir::opcode_t::store) : UINT32_MAX;
         if (stored != ROWS[index].stored)
         {
             printf("%u values over %u structs: %u stores left, not %u\n", ROWS[index].values, ROWS[index].structs, stored, ROWS[index].stored);

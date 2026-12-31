@@ -642,7 +642,7 @@ namespace pyco_script
                 .function = function,
                 .rewrite = rewrite,
                 .graph = {.owner = {.allocator = allocator}, .first_incoming = {.allocator = allocator}, .incoming = {.allocator = allocator}},
-                .dominance = {.order = {.allocator = allocator}, .entered = {.allocator = allocator}, .left = {.allocator = allocator}},
+                .dominance = {.order = {.allocator = allocator}, .above = {.allocator = allocator}, .entered = {.allocator = allocator}, .left = {.allocator = allocator}},
                 .loop = {.allocator = allocator},
                 .entered = {.allocator = allocator},
                 .left = {.allocator = allocator},

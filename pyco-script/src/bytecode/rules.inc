@@ -69,6 +69,7 @@ PYCO_SCRIPT_RULE(record_debug, "a function's debug entries are not where the pre
 PYCO_SCRIPT_RULE(record_slots, "a function's slots are not where the previous function's ended, or the slots hold more than the functions'")
 PYCO_SCRIPT_RULE(record_slot, "a slot has no kind or names no record, a result's slot is a span's or a function value's, a captures slot is not the last, placed 0, a struct's, of a last parameter that is an address read by `&`, a memory slot follows another kind, is not aligned to its record, or starts before the previous one's end, or the struct parameters' slots, numbered from 0 in order, and then the results', so numbered, are not one for each address parameter")
 PYCO_SCRIPT_RULE(record_memory, "a function's memory reaches 2^31 bytes, or is not where its last memory slot ends")
+PYCO_SCRIPT_RULE(record_inlined, "a function's inlined calls or their runs are not where the function's before it end, or the last's don't end the section")
 PYCO_SCRIPT_RULE(record_counted, "a function's counted slots are not a run of its memory slots each of a record that holds a string or an array, or a memory slot outside the run holds one, or an empty run is not at 0")
 
 // ---- the signatures, each one's runs where the previous one's ended, past the functions' (006/01 R3) -----------
@@ -176,4 +177,7 @@ PYCO_SCRIPT_RULE(debug_missing, "an instruction that can trap has no debug entry
 PYCO_SCRIPT_RULE(debug_range, "a debug entry's range starts past its end")
 PYCO_SCRIPT_RULE(debug_file, "a function's name's or a debug entry's file is none of the debug info's paths")
 PYCO_SCRIPT_RULE(debug_position, "a function's name's or a debug entry's position has a line or a column of 0, or starts past its end")
+PYCO_SCRIPT_RULE(inlined_call, "an inlined call names no function, stands in no earlier one, is at another level than one past that one's, or is placed where its program's debug info doesn't place a call (plans/008-speed 03 T3)")
+PYCO_SCRIPT_RULE(inlined_count, "a `call_inlined` counts no call, others than those after the ones counted before it, or says another level than their deepest, or a function's inlined call is counted by none (plans/008-speed 03 T19)")
+PYCO_SCRIPT_RULE(inlined_run, "a run of a function's rows doesn't begin at an instruction past the run before it, or is of the same inlined call, or of none that the function has (plans/008-speed 03 T3)")
 PYCO_SCRIPT_RULE(function_source, "a function marked as having no source has a placed name or debug entry, or is a host's to call, or a function's record holds a mark of no meaning (plans/006-abstraction 01 R24)")

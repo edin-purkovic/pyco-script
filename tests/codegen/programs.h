@@ -29,7 +29,8 @@ bool runs_alike(pyco_script::test::context_t *context, const char *text, const c
 bool runs_alike(pyco_script::test::context_t *context, const char *text, pyco_script::codegen::placing_t placing, const char *name);
 // The same, its constants held whole within `whole` (ir.h's `whole_limits_t`), a limit of 0 the IR's own.
 bool runs_alike(pyco_script::test::context_t *context, const char *text, const pyco_script::ir::whole_limits_t &whole, const char *name);
-// The bytecode's disassembly, of `text` at O0 or optimized, is `expected`; printed when it is not.
+// The bytecode's disassembly, of `text` at O0 or optimized, is `expected`; printed when it is not. A case of this one
+// and the next looks at a function's own code, so each call stands as it was written (plans/008-speed 03 I).
 bool disassembles_as(pyco_script::test::context_t *context, const char *text, bool optimized, const char *expected, const char *name);
 // How many instructions of `opcode` `text`'s bytecode holds, at O0 or optimized, or UINT32_MAX when it was not
 // generated: `move`'s are the parallel moves coalescing left.

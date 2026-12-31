@@ -89,7 +89,7 @@ void a_row_names_the_first_cases_of_an_enum(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, runs_as(context, text.bytes.data, "returned 5, 0, 0, 6", "an enum of 257 cases"));
     built_program_t built = {};
     build_text(context->allocator, text.bytes.data, &built);
-    PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, 0));
+    PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, ir::WITHOUT_INLINING));
     PYCO_SCRIPT_CHECK_EQUAL(context, count_operations(&built, "first", ir::opcode_t::case_reference), 1u);
     PYCO_SCRIPT_CHECK_EQUAL(context, count_operations(&built, "second", ir::opcode_t::case_reference), 0u);
     PYCO_SCRIPT_CHECK_EQUAL(context, count_operations(&built, "second", ir::opcode_t::unpack_case), 1u);
@@ -161,7 +161,7 @@ void the_verifier_holds_a_payloads_binding(test::context_t *context)
     {
         built_program_t built = {};
         build_text(context->allocator, TEXT, &built);
-        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, 0));
+        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, ir::WITHOUT_INLINING));
         ir::function_t *main = &built.ir.functions.data[0];
         const uint32_t binds = _nth(main, ir::opcode_t::case_reference, 0);
         uint32_t makes = UINT32_MAX;

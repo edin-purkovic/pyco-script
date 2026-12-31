@@ -634,6 +634,10 @@ PYCO_SCRIPT_OPCODE(return_values, return_values, primary, none, none, 0, none, n
 PYCO_SCRIPT_OPCODE(return_value, return_values, primary, none, none, 0, none, none, none, none, "return the one register a")
 PYCO_SCRIPT_OPCODE(return_none, return_values, primary, none, none, 0, none, none, none, none, "return nothing")
 PYCO_SCRIPT_OPCODE(step, step, primary, none, none, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "count one step")
+// Calls whose functions' rows stand in their place (plans/008-speed 03 T19): a of them, that nothing which can trap
+// stands between, each asked its level and then its step in their order, as a call asks them; the deepest stands b
+// levels past the frame, and the first is the function's inlined call at the second word, the rest the ones after it.
+PYCO_SCRIPT_OPCODE(call_inlined, inlined, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW, none, none, none, none, "count a inlined calls, from the one at the second word on, the deepest b levels past the frame")
 PYCO_SCRIPT_OPCODE(trap, trap, primary, none, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED | TRAP_INVALID_STEP, none, none, none, none, "raise the trap in a")
 PYCO_SCRIPT_OPCODE(extended, extended, primary, none, none, 0, none, none, none, none, "run the extended page's row in c")
 

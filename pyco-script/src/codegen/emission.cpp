@@ -7,6 +7,8 @@
 
 #include "generator.h"
 
+#include "../bytecode/charges.h"
+
 namespace pyco_script
 {
     namespace codegen
@@ -84,6 +86,19 @@ namespace pyco_script
             return false;
         }
 
+        // The rows from here on are of the IR instruction `instruction`: its own function's, or those that an inlined
+        // call left (plans/008-speed 03 T3).
+        static void _rows_of(_function_state_t *state, uint32_t instruction)
+        {
+            const uint32_t inlined = _instruction(state, instruction).inlined;
+            if (inlined != state->inlined)
+            {
+                PYCO_SCRIPT_ASSERT(inlined == 0 || state->inlined_calls.data[inlined] != 0, "an inlined call counted before its rows");
+                state->inlined = inlined;
+                bytecode::set_inlined(state->builder, inlined == 0 ? 0 : state->inlined_calls.data[inlined], inlined != 0 && state->ir->functions.data[state->function->inlined.data[inlined].callee].no_source);
+            }
+        }
+
         static bool _put(_function_state_t *state, const bytecode::instruction_t &instruction, source::range_t range)
         {
             if (state->refused || state->limited)
@@ -91,6 +106,11 @@ namespace pyco_script
                 return false;
             }
             uint32_t offset = bytecode::here(state->builder);
+            state->joined = bytecode::opcode_info(instruction.opcode).traps != 0 || bytecode::ends_by_work(instruction.opcode) ? _NONE : state->joined;
+            if (state->inlined != 0 && range.start._value == 0 && range.end._value == 0)
+            {
+                range = state->ir->functions.data[state->function->inlined.data[state->inlined].callee].name; // as `emit` places a row of the function's own
+            }
             bytecode::built_t built = bytecode::emit(state->builder, instruction, range);
             if (built != bytecode::built_t::kept)
             {
@@ -2102,6 +2122,37 @@ namespace pyco_script
             }
         }
 
+        // A call whose function's rows stand here (plans/008-speed 03 T19): a row that asks its level and its step, or
+        // where no row since the last one can end a run, by a trap or by its work, that one, which then asks for both
+        // in their order.
+        static bool _count_inlined(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::inlined_t &call = state->function->inlined.data[row.immediate];
+            const uint32_t around = call.around == 0 ? 0 : state->inlined_calls.data[call.around];
+            PYCO_SCRIPT_ASSERT(call.around == 0 || around != 0, "an inlined call counted before those in its rows");
+            const bool joins = state->joined != _NONE && bytecode::counted_inlined(state->builder, state->joined) < UINT8_MAX;
+            const uint32_t at = joins ? state->joined : bytecode::here(state->builder);
+            const source::range_t range = call.around != 0 && state->ir->functions.data[state->function->inlined.data[call.around].callee].no_source ? source::range_t{} : call.range;
+            const uint32_t index = bytecode::inlined_count(state->builder);
+            if (bytecode::add_inlined(state->builder, call.callee, around, range, at) != bytecode::built_t::kept)
+            {
+                state->refused = true;
+                return false;
+            }
+            state->inlined_calls.data[row.immediate] = index + 1;
+            if (joins)
+            {
+                return true;
+            }
+            const uint32_t level = bytecode::inlined_level(state->builder, index);
+            if (!_put(state, {.opcode = bytecode::opcode_t::call_inlined, .a = 1, .b = static_cast<uint8_t>(level), .c = 0, .d = 0, .word = index}, call.range))
+            {
+                return false;
+            }
+            state->joined = at;
+            return true;
+        }
+
         static bool _operation(_function_state_t *state, uint32_t instruction)
         {
             const ir::instruction_t &row = _instruction(state, instruction);
@@ -2112,6 +2163,10 @@ namespace pyco_script
             case _shape_t::fused:
                 return true; // emitted at its branch
             case _shape_t::step:
+                if (row.opcode == ir::opcode_t::call_inlined)
+                {
+                    return _count_inlined(state, row);
+                }
                 return _put(state, {.opcode = bytecode::opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, row.range);
             case _shape_t::call:
                 return _call(state, instruction);
@@ -2621,6 +2676,7 @@ namespace pyco_script
         // An instruction's rows, its loads before them.
         static bool _instruction_rows(_function_state_t *state, uint32_t instruction)
         {
+            _rows_of(state, instruction);
             state->emitting = instruction;
             state->emitting_rows = 0;
             state->emitting_kept = 0;
@@ -2658,6 +2714,7 @@ namespace pyco_script
             {
                 return false;
             }
+            state->joined = _NONE;
             for (uint32_t index = 0; index + 1 < row.instruction_count; index++)
             {
                 if (!state->dropped.data[row.first_instruction + index] && !_instruction_rows(state, row.first_instruction + index))
@@ -2665,6 +2722,7 @@ namespace pyco_script
                     return false;
                 }
             }
+            _rows_of(state, _terminator_of(state, header));
             return _branch(state, header, _terminator_of(state, header), next);
         }
 
@@ -2673,6 +2731,7 @@ namespace pyco_script
             const ir::function_t *function = state->function;
             uint32_t terminator = _terminator_of(state, block);
             const ir::instruction_t &row = _instruction(state, terminator);
+            _rows_of(state, terminator);
             switch (row.opcode)
             {
             case ir::opcode_t::jump:
@@ -2750,6 +2809,7 @@ namespace pyco_script
                 {
                     break;
                 }
+                _rows_of(state, instruction);
                 uint32_t slot = state->counted_first + next.frame;
                 uint32_t record = state->frame_slots.data[slot];
                 if (!_put(state, {.opcode = bytecode::opcode_t::release, .a = static_cast<uint8_t>(record), .b = static_cast<uint8_t>(record >> 8), .c = static_cast<uint8_t>(record >> 16), .d = 0, .word = state->frame_offsets.data[slot]}, _instruction(state, instruction).range))
@@ -2850,13 +2910,15 @@ namespace pyco_script
             _clear(state);
             state->limited = false;
             state->temporary_used = false;
+            state->inlined = 0;
+            state->joined = _NONE;
             uint32_t count = _value_count(state);
             state->moves->sunk = _NONE;
             for (uint32_t index = 0; index < bytecode::FRAME_REGISTERS_MAXIMUM; index++)
             {
                 state->moves->element_until[index] = 0;
             }
-            if (!_fill(&state->edge_sunk, function->edges.count, _NONE) || !_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->again_words, function->blocks.count, uint32_t{0}) || !_find_rounds(state) || !_fill(&state->aliases, count, uint32_t{0}))
+            if (!_fill(&state->edge_sunk, function->edges.count, _NONE) || !_fill(&state->edge_stub, function->edges.count, _NONE) || !_fill(&state->labels, function->blocks.count, uint32_t{0}) || !_fill(&state->again_words, function->blocks.count, uint32_t{0}) || !_fill(&state->inlined_calls, function->inlined.count, uint32_t{0}) || !_find_rounds(state) || !_fill(&state->aliases, count, uint32_t{0}))
             {
                 return false;
             }
@@ -2881,6 +2943,7 @@ namespace pyco_script
                 uint32_t block = state->order.data[place];
                 const ir::block_t &row = function->blocks.data[block];
                 state->labels.data[block] = bytecode::here(state->builder);
+                state->joined = _NONE;
                 uint32_t first_note = state->notes.count;
                 uint32_t first_release = state->release_next;
                 uint32_t next = place + 1 < state->order.count ? state->order.data[place + 1] : _NONE;
@@ -2917,6 +2980,8 @@ namespace pyco_script
                 state->again_words.data[block] = _again(state, block, first_release);
             }
             PYCO_SCRIPT_ASSERT(state->release_next == state->releases.count, "every slot let go of has its row");
+            state->inlined = 0;
+            bytecode::set_inlined(state->builder, 0, false);
             // The stubs, after the blocks, each its edge's moves and a jump on.
             for (uint32_t index = 0; index < state->stubs.count; index++)
             {

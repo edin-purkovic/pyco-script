@@ -123,6 +123,23 @@ static bool _write_struct_ways(core::string_builder_t *out, uint32_t count)
     return written && core::append(out, core::text("        t.sum += 1\n    }\n    return t.count\n}\n")) && core::append_byte(out, '\0');
 }
 
+// `count` strings made at a function's head, and each read on one way of a branch of its own further down: each is made
+// where its way begins.
+static bool _write_strings_for_ways(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("needed :: function(n int64) int64 {\n    total := n\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("    s")) && core::append_unsigned(out, index) && core::append(out, core::text(" := \"\"\n"));
+    }
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("    if n == ")) && core::append_unsigned(out, index) && core::append(out, core::text(" {\n        s")) && core::append_unsigned(out, index) &&
+                  core::append(out, core::text(" += \"y\"\n        total = wrapping_add(total, int64(s")) && core::append_unsigned(out, index) && core::append(out, core::text(".length()))\n    }\n"));
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
 // `count` structs written before a place where more values live than a struct's field may stand beside, and read after
 // it: each of them is asked of the rows between.
 static bool _write_crowded_structs(core::string_builder_t *out, uint32_t count)
@@ -301,6 +318,13 @@ void optimizing_a_struct_over_many_ways_scales_linearly(test::context_t *context
 {
     const char *const names[ir::PASS_COUNT] = {"the constants pass on a struct over many ways", "the control_flow pass on a struct over many ways", "the copies pass on a struct over many ways", "the numbering pass on a struct over many ways", "the forwarding pass on a struct over many ways", "the promotion pass on a struct over many ways", "the dead_code pass on a struct over many ways"};
     _measured_t measured = {.write = _write_struct_ways, .passes = true};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 40000));
+}
+
+void optimizing_strings_that_one_way_needs_scales_linearly(test::context_t *context)
+{
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on strings that one way needs", "the control_flow pass on strings that one way needs", "the copies pass on strings that one way needs", "the numbering pass on strings that one way needs", "the forwarding pass on strings that one way needs", "the promotion pass on strings that one way needs", "the dead_code pass on strings that one way needs"};
+    _measured_t measured = {.write = _write_strings_for_ways, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 40000));
 }
 

@@ -13,7 +13,7 @@
 
 # The calls, the returns and the step (dd85112: call 61 instructions to its dispatch, return_values 34, step 10;
 # 008/03-1: 36, 31 and 8).
-call 0 1 0 baked,counted,fib,shapes,sorted,sorted_by,states,tak  # 008/03-1: one mark for four questions, its callee by a shift, 36 instructions
+call 0 1 0 baked,counted,fib,shapes,sorted,states,tak  # 008/03-1: one mark for four questions, its callee by a shift, 36 instructions
 call_function 0 1 0 counted,sorted_by  # 008/03-1: `call`'s own way, 42 instructions; one that has more to do goes to `_enter_whole`, out of line
 function_make 0 0 0 counted,hosted,sorted_by  # 006/01-2's calls_through: made once, outside the loop; listed because a function with no loop gives all its rows (AQ403); and in host_callback's loop (007/07), whose call of the host is most of it
 host_call 1 0 0 entries,hosted  # 007/02 B3: the call of a host's function is `call_host`, out of line; the frame and the registers found again after it
@@ -26,6 +26,7 @@ return_values 0 1 0 boundary
 return_value 0 1 0 batches,boundary,counted,entries,fib,hosted,matrices,shapes,sorted,sorted_by,states,tak  # 008/03-1: a return of one scalar, 20 instructions where `return_values` has 31
 return_none 0 1 0 batches,entries,shapes,states  # 008/03-1: of none, 17
 step 0 0 0 arrays,baked,built,collatz,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,totals,words
+call_inlined 0 0 0 counted,sorted,sorted_by,states  # 008/03-3: the calls taken into a body, counted, 16 instructions; without room for them all it goes to `_inlined_whole`, out of line
 branch_equal 0 0 0 -
 branch_equal_float32 0 0 0 -
 branch_equal_float64 0 0 0 -
@@ -58,12 +59,12 @@ branch_unless_less_equal_float32 0 0 0 -
 branch_unless_less_equal_float64 0 0 0 -
 branch_unless_less_float32 0 0 0 -
 branch_unless_less_float64 0 0 0 -
-jump 0 0 0 built,collatz,mandelbrot,shapes,sorted,states,words
+jump 0 0 0 built,collatz,counted,mandelbrot,shapes,sorted,states,words
 move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by,states,tak,totals
 
 # A loop's round (008/01-3), first held there by its own figures: the add, the compare and the `step` it goes past, 22
 # instructions and 20 against a constant, where the three rows took 31; its one stack access is the budget's, `step`'s.
-round_less_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,states,totals,words
+round_less_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,totals,words
 round_less_int32_short 0 0 0 arrays,baked,matrices,nbody,particles,shapes,states,totals
 add_float64 0 0 0 mandelbrot
 add_immediate_int32 0 0 0 collatz,constants,counted,hosted,mandelbrot,primes,shapes,sorted,states,totals,words
@@ -72,7 +73,7 @@ add_int32 0 0 0 arrays,batches,boundary,constants,counted,entries,fib,hosted,loo
 add_int64 0 0 0 loops
 address_field 0 0 0 entries,nbody,particles,states
 address_of 0 0 0 batches,counted,shapes,states
-array_element 0 0 0 hosted,shapes,sorted,sorted_by,states,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
+array_element 0 0 0 hosted,shapes,sorted,sorted_by,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
 array_element_mutable 1 0 0 nbody,particles,shapes  # adrp 0 since 1a6e633 (1d), better, held
 array_load 0 0 0 arrays,sorted,totals  # 008/01-2: 1 0 0 before
 array_load_record 1 0 0 matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 5 3 1 before
@@ -81,7 +82,7 @@ array_push_record 1 0 0 built,matrices,nbody,particles,shapes,sorted,sorted_by,s
 array_store 1 0 0 arrays  # 008/01-2: 4 1 0 before
 bit_and 0 0 0 baked,constants,hash,sorted_by
 bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles
-bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,totals,words
+bit_xor 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,totals,words
 constant_address 0 0 0 counted,entries
 convert_checked_signed_to_uint32 0 0 0 baked,built,hash,sorted,sorted_by,states
 convert_signed_to_float32 0 0 0 matrices,nbody,particles,shapes
@@ -109,9 +110,9 @@ subtract_immediate_int32 0 0 0 fib,sorted,states,tak
 wrapping_add_int32 0 0 0 sorted_by
 wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
-wrapping_multiply_uint32 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,states,totals,words
-release 2 0 1 built,hosted                                  # 007/07-8: as `zero`, its record's one count let go of or walked, each out of line, then 008/01-2: adrp 1, the dispatch table's base rebuilt, two instructions, where `call` runs 7 fewer
-zero 2 0 0 matrices,nbody,particles,shapes,sorted,sorted_by,states
+wrapping_multiply_uint32 0 0 0 baked,built,hash,matrices,nbody,particles,sorted,sorted_by,totals,words
+release 2 0 1 built,counted,hosted                                  # 007/07-8: as `zero`, its record's one count let go of or walked, each out of line, then 008/01-2: adrp 1, the dispatch table's base rebuilt, two instructions, where `call` runs 7 fewer
+zero 2 0 0 counted,matrices,nbody,particles,shapes,sorted,sorted_by,states
 
 # The vector rows: the eleven run in place (vm.cpp's `_vector_in_place`) and the matrix products out of line.
 matrix_multiply 1 0 0 matrices                            # absent at dd85112; one call, `_vector_rows` (AQ285)

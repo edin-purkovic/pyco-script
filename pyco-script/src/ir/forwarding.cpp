@@ -18,9 +18,13 @@
 // - **A case made of its one scalar** where nothing touches the enum between: the payload's slot goes, and the scalar's
 //   store makes the case.
 // - **What nothing reads isn't made,** where making it can't trap, and nothing is copied onto itself.
+// - **Made on the way that needs it** (plans/008-speed 03): what a row makes from nothing, empty or a constant, and
+//   only blocks under one way of a branch touch, is made as that way begins, and costs the other ways nothing. So the
+//   locals that a call taken into its caller has for its rare path are none of the caller's loop's.
 //
-// A block is walked twice for the first and once for the rest. A walk holds at most `_HELD` copies at once, so a row
-// asks no more than that many questions, and the pass costs the function's rows.
+// A block is walked twice for the first and once for the rest. A walk holds at most `_HELD` copies at once, and a row
+// that moves looks at no more than that many blocks, so the pass costs the function's rows. The dominators are found
+// only where a row may move.
 
 #include "rewrite.h"
 
@@ -46,6 +50,15 @@ namespace pyco_script
             bool ended;      // a row further down in the block writes the slot whole
         };
 
+        // The blocks with a slot's accesses, by where the dominators' tree enters them: the first, the next one and the
+        // last. UINT32_MAX for none.
+        struct _spread_t
+        {
+            uint32_t first;
+            uint32_t second;
+            uint32_t last;
+        };
+
         // A copy that may go: its row, and the place it reads or writes.
         struct _held_t
         {
@@ -53,6 +66,7 @@ namespace pyco_script
             uint32_t slot; // the slot it makes, or takes away
             uint32_t last; // the last row that reads what it made
             access_t place;
+            bool rests; // it makes a whole slot, with which its block does nothing more
         };
 
         struct _forwarding_t
@@ -68,6 +82,7 @@ namespace pyco_script
             core::array_t<uint32_t> next;      // each access: the next one down of its slot's version
             core::array_t<uint32_t> reads;     // each copy that may be read past: its version's first access
             core::array_t<uint32_t> last;      // each such copy: its version's last row, or UINT32_MAX for any other row
+            core::array_t<uint32_t> waits;     // rows that make a slot from nothing, which their own blocks don't read
             uint32_t walk;
             _held_t held[_HELD];
             uint32_t held_count;
@@ -85,6 +100,7 @@ namespace pyco_script
             core::destroy(&pass->next);
             core::destroy(&pass->reads);
             core::destroy(&pass->last);
+            core::destroy(&pass->waits);
         }
 
         static access_t _place(const _forwarding_t *pass, uint32_t access)
@@ -359,7 +375,7 @@ namespace pyco_script
                     {
                         pass->held[made].last = pass->last.data[instruction];
                     }
-                    _hold(pass, {.copy = instruction, .slot = slot, .last = pass->last.data[instruction], .place = source});
+                    _hold(pass, {.copy = instruction, .slot = slot, .last = pass->last.data[instruction], .place = source, .rests = false});
                 }
             }
         }
@@ -411,6 +427,17 @@ namespace pyco_script
                 alone = touch == touch_t::reads || touch == touch_t::copies;
             }
             return alone;
+        }
+
+        // A row that makes a slot from nothing, with which its own block does nothing more, waits for the whole
+        // function to be seen.
+        static void _wait(_forwarding_t *pass, uint32_t instruction)
+        {
+            const instruction_t &row = pass->function->instructions.data[instruction];
+            if (row.access_count == 1 && row.operand_count == 0 && _makes_alone(pass, row))
+            {
+                pass->refused = pass->refused || !core::push(&pass->waits, instruction);
+            }
         }
 
         // A row that writes `slot` whole ends what is held to be made in a part of it, wherever that slot goes.
@@ -469,6 +496,7 @@ namespace pyco_script
                 {
                     continue;
                 }
+                bool rests = false;
                 for (uint32_t index = 0; index < made.access_count; index++)
                 {
                     const uint32_t access = made.first_access + index;
@@ -478,6 +506,7 @@ namespace pyco_script
                         continue;
                     }
                     _version_t *version = _version(pass, slot);
+                    rests = index == 0 && version->first == UINT32_MAX && !version->ended;
                     const uint32_t found = _held_of(pass, slot);
                     if (found != UINT32_MAX)
                     {
@@ -499,6 +528,10 @@ namespace pyco_script
                             if (_is_made(pass, copy.place.slot))
                             {
                                 _version_t *joined = _version(pass, copy.place.slot);
+                                if (copy.rests && version->nearest == copy.copy)
+                                {
+                                    _wait(pass, instruction - 1);
+                                }
                                 pass->next.data[last] = joined->first;
                                 joined->first = access;
                                 joined->nearest = instruction - 1;
@@ -510,6 +543,10 @@ namespace pyco_script
                     else if (version->first == UINT32_MAX && _stays(pass, *version, slot, block) && _makes_alone(pass, made))
                     {
                         pass->rewrite->removed.data[instruction - 1] = 1;
+                    }
+                    else if (version->first == UINT32_MAX && !version->ended)
+                    {
+                        _wait(pass, instruction - 1);
                     }
                     _next_version(version);
                 }
@@ -538,7 +575,7 @@ namespace pyco_script
                     const access_t to = _place(pass, made.first_access);
                     if ((made.opcode == opcode_t::copy || _is_of_scalar(pass, made)) && index == 2 && place.index_count == 0 && version->first == UINT32_MAX && _stays(pass, *version, place.slot, block) && to.slot != place.slot && to.index_count <= _STEPS)
                     {
-                        _hold(pass, {.copy = instruction - 1, .slot = place.slot, .last = instruction - 1, .place = to});
+                        _hold(pass, {.copy = instruction - 1, .slot = place.slot, .last = instruction - 1, .place = to, .rests = rests});
                     }
                     const touch_t touch = touch_of(pass->program, function, made, index - 1);
                     _join(pass, version, instruction - 1, access, touch);
@@ -549,6 +586,114 @@ namespace pyco_script
                     }
                 }
             }
+        }
+
+        // ---- made on the way that needs it --------------------------------------------------------------------------
+
+        static void _spread_to(_spread_t *spread, const _dominance_t *dominance, uint32_t block)
+        {
+            const uint32_t entered = dominance->entered.data[block];
+            if (spread->first == UINT32_MAX || entered < dominance->entered.data[spread->first])
+            {
+                spread->second = spread->first;
+                spread->first = block;
+            }
+            else if (block != spread->first && (spread->second == UINT32_MAX || entered < dominance->entered.data[spread->second]))
+            {
+                spread->second = block;
+            }
+            spread->last = spread->last == UINT32_MAX || entered > dominance->entered.data[spread->last] ? block : spread->last;
+        }
+
+        // The block that a row's slot is to be made in: the nearest that dominates the slot's every access outside the
+        // row's own block and is in as many loops as that one, where that one dominates it and a way of a branch
+        // between them may not be taken. NO_BLOCK for none. What the row's block does to the slot stands before the
+        // row, by a whole write of its own.
+        static uint32_t _needed_in(const _dominance_t *dominance, const _spread_t &spread, const uint32_t *ways, const uint32_t *loops, const function_t *function, uint32_t block)
+        {
+            if (spread.first != block || spread.second == UINT32_MAX)
+            {
+                return NO_BLOCK;
+            }
+            const uint32_t loop = loops[function->blocks.data[block].region];
+            uint32_t needed = spread.second;
+            for (uint32_t steps = 0; steps < _HELD && (!_dominates(dominance, needed, spread.last) || loops[function->blocks.data[needed].region] != loop); steps++)
+            {
+                needed = dominance->above.data[needed];
+            }
+            const bool may = _dominates(dominance, needed, spread.last) && loops[function->blocks.data[needed].region] == loop && _dominates(dominance, block, needed) && ways[needed] != ways[block];
+            // A loop's body begins with its step, which stays its first row.
+            return may && function->regions.data[loop].body != needed ? needed : NO_BLOCK;
+        }
+
+        // Every slot's other accesses are as the pass leaves them, which this one comes last for.
+        static bool _make_where_needed(_forwarding_t *pass)
+        {
+            if (pass->waits.count == 0)
+            {
+                return true;
+            }
+            const function_t *function = pass->function;
+            _rewrite_t *rewrite = pass->rewrite;
+            const allocator_t *allocator = rewrite->becomes.allocator;
+            const uint32_t blocks = function->blocks.count;
+            _graph_t graph = {.owner = {.allocator = allocator}, .first_incoming = {.allocator = allocator}, .incoming = {.allocator = allocator}};
+            _dominance_t dominance = {.order = {.allocator = allocator}, .above = {.allocator = allocator}, .entered = {.allocator = allocator}, .left = {.allocator = allocator}};
+            core::array_t<_spread_t> spreads = {.allocator = allocator};
+            core::array_t<uint32_t> ways = {.allocator = allocator};  // each block: how many ways of branches begin over it
+            core::array_t<uint32_t> loops = {.allocator = allocator}; // each region's innermost loop, or 0
+            bool kept = _read_graph(function, &graph) && _read_dominance(function, &graph, &dominance) && _fill(&ways, blocks, 0u) && _fill(&loops, function->regions.count, 0u) && _fill(&rewrite->first_moved, blocks + 2, 0u) &&
+                        _fill(&spreads, function->slots.count, _spread_t{.first = UINT32_MAX, .second = UINT32_MAX, .last = UINT32_MAX});
+            for (uint32_t region = 1; region < function->regions.count && kept; region++)
+            {
+                loops.data[region] = function->regions.data[region].kind == region_kind_t::loop ? region : loops.data[function->regions.data[region].parent];
+            }
+            for (uint32_t place = 1; place < blocks && kept; place++)
+            {
+                const uint32_t block = dominance.order.data[place];
+                const uint32_t incoming = graph.first_incoming.data[block];
+                const bool begins = graph.first_incoming.data[block + 1] - incoming == 1 && function->instructions.data[graph.owner.data[graph.incoming.data[incoming]]].edge_count > 1;
+                ways.data[block] = ways.data[dominance.above.data[block]] + (begins ? 1 : 0);
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                for (uint32_t access = row.first_access; access < row.first_access + row.access_count && rewrite->removed.data[instruction] == 0; access++)
+                {
+                    _spread_to(&spreads.data[pass->bound.root.data[_place(pass, access).slot]], &dominance, row.block);
+                }
+            }
+            // The rows that move, by their blocks: how many each has, then each at its place, in the order they stood.
+            uint32_t moved = 0;
+            for (uint32_t wait = 0; wait < pass->waits.count && kept; wait++)
+            {
+                const instruction_t &row = function->instructions.data[pass->waits.data[wait]];
+                const uint32_t needed = _needed_in(&dominance, spreads.data[_place(pass, row.first_access).slot], ways.data, loops.data, function, row.block);
+                pass->last.data[pass->waits.data[wait]] = needed;
+                rewrite->first_moved.data[needed == NO_BLOCK ? 0 : needed + 2] += needed == NO_BLOCK ? 0 : 1;
+                moved += needed == NO_BLOCK ? 0 : 1;
+            }
+            kept = kept && _fill(&rewrite->moved, moved, 0u);
+            for (uint32_t block = 0; block < blocks && kept; block++)
+            {
+                rewrite->first_moved.data[block + 2] += rewrite->first_moved.data[block + 1];
+            }
+            for (uint32_t wait = pass->waits.count; wait > 0 && kept; wait--)
+            {
+                const uint32_t instruction = pass->waits.data[wait - 1];
+                const uint32_t needed = pass->last.data[instruction];
+                if (needed != NO_BLOCK)
+                {
+                    rewrite->removed.data[instruction] = 1;
+                    rewrite->moved.data[rewrite->first_moved.data[needed + 1]++] = instruction;
+                }
+            }
+            _destroy(&graph);
+            _destroy(&dominance);
+            core::destroy(&spreads);
+            core::destroy(&ways);
+            core::destroy(&loops);
+            return kept;
         }
 
         // ---- the pass -----------------------------------------------------------------------------------------------
@@ -598,6 +743,7 @@ namespace pyco_script
                 .next = {.allocator = allocator},
                 .reads = {.allocator = allocator},
                 .last = {.allocator = allocator},
+                .waits = {.allocator = allocator},
                 .walk = 0,
                 .held = {},
                 .held_count = 0,
@@ -614,6 +760,7 @@ namespace pyco_script
                 _make_in_place(&pass, block);
                 kept = !pass.refused;
             }
+            kept = kept && _make_where_needed(&pass);
             _destroy(&pass);
             return kept;
         }

@@ -2729,7 +2729,7 @@ namespace pyco_script
         trap_kind_t kind;
         text_t name;     // "division_by_zero"
         text_t function; // the function's name
-        uint32_t offset; // in words of the function's code
+        uint32_t offset; // in words of the code it stands in: the function's own, or its caller's, where that holds it inlined
         position_t position;
         bool has_source; // false for a frame of a function with no source of its own
         bool has_element; // the frame is a batch's function, and `element` the one it ran for, from 0

@@ -46,5 +46,17 @@ namespace pyco_script
         // node reached: `first_child` of count + 1, `children` of count - 1, each node's children in node order, and
         // `placed` count entries of work.
         void dominator_children(uint32_t count, const uint32_t *dominator, uint32_t *first_child, uint32_t *children, uint32_t *placed);
+
+        // ---- what every way has done (plans/008-speed 03 T18) -------------------------------------------------------
+
+        // Of at most 64 things that a node may do and that nothing undoes, a bit each, those that every way from the
+        // entry has done as it comes to each node: `done` what each node does, `before` what is asked, the entry's
+        // none. Each node's successors in CSR form, `first_successor` of count + 1 and `successors`; every node is
+        // reached. `queue` and `queued`, of count entries each, are work.
+        //
+        // Exact on any graph, one whose loop is entered at two places too, as codegen makes of a loop whose test holds
+        // a branch: each node is asked again only when what it says has lost a bit, at most 64 times, so the work is
+        // linear in the edges.
+        void done_before(uint32_t count, const uint32_t *first_successor, const uint32_t *successors, const uint64_t *done, uint64_t *before, uint32_t *queue, uint32_t *queued);
     } // namespace core
 } // namespace pyco_script

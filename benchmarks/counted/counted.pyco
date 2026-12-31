@@ -64,9 +64,9 @@ slots_1 :: function(x int) int {
     return 0
 }
 
-# calls_1's loop through a function value (plans/006-abstraction 01 R2): `step` a parameter given `slots_1`. Nothing is
-# inlined: `calls_through` makes the value once (`function_make`) and calls `through`, whose loop calls through it
-# (`call_function`) at each turn, so R2's ratio holds the call through a value against `call` (AQ403).
+# calls_1's loop through a function value (plans/006-abstraction 01 R2): `step` a parameter given `slots_1`.
+# `calls_through` makes the value once (`function_make`) and calls `through`, whose loop calls through it
+# (`call_function`) at each turn (AQ403).
 through :: function(n int, step function(int) int) int {
     total := 0
     for index in 0 ..< n {
@@ -85,6 +85,44 @@ export calls_1 :: function(n int) int {
         total += slots_1(index)
     }
     return total + n
+}
+
+# The same two where the call stays one (plans/008-speed 03): a function in a cycle of calls is taken into no caller
+# that calls it from outside, or gives it a function, and a branch that no input takes puts each in one. So these two
+# time what a call costs whose callee keeps a counted local, straight and through a value.
+kept :: function(x int) int {
+    s0 := ""
+    if x < 0 {
+        s0 += "y"
+        if x < -8 {
+            return kept(x + 8)
+        }
+        return s0.length()
+    }
+    return 0
+}
+
+export calls_kept :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total += kept(index)
+    }
+    return total + n
+}
+
+through_kept :: function(n int, step function(int) int) int {
+    if n < 0 {
+        return through_kept(n + 8, step)
+    }
+    total := 0
+    for index in 0 ..< n {
+        total += step(index)
+    }
+    return total + n
+}
+
+export calls_through_kept :: function(n int) int {
+    return through_kept(n, slots_1)
 }
 
 slots_4 :: function(x int) int {

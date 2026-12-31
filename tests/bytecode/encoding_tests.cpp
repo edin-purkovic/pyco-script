@@ -106,6 +106,11 @@ static instruction_t _sample(opcode_t opcode)
     case format_t::trap:
         instruction.a = 5;
         break;
+    case format_t::inlined:
+        instruction.a = 5;
+        instruction.b = 6;
+        instruction.word = 0xFFFFFFFE;
+        break;
     case format_t::step:
     case format_t::extended:
         break;
@@ -428,6 +433,7 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::step:
     case format_t::extended:
         return {false, false, false, 1, 0};
+    case format_t::inlined:
     case format_t::frame_load:
     case format_t::frame_store:
         return {true, true, false, 2, UINT32_MAX};
@@ -678,6 +684,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::interface_make_scalar, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3}, "12", "", -1},
         {{.opcode = opcode_t::return_values, .a = 2, .b = 3, .c = 0, .d = 0, .word = 0}, "234", "", -1},
         {{.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
+        {{.opcode = opcode_t::call_inlined, .a = 3, .b = 2, .c = 0, .d = 0, .word = 4}, "", "", -1},
         {{.opcode = opcode_t::trap, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
         // The memory rows (plans/005-data 01 R17): a type's `b` or `c` is no register, nor is a record's second word.
         {{.opcode = opcode_t::load_frame, .a = 1, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 8}, "", "1", -1},

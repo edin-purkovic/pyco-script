@@ -88,6 +88,9 @@ PYCO_SCRIPT_OPERATION(bit_cast, "bit_cast", conversion, numeric, 0, bit_cast, ap
 // meets the depth first, since a call not made is no step (20 "Steps and depth").
 PYCO_SCRIPT_OPERATION(step, "step", step, none, TRAP_BUDGET_EXHAUSTED, none, apart)
 PYCO_SCRIPT_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, apart)
+// What an inlined call leaves in its place (plans/008-speed 03 T1): its level and its step, asked in that order as a
+// call's are, the immediate its place among the function's `inlined`.
+PYCO_SCRIPT_OPERATION(call_inlined, "call_inlined", step, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW, none, apart)
 // A function value (plans/006-abstraction 01 R1, R5, R14): `function_make` writes a value's slot whole, the function
 // the immediate names and its captures slot when it takes one; `call_indirect` calls the value its first access reads,
 // by the signature the immediate names, as `call` calls its callee, and counts a step and a level of depth as it does.

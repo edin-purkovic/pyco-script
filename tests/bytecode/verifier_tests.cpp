@@ -2686,7 +2686,8 @@ static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record
                                                         bytecode::rule_t::type_default, // a_fields_default_is_a_value_of_its_type (007/03-3)
                                                         bytecode::rule_t::function_form, // a_functions_form_says_what_it_takes_and_how (007/04-3)
                                                         bytecode::rule_t::module_row, bytecode::rule_t::declaration_row, bytecode::rule_t::member_row, bytecode::rule_t::documentation_row, bytecode::rule_t::annotation_row, bytecode::rule_t::declared_text,
-                                                        bytecode::rule_t::declaration_place}; // the API suite's a_listing_broken_is_refused (007/05-3)
+                                                        bytecode::rule_t::declaration_place, // the API suite's a_listing_broken_is_refused (007/05-3)
+                                                        bytecode::rule_t::record_inlined, bytecode::rule_t::inlined_call, bytecode::rule_t::inlined_count, bytecode::rule_t::inlined_run}; // each_rule_of_inlined_calls_is_held (008/03-3)
 
 
 // ---- the function value base's patches (plans/006-abstraction 01 R1, R3, R5, R17) -----------------------------------
@@ -4581,7 +4582,8 @@ namespace
 
     // R18's cases: the point's whole writes against its reads, by dominance.
     // Both arms write it, and it is read after the merge, with no write before the branch: written on every path, but
-    // by no write that dominates the read. This is where dominance and "written on every path" part (R18).
+    // by no write that dominates the read. This is where dominance and "written on every path" part (R18), and the rule
+    // is the second (plans/008-speed 03 T18): accepted.
     const instruction_t ARMS[] = {_i(opcode_t::address_of, 1, 0, 0, 0), _i(opcode_t::branch_true, 0, 0, 0, 4), _i(opcode_t::copy_constant, 1, 0, 0, 0), _i(opcode_t::jump, 0, 0, 0, 2),
                                   _i(opcode_t::zero, 1, 0, 0, 0), _i(opcode_t::load_frame, 2, INT32_TYPE, 0, 0), _i(opcode_t::return_values, 2, 1, 0, 0)};
     // Its twin, zeroed before the branch, as the builder zeroes a struct ternary's slot: accepted.
@@ -4670,7 +4672,7 @@ void memory_rules_hold_on_their_own_programs(test::context_t *context)
     const hand_function_t bump = {.name = "bump", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
                                   .code = {BUMP, 2}, .name_range = {}, .modes = {MUTABLE_MODE, 1}, .slots = {ONE_PARAMETER, 1}, .memory_size = 0};
     const memory_case_t CASES_HERE[] = {
-        {"both arms write, read after the merge", {_pointed("arms", ARMS, 7, 3)}, 1, false, bytecode::rule_t::slot_unwritten, 0, 10},
+        {"both arms write, read after the merge", {_pointed("arms", ARMS, 7, 3)}, 1, true, bytecode::rule_t::block_size, 0, 0},
         {"both arms write, zeroed before the branch", {_pointed("arms", ARMS_ZEROED, 8, 3)}, 1, true, bytecode::rule_t::block_size, 0, 0},
         {"written in one arm, read in the other", {_pointed("sibling", SIBLING, 7, 3)}, 1, false, bytecode::rule_t::slot_unwritten, 0, 9},
         {"read before its write in its block", {_pointed("early", EARLY, 4, 3)}, 1, false, bytecode::rule_t::slot_unwritten, 0, 2},
@@ -4682,10 +4684,10 @@ void memory_rules_hold_on_their_own_programs(test::context_t *context)
          {{.name = "result", .parameters = {RESULT_PARAMETERS, 2}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RESULT_ARMS, 5}, .name_range = {}, .modes = {},
            .slots = {RESULT_SLOT, 1}, .memory_size = 0}},
          1,
-         false,
-         bytecode::rule_t::result_unwritten,
+         true, // each way before the return has a write (T18)
+         bytecode::rule_t::block_size,
          0,
-         8},
+         0},
         {"a read-only reference for `&mutable`",
          {bump,
           {.name = "relay", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RELAY, 2}, .name_range = {}, .modes = {READ_ONLY_MODE, 1},

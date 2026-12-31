@@ -122,7 +122,7 @@ CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRI
             'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE', 'PYCO_SCRIPT_VM_FAR')
 # R25's statement blocks under `#if PYCO_SCRIPT_VM_CHARGING`, by the routine each stands in.
 KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)",
-                '_execute': "a call's depth asked before its work is held, since a call not made is none (plans/008-speed 03 T13)",
+                '_execute': "a call's depth asked before its work is held, since a call not made is none (plans/008-speed 03 T13), and inlined calls asked one by one, since each is where it may end (T19)",
                 '_open_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
 # R30's counting allocator and the count itself, a charging block of these functions alone.
 COUNTING = {'_owe', '_worked', '_work_left', '_blocks_of', '_far_forgotten', '_far_freed', '_hold_pages', '_far_read', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
@@ -148,7 +148,7 @@ HEAP = re.compile(r'\bheap_allocator\s*\(\s*\)|\b(?:allocate|reallocate)\s*\(\s*
 # The functions the run's object alone defines, each under `#if !PYCO_SCRIPT_VM_CHARGING`.
 # What the public header's functions call inside a call of the host's, which a constant's run never makes
 # (plans/007-boundary 02 B8), is all of it such.
-RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'set_message', '_room_for_made', '_is_between', '_begin_making', '_end_making', '_hold_made', '_moved_under', '_made_string', '_make_text', 'make_string',
+RUN_ONLY = ('interrupt', 'dispatch_name', 'host_call_place', 'trap_frame', 'set_message', '_room_for_made', '_is_between', '_begin_making', '_end_making', '_hold_made', '_moved_under', '_made_string', '_make_text', 'make_string',
             '_made_array', 'make_array', '_part_operand', '_inserted_entry', 'insert_entry', '_result_place', 'give_scalar', 'give_record', 'store_value', 'renew_value', '_renew_entries', 'own_elements',
             'next_entry',
             # An entry by its values' addresses, which a constant's run is never (plans/007-boundary 03-2).
@@ -440,7 +440,7 @@ class _Reader:
     def _kind(self, code, routine):
         if routine == '_execute':
             return 'handler'
-        if routine in ('_enter_value', '_enter_call', '_enter_member'):
+        if routine in ('_enter_value', '_enter_call', '_enter_member', '_take_inlined'):
             return 'call-entry'
         if routine.endswith('_counted') and '_t _' in code or routine in ('_map_row_counted', '_array_call_counted', '_fixed_method_counted', '_records_equal_counted'):
             return 'counted-entry'

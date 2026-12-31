@@ -374,27 +374,59 @@ namespace pyco_script
             return true;
         }
 
+        // Which inlined call of `function` the row at `offset` is of, from 1, or 0 for its own (plans/008-speed 03 T3):
+        // that of the last run that begins at it or before.
+        static uint32_t _inlined_row(const bytecode::function_t &function, uint32_t offset)
+        {
+            uint32_t call = 0;
+            for (uint32_t run = 0; run < function.inlined_runs.count && function.inlined_runs.data[run].offset <= offset; run++)
+            {
+                call = function.inlined_runs.data[run].call;
+            }
+            return call;
+        }
+
         // A trap at the instruction at `offset` of `function`, or, `at_entry`, at the function's entry, reported at the
-        // instruction's debug range, or at the function's name range. With debug info that range is found, and in
-        // order, its start at most its end (R1's 12, as amended at 08-2's table).
-        static void _trapped(_machine_t *machine, outcome_t *outcome, bytecode::trap_t trap, uint32_t function, uint32_t offset, bool at_entry)
+        // instruction's debug range, or at the function's name range; or at the function's inlined call `own`, from 1,
+        // which that instruction counts, reported where the call was (008/03 T19). With debug info that range is found,
+        // and in order, its start at most its end (R1's 12, as amended at 08-2's table).
+        static void _trapped(_machine_t *machine, outcome_t *outcome, bytecode::trap_t trap, uint32_t function, uint32_t offset, bool at_entry, uint32_t own = 0)
         {
             const bytecode::program_t *program = machine->program;
             // A trap inside a function with no source is reported at the innermost frame below it that has a place:
-            // its caller's call (006/01 R24). The trapping frame is the top one; the entry is never marked.
-            for (uint32_t top = machine->frames.count; !at_entry && top > 1 && machine->frames.data[top - 1].function == function && bytecode::function(program, function).no_source; top--)
+            // its caller's call (006/01 R24). A row that an inlined call left is its function's, whose caller is the
+            // function around it (008/03 T3). The trapping frame is the top one; the entry is never marked.
+            uint32_t top = machine->frames.count;
+            const bool stands = !at_entry && top > 0 && machine->frames.data[top - 1].function == function;
+            bytecode::function_t running = bytecode::function(program, function);
+            uint32_t call = at_entry ? 0 : own != 0 ? running.inlined.data[own - 1].around : _inlined_row(running, offset);
+            while (!at_entry && bytecode::function(program, call == 0 ? function : running.inlined.data[call - 1].callee).no_source && (call != 0 || (stands && top > 1)))
             {
+                if (call != 0)
+                {
+                    own = call;
+                    call = running.inlined.data[own - 1].around;
+                    continue;
+                }
                 offset = machine->frames.data[top - 1].call;
                 function = machine->frames.data[top - 2].function;
+                top--;
+                running = bytecode::function(program, function);
+                own = 0;
+                call = _inlined_row(running, offset);
             }
             outcome->trap = trap;
-            outcome->function = function;
-            outcome->offset = offset;
+            outcome->function = call == 0 ? function : running.inlined.data[call - 1].callee;
+            outcome->offset = own == 0 ? offset : running.inlined.data[own - 1].offset;
             outcome->range = {};
             bool found = true;
             if (at_entry)
             {
-                outcome->range = bytecode::function(program, function).name_range;
+                outcome->range = running.name_range;
+            }
+            else if (own != 0)
+            {
+                outcome->range = running.inlined.data[own - 1].range;
             }
             else
             {
@@ -8238,6 +8270,37 @@ namespace pyco_script
                         _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, at, false);
                     }
                     break;
+                case format_t::inlined:
+                {
+                    // Calls whose functions' rows stand here (008/03 T19), one by one as a call each: the level that it
+                    // stands at, then its step.
+                    if (!_assumed(&machine, assumption_t::calls, instruction.a > 0 && uint64_t{instruction.word} + instruction.a <= running.inlined.count))
+                    {
+                        break;
+                    }
+                    frame->since = 0;
+                    uint32_t deepest = 0;
+                    for (uint32_t call = instruction.word; call < instruction.word + instruction.a && outcome->trap == bytecode::trap_t::none; call++)
+                    {
+                        const uint32_t level = running.inlined.data[call].level;
+                        const uint32_t depth = machine.frames.count + level;
+                        deepest = level > deepest ? level : deepest;
+                        if (depth > limits.recursion_limit)
+                        {
+                            _trapped(&machine, outcome, bytecode::trap_t::stack_overflow, frame->function, at, false, call + 1);
+                        }
+                        else if (++outcome->steps > limits.step_budget)
+                        {
+                            _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, at, false, call + 1);
+                        }
+                        else
+                        {
+                            outcome->deepest = depth > outcome->deepest ? depth : outcome->deepest;
+                        }
+                    }
+                    PYCO_SCRIPT_UNUSED(outcome->trap != bytecode::trap_t::none || _assumed(&machine, assumption_t::calls, deepest == instruction.b));
+                    break;
+                }
                 case format_t::trap:
                     if (!_assumed(&machine, assumption_t::traps, instruction.a != 0 && instruction.a < bytecode::TRAP_COUNT && (info.traps & bytecode::trap_bit(static_cast<bytecode::trap_t>(instruction.a))) != 0))
                     {
@@ -9325,6 +9388,7 @@ namespace pyco_script
             case format_t::trap_message: // once a run, at its end
                 return unpaid_t::constant;
             case format_t::step:
+            case format_t::inlined: // the steps of the calls it counts
             case format_t::round_registers: // the step it goes back to
             case format_t::round_short:
                 return unpaid_t::step;

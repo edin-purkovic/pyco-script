@@ -627,45 +627,71 @@ void a_methods_result_is_built_into_its_declaration(test::context_t *context)
     destroy(&built);
 }
 
-void the_verifier_refuses_a_struct_ternary_unzeroed(test::context_t *context)
+// Every `zero` of the program's `main` moved into `other`'s slot, so what it zeroed is written by the ways after it
+// alone; how many.
+static uint32_t _zeros_moved(ir::function_t *holder)
 {
-    // R18: a struct ternary's temporary, which the builder zeroes before the condition, written whole in each arm and
-    // read after the merge. With its zero moved to another slot of its type, no whole write of it dominates the read,
-    // though each arm writes it: the verifier must undo one arm's writes before it walks the other and the merge.
-    // `other`'s literal is not all zeros, so the ternary's is the function's one `zero` (R7's zero of a default came
-    // first, and the case moved other's: 01-3b's table, IQ10).
-    const char *const TEXT = "point :: struct { x int }\n\n"
-                             "main :: function() int {\n    c := true\n    other := point { .x = 3 }\n    chosen := if c then point { .x = 1 } else point { .x = 2 }\n    return chosen.x + other.x\n}\n";
-    built_program_t built = {};
-    build_text(context->allocator, TEXT, &built);
-    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1);
-    ir::function_t *holder = &built.ir.functions.data[0]; // main, holding the ternary
-    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    PYCO_SCRIPT_CHECK(context, ir::verify(&built.ir, 0, &message) == ir::verified_t::held);
-    uint32_t found = _instruction(holder, ir::opcode_t::zero);
-    bool moved = false;
-    if (found != UINT32_MAX)
+    const uint32_t first = _instruction(holder, ir::opcode_t::copy_constant); // `other`'s, the first row
+    uint32_t moved = 0;
+    for (uint32_t index = 0; index < holder->instructions.count && first != UINT32_MAX; index++)
     {
-        ir::access_t &access = holder->accesses.data[holder->instructions.data[found].first_access];
-        for (uint32_t slot = 1; slot < holder->slots.count && !moved; slot++)
+        if (holder->instructions.data[index].opcode == ir::opcode_t::zero)
         {
-            if (slot != access.slot && ir::same(holder->slots.data[slot].type, holder->slots.data[access.slot].type))
-            {
-                access.slot = slot;
-                moved = true;
-            }
+            holder->accesses.data[holder->instructions.data[index].first_access].slot = holder->accesses.data[holder->instructions.data[first].first_access].slot;
+            moved++;
         }
     }
-    core::clear(&message.bytes);
-    uint32_t at = 0;
-    bool refused = moved && ir::verify(&built.ir, 0, &message) != ir::verified_t::held && core::find(core::view(&message), core::text("a slot no whole write of it dominates"), &at);
-    if (!refused)
+    return moved;
+}
+
+void the_verifier_takes_a_write_on_every_way(test::context_t *context)
+{
+    // T18 (plans/008-speed 03): a struct ternary's temporary, which the builder zeroes before the condition, written
+    // whole in each arm and read after the merge. Without the zero no whole write of it dominates the read, and every
+    // way to it has one: held. With one arm's write moved away too, one way has none: refused, by the words that it had
+    // when one write had to come before all ways (005/01 R18). Of 64 such slots each is asked about, and of 65 the last
+    // is refused.
+    for (uint32_t form = 0; form < 4; form++)
     {
-        printf("a struct ternary unzeroed: %s%.*s\n", moved ? "" : "no zero moved; ", static_cast<int>(message.bytes.count), message.bytes.data);
+        const uint32_t count = form < 2 ? 1 : 62 + form; // 1, 1, 64, 65
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = core::append(&text, core::text("point :: struct { x int }\n\nmain :: function() int {\n    c := true\n    other := point { .x = 3 }\n    total := other.x\n"));
+        for (uint32_t at = 0; at < count && written; at++)
+        {
+            written = core::append(&text, core::text("    x")) && core::append_unsigned(&text, at) && core::append(&text, core::text(" := if c then point { .x = 1 } else point { .x = 2 }\n    total += x")) && core::append_unsigned(&text, at) && core::append(&text, core::text(".x\n"));
+        }
+        written = written && core::append(&text, core::text("    return total\n}\n")) && core::append_byte(&text, 0);
+        PYCO_SCRIPT_REQUIRE(context, written);
+        built_program_t built = {};
+        build_text(context->allocator, reinterpret_cast<const char *>(text.bytes.data), &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1);
+        ir::function_t *holder = &built.ir.functions.data[0];
+        bool right = _zeros_moved(holder) == count;
+        if (form == 1)
+        {
+            // The last arm's copy into the ternary's slot goes into `other` too.
+            uint32_t last = UINT32_MAX;
+            for (uint32_t index = 0; index < holder->instructions.count; index++)
+            {
+                last = holder->instructions.data[index].opcode == ir::opcode_t::copy ? index : last;
+            }
+            const uint32_t first = _instruction(holder, ir::opcode_t::copy_constant);
+            right = right && last != UINT32_MAX;
+            holder->accesses.data[holder->instructions.data[last == UINT32_MAX ? 0 : last].first_access].slot = holder->accesses.data[holder->instructions.data[first].first_access].slot;
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        uint32_t at = 0;
+        const bool held = ir::verify(&built.ir, 0, &message) == ir::verified_t::held;
+        right = right && (form % 2 == 0 ? held : !held && core::find(core::view(&message), core::text("a slot no whole write of it dominates"), &at));
+        if (!right)
+        {
+            printf("%u ternaries unzeroed, form %u: %s %.*s\n", count, form, held ? "held" : "refused", static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        core::destroy(&message.bytes);
+        core::destroy(&text.bytes);
+        destroy(&built);
     }
-    PYCO_SCRIPT_CHECK(context, refused);
-    core::destroy(&message.bytes);
-    destroy(&built);
 }
 
 void the_verifier_refuses_a_field_copied_before_a_whole_write(test::context_t *context)

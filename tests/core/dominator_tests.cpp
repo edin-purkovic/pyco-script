@@ -1,7 +1,8 @@
 // tests/core/dominator_tests.cpp - core's immediate dominators (core/dominators.h, plans/005-data 01 R18), the one
 // routine both verifiers call: on random graphs, nodes not reached among them, each node's dominators by the chain of
 // immediate dominators against a brute force, a node dominating another when the other is no longer reached from the
-// entry with it taken out; and the tree's children against its immediate dominators.
+// entry with it taken out; and the tree's children against its immediate dominators. And what every way to a node has
+// done (plans/008-speed 03 T18), against the same worked out by going round until nothing changes.
 
 #include "cases.h"
 
@@ -47,6 +48,88 @@ namespace
         }
         return seen[target];
     }
+
+    // Whether the graph has no loop entered at two places: with every edge back to a node that dominates where it comes
+    // from taken out, nothing is left that goes round.
+    bool _reducible(const _graph_t &graph, const uint32_t *dominator)
+    {
+        bool forward[_NODES][_NODES] = {};
+        uint32_t into[_NODES] = {};
+        for (uint32_t from = 0; from < graph.count; from++)
+        {
+            for (uint32_t to = 0; to < graph.count; to++)
+            {
+                uint32_t above = from;
+                while (above != to && above != 0)
+                {
+                    above = dominator[above];
+                }
+                forward[from][to] = graph.edge[from][to] && above != to;
+                into[to] += forward[from][to] ? 1 : 0;
+            }
+        }
+        uint32_t taken = 0;
+        for (bool more = true; more;)
+        {
+            more = false;
+            for (uint32_t node = 0; node < graph.count; node++)
+            {
+                if (into[node] != 0)
+                {
+                    continue;
+                }
+                into[node] = UINT32_MAX;
+                more = true;
+                taken++;
+                for (uint32_t to = 0; to < graph.count; to++)
+                {
+                    into[to] -= forward[node][to] ? 1 : 0;
+                }
+            }
+        }
+        return taken == graph.count;
+    }
+
+    // `done_before` of drawn bits against the most that holds of every way, worked out by going round until nothing
+    // changes.
+    bool _ways_hold(test::random_t *random, const _graph_t &graph)
+    {
+        uint32_t first_successor[_NODES + 1] = {};
+        uint32_t successors[_NODES * _NODES] = {};
+        uint32_t queue[_NODES] = {};
+        uint32_t queued[_NODES] = {};
+        uint64_t done[_NODES] = {};
+        uint64_t before[_NODES] = {};
+        uint64_t truth[_NODES] = {};
+        uint32_t edges = 0;
+        for (uint32_t node = 0; node < graph.count; node++)
+        {
+            for (uint32_t to = 0; to < graph.count; to++)
+            {
+                successors[edges] = to;
+                edges += graph.edge[node][to] ? 1 : 0;
+            }
+            first_successor[node + 1] = edges;
+            done[node] = test::next(random) & test::next(random);
+            truth[node] = node == 0 ? 0 : UINT64_MAX;
+        }
+        core::done_before(graph.count, first_successor, successors, done, before, queue, queued);
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            for (uint32_t node = 1; node < graph.count; node++)
+            {
+                uint64_t all = UINT64_MAX;
+                for (uint32_t from = 0; from < graph.count; from++)
+                {
+                    all &= graph.edge[from][node] ? truth[from] | done[from] : UINT64_MAX;
+                }
+                changed = changed || all != truth[node];
+                truth[node] = all;
+            }
+        }
+        return memcmp(before, truth, sizeof(uint64_t) * graph.count) == 0;
+    }
 } // namespace
 
 void dominators_hold_on_random_graphs(test::context_t *context)
@@ -54,6 +137,8 @@ void dominators_hold_on_random_graphs(test::context_t *context)
     test::random_t random = {.state = test::seed(context)};
     uint32_t graphs = 0;
     uint32_t unreached = 0;
+    uint32_t one_entry = 0; // graphs whose every loop is entered at one place
+    uint32_t others = 0;
     bool held = true;
     for (; graphs < 2000 && held; graphs++)
     {
@@ -184,8 +269,16 @@ void dominators_hold_on_random_graphs(test::context_t *context)
                 }
             }
             held = held && first_child[graph.count] == graph.count - 1;
+            const bool alike = _ways_hold(&random, graph);
+            (_reducible(graph, dominator) ? one_entry : others)++;
+            if (!alike)
+            {
+                printf("graph %u of %u nodes: what every way has done is told wrong\n", graphs, graph.count);
+            }
+            held = held && alike;
         }
     }
     printf("pyco-script-core-tests: dominators on %u random graphs, %u nodes not reached among them\n", graphs, unreached);
-    PYCO_SCRIPT_CHECK(context, held && graphs == 2000 && unreached > 0);
+    printf("pyco-script-core-tests: what every way has done on %u graphs whose loops have one entry and %u others\n", one_entry, others);
+    PYCO_SCRIPT_CHECK(context, held && graphs == 2000 && unreached > 0 && one_entry > 50 && others > 50);
 }

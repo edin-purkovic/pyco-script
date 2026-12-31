@@ -49,12 +49,13 @@ namespace pyco_script
         // four words (06 R2), a field's one, a slot's three and a struct constant's five (plans/005-data 01 R17, 06
         // R36); the strings' a directory's word and a byte (05 R1); a constant's reference three words (06 R36); the
         // maps' a directory's five words and a byte (07 R15, R22); the signatures' six words and their slots' three
-        // (plans/006-abstraction 01 R3); the method tables' three words and their functions' one (02 R3); a declared
+        // (plans/006-abstraction 01 R3); the method tables' three words and their functions' one (02 R3); an inlined
+        // call and a run of its rows as they are read (plans/008-speed 03 T3); a declared
         // layout's one, a host's type's one and a host's constant's five (plans/007-boundary 01); a callable function's
         // two (03-2); what a program declares by its rows (05-3). Listed in full, so a section added without its
         // element fails the build, not a block.
         static const uint32_t _ELEMENT_SIZES[] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), _CALLABLE_WORDS * sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
-                                                  _RECORD_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
+                                                  _RECORD_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), sizeof(inlined_call_t), sizeof(inlined_run_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
                                                   sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t),
                                                   5 * sizeof(uint32_t), sizeof(uint8_t), _SIGNATURE_WORDS * sizeof(uint32_t), sizeof(slot_t),
                                                   _METHOD_TABLE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), _HOST_CONSTANT_WORDS * sizeof(uint32_t),
@@ -135,6 +136,8 @@ namespace pyco_script
             uint64_t tables;
             uint64_t entries;
             uint64_t slots;
+            uint64_t inlined;
+            uint64_t inlined_runs;
             uint64_t signature_types;
             uint64_t signature_modes;
             uint64_t signature_slots;
@@ -202,6 +205,10 @@ namespace pyco_script
             uint32_t record_layout_count; // the declared layouts' words
             const slot_t *slots;
             uint32_t slots_count;
+            const inlined_call_t *inlined; // the functions' inlined calls and the runs of their rows (008/03 T3)
+            uint32_t inlined_count;
+            const inlined_run_t *inlined_runs;
+            uint32_t runs_count;
             const uint32_t *memory_constants; // five a constant, a node (06 R36)
             uint32_t memory_constant_count;
             const uint8_t *memory_bytes;
@@ -468,6 +475,8 @@ namespace pyco_script
             verifier->record_fields = _view<uint32_t>(verifier, _section_t::record_fields, &verifier->record_field_count);
             PYCO_SCRIPT_UNUSED(_view<uint32_t>(verifier, _section_t::record_layouts, &verifier->record_layout_count));
             verifier->slots = _view<slot_t>(verifier, _section_t::slots, &verifier->slots_count);
+            verifier->inlined = _view<inlined_call_t>(verifier, _section_t::inlined_calls, &verifier->inlined_count);
+            verifier->inlined_runs = _view<inlined_run_t>(verifier, _section_t::inlined_runs, &verifier->runs_count);
             verifier->memory_constants = _view<uint32_t>(verifier, _section_t::memory_constants, &words);
             verifier->memory_constant_count = words / 5;
             verifier->constant_references = _view<uint32_t>(verifier, _section_t::constant_references, &words);
@@ -2613,6 +2622,8 @@ namespace pyco_script
             uint64_t tables = verifier->from.tables;
             uint64_t entries = verifier->from.entries;
             uint64_t slots = verifier->from.slots;
+            uint64_t inlined = verifier->from.inlined;
+            uint64_t inlined_runs = verifier->from.inlined_runs;
             uint32_t function_count = verifier->header->function_count;
             for (uint32_t index = verifier->from.functions; index < function_count; index++)
             {
@@ -2691,6 +2702,10 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::record_slots, index, NO_OFFSET);
                 }
+                if (!_next_run(record.inlined_first, record.inlined_count, &inlined, verifier->inlined_count) || !_next_run(record.runs_first, record.runs_count, &inlined_runs, verifier->runs_count))
+                {
+                    return _rejected(verifier, rule_t::record_inlined, index, NO_OFFSET);
+                }
                 uint64_t memory = 0;
                 if (!_slots_hold(verifier, record, &memory, SLOTS_MAXIMUM))
                 {
@@ -2718,6 +2733,10 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::record_slots, NO_FUNCTION, NO_OFFSET);
             }
+            if (inlined != verifier->inlined_count || inlined_runs != verifier->runs_count)
+            {
+                return _rejected(verifier, rule_t::record_inlined, NO_FUNCTION, NO_OFFSET);
+            }
             // Every element belongs to a function: one past the last function's is no function's.
             if (name != verifier->names_count)
             {
@@ -2736,6 +2755,8 @@ namespace pyco_script
             verifier->resume.tables = tables;
             verifier->resume.entries = entries;
             verifier->resume.slots = slots;
+            verifier->resume.inlined = inlined;
+            verifier->resume.inlined_runs = inlined_runs;
             if (code != verifier->code_count)
             {
                 return _rejected(verifier, rule_t::record_code, NO_FUNCTION, NO_OFFSET);
@@ -4356,6 +4377,70 @@ namespace pyco_script
             return _ends(info.format) || _add_successor(verifier, at + words);
         }
 
+        // Whether the function of a function's inlined call `call`, counted from 1, has no source (006/01 R24).
+        static bool _is_sourceless(const _verifier_t *verifier, const _function_record_t &record, uint32_t call)
+        {
+            return (verifier->records[verifier->inlined[record.inlined_first + call - 1].callee].flags & FUNCTION_NO_SOURCE) != 0;
+        }
+
+        // A function's inlined calls (plans/008-speed 03 T3): each of a function of the program's, in an earlier one or
+        // in none and one level past it, and placed as a call there is: with debug info, but where the function around
+        // it has no source, and else nowhere. A function without a source has none.
+        static bool _check_inlined_calls(_verifier_t *verifier, uint32_t index)
+        {
+            const _function_record_t &record = verifier->records[index];
+            const inlined_call_t *calls = verifier->inlined + record.inlined_first;
+            for (uint32_t call = 0; call < record.inlined_count; call++)
+            {
+                const inlined_call_t &row = calls[call];
+                bool held = row.callee < verifier->header->function_count && row.around <= call && row.level == (row.around == 0 ? 1 : calls[row.around - 1].level + 1) && (record.flags & FUNCTION_NO_SOURCE) == 0;
+                rule_t broken = rule_t::inlined_call;
+                const bool placed = held && verifier->debug && (row.around == 0 || !_is_sourceless(verifier, record, row.around));
+                held = held && (placed ? _placed(verifier, row.position, &broken) && row.range.start._value <= row.range.end._value : row.range.start._value == 0 && row.range.end._value == 0 && row.position.file == 0 && row.position.line == 0 && row.position.column == 0 && row.position.end_line == 0 && row.position.end_column == 0);
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::inlined_call, index, NO_OFFSET);
+                }
+            }
+            return true;
+        }
+
+        // Whether the `call_inlined` at `at` counts one call or more, the next of the function's after `*counted`, each
+        // of which names this row, and says the deepest one's level (T19).
+        static bool _counts_inlined(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, uint32_t *counted)
+        {
+            const _function_record_t &record = verifier->records[index];
+            const inlined_call_t *calls = verifier->inlined + record.inlined_first;
+            bool held = instruction.a > 0 && instruction.word == *counted && instruction.a <= record.inlined_count - *counted;
+            uint32_t deepest = 0;
+            for (uint32_t call = 0; call < instruction.a && held; call++)
+            {
+                const inlined_call_t &row = calls[*counted + call];
+                held = row.offset == at;
+                deepest = row.level > deepest ? row.level : deepest;
+            }
+            *counted += instruction.a;
+            return (held && deepest == instruction.b) || _rejected(verifier, rule_t::inlined_count, index, at);
+        }
+
+        // The runs of a function's rows (T3): each from an instruction's first word on, past the one before it, and of
+        // another inlined call than that one, or of the function's own rows after one.
+        static bool _check_inlined_runs(_verifier_t *verifier, uint32_t index)
+        {
+            const _function_record_t &record = verifier->records[index];
+            const inlined_run_t *runs = verifier->inlined_runs + record.runs_first;
+            for (uint32_t run = 0; run < record.runs_count; run++)
+            {
+                const uint32_t before = run == 0 ? 0 : runs[run - 1].call;
+                if (runs[run].call > record.inlined_count || runs[run].call == before || (run > 0 && runs[run].offset <= runs[run - 1].offset) || !_is_start(verifier, runs[run].offset, record.code_count))
+                {
+                    return _rejected(verifier, rule_t::inlined_run, index, runs[run].offset);
+                }
+            }
+            return true;
+        }
+
+
         static bool _check_code(_verifier_t *verifier, uint32_t index)
         {
             const _function_record_t &record = verifier->records[index];
@@ -4372,6 +4457,7 @@ namespace pyco_script
             uint32_t last = 0;
             uint64_t successors = 0;
             verifier->instruction_count = 0;
+            uint32_t counted = 0; // the function's inlined calls that a row so far counts
             for (uint32_t at = 0; at < count; at += words)
             {
                 if (!_decoded(verifier, index, at, &instruction, &words))
@@ -4379,11 +4465,19 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::decode, index, at);
                 }
                 const opcode_info_t &info = opcode_info(instruction.opcode);
-                bool uncounted = info.format == format_t::step || info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call;
+                if (info.format == format_t::inlined && !_counts_inlined(verifier, index, at, instruction, &counted))
+                {
+                    return false;
+                }
+                bool uncounted = info.format == format_t::step || info.format == format_t::inlined || info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call;
                 verifier->marks.data[at] = static_cast<uint8_t>(_START | (uncounted ? _UNCOUNTED : 0) | (info.traps != 0 || verifier->every_row ? _TRAPS : 0));
                 verifier->instruction_count++;
                 successors += (_ends(info.format) ? 0 : 1) + (_targets(info.format) ? 1 : 0);
                 last = at;
+            }
+            if (counted != verifier->records[index].inlined_count)
+            {
+                return _rejected(verifier, rule_t::inlined_count, index, NO_OFFSET);
             }
             PYCO_SCRIPT_UNUSED(_decoded(verifier, index, last, &instruction, &words));
             if (!_ends(opcode_info(instruction.opcode).format))
@@ -4763,6 +4857,7 @@ namespace pyco_script
             case format_t::interface_make_scalar:
             case format_t::return_values:
             case format_t::step:
+            case format_t::inlined:
             case format_t::trap:
             case format_t::extended:
             case format_t::frame_store:
@@ -7527,8 +7622,13 @@ namespace pyco_script
         // a log of those it set, undone when the block's subtree is left. Each block is walked from the states it
         // enters with, so a reference's slot is known. Linear memory, a few words a block and two a slot (R19), and
         // O(m log n) time; the first violation in code order is the one rejected, as every other rule's is.
+        //
+        // Where a read has no such write, each way to it may have one of its own (plans/008-speed 03 T18): a result
+        // that a function returns from two places, whose body stands in its caller. Those slots are asked about once
+        // more when the walk has ended (`_check_joined`), and a function without one pays nothing for it.
 
         constexpr uint32_t _UNWRITTEN = UINT32_MAX;
+        constexpr uint32_t _ASKED = UINT32_MAX - 1; // read where it was unwritten, and to be asked about
 
         struct _dominance_t
         {
@@ -7560,6 +7660,474 @@ namespace pyco_script
             {
                 *first = at;
                 *first_rule = rule;
+            }
+        }
+
+        // The slots that an instruction reads, which must be written, and those that it writes whole after.
+        struct _slot_uses_t
+        {
+            uint32_t reads[FRAME_REGISTERS_MAXIMUM];
+            uint32_t writes[FRAME_REGISTERS_MAXIMUM];
+            uint32_t read_count;
+            uint32_t write_count;
+        };
+
+        // The same as the registers stand before it; a return's results aren't among them. False where it is rejected.
+        static bool _slot_uses(_verifier_t *verifier, const _function_record_t &record, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame, _slot_uses_t *uses)
+        {
+            const format_t format = opcode_info(instruction.opcode).format;
+            uses->read_count = 0;
+            uses->write_count = 0;
+            switch (format)
+            {
+            case format_t::frame_load:
+            case format_t::frame_store:
+                uses->reads[uses->read_count++] = _memory_slot_at(verifier, record, instruction.word);
+                break;
+            case format_t::through_load:
+            case format_t::through_store:
+            case format_t::case_load:
+            case format_t::case_at: // its payload's target is written as its enum is, as an element's
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                break;
+            case format_t::memory_copy:
+            case format_t::memory_case:
+                // A whole write through a field target writes only the field: its slot must be written
+                // already, and stays as it was (R22a).
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                if (_is_field_target(record, frame[instruction.a]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                else
+                {
+                    uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                break;
+            case format_t::memory_zero:
+            case format_t::memory_constant:
+            case format_t::case_make:
+                if (_is_field_target(record, frame[instruction.a]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                else
+                {
+                    uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                break;
+            // A function value's make writes its slot whole and reads its captures (006/01 R1), filled
+            // before.
+            case format_t::function_make:
+            case format_t::function_make_captures:
+                uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                if (format == format_t::function_make_captures)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                }
+                break;
+            // An interface value's make writes its slot whole, a field's in a place filled before, and
+            // reads the held record's place (006/02 R2); it releases what the slot held, so the slot is
+            // read as a whole write of a counted value is.
+            case format_t::interface_make:
+            case format_t::interface_make_scalar:
+                if (_is_field_target(record, frame[instruction.a]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                else
+                {
+                    uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                if (format == format_t::interface_make)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                }
+                break;
+            case format_t::memory_compare:
+            case format_t::string_compare:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                break;
+            // A string's rows (plans/005-data 05): an append reads the string it grows; a join and a slice
+            // write theirs whole, as a copy does.
+            case format_t::string_pair:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                break;
+            case format_t::string_measure:
+            case format_t::string_at:
+            case format_t::trap_message:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                break;
+            case format_t::string_call:
+            {
+                // `text` appends to its string, and reads its value's slot when its value is a record's; a
+                // search reads its two strings; `find` and `trim` read theirs and write their slot whole.
+                built_in_t built_in = built_in_of(instruction);
+                if (built_in == built_in_t::text)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    if (_text_value_type(verifier, instruction) >= RECORD_BASE)
+                    {
+                        uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                    }
+                    break;
+                }
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                if (built_in_third_is_reference(built_in))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[built_in_third(instruction)]);
+                }
+                if (built_in_writes(built_in))
+                {
+                    break;
+                }
+                if (_is_field_target(record, frame[instruction.a]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                else
+                {
+                    uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                break;
+            }
+            case format_t::string_join:
+            case format_t::string_slice:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                if (format == format_t::string_join)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                }
+                if (_is_field_target(record, frame[instruction.a]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                else
+                {
+                    uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                break;
+            // An array's rows (plans/005-data 06): each reads the array it reads or grows, which stays
+            // written; a slice, a record's load or pop and a split write their slot whole, as a copy does.
+            case format_t::array_measure:
+            case format_t::array_at:
+            case format_t::array_put:
+            case format_t::array_pop:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                break;
+            case format_t::array_push:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                break;
+            // An element row (06 R4, 07 R7, R23) reads its array's, fixed array's, map's or span's slot:
+            // the element target it makes is written as its holder is, so its holder is checked here
+            // (AQ265: a map's value found through a result slot before the result was written).
+            case format_t::element_at:
+            case format_t::optional_at:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                break;
+            case format_t::array_record_put:
+            case format_t::array_record_push:
+            case format_t::fixed_record_put:
+            case format_t::fixed_record_fill:
+                // A fill writes every element whole, releasing what each held, so its array is read too
+                // (005/06 R35): written first, by the frame's zeroing or a `zero`.
+                // A push's array is `a` and its source `b`; a store's array is `b` and its source `a`.
+                if ((format == format_t::array_record_push && _source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.b])) ||
+                    (format == format_t::array_record_put && _source_meets_destination(verifier, record, frame[instruction.b], frame[instruction.a])))
+                {
+                    return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
+                }
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                break;
+            case format_t::fixed_at:
+            case format_t::fixed_put:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                break;
+            case format_t::fixed_fill:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                break;
+            case format_t::array_call:
+            case format_t::fixed_method:
+            {
+                // A method's array is read (a writing one changes what it holds); `last`'s, `index_of`'s
+                // and `reversed`'s destination, and a record `remove`'s, written whole; a record's value
+                // read (005/06-2c).
+                bool fixed = format == format_t::fixed_method;
+                array_method_t method = fixed ? _fixed_method(instruction.opcode) : array_method_of(instruction);
+                uint8_t third = fixed ? instruction.c : array_method_third(instruction);
+                bool whole = method == array_method_t::last || method == array_method_t::index_of || method == array_method_t::reversed || method == array_method_t::remove_record;
+                bool array_in_b = whole || method == array_method_t::remove || method == array_method_t::contains;
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[array_in_b ? instruction.b : instruction.a]);
+                if (method == array_method_t::sort_by)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]); // its keys
+                }
+                if (whole)
+                {
+                    if (_is_field_target(record, frame[instruction.a]))
+                    {
+                        uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                    else
+                    {
+                        uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                }
+                bool slot_value = (method == array_method_t::contains || method == array_method_t::index_of) && _is_reference(frame[third]);
+                if (slot_value)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[third]);
+                }
+                break;
+            }
+            case format_t::vector:
+            {
+                // A vector's row (005/08 R12): each source's slot read, a swizzle's written target too (a
+                // part of it written); the destination written whole, but a field's, whose slot is read.
+                // A row that writes a value to `a` (`vector_equal`'s, and 09's `vector_dot`'s,
+                // `vector_length`'s and `vector_distance`'s) has no destination; its sources, and every
+                // row's, by vector_source_registers, `vector_math`'s by its code (AQ306).
+                opcode_t opcode = instruction.opcode;
+                if (!vector_writes_a(opcode))
+                {
+                    bool whole = opcode != opcode_t::swizzle_write && !_is_field_target(record, frame[instruction.a]);
+                    if (whole)
+                    {
+                        uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                    else
+                    {
+                        uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                }
+                uint8_t sources[3] = {};
+                uint32_t source_count = vector_source_registers(instruction, sources);
+                for (uint32_t source = 0; source < source_count; source++)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[sources[source]]);
+                }
+                break;
+            }
+            case format_t::map_at:
+            case format_t::map_method:
+            {
+                // A map's rows (005/07): each reads its map, which a writing one changes, and a key's or a
+                // value's slot; a lookup's and a removal's `?V`, `keys()`'s and `values()`'s array and an
+                // entry's record part written whole.
+                opcode_t opcode = instruction.opcode;
+                bool whole = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_keys || opcode == opcode_t::map_values || opcode == opcode_t::map_key_at_record ||
+                             opcode == opcode_t::map_value_at_record;
+                bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear || opcode == opcode_t::map_own || opcode == opcode_t::map_value_store;
+                // A record value inserted from a place that meets the map's chain (07 R12, 06 R47): the
+                // map's storage would hold itself, as an array's would.
+                if (opcode == opcode_t::map_insert && _source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.c]))
+                {
+                    return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
+                }
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[map_in_a ? instruction.a : instruction.b]);
+                if (opcode == opcode_t::map_insert && _is_reference(frame[instruction.b]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                }
+                bool slot_in_c = opcode == opcode_t::map_insert || opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains || opcode == opcode_t::map_find;
+                if (slot_in_c && _is_reference(frame[instruction.c]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                }
+                if (whole)
+                {
+                    if (_is_field_target(record, frame[instruction.a]))
+                    {
+                        uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                    else
+                    {
+                        uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                    }
+                }
+                break;
+            }
+            case format_t::array_insert:
+            case format_t::array_reserve:
+                // `insert`'s and `reserve`'s array read (it grows what it holds), a record's value read
+                // (005/06-2c).
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                if (instruction.opcode == opcode_t::array_insert_record)
+                {
+                    if (_source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.b]))
+                    {
+                        return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
+                    }
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                }
+                break;
+            case format_t::array_slice:
+            case format_t::array_record_at:
+            case format_t::array_record_pop:
+            case format_t::array_split:
+            case format_t::fixed_record_at:
+            case format_t::fixed_slice:
+                uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                if (format == format_t::array_split)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                }
+                if (_is_field_target(record, frame[instruction.a]))
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                else
+                {
+                    uses->writes[uses->write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                }
+                break;
+            case format_t::call:
+            case format_t::call_function:
+            case format_t::member_call:
+            case format_t::host_call:
+            {
+                // A call through a function value reads its value's slot, made before it (006/01 R1); a
+                // member call its interface slot (006/02 R6), its arguments past its receiver's register.
+                if (format == format_t::call_function || format == format_t::member_call)
+                {
+                    uses->reads[uses->read_count++] = _state_slot(verifier, record, frame[instruction.d]);
+                }
+                _call_view_t view = _call_view(verifier, instruction);
+                uint32_t first = format == format_t::member_call ? 1 : 0;
+                uint32_t ordinal = 0;
+                for (uint32_t slot = 0; slot + first < instruction.b; slot++)
+                {
+                    if (view.types[slot] != static_cast<uint8_t>(type_t::address))
+                    {
+                        continue;
+                    }
+                    bool result = view.address_slots[ordinal++].kind == slot_kind_t::result;
+                    uint32_t given = _state_slot(verifier, record, frame[instruction.a + first + slot]);
+                    if (result)
+                    {
+                        uses->writes[uses->write_count++] = given;
+                    }
+                    else
+                    {
+                        uses->reads[uses->read_count++] = given;
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+            return true;
+        }
+
+        // A read of a slot at `at`: where no whole write of it dominates the read, the slot is asked once more when the
+        // walk has ended, whose every way to the read may have one (plans/008-speed 03 T18). A span's and a function
+        // value's is refused here, since what it pins is told by the one row that made it.
+        static void _read_slot(const _verifier_t *verifier, const _function_record_t &record, _dominance_t *d, uint32_t slot, uint32_t at, rule_t rule, uint32_t *first, rule_t *first_rule)
+        {
+            if (d->written[slot] != _UNWRITTEN)
+            {
+                return;
+            }
+            if (_is_view(verifier, verifier->slots[record.slots_first + slot].record))
+            {
+                _note(at, rule, first, first_rule);
+                return;
+            }
+            d->written[slot] = _ASKED; // which no level is, so it stays until the walk has ended
+        }
+
+        // A block walked from the states that it enters with, for the slots with a bit: `*held` those that are written
+        // as it begins, and once it has been walked those written by its end. With `first`, a read of a slot asked
+        // about that isn't written there is noted, one without a bit too.
+        static void _walk_joined(_verifier_t *verifier, uint32_t index, uint32_t block, const _dominance_t &d, uint32_t first_result, uint64_t *held, uint32_t *first, rule_t *first_rule)
+        {
+            const _function_record_t &record = verifier->records[index];
+            const uint32_t slots = record.slots_count;
+            const _state_t *in = &verifier->in_states.data[static_cast<uint64_t>(block) * record.frame_size];
+            _state_t frame[FRAME_REGISTERS_MAXIMUM] = {};
+            for (uint32_t register_index = 0; register_index < record.frame_size; register_index++)
+            {
+                frame[register_index] = in[register_index];
+            }
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            _slot_uses_t uses;
+            for (uint32_t at = verifier->block_first.data[block]; at < verifier->block_first.data[block + 1]; at += words)
+            {
+                PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
+                PYCO_SCRIPT_UNUSED(_slot_uses(verifier, record, index, at, instruction, frame, &uses)); // rejected before, if it is
+                for (uint32_t slot = first_result; slot < slots && first != nullptr && opcode_info(instruction.opcode).format == format_t::return_values; slot++)
+                {
+                    if (d.written[slot] == _ASKED && (d.log[slot] == 0 || (*held >> (d.log[slot] - 1) & 1) == 0))
+                    {
+                        _note(at, rule_t::result_unwritten, first, first_rule);
+                    }
+                }
+                for (uint32_t read = 0; read < uses.read_count && first != nullptr; read++)
+                {
+                    const uint32_t slot = uses.reads[read];
+                    if (slot < slots && d.written[slot] == _ASKED && (d.log[slot] == 0 || (*held >> (d.log[slot] - 1) & 1) == 0))
+                    {
+                        _note(at, rule_t::slot_unwritten, first, first_rule);
+                    }
+                }
+                for (uint32_t write = 0; write < uses.write_count; write++)
+                {
+                    const uint32_t slot = uses.writes[write];
+                    *held |= slot < slots && d.written[slot] == _ASKED && d.log[slot] != 0 ? 1ull << (d.log[slot] - 1) : 0;
+                }
+                _walk(verifier, index, instruction, frame);
+            }
+        }
+
+        // The slots asked about once more: at most 64 of a function, a bit each, and any past them unwritten. What each
+        // block writes whole, what every way to it has written by then (core's `done_before`), and each block's reads
+        // held to that. Nothing ends a whole write: a move leaves its source zero, a value of its type, a release's row
+        // too, and every other row reads what a slot holds, writes a part of it or writes it whole. The walk's arrays
+        // are free by now, and so are the dataflow's two sets, of a word a block or more, so it takes no scratch.
+        static void _check_joined(_verifier_t *verifier, uint32_t index, uint32_t blocks, _dominance_t *d, uint32_t first_result, uint32_t *first, rule_t *first_rule)
+        {
+            constexpr uint32_t JOINED = 64;
+            uint32_t joined = 0;
+            for (uint32_t slot = 0; slot < verifier->records[index].slots_count; slot++)
+            {
+                const bool asked = d->written[slot] == _ASKED;
+                d->log[slot] = asked && joined < JOINED ? ++joined : 0;
+            }
+            if (joined == 0)
+            {
+                return;
+            }
+            uint64_t *done = verifier->dirty.data;
+            uint64_t *before = verifier->written.data;
+            PYCO_SCRIPT_ASSERT(verifier->dirty.count >= blocks && verifier->written.count >= blocks, "a word a block in each of the dataflow's sets");
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                done[block] = 0;
+                _walk_joined(verifier, index, block, *d, first_result, &done[block], nullptr, nullptr);
+            }
+            // The blocks' edges the other way about, in the room of their predecessors', which the tree was made of.
+            uint32_t *first_successor = d->first_predecessor;
+            uint32_t *successors = d->predecessors;
+            uint32_t edges = 0;
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                const uint32_t last = _block_last(verifier, block);
+                first_successor[block] = edges;
+                for (uint32_t edge = verifier->first_successor.data[last]; edge < verifier->end_successor.data[last]; edge++)
+                {
+                    successors[edges++] = verifier->in_degree.data[verifier->successors.data[edge]];
+                }
+            }
+            first_successor[blocks] = edges;
+            core::done_before(blocks, first_successor, successors, done, before, d->work.semi, d->work.immediate);
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                _walk_joined(verifier, index, block, *d, first_result, &before[block], first, first_rule);
             }
         }
 
@@ -7681,6 +8249,7 @@ namespace pyco_script
             _state_t frame[FRAME_REGISTERS_MAXIMUM] = {};
             instruction_t instruction = {};
             uint32_t words = 0;
+            _slot_uses_t uses;
             depth = 0;
             d.stack[depth++] = 0;
             d.stack[depth++] = 0;
@@ -7701,388 +8270,36 @@ namespace pyco_script
                     for (uint32_t at = verifier->block_first.data[block]; at < verifier->block_first.data[block + 1]; at += words)
                     {
                         PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
-                        format_t format = opcode_info(instruction.opcode).format;
-                        // The slots it reads, which must be written, and those it writes whole after.
-                        uint32_t reads[FRAME_REGISTERS_MAXIMUM] = {};
-                        uint32_t read_count = 0;
-                        uint32_t writes[FRAME_REGISTERS_MAXIMUM] = {};
-                        uint32_t write_count = 0;
-                        switch (format)
+                        if (!_slot_uses(verifier, record, index, at, instruction, frame, &uses))
                         {
-                        case format_t::frame_load:
-                        case format_t::frame_store:
-                            reads[read_count++] = _memory_slot_at(verifier, record, instruction.word);
-                            break;
-                        case format_t::through_load:
-                        case format_t::through_store:
-                        case format_t::case_load:
-                        case format_t::case_at: // its payload's target is written as its enum is, as an element's
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            break;
-                        case format_t::memory_copy:
-                        case format_t::memory_case:
-                            // A whole write through a field target writes only the field: its slot must be written
-                            // already, and stays as it was (R22a).
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            if (_is_field_target(record, frame[instruction.a]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            else
-                            {
-                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            break;
-                        case format_t::memory_zero:
-                        case format_t::memory_constant:
-                        case format_t::case_make:
-                            if (_is_field_target(record, frame[instruction.a]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            else
-                            {
-                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            break;
-                        // A function value's make writes its slot whole and reads its captures (006/01 R1), filled
-                        // before.
-                        case format_t::function_make:
-                        case format_t::function_make_captures:
-                            writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            if (format == format_t::function_make_captures)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            }
-                            break;
-                        // An interface value's make writes its slot whole, a field's in a place filled before, and
-                        // reads the held record's place (006/02 R2); it releases what the slot held, so the slot is
-                        // read as a whole write of a counted value is.
-                        case format_t::interface_make:
-                        case format_t::interface_make_scalar:
-                            if (_is_field_target(record, frame[instruction.a]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            else
-                            {
-                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            if (format == format_t::interface_make)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            }
-                            break;
-                        case format_t::memory_compare:
-                        case format_t::string_compare:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
-                            break;
-                        // A string's rows (plans/005-data 05): an append reads the string it grows; a join and a slice
-                        // write theirs whole, as a copy does.
-                        case format_t::string_pair:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            break;
-                        case format_t::string_measure:
-                        case format_t::string_at:
-                        case format_t::trap_message:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            break;
-                        case format_t::string_call:
-                        {
-                            // `text` appends to its string, and reads its value's slot when its value is a record's; a
-                            // search reads its two strings; `find` and `trim` read theirs and write their slot whole.
-                            built_in_t built_in = built_in_of(instruction);
-                            if (built_in == built_in_t::text)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                                if (_text_value_type(verifier, instruction) >= RECORD_BASE)
-                                {
-                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                                }
-                                break;
-                            }
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            if (built_in_third_is_reference(built_in))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[built_in_third(instruction)]);
-                            }
-                            if (built_in_writes(built_in))
-                            {
-                                break;
-                            }
-                            if (_is_field_target(record, frame[instruction.a]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            else
-                            {
-                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            break;
+                            return false;
                         }
-                        case format_t::string_join:
-                        case format_t::string_slice:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            if (format == format_t::string_join)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
-                            }
-                            if (_is_field_target(record, frame[instruction.a]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            else
-                            {
-                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            break;
-                        // An array's rows (plans/005-data 06): each reads the array it reads or grows, which stays
-                        // written; a slice, a record's load or pop and a split write their slot whole, as a copy does.
-                        case format_t::array_measure:
-                        case format_t::array_at:
-                        case format_t::array_put:
-                        case format_t::array_pop:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            break;
-                        case format_t::array_push:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            break;
-                        // An element row (06 R4, 07 R7, R23) reads its array's, fixed array's, map's or span's slot:
-                        // the element target it makes is written as its holder is, so its holder is checked here
-                        // (AQ265: a map's value found through a result slot before the result was written).
-                        case format_t::element_at:
-                        case format_t::optional_at:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            break;
-                        case format_t::array_record_put:
-                        case format_t::array_record_push:
-                        case format_t::fixed_record_put:
-                        case format_t::fixed_record_fill:
-                            // A fill writes every element whole, releasing what each held, so its array is read too
-                            // (005/06 R35): written first, by the frame's zeroing or a `zero`.
-                            // A push's array is `a` and its source `b`; a store's array is `b` and its source `a`.
-                            if ((format == format_t::array_record_push && _source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.b])) ||
-                                (format == format_t::array_record_put && _source_meets_destination(verifier, record, frame[instruction.b], frame[instruction.a])))
-                            {
-                                return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
-                            }
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            break;
-                        case format_t::fixed_at:
-                        case format_t::fixed_put:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            break;
-                        case format_t::fixed_fill:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            break;
-                        case format_t::array_call:
-                        case format_t::fixed_method:
+                        for (uint32_t slot = first_result; slot < slots && opcode_info(instruction.opcode).format == format_t::return_values; slot++)
                         {
-                            // A method's array is read (a writing one changes what it holds); `last`'s, `index_of`'s
-                            // and `reversed`'s destination, and a record `remove`'s, written whole; a record's value
-                            // read (005/06-2c).
-                            bool fixed = format == format_t::fixed_method;
-                            array_method_t method = fixed ? _fixed_method(instruction.opcode) : array_method_of(instruction);
-                            uint8_t third = fixed ? instruction.c : array_method_third(instruction);
-                            bool whole = method == array_method_t::last || method == array_method_t::index_of || method == array_method_t::reversed || method == array_method_t::remove_record;
-                            bool array_in_b = whole || method == array_method_t::remove || method == array_method_t::contains;
-                            reads[read_count++] = _state_slot(verifier, record, frame[array_in_b ? instruction.b : instruction.a]);
-                            if (method == array_method_t::sort_by)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]); // its keys
-                            }
-                            if (whole)
-                            {
-                                if (_is_field_target(record, frame[instruction.a]))
-                                {
-                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                                }
-                                else
-                                {
-                                    writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                                }
-                            }
-                            bool slot_value = (method == array_method_t::contains || method == array_method_t::index_of) && _is_reference(frame[third]);
-                            if (slot_value)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[third]);
-                            }
-                            break;
-                        }
-                        case format_t::vector:
-                        {
-                            // A vector's row (005/08 R12): each source's slot read, a swizzle's written target too (a
-                            // part of it written); the destination written whole, but a field's, whose slot is read.
-                            // A row that writes a value to `a` (`vector_equal`'s, and 09's `vector_dot`'s,
-                            // `vector_length`'s and `vector_distance`'s) has no destination; its sources, and every
-                            // row's, by vector_source_registers, `vector_math`'s by its code (AQ306).
-                            opcode_t opcode = instruction.opcode;
-                            if (!vector_writes_a(opcode))
-                            {
-                                bool whole = opcode != opcode_t::swizzle_write && !_is_field_target(record, frame[instruction.a]);
-                                if (whole)
-                                {
-                                    writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                                }
-                                else
-                                {
-                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                                }
-                            }
-                            uint8_t sources[3] = {};
-                            uint32_t source_count = vector_source_registers(instruction, sources);
-                            for (uint32_t source = 0; source < source_count; source++)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[sources[source]]);
-                            }
-                            break;
-                        }
-                        case format_t::map_at:
-                        case format_t::map_method:
-                        {
-                            // A map's rows (005/07): each reads its map, which a writing one changes, and a key's or a
-                            // value's slot; a lookup's and a removal's `?V`, `keys()`'s and `values()`'s array and an
-                            // entry's record part written whole.
-                            opcode_t opcode = instruction.opcode;
-                            bool whole = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_keys || opcode == opcode_t::map_values || opcode == opcode_t::map_key_at_record ||
-                                         opcode == opcode_t::map_value_at_record;
-                            bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear || opcode == opcode_t::map_own || opcode == opcode_t::map_value_store;
-                            // A record value inserted from a place that meets the map's chain (07 R12, 06 R47): the
-                            // map's storage would hold itself, as an array's would.
-                            if (opcode == opcode_t::map_insert && _source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.c]))
-                            {
-                                return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
-                            }
-                            reads[read_count++] = _state_slot(verifier, record, frame[map_in_a ? instruction.a : instruction.b]);
-                            if (opcode == opcode_t::map_insert && _is_reference(frame[instruction.b]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            }
-                            bool slot_in_c = opcode == opcode_t::map_insert || opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains || opcode == opcode_t::map_find;
-                            if (slot_in_c && _is_reference(frame[instruction.c]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
-                            }
-                            if (whole)
-                            {
-                                if (_is_field_target(record, frame[instruction.a]))
-                                {
-                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                                }
-                                else
-                                {
-                                    writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                                }
-                            }
-                            break;
-                        }
-                        case format_t::array_insert:
-                        case format_t::array_reserve:
-                            // `insert`'s and `reserve`'s array read (it grows what it holds), a record's value read
-                            // (005/06-2c).
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            if (instruction.opcode == opcode_t::array_insert_record)
-                            {
-                                if (_source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.b]))
-                                {
-                                    return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
-                                }
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            }
-                            break;
-                        case format_t::array_slice:
-                        case format_t::array_record_at:
-                        case format_t::array_record_pop:
-                        case format_t::array_split:
-                        case format_t::fixed_record_at:
-                        case format_t::fixed_slice:
-                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            if (format == format_t::array_split)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
-                            }
-                            if (_is_field_target(record, frame[instruction.a]))
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            else
-                            {
-                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
-                            }
-                            break;
-                        case format_t::call:
-                        case format_t::call_function:
-                        case format_t::member_call:
-                        case format_t::host_call:
-                        {
-                            // A call through a function value reads its value's slot, made before it (006/01 R1); a
-                            // member call its interface slot (006/02 R6), its arguments past its receiver's register.
-                            if (format == format_t::call_function || format == format_t::member_call)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.d]);
-                            }
-                            _call_view_t view = _call_view(verifier, instruction);
-                            uint32_t first = format == format_t::member_call ? 1 : 0;
-                            uint32_t ordinal = 0;
-                            for (uint32_t slot = 0; slot + first < instruction.b; slot++)
-                            {
-                                if (view.types[slot] != static_cast<uint8_t>(type_t::address))
-                                {
-                                    continue;
-                                }
-                                bool result = view.address_slots[ordinal++].kind == slot_kind_t::result;
-                                uint32_t given = _state_slot(verifier, record, frame[instruction.a + first + slot]);
-                                if (result)
-                                {
-                                    writes[write_count++] = given;
-                                }
-                                else
-                                {
-                                    reads[read_count++] = given;
-                                }
-                            }
-                            break;
-                        }
-                        case format_t::return_values:
-                            for (uint32_t slot = first_result; slot < slots; slot++)
-                            {
-                                if (d.written[slot] == _UNWRITTEN)
-                                {
-                                    _note(at, rule_t::result_unwritten, &first_violation, &first_rule);
-                                }
-                            }
-                            break;
-                        default:
-                            break;
+                            _read_slot(verifier, record, &d, slot, at, rule_t::result_unwritten, &first_violation, &first_rule);
                         }
                         // A program constant is written (R41); a write to one is `reference_mutable`, at the
                         // instruction.
-                        for (uint32_t read = 0; read < read_count; read++)
+                        for (uint32_t read = 0; read < uses.read_count; read++)
                         {
-                            if (reads[read] >= _ELEMENT_TARGET)
+                            if (uses.reads[read] >= _ELEMENT_TARGET)
                             {
                                 continue; // a constant's or an element's, each written (R41, 06 R4)
                             }
-                            PYCO_SCRIPT_ASSERT(reads[read] < slots, "a slot the walk reads is the function's");
-                            if (d.written[reads[read]] == _UNWRITTEN)
-                            {
-                                _note(at, rule_t::slot_unwritten, &first_violation, &first_rule);
-                            }
+                            PYCO_SCRIPT_ASSERT(uses.reads[read] < slots, "a slot the walk reads is the function's");
+                            _read_slot(verifier, record, &d, uses.reads[read], at, rule_t::slot_unwritten, &first_violation, &first_rule);
                         }
-                        for (uint32_t write = 0; write < write_count; write++)
+                        for (uint32_t write = 0; write < uses.write_count; write++)
                         {
-                            if (writes[write] >= _ELEMENT_TARGET)
+                            if (uses.writes[write] >= _ELEMENT_TARGET)
                             {
                                 continue;
                             }
-                            PYCO_SCRIPT_ASSERT(writes[write] < slots, "a slot the walk writes is the function's");
-                            if (d.written[writes[write]] == _UNWRITTEN)
+                            PYCO_SCRIPT_ASSERT(uses.writes[write] < slots, "a slot the walk writes is the function's");
+                            if (d.written[uses.writes[write]] == _UNWRITTEN)
                             {
-                                d.written[writes[write]] = level;
-                                d.log[logged++] = writes[write];
+                                d.written[uses.writes[write]] = level;
+                                d.log[logged++] = uses.writes[write];
                             }
                         }
                         _walk(verifier, index, instruction, frame);
@@ -8107,6 +8324,7 @@ namespace pyco_script
                 }
                 depth -= 3;
             }
+            _check_joined(verifier, index, blocks, &d, first_result, &first_violation, &first_rule);
             if (first_violation != UINT32_MAX)
             {
                 return _rejected(verifier, first_rule, index, first_violation);
@@ -9255,6 +9473,13 @@ namespace pyco_script
             return verifier->records[index].slots_count == 0 || _check_written(verifier, index, blocks);
         }
 
+        // ---- inlined calls (plans/008-speed 03 T3, T19) -------------------------------------------------------------
+
+        static bool _is_nowhere(source::range_t range, const debug_position_t &position)
+        {
+            return range.start._value == 0 && range.end._value == 0 && position.file == 0 && position.line == 0 && position.column == 0 && position.end_line == 0 && position.end_column == 0;
+        }
+
         // The debug entries, with the block's flag: strictly increasing, each at an instruction's first word, one for
         // each instruction that can trap and none for another (R7, R12) but those a work budget can end a run at, which
         // a program compiled for one has and no other (007/06); each range in order.
@@ -9318,9 +9543,7 @@ namespace pyco_script
                                record.name_position.end_line == 0 && record.name_position.end_column == 0;
                 for (uint32_t entry = 0; entry < record.debug_count && nowhere; entry++)
                 {
-                    const debug_entry_t &held = entries[entry];
-                    nowhere = held.range.start._value == 0 && held.range.end._value == 0 && held.position.file == 0 && held.position.line == 0 && held.position.column == 0 &&
-                              held.position.end_line == 0 && held.position.end_column == 0;
+                    nowhere = _is_nowhere(entries[entry].range, entries[entry].position);
                 }
                 return nowhere || _rejected(verifier, rule_t::function_source, index, NO_OFFSET);
             }
@@ -9330,8 +9553,22 @@ namespace pyco_script
             {
                 return _rejected(verifier, broken, index, NO_OFFSET);
             }
+            // A row of an inlined call is placed as its own function's is (008/03 T3).
+            uint32_t run = 0;
             for (uint32_t entry = 0; entry < record.debug_count; entry++)
             {
+                for (; run < record.runs_count && verifier->inlined_runs[record.runs_first + run].offset <= entries[entry].offset; run++)
+                {
+                }
+                const uint32_t call = run == 0 ? 0 : verifier->inlined_runs[record.runs_first + run - 1].call;
+                if (call != 0 && _is_sourceless(verifier, record, call))
+                {
+                    if (!_is_nowhere(entries[entry].range, entries[entry].position))
+                    {
+                        return _rejected(verifier, rule_t::function_source, index, entries[entry].offset);
+                    }
+                    continue;
+                }
                 if (!_placed(verifier, entries[entry].position, &broken))
                 {
                     return _rejected(verifier, broken, index, entries[entry].offset);
@@ -9532,7 +9769,7 @@ namespace pyco_script
                         _check_names(verifier) && (verifier->resuming || _check_paths(verifier)) && _check_listing(verifier);
             for (uint32_t index = verifier->from.functions; held && index < verifier->header->function_count; index++)
             {
-                held = _check_code(verifier, index) && _check_counts(verifier, index) && _check_types(verifier, index) && _check_debug(verifier, index);
+                held = _check_inlined_calls(verifier, index) && _check_code(verifier, index) && _check_inlined_runs(verifier, index) && _check_counts(verifier, index) && _check_types(verifier, index) && _check_debug(verifier, index);
                 if (held && verifier->places != nullptr)
                 {
                     verifier->places[index] = verifier->records[index].slots_count + verifier->field_targets.count / _FIELD_WORDS;

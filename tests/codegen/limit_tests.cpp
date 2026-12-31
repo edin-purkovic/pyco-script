@@ -641,7 +641,7 @@ void a_functions_length_alone_never_meets_e9917(test::context_t *context)
         built_program_t built = {};
         const ir_file_t file = {"main.pyco", text.bytes.data};
         build_program(context->allocator, &file, 1, true, &built);
-        bool held = built.built && (level == 0 || optimize_program(&built));
+        bool held = built.built && (level == 0 || optimize_program(&built, ir::WITHOUT_INLINING)); // each temporary lent to a call that stands
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         bytecode::verified_program_t program = {};
         held = held && generate_bytecode(context, &built, DEFAULTS, &program, &message) == codegen::generated_t::generated;

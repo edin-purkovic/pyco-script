@@ -1,0 +1,142 @@
+// tests/codegen/inlining_tests.cpp - small functions taken into their callers (plans/008-speed 03 I): the rows that
+// count them, one for the calls that nothing which can end a run stands between; and the form that a function takes
+// where one made so passes a limit that its plain form fits.
+
+#include "programs.h"
+
+#include <stdio.h>
+#include <string.h>
+
+using namespace pyco_script;
+
+namespace
+{
+    struct counted_t
+    {
+        const char *name;
+        const char *text;
+        const char *function;
+        uint32_t rows;  // of `call_inlined`
+        uint32_t calls; // that they count
+        uint32_t left;  // of `call`
+    };
+
+    const counted_t COUNTED[] = {
+        {"calls with nothing between them", "same :: function(x int) int {\n    return x\n}\n\nkept :: function(a int, b int) int {\n    return same(a) ^ same(b) ^ same(a & b)\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 1, 3, 0},
+        {"a row that may trap between them", "same :: function(x int) int {\n    return x\n}\n\nkept :: function(a int, b int) int {\n    first := same(a)\n    second := first + b\n    return same(second)\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 2, 2, 0},
+        {"calls on two ways", "same :: function(x int) int {\n    return x\n}\n\nkept :: function(a int, b int) int {\n    if a > b {\n        return same(a)\n    }\n    return same(b)\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 2, 2, 0},
+        {"calls in a call", "same :: function(x int) int {\n    return x\n}\n\nboth :: function(x int, y int) int {\n    return same(x) ^ same(y)\n}\n\nkept :: function(a int, b int) int {\n    return both(a, b) ^ same(a)\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 1, 4, 0},
+        {"a function that loops", "summed :: function(x int) int {\n    total := 0\n    for index in 0 ..< x {\n        total = total ^ index\n    }\n    return total\n}\n\nkept :: function(a int, b int) int {\n    return summed(a) ^ b\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 0, 0, 1},
+        // What follows the call would be reached by no way (AQ830).
+        {"a function that always traps", "stops :: function(x int) int {\n    return must(?int{}) + x\n}\n\nkept :: function(a int, b int) int {\n    if a > b {\n        return stops(a)\n    }\n    return b\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 0, 0, 1},
+        {"a function that calls itself", "down :: function(x int) int {\n    return if x <= 0 then 0 else down(x - 1)\n}\n\nkept :: function(a int, b int) int {\n    return down(a) ^ b\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 0, 0, 1},
+        // The span is made after `bigger`'s blocks, right before the call that uses it up (05, R27).
+        {"a call of two blocks among a call's arguments, with a span", "bigger :: function(x int, y int) int {\n    if x > y {\n        return x\n    }\n    return y\n}\n\nsame :: function(x int) int {\n    return x\n}\n\nsummed :: function(&values span[int], more int) int {\n    total := more\n    for value in values {\n        total = total ^ value\n    }\n    return total\n}\n\nkept :: function(a int, b int) int {\n    all := [a, b, 3]\n    return summed(all[0 ..< 2], bigger(a, b)) ^ same(b)\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 2, 2, 1},
+        {"a function that takes a function value and leaves it", "same :: function(x int) int {\n    return x\n}\n\nleft :: function(f function(int) int, n int) int {\n    return n\n}\n\nkept :: function(a int, b int) int {\n    return left(same, a) ^ same(b)\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 1, 1, 1},
+        // Each level of a function that calls itself would hold them (T6).
+        {"memory that a function which calls itself would keep", "wide :: function(n int) int {\n    cells := [64]int{}\n    cells[n & 63] = n\n    return cells[(n ^ 1) & 63]\n}\n\nkept :: function(a int, b int) int {\n    if a <= 0 {\n        return b\n    }\n    return kept(a - 1, wide(a) ^ b)\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 0, 0, 2},
+        {"the same memory in one that doesn't", "wide :: function(n int) int {\n    cells := [64]int{}\n    cells[n & 63] = n\n    return cells[(n ^ 1) & 63]\n}\n\nkept :: function(a int, b int) int {\n    return wide(a) ^ b\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 1, 1, 0},
+        {"a place lent for writing, and one read", "point :: struct { x int, y int }\n\npoint.set :: mutable function(x int) {\n    this.x = x\n}\n\npoint.got :: function() int {\n    return this.x ^ this.y\n}\n\nkept :: function(a int, b int) int {\n    held := point { .x = 1, .y = b }\n    held.set(a)\n    return held.got()\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n", "kept", 1, 2, 0},
+    };
+} // namespace
+
+static bytecode::function_t _function_of(const bytecode::program_t *program, const char *name)
+{
+    bytecode::function_t found = {};
+    for (uint32_t index = 0; index < bytecode::function_count(program); index++)
+    {
+        const bytecode::function_t function = bytecode::function(program, index);
+        found = core::equal(function.name, core::text(name)) ? function : found;
+    }
+    return found;
+}
+
+void inlined_calls_are_counted_together(test::context_t *context)
+{
+    for (const counted_t &counted : COUNTED)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, counted.text, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_bytecode(context, &built, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated);
+        const bytecode::function_t kept = _function_of(bytecode::program(&program), counted.function);
+        uint32_t rows = 0;
+        uint32_t calls = 0;
+        uint32_t left = 0;
+        for (uint32_t at = 0; at < kept.code.count;)
+        {
+            bytecode::instruction_t row = {};
+            uint32_t words = 0;
+            PYCO_SCRIPT_REQUIRE(context, bytecode::decode(kept.code.data, kept.code.count, at, &row, &words));
+            rows += row.opcode == bytecode::opcode_t::call_inlined ? 1 : 0;
+            calls += row.opcode == bytecode::opcode_t::call_inlined ? row.a : 0;
+            left += row.opcode == bytecode::opcode_t::call ? 1 : 0;
+            at += words;
+        }
+        if (rows != counted.rows || calls != counted.calls || left != counted.left)
+        {
+            printf("%s: %u rows count %u calls and %u are left; %u, %u and %u expected\n", counted.name, rows, calls, left, counted.rows, counted.calls, counted.left);
+        }
+        PYCO_SCRIPT_CHECK(context, rows == counted.rows && calls == counted.calls && left == counted.left && kept.inlined.count == counted.calls);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, counted.text, counted.name));
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+// `kept` calls a function of many rows many times, so its own code is far shorter with its calls standing.
+static bool _write_grown(core::string_builder_t *text, uint32_t calls)
+{
+    bool written = core::append(text, core::text("mixed :: function(x int, y int) int {\n    return ((x ^ y) & 255) ^ ((x & y) ^ 77) ^ ((x | 3) & (y | 5)) ^ ((y ^ 9) & (x ^ 6)) ^ ((x | y) & 1023) ^ ((x & 21) | (y & 42))\n}\n\nkept :: function(a int, b int) int {\n    t := a\n"));
+    for (uint32_t call = 0; call < calls && written; call++)
+    {
+        written = core::append(text, core::text("    t = mixed(t, b)\n"));
+    }
+    return written && core::append(text, core::text("    return t\n}\n\nmain :: function() int {\n    return kept(5, 9)\n}\n")) && core::append_byte(text, '\0');
+}
+
+void a_function_past_a_limit_takes_the_fullest_form_that_fits(test::context_t *context)
+{
+    // T8: made with its calls taken, `kept` passes a function's words, set low here; with them standing it doesn't, and
+    // it keeps every pass. Under a lower limit yet its plain form, by which each limit is judged, passes it too: E9912.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, _write_grown(&text, 12));
+    uint32_t words[2] = {};
+    for (uint32_t standing = 0; standing < 2; standing++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, text.bytes.data, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built, standing == 1 ? ir::WITHOUT_INLINING : 0u));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated);
+        words[standing] = _function_of(bytecode::program(&program), "kept").code.count;
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+    PYCO_SCRIPT_CHECK(context, words[0] > 2 * words[1]);
+    built_program_t built = {};
+    build_text(context->allocator, text.bytes.data, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built && optimize_program(&built) && built.ir.functions.count <= 8);
+    codegen::generated_form_t forms[8] = {};
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_CHECK(context, generate_bytecode(context, &built, {.debug = true, .function_words_maximum = words[0] - 1, .program_bytes_maximum = 0, .forms = forms}, &program, &message) == codegen::generated_t::generated);
+    uint32_t standing = 0;
+    for (uint32_t function = 0; function < built.ir.functions.count; function++)
+    {
+        standing += forms[function] == codegen::generated_form_t::calls_standing ? 1 : 0;
+        PYCO_SCRIPT_CHECK(context, forms[function] == codegen::generated_form_t::calls_standing || forms[function] == codegen::generated_form_t::whole);
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, standing, 1u);
+    const bytecode::function_t kept = _function_of(bytecode::program(&program), "kept");
+    PYCO_SCRIPT_CHECK(context, kept.code.count == words[1] && kept.inlined.count == 0);
+    bytecode::destroy(&program);
+    core::destroy(&message.bytes);
+    destroy(&built);
+    core::destroy(&text.bytes);
+}

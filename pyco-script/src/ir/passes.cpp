@@ -87,6 +87,7 @@ namespace pyco_script
         void _destroy(_dominance_t *dominance)
         {
             core::destroy(&dominance->order);
+            core::destroy(&dominance->above);
             core::destroy(&dominance->entered);
             core::destroy(&dominance->left);
         }
@@ -102,7 +103,7 @@ namespace pyco_script
             core::array_t<uint32_t> predecessors = {.allocator = allocator};
             core::array_t<uint32_t> stack = {.allocator = allocator};
             const uint32_t stride = blocks + 1;
-            bool kept = _fill(&work, stride * 13, 0u) && _fill(&predecessors, graph->incoming.count, 0u) && _fill(&dominance->entered, blocks, 0u) && _fill(&dominance->left, blocks, 0u) && core::reserve(&stack, 2 * stride) &&
+            bool kept = _fill(&work, stride * 13, 0u) && _fill(&predecessors, graph->incoming.count, 0u) && _fill(&dominance->above, blocks, 0u) && _fill(&dominance->entered, blocks, 0u) && _fill(&dominance->left, blocks, 0u) && core::reserve(&stack, 2 * stride) &&
                         core::resize(&dominance->order, blocks);
             if (kept)
             {
@@ -152,6 +153,10 @@ namespace pyco_script
                 const core::dominator_work_t used = {.semi = rest, .immediate = rest + stride, .ancestor = rest + 2 * stride, .label = rest + 3 * stride, .bucket = rest + 4 * stride, .bucket_next = rest + 5 * stride, .stack = rest + 6 * stride};
                 core::dominators(flow, used, dominator);
                 core::dominator_children(blocks, dominator, first_child, children, rest);
+                for (uint32_t block = 1; block < blocks; block++)
+                {
+                    dominance->above.data[block] = dominator[block];
+                }
                 uint32_t clock = 0;
                 stack.count = 2;
                 stack.data[0] = 0;
@@ -368,6 +373,8 @@ namespace pyco_script
             core::destroy(&rewrite->first_given);
             core::destroy(&rewrite->passed);
             core::destroy(&rewrite->first_passed);
+            core::destroy(&rewrite->moved);
+            core::destroy(&rewrite->first_moved);
         }
 
         // A rewrite that changes nothing.
@@ -398,6 +405,7 @@ namespace pyco_script
             core::clear(&rewrite->steps);
             core::clear(&rewrite->given);
             core::clear(&rewrite->passed);
+            core::clear(&rewrite->moved);
             return kept;
         }
 
@@ -491,6 +499,7 @@ namespace pyco_script
             to->slots = from.slots;
             to->accesses = from.accesses;
             to->path = from.path;
+            to->inlined = from.inlined;
             to->_constants = from._constants;
         }
 
@@ -506,6 +515,7 @@ namespace pyco_script
             core::clear(&function->slots);
             core::clear(&function->accesses);
             core::clear(&function->path);
+            core::clear(&function->inlined);
             core::clear(&function->_constants);
         }
 
@@ -653,6 +663,29 @@ namespace pyco_script
             return !rebuild->rewrite->removed.data[instruction] && !(rebuild->rewrite->appended.data[block] != NO_BLOCK && instruction == _terminator(rebuild->old, block));
         }
 
+        // The rows of a block of the old function, as the new one has them: those moved to its start, then its own.
+        static uint32_t _moved_to(const _rewrite_t *rewrite, uint32_t block)
+        {
+            return rewrite->moved.count == 0 ? 0 : rewrite->first_moved.data[block + 1] - rewrite->first_moved.data[block];
+        }
+
+        static uint32_t _rows_in(const _rebuild_t *rebuild, uint32_t block)
+        {
+            return _moved_to(rebuild->rewrite, block) + rebuild->old->blocks.data[block].instruction_count;
+        }
+
+        // The row at a place among those, or UINT32_MAX for one that isn't kept.
+        static uint32_t _row_in(const _rebuild_t *rebuild, uint32_t block, uint32_t place)
+        {
+            const uint32_t moved = _moved_to(rebuild->rewrite, block);
+            if (place < moved)
+            {
+                return rebuild->rewrite->moved.data[rebuild->rewrite->first_moved.data[block] + place];
+            }
+            const uint32_t instruction = rebuild->old->blocks.data[block].first_instruction + place - moved;
+            return _kept(rebuild, block, instruction) ? instruction : UINT32_MAX;
+        }
+
         static value_t _constant(_rebuild_t *rebuild, type_t type, uint64_t bits)
         {
             constant_key_t key = {.bits = bits, .type = type._value};
@@ -783,10 +816,10 @@ namespace pyco_script
                 }
                 for (uint32_t block = head; block != NO_BLOCK; block = rewrite->appended.data[block])
                 {
-                    const block_t &held = old->blocks.data[block];
-                    for (uint32_t instruction = held.first_instruction; instruction < held.first_instruction + held.instruction_count; instruction++)
+                    for (uint32_t place = 0; place < _rows_in(rebuild, block); place++)
                     {
-                        if (!_kept(rebuild, block, instruction))
+                        const uint32_t instruction = _row_in(rebuild, block, place);
+                        if (instruction == UINT32_MAX)
                         {
                             continue;
                         }
@@ -858,10 +891,10 @@ namespace pyco_script
                 block.flags = (row.flags & BLOCK_CLEANUP) | (old->blocks.data[last].flags & BLOCK_DISPATCH);
                 for (uint32_t held = head; held != NO_BLOCK; held = rewrite->appended.data[held])
                 {
-                    const block_t &holding = old->blocks.data[held];
-                    for (uint32_t instruction = holding.first_instruction; instruction < holding.first_instruction + holding.instruction_count; instruction++)
+                    for (uint32_t place = 0; place < _rows_in(rebuild, held); place++)
                     {
-                        if (!_kept(rebuild, held, instruction))
+                        const uint32_t instruction = _row_in(rebuild, held, place);
+                        if (instruction == UINT32_MAX)
                         {
                             continue;
                         }
@@ -881,6 +914,7 @@ namespace pyco_script
                             .first_access = made->accesses.count,
                             .access_count = folded ? 0 : kept.access_count,
                             .specifier = folded ? 0 : kept.specifier,
+                            .inlined = kept.inlined,
                         };
                         // Its slot accesses, each with its path: slots are the function's, kept whole (005/01 R3).
                         for (uint32_t index = 0; index < emitted.access_count; index++)
@@ -971,6 +1005,10 @@ namespace pyco_script
                 slot_t held = function->slots.data[slot];
                 held.kind = rewrite->elements.data[slot] != 0 ? slot_kind_t::element : held.kind;
                 kept = core::push(&rebuild->made.slots, held);
+            }
+            for (uint32_t call = 0; call < function->inlined.count && kept; call++)
+            {
+                kept = core::push(&rebuild->made.inlined, function->inlined.data[call]);
             }
             kept = kept && _resolve(rebuild) && _order(rebuild) && _number(rebuild) && _emit(rebuild);
             _take_body(&rebuild->spare, kept ? *function : rebuild->made);
@@ -1837,6 +1875,8 @@ namespace pyco_script
                 .given = {.allocator = allocator},
                 .first_given = {.allocator = allocator},
                 .passed = {.allocator = allocator},
+                .moved = {.allocator = allocator},
+                .first_moved = {.allocator = allocator},
                 .first_passed = {.allocator = allocator},
             };
             optimizer->rebuild = {
@@ -1963,6 +2003,39 @@ namespace pyco_script
             }
             _destroy(&optimizer);
             return held;
+        }
+
+        verified_t optimize_program(program_t *program, core::array_t<function_t> *plain, uint32_t *plain_count, core::string_builder_t *message, uint32_t without)
+        {
+            calls_t calls = {};
+            bool kept = read_calls(program, &calls) && core::resize(plain, program->functions.count);
+            verified_t held = verified_t::held;
+            const inline_limits_t limits = {};
+            // Each as it was built is copied by its number, so the copies made are always the first so many.
+            for (uint32_t function = 0; function < program->functions.count && kept && held == verified_t::held; function++)
+            {
+                held = program->functions.data[function].built ? verify(program, function, message) : held;
+                kept = held == verified_t::held && copy_function(&plain->data[function], &program->functions.data[function], plain->allocator);
+                *plain_count += kept ? 1 : 0;
+            }
+            for (uint32_t place = 0; place < calls.order.count && kept && held == verified_t::held; place++)
+            {
+                const uint32_t function = calls.order.data[place];
+                bool changed = false;
+                if (!program->functions.data[function].built)
+                {
+                    continue;
+                }
+                kept = (without & WITHOUT_INLINING) != 0 || inline_calls(program, function, &calls, limits, &changed);
+                held = kept && changed && PYCO_SCRIPT_ASSERTS != 0 ? verify(program, function, message) : held;
+                held = kept && held == verified_t::held ? optimize(program, function, message, without & ~WITHOUT_INLINING) : held;
+                if (kept && held == verified_t::held)
+                {
+                    read_callee(program, &calls, function);
+                }
+            }
+            destroy(&calls);
+            return held == verified_t::held && !kept ? verified_t::refused : held;
         }
     } // namespace ir
 } // namespace pyco_script

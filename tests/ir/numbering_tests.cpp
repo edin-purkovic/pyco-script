@@ -74,7 +74,7 @@ void numbering_leaves_the_registers_room(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, written);
         built_program_t built = {};
         build_text(context->allocator, text.bytes.data, &built);
-        const uint32_t made = built.built && optimize_program(&built, 0) ? count_operations(&built, "kept", ir::opcode_t::wrapping_multiply) : UINT32_MAX;
+        const uint32_t made = built.built && optimize_program(&built, ir::WITHOUT_INLINING) ? count_operations(&built, "kept", ir::opcode_t::wrapping_multiply) : UINT32_MAX;
         const bool room = count < 192;
         if (room ? made != count : made <= count || made > 2 * count)
         {
@@ -115,7 +115,7 @@ void a_pass_that_changes_nothing_is_passed_over(test::context_t *context)
         built_program_t anew = {};
         build_text(context->allocator, text, &passed);
         build_text(context->allocator, text, &anew);
-        bool kept = passed.built && anew.built && optimize_program(&passed, 0);
+        bool kept = passed.built && anew.built && optimize_program(&passed, ir::WITHOUT_INLINING);
         for (uint32_t pass = 0; pass < ir::PASS_COUNT && kept; pass++)
         {
             core::string_builder_t before = {.bytes = {.allocator = context->allocator}};

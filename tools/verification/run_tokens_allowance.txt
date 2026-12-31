@@ -1,21 +1,52 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-03-2 (plans/008-speed 03 T15, T17): an entry opened by its function's call record, its values' sizes at their
-# places, and its limit of steps held by entries alone
-cut 008-03-2
-_begin_entry
+# 008-03-3 (plans/008-speed 03 T1, T3, T19): a row that counts the calls taken into a body, the two tables that say
+# whose each row is, and a trap's report by them; and what every way has done, for a slot's whole write (T18)
+cut 008-03-3
+SECTION_COUNT
+_PAGES
+_check
 _end_entry
-_entry_trapped
+_enter_call
+_enter_member
+_enter_value
 _execute
-_give_kept
-_give_scalars
+_fields
+_function_record_t
+_narrow
 _next_element
 _open_entry
-_run_open
-_step_limit
-enter
-enter_batch
-entry_callee_t
-host_place_t
-is_lent_on
-set_limits
+_place_of_call
+_place_of_row
+_set_deep
+_set_deepest
+_sourced
+_step_out
+_take_inlined
+_taken_t
+_tell_frames
+_trapped_at
+_vector_rows
+add_inlined
+builder_t
+context_t
+counted_inlined
+create
+done_before
+forget_report
+format_t
+frame_t
+function_t
+host_call_place
+inlined_at
+inlined_call_t
+inlined_count
+inlined_level
+inlined_run_t
+may_end
+opcode_t
+rule_t
+set_inlined
+trap_frame
+trap_place
+trap_place_t

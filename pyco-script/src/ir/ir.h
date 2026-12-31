@@ -360,6 +360,17 @@ namespace pyco_script
             // A text write's format specifier (005/05 R27), its own field as pack_specifier holds it: the checker's,
             // read again from its source (R7); 0 for every other operation, and for a write with none.
             uint64_t specifier;
+            uint32_t inlined; // the inlined call that the row came from, in the function's `inlined`, or 0 for its own
+        };
+
+        // A call that inlining took (plans/008-speed 03 T1, T3): the function whose rows stand in its place, where the
+        // call was, and the inlined call that it stands in, an earlier one, or 0. `call_inlined` counts it as the call
+        // would have been counted, and a trap in one of its rows is reported as the call stack would have had it.
+        struct inlined_t
+        {
+            uint32_t callee;
+            source::range_t range;
+            uint32_t around;
         };
 
         // A specifier (10 "Format specifiers") in 64 bits, the IR's own encoding: its width and precision, each at most
@@ -523,8 +534,16 @@ namespace pyco_script
             core::array_t<slot_t> slots;     // [0] is none
             core::array_t<access_t> accesses;
             core::array_t<uint32_t> path;
+            core::array_t<inlined_t> inlined; // the calls taken, [0] none; empty where none was
             core::hash_map_t<constant_key_t, uint32_t> _constants;
         };
+
+        // How many levels of the call stack past the function's own frame a row of `inlined` stands at.
+        uint32_t inlined_levels(const function_t *function, uint32_t inlined);
+        // Where a trap in a row of `inlined`, at `*range` of the function `index`, is reported: in the innermost
+        // function whose rows it came through that has a source, at the row or at the call that it made (006/01 R24).
+        struct program_t;
+        uint32_t reported_in(const program_t *program, uint32_t index, uint32_t inlined, source::range_t *range);
 
         // A function's body, listed once (plans/003 08 AQ10): `_empty_body` gives `function` new empty arrays from
         // `allocator` and leaves the rest of it as it is, so a function made anew from another, copied whole, keeps all
@@ -1278,6 +1297,46 @@ namespace pyco_script
         // verifies. `without` leaves passes out, a bit each by pass_t, for a test that asks which one gave what it
         // found (008 Z4).
         [[nodiscard]] verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message, uint32_t without = 0);
+
+        // ---- inlining (inlining.cpp, plans/008-speed 03 I) ----------------------------------------------------------
+
+        // A program's direct calls as an inliner reads them: its functions, callees before their callers (T9); which of
+        // them are in a cycle of calls (T6); how many calls name each; and, once a function has had its passes, the
+        // rows that taking it costs, or 0 where it isn't taken.
+        struct calls_t
+        {
+            core::array_t<uint32_t> order;
+            core::array_t<uint8_t> cyclic;
+            core::array_t<uint32_t> callers;
+            core::array_t<uint32_t> rows;
+            core::array_t<uint64_t> bytes;    // what its own slots hold in its frame's memory
+            core::array_t<uint32_t> ways; // how many of its slots more than one way writes
+        };
+
+        constexpr uint32_t SLOTS_BY_WAYS = 64; // of a function's, that both verifiers take (T18)
+
+        // How much is taken (T10): a callee of so many rows, or of so many where one call names it and no host may; and
+        // into one caller so many times its own rows, or so many, whichever is more.
+        struct inline_limits_t
+        {
+            uint32_t rows = 32;
+            uint32_t rows_of_one = 96;
+            uint32_t growth = 4;
+            uint32_t least_growth = 256;
+            uint32_t cyclic_bytes = 128; // what the bodies' slots add to a caller that is in a cycle of calls (T6)
+        };
+
+        void destroy(calls_t *calls);
+        [[nodiscard]] bool read_calls(const program_t *program, calls_t *calls);
+        void read_callee(const program_t *program, calls_t *calls, uint32_t function);
+        [[nodiscard]] bool inline_calls(program_t *program, uint32_t function, calls_t *calls, const inline_limits_t &limits, bool *changed);
+
+        constexpr uint32_t WITHOUT_INLINING = 1u << 31; // of `without`
+        // And the passes that make values live longer than the source has them (plans/008-speed 02 S7).
+        constexpr uint32_t WITHOUT_MEMORY = 1u << static_cast<uint32_t>(pass_t::numbering) | 1u << static_cast<uint32_t>(pass_t::forwarding) | 1u << static_cast<uint32_t>(pass_t::promotion);
+        // Every built function of a program verified, copied into `plain` as it was built, and optimized, callees
+        // before their callers.
+        [[nodiscard]] verified_t optimize_program(program_t *program, core::array_t<function_t> *plain, uint32_t *plain_count, core::string_builder_t *message, uint32_t without = 0);
 
         // ---- capabilities (capabilities.cpp) ------------------------------------------------------------------------
 

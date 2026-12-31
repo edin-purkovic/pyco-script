@@ -54,7 +54,8 @@ gets.
   `fib_iterative` alone, and `baseline_lines.py` writes each kernel's lines from its median launch by its optimized
   least time, `fib_iterative`'s of fifteen, whose least time has two levels (005-10, the ruling on its window).
   M4b's stages added `006-01-baseline.txt`, `calls_through`'s lines alone (006-01-2c's release runner), a kernel M4a's
-  figures have no line for, held at each window by its ratio to `calls_1` (006/01 R2). A kernel whose slower figure is
+  figures have no line for, held at each window by its ratio to `calls_1` (006/01 R2) until 008/03-3, whose compiler
+  takes `calls_1`'s call into its caller, so each is held by its own instructions since. A kernel whose slower figure is
   its code's place in memory and not the code, a placement mark, records no line: three of `m4b-baseline.txt`'s are
   M4a's for that reason, `copied_over`'s, `fib_iterative`'s and, on M4a's VM at the size it has now, `calls_1`'s. So
   does one whose slower figure is the machine's, or whose C++ reference moved by its place: the lines of `words`,
@@ -157,6 +158,8 @@ The note of a stage that measures sets the three side by side.
 | a function given to the host, which calls it | `host_callback(n int) int` | 9000000 | 1000, 1500 | 500, 750 |
 | an event of three values, emitted | `host_emit(n int) int` | 21000000 | 1000, 500 | 500, 250 |
 | a count, a sum, a least and a greatest kept in a struct over 4,096 numbers (008/02), `totals/` | `totals(walks int) uint32` | 50000 | 4, 1712127669 | 2, 3022541311 |
+| calls_1's call of a function in a cycle, which no caller takes (008/03), `counted/` | `calls_kept(n int) int` | 24000000 | 1000, 1000 | 500, 500 |
+| calls_through's likewise, its applier in a cycle | `calls_through_kept(n int) int` | 24000000 | 1000, 1000 | 500, 500 |
 
 - **Full sizes:** each is set to give the plain C++ reference 15 ms or more and Pyco Script optimized 1 s or less, on
   `release` (Apple M4 Pro). A kernel is sized again once its reference has read under 10.5 ms, the floor and 5%, at a
@@ -241,7 +244,10 @@ The note of a stage that measures sets the three side by side.
   Their references' machine code was read (release, 006-05-3): each virtual call and each call through a function
   pointer is still one, and `shapes_grown`'s checked reference tests the count at every call. `baked`'s and
   `unbaked`'s checked references are their plain ones, since the compiler drops a bound no masked index can pass.
-- **M6's kernel** (plans/008-speed 02 P), `totals/`: a record kept in a struct of four fields while a loop goes over an
+- **M6's kernels of calls** (plans/008-speed 03), `counted/`: small functions are taken into their callers, so
+  `calls_0`, `calls_1` and `calls_4` time the function's own work and no call. `calls_kept` and `calls_through_kept`
+  keep one: their callee, or what calls through the value, is in a cycle of calls by a branch that no input takes.
+- **M6's kernel of a struct** (plans/008-speed 02 P), `totals/`: a record kept in a struct of four fields while a loop goes over an
   array, as a script keeps its own totals. The plain reference takes several numbers at once, so its ratio is past the
   floors' and the ceiling sets its size; the checked one's additions each hold, so it takes one at a time.
 - **M5's kernels** (plans/007-boundary 02), `hosted/`: what a script's call of its host costs. The host's functions do

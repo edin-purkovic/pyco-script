@@ -22,7 +22,7 @@ void a_methods_result_is_built_into_its_declaration(pyco_script::test::context_t
 void the_verifier_holds_slots_and_accesses(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_struct_result_never_written(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_field_copied_before_a_whole_write(pyco_script::test::context_t *context);
-void the_verifier_refuses_a_struct_ternary_unzeroed(pyco_script::test::context_t *context);
+void the_verifier_takes_a_write_on_every_way(pyco_script::test::context_t *context);
 void a_default_of_zeros_is_a_zero(pyco_script::test::context_t *context);
 
 // ir/optional_tests.cpp: optionals and `checked_*` run as values (005/04), and the verifier's whole-write rule.
@@ -116,8 +116,9 @@ void optimize_verifies_after_each_pass(pyco_script::test::context_t *context);
 void a_refused_pass_leaves_the_function_as_it_was(pyco_script::test::context_t *context);
 void one_functions_passes_leave_nothing_to_the_next(pyco_script::test::context_t *context);
 
-// ir/forwarding_tests.cpp: which copies forwarding takes out.
+// ir/forwarding_tests.cpp: which copies forwarding takes out, and what it makes on the one way that needs it.
 void forwarding_takes_copies_out(pyco_script::test::context_t *context);
+void a_slot_is_made_on_the_way_that_needs_it(pyco_script::test::context_t *context);
 
 // ir/numbering_tests.cpp: what numbering takes away and what it leaves.
 void numbering_keeps_the_first_row(pyco_script::test::context_t *context);
@@ -136,6 +137,7 @@ void a_target_lacking_a_capability_is_told_where(pyco_script::test::context_t *c
 void a_refusal_anywhere_in_the_ir_ends_clean(pyco_script::test::context_t *context);
 void a_refusal_in_every_optional_step_ends_clean(pyco_script::test::context_t *context);
 void a_refusal_in_every_containers_path_ends_clean(pyco_script::test::context_t *context);
+void a_refusal_in_a_whole_programs_passes_ends_clean(pyco_script::test::context_t *context);
 void a_step_the_checker_left_unresolved_is_a_fault(pyco_script::test::context_t *context);
 
 // ir/scale_tests.cpp: the verifier's and each pass's time on long inputs.
@@ -187,4 +189,5 @@ void promotion_leaves_the_registers_room(pyco_script::test::context_t *context);
 // scale_tests.cpp's for promotion.
 void optimizing_structs_read_after_all_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_a_struct_over_many_ways_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_strings_that_one_way_needs_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_structs_beside_many_values_scales_linearly(pyco_script::test::context_t *context);

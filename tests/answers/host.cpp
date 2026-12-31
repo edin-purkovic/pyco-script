@@ -16,8 +16,11 @@
 //
 // A program may tell where each step of its run stands, in two comments: `# steps: 9 10 4 4`, the line of each, the
 // entry's first, and, where a trap ends it, `# trap: 6`. It is then held to them: its count, its trap's line, and, run
-// again under each smaller budget, where that budget ends it and what it had spent. What doesn't hold is said after its
-// answer.
+// again under each smaller budget, where that budget ends it and what it had spent. It may tell the call stack too, in
+// `# frames: main leaf<inner:10<main:14`, for each step the functions that it stands in, each past the innermost with
+// the line that it was called at, and the same after the trap's line; and in `# levels: 1 2 0` the depth that each step
+// asks for, 0 where it is a loop's. It is then held to the frames of each report, and run again at every smaller depth.
+// What doesn't hold is said after its answer.
 //
 // A program may import the host's own module, `outside`, whose `joined(a, b)` gives (a * 2 + b * 3 + 5) % 1009.
 //
@@ -71,6 +74,10 @@ namespace
         uint32_t lines[_STEPS_TOLD_MOST];
         uint32_t count;
         uint32_t trap_line;
+        const char *frames[_STEPS_TOLD_MOST]; // each one's, up to a space or its line's end; null where none are told
+        const char *trap_frames;
+        uint32_t levels[_STEPS_TOLD_MOST];
+        uint32_t deepest; // 0 where none are told
     };
 
     struct answer_t
@@ -202,8 +209,59 @@ namespace
             at = end;
         }
         const char *trapped = strstr(text, "\n# trap: ");
-        told.trap_line = trapped != nullptr ? static_cast<uint32_t>(strtoul(trapped + 9, nullptr, 10)) : 0;
+        char *after = nullptr;
+        told.trap_line = trapped != nullptr ? static_cast<uint32_t>(strtoul(trapped + 9, &after, 10)) : 0;
+        told.trap_frames = trapped != nullptr && *after == ' ' ? after + 1 : nullptr;
+        at = strstr(text, "\n# frames: ");
+        at = at != nullptr ? at + 10 : nullptr;
+        for (uint32_t step = 0; at != nullptr && *at == ' ' && step < told.count; step++)
+        {
+            told.frames[step] = at + 1;
+            at += 1 + strcspn(at + 1, " \n");
+        }
+        at = strstr(text, "\n# levels: ");
+        at = at != nullptr ? at + 10 : nullptr;
+        for (uint32_t step = 0; at != nullptr && *at == ' ' && step < told.count; step++)
+        {
+            char *end = nullptr;
+            told.levels[step] = static_cast<uint32_t>(strtoul(at + 1, &end, 10));
+            told.deepest = told.levels[step] > told.deepest ? told.levels[step] : told.deepest;
+            at = end;
+        }
         return told;
+    }
+
+    // Holds the last trap's frames to `leaf<inner:10<main:14`: each one's function, and, past the innermost, whose line
+    // is the trap's, the line that it called at. Where they differ it says which frame.
+    bool _add_frames(answer_t *answer, const context_t *context, const char *told)
+    {
+        const uint32_t count = trap_frame_count(context);
+        for (uint32_t frame = 0; told != nullptr; frame++)
+        {
+            const uint32_t length = static_cast<uint32_t>(strcspn(told, ":< \n"));
+            const char *end = told + length;
+            const uint32_t line = *end == ':' ? static_cast<uint32_t>(strtoul(end + 1, nullptr, 10)) : 0;
+            const trap_t stands = trap_frame(context, frame);
+            if (frame >= count || !_equal(stands.function, {.data = told, .length = length}) || (line != 0 && stands.position.line != line))
+            {
+                _add_number(answer, ", its frame ", frame);
+                _add(answer, _text_of(" "));
+                _add(answer, stands.function);
+                _add_number(answer, " at line ", stands.position.line);
+                _add(answer, _text_of(", not "));
+                _add(answer, {.data = told, .length = static_cast<uint32_t>(strcspn(told, "< \n"))});
+                return false;
+            }
+            end += strcspn(end, "< \n");
+            told = *end == '<' ? end + 1 : nullptr;
+            if (told == nullptr && frame + 1 != count)
+            {
+                _add_number(answer, ", its frames ", count);
+                _add_number(answer, ", not ", uint64_t{frame} + 1);
+                return false;
+            }
+        }
+        return true;
     }
 
     // Holds a run that ended to where the program says its steps stand, and says the first that doesn't hold.
@@ -222,6 +280,10 @@ namespace
             _add_number(answer, ", not ", told.trap_line);
             return;
         }
+        if (told.trap_line != 0 && !_add_frames(answer, context, told.trap_frames))
+        {
+            return;
+        }
         for (uint32_t budget = 1; budget < told.count; budget++)
         {
             call_options_t options = {};
@@ -237,6 +299,38 @@ namespace
                 _add_number(answer, " at line ", ended.position.line);
                 _add_number(answer, ", not ", told.lines[budget]);
                 _add_number(answer, ", its steps ", spent(context).steps);
+                return;
+            }
+            if (!_add_frames(answer, context, told.frames[budget]))
+            {
+                _add_number(answer, ", under a budget of ", budget);
+                return;
+            }
+        }
+        // The first call that asks for more depth than there is ends the run, before its step.
+        for (uint32_t depth = 1; depth < told.deepest; depth++)
+        {
+            uint32_t ends = 0;
+            while (told.levels[ends] <= depth)
+            {
+                ends++;
+            }
+            set_limits(context, depth, _STEPS_MOST, 0);
+            int32_t result = 0;
+            const call_status_t status = call(context, entry, &result);
+            const trap_t ended = trap(context);
+            const bool right = status == call_status_t::trapped && _equal(ended.name, _text_of("stack_overflow")) && ended.position.line == told.lines[ends] && spent(context).steps == ends;
+            if (!right)
+            {
+                _add(answer, _text_of(status == call_status_t::trapped ? ", " : ", no trap "));
+                _add(answer, ended.name);
+                _add_number(answer, " at line ", ended.position.line);
+                _add_number(answer, ", not ", told.lines[ends]);
+                _add_number(answer, ", its steps ", spent(context).steps);
+            }
+            if (!right || !_add_frames(answer, context, told.frames[ends]))
+            {
+                _add_number(answer, ", at a depth of ", depth);
                 return;
             }
         }

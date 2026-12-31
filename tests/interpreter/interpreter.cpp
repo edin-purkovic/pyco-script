@@ -4377,12 +4377,14 @@ namespace pyco_script
             }
             outcome->steps = 1;
             outcome->deepest = 1;
+            uint32_t last_inlined = 0; // the last row's
             while (ran == ran_t::ran && outcome->trap == ir::trap_t::none && machine.frames.count > 0)
             {
                 _frame_t *frame = &machine.frames.data[machine.frames.count - 1];
                 const ir::function_t &running = program->functions.data[frame->function];
                 uint32_t at = frame->instruction++;
                 const ir::instruction_t &row = running.instructions.data[at];
+                last_inlined = row.inlined;
                 const ir::operation_info_t &info = ir::operation_info(row.opcode);
                 const ir::value_t *operands = running.operands.data + row.first_operand;
                 // AQ201: the form's unpaid work counted before it runs.
@@ -4413,6 +4415,17 @@ namespace pyco_script
                 switch (info.form)
                 {
                 case ir::form_t::step:
+                    // An inlined call's level, asked before its step as a call's is, and told as one's (008/03 T1).
+                    if (row.opcode == ir::opcode_t::call_inlined)
+                    {
+                        const uint32_t level = machine.frames.count + ir::inlined_levels(&running, row.immediate);
+                        if (level > limits.recursion_limit)
+                        {
+                            _trapped(outcome, ir::trap_t::stack_overflow, row.range, frame->function);
+                            break;
+                        }
+                        outcome->deepest = level > outcome->deepest && outcome->steps < limits.step_budget ? level : outcome->deepest;
+                    }
                     if (++outcome->steps > limits.step_budget)
                     {
                         _trapped(outcome, ir::trap_t::budget_exhausted, row.range, frame->function);
@@ -4902,6 +4915,11 @@ namespace pyco_script
                     break;
                 }
                 }
+            }
+            // A trap in an inlined call's row is reported in the function that the row came from (008/03 T3).
+            if (outcome->trap != ir::trap_t::none && machine.frames.count > 0 && last_inlined != 0)
+            {
+                outcome->function = ir::reported_in(program, machine.frames.data[machine.frames.count - 1].function, last_inlined, &outcome->range);
             }
             // A trap inside a function with no source is reported at the innermost frame below it that has a place:
             // its caller's call (006/01 R24), as the evaluator and the VM report it, read before the frames go.

@@ -28,6 +28,7 @@ namespace pyco_script
             const ir::function_t *from;
             ir::function_t *into;
             uint32_t block;
+            uint32_t inlined; // the inlined call that the row it replaces is of (008/03 T3)
             bool refused;
         };
 
@@ -71,7 +72,8 @@ namespace pyco_script
                                      .immediate = immediate,
                                      .range = range,
                                      .first_access = 0,
-                                     .access_count = 0};
+                                     .access_count = 0,
+                                     .inlined = expansion->inlined};
             for (uint32_t index = 0; index < count && !expansion->refused; index++)
             {
                 expansion->refused = !core::push(&into->operands, operands[index]);
@@ -305,10 +307,10 @@ namespace pyco_script
         {
             *expanded = *function;
             ir::_empty_body(expanded, allocator, 0);
-            _expansion_t expansion = {.from = function, .into = expanded, .block = 0, .refused = false};
+            _expansion_t expansion = {.from = function, .into = expanded, .block = 0, .inlined = 0, .refused = false};
             bool kept = core::resize(&expanded->values, function->values.count) && core::resize(&expanded->operands, function->operands.count) && core::resize(&expanded->edges, function->edges.count) &&
                         core::resize(&expanded->arguments, function->arguments.count) && core::resize(&expanded->regions, function->regions.count) && core::resize(&expanded->slots, function->slots.count) &&
-                        core::resize(&expanded->accesses, function->accesses.count) && core::resize(&expanded->path, function->path.count) && core::resize(&expanded->blocks, function->blocks.count);
+                        core::resize(&expanded->accesses, function->accesses.count) && core::resize(&expanded->path, function->path.count) && core::resize(&expanded->inlined, function->inlined.count) && core::resize(&expanded->blocks, function->blocks.count);
             if (!kept)
             {
                 ir::_destroy_body(expanded);
@@ -323,6 +325,7 @@ namespace pyco_script
             memcpy(expanded->slots.data, function->slots.data, sizeof(ir::slot_t) * function->slots.count);
             memcpy(expanded->accesses.data, function->accesses.data, sizeof(ir::access_t) * function->accesses.count);
             memcpy(expanded->path.data, function->path.data, sizeof(uint32_t) * function->path.count);
+            memcpy(expanded->inlined.data, function->inlined.data, sizeof(ir::inlined_t) * function->inlined.count);
             for (uint32_t block = 0; block < function->blocks.count && !expansion.refused; block++)
             {
                 const ir::block_t &from = function->blocks.data[block];
@@ -335,6 +338,7 @@ namespace pyco_script
                     const ir::instruction_t &row = function->instructions.data[index];
                     if (_is_test(row.opcode))
                     {
+                        expansion.inlined = row.inlined;
                         if (row.opcode == ir::opcode_t::math_radians || row.opcode == ir::opcode_t::math_degrees)
                         {
                             _scaled(&expansion, row);

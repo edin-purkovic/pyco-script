@@ -184,3 +184,7 @@ void the_constraint_table_holds_at_every_admitted_type(pyco_script::test::contex
 void what_an_instance_leaves_to_run_traps(pyco_script::test::context_t *context);
 void generic_types_run_alike(pyco_script::test::context_t *context);
 void an_instance_compiles_as_its_twin(pyco_script::test::context_t *context);
+
+// inlining_tests.cpp: small functions taken into their callers (plans/008-speed 03 I).
+void inlined_calls_are_counted_together(pyco_script::test::context_t *context);
+void a_function_past_a_limit_takes_the_fullest_form_that_fits(pyco_script::test::context_t *context);

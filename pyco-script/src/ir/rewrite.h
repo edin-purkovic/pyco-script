@@ -46,6 +46,7 @@ namespace pyco_script
         struct _dominance_t
         {
             core::array_t<uint32_t> order;
+            core::array_t<uint32_t> above; // each block's nearest dominator but itself; the entry's is the entry
             core::array_t<uint32_t> entered;
             core::array_t<uint32_t> left;
         };
@@ -101,6 +102,8 @@ namespace pyco_script
             core::array_t<uint32_t> first_given;  // each block's first of them, and one entry past the last
             core::array_t<_becomes_t> passed;     // what the edges pass to them: a value, or a constant of its parameter's type
             core::array_t<uint32_t> first_passed; // each edge's first of those
+            core::array_t<uint32_t> moved;        // rows that go from where they stand to a block's start, by their blocks
+            core::array_t<uint32_t> first_moved;  // each block's first of them, and one entry past the last; none for most passes
         };
 
         // The steps of a place, as the rows before have it.

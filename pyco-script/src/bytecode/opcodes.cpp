@@ -386,6 +386,7 @@ namespace pyco_script
             case format_t::trap:
             case format_t::extended:
             case format_t::step:
+            case format_t::inlined:
             case format_t::frame_load:
             case format_t::frame_store:
             case format_t::through_load:
@@ -765,6 +766,7 @@ namespace pyco_script
                 break;
             case format_t::jump:
             case format_t::step:
+            case format_t::inlined:
             case format_t::trap:
             case format_t::extended:
             case format_t::frame_release:

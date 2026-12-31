@@ -2731,15 +2731,114 @@ namespace pyco_script
                    (function->slots.data[access.slot].kind != slot_kind_t::element || form == form_t::element_reference);
         }
 
-        // A slot's writes (005/01 R18): a slot is read only where a whole write of it dominates the read, earlier in
-        // its block or in a block that dominates its block, as the bytecode verifier holds it. An element slot's only
-        // whole write is its binding: any other writes the element it is bound to, so it needs the binding first. A
-        // read is a load, a store of a field, a copy's source or a write of a field, a comparison's, and a call's
-        // struct argument; a whole write is a copy, a copy of a constant or a zeroing of the whole slot, an operation's
-        // destination (a slice's, a split's, an element copied out or popped), or a call's struct result into it; a
-        // parameter's slot is written at the entry; and a return needs each result's slot written. The dominator tree
-        // is walked in preorder with an explicit stack, each slot holding the depth it became written at on the walk's
-        // path, and a log of those set, undone when a block's subtree is left.
+        // The reads that no one whole write of their slot stands before on every way (plans/008-speed 03 T18): each may
+        // have one on each way, which is asked once the walk has ended, of at most `_JOINED` slots.
+        constexpr uint32_t _JOINED = 64;
+
+        struct _joined_read_t
+        {
+            uint32_t instruction;
+            uint32_t bit;   // its slot's
+            bool result; // a return's, whose result slot it is
+        };
+
+        struct _joined_t
+        {
+            core::array_t<uint32_t> bits; // each slot's bit, from 1, or 0; none until a slot has one
+            core::array_t<_joined_read_t> reads;
+            uint32_t slots;
+        };
+
+        static bool _fail_unwritten(_verifier_t *verifier, uint32_t instruction, bool result)
+        {
+            return _fail(verifier, verifier->function->instructions.data[instruction].block, instruction, result ? "a return leaves a struct result no whole write of it dominates" : "it reads, or writes a field of, a slot no whole write of it dominates");
+        }
+
+        // A read of `slot`, unwritten as the walk has it, kept to be asked again; or refused, where one row alone may
+        // make what the slot holds: an element's binding, and a span and a function value, which stand on what that row
+        // read, so what they pin is told by it.
+        static bool _ask_later(_verifier_t *verifier, _joined_t *joined, uint32_t instruction, uint32_t slot, bool result)
+        {
+            const slot_t &row = verifier->function->slots.data[slot];
+            if (row.kind == slot_kind_t::element || is_span(verifier->program, row.type) || is_function_value(verifier->program, row.type) || (joined->bits.count == 0 && !_fill(verifier, &joined->bits, verifier->function->slots.count, 0)))
+            {
+                return verifier->refused ? false : _fail_unwritten(verifier, instruction, result);
+            }
+            uint32_t *bit = &joined->bits.data[slot];
+            if (*bit == 0 && joined->slots == _JOINED)
+            {
+                return _fail_unwritten(verifier, instruction, result);
+            }
+            *bit = *bit == 0 ? ++joined->slots : *bit;
+            return core::push(&joined->reads, _joined_read_t{.instruction = instruction, .bit = *bit, .result = result}) || _refused(verifier);
+        }
+
+        // Whether every way to each of those reads has a whole write of its slot. No row ends one: a slot moved from is
+        // left zero, a value of its type, and every other row that a slot is an operand of reads it, writes a part of
+        // it or writes it whole.
+        static bool _check_joined(_verifier_t *verifier, const _joined_t &joined)
+        {
+            if (joined.reads.count == 0)
+            {
+                return true;
+            }
+            const function_t *function = verifier->function;
+            const uint32_t blocks = function->blocks.count;
+            const allocator_t *allocator = verifier->program->allocator;
+            core::array_t<uint64_t> done = {.allocator = allocator};
+            core::array_t<uint64_t> before = {.allocator = allocator};
+            core::array_t<uint32_t> first = {.allocator = allocator};
+            core::array_t<uint32_t> successors = {.allocator = allocator};
+            core::array_t<uint32_t> queue = {.allocator = allocator};
+            core::array_t<uint32_t> queued = {.allocator = allocator};
+            bool kept = (core::resize(&done, blocks) && core::resize(&before, blocks) && core::resize(&first, blocks + 1) && core::resize(&queue, blocks) && core::resize(&queued, blocks)) || _refused(verifier);
+            for (uint32_t block = 0; block < blocks && kept; block++)
+            {
+                const instruction_t &terminator = _terminator(function, block);
+                first.data[block] = successors.count;
+                for (uint32_t edge = 0; edge < terminator.edge_count && kept; edge++)
+                {
+                    kept = core::push(&successors, function->edges.data[terminator.first_edge + edge].target) || _refused(verifier);
+                }
+                first.data[block + 1] = successors.count;
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                for (uint32_t index = 0; index < row.access_count; index++)
+                {
+                    const uint32_t bit = joined.bits.data[function->accesses.data[row.first_access + index].slot];
+                    done.data[row.block] |= bit != 0 && writes_slot_whole(verifier->program, function, row, index) ? 1ull << (bit - 1) : 0;
+                }
+            }
+            if (kept)
+            {
+                core::done_before(blocks, first.data, successors.data, done.data, before.data, queue.data, queued.data);
+            }
+            for (uint32_t read = 0; read < joined.reads.count && kept; read++)
+            {
+                const _joined_read_t &row = joined.reads.data[read];
+                kept = (before.data[function->instructions.data[row.instruction].block] >> (row.bit - 1) & 1) != 0 || _fail_unwritten(verifier, row.instruction, row.result);
+            }
+            core::destroy(&done);
+            core::destroy(&before);
+            core::destroy(&first);
+            core::destroy(&successors);
+            core::destroy(&queue);
+            core::destroy(&queued);
+            return kept;
+        }
+
+        // A slot's writes (005/01 R18, 008/03 T18): a slot is read only where every way to the read has a whole write
+        // of it, as the bytecode verifier holds it. Most have one that dominates the read, earlier in its block or in a
+        // block that dominates its block, which is asked first; the rest are asked by `_check_joined`. An element
+        // slot's only whole write is its binding: any other writes the element it is bound to, so it needs the binding
+        // first. A read is a load, a store of a field, a copy's source or a write of a field, a comparison's, and a
+        // call's struct argument; a whole write is a copy, a copy of a constant or a zeroing of the whole slot, an
+        // operation's destination (a slice's, a split's, an element copied out or popped), or a call's struct result
+        // into it; a parameter's slot is written at the entry; and a return needs each result's slot written. The
+        // dominator tree is walked in preorder with an explicit stack, each slot holding the depth it became written at
+        // on the walk's path, and a log of those set, undone when a block's subtree is left.
         static bool _check_slot_writes(_verifier_t *verifier)
         {
             const function_t *function = verifier->function;
@@ -2753,6 +2852,7 @@ namespace pyco_script
             core::array_t<uint32_t> written = {.allocator = verifier->program->allocator};
             core::array_t<uint32_t> log = {.allocator = verifier->program->allocator};
             core::array_t<uint32_t> results = {.allocator = verifier->program->allocator}; // the result slots, which a return checks
+            _joined_t joined = {.bits = {.allocator = verifier->program->allocator}, .reads = {.allocator = verifier->program->allocator}, .slots = 0};
             if (!_fill(verifier, &written, slots, UNWRITTEN) || !_fill(verifier, &log, slots, 0))
             {
                 core::destroy(&written);
@@ -2793,7 +2893,7 @@ namespace pyco_script
                             bool whole = writes_slot_whole(verifier->program, function, held, index);
                             if (!whole && written.data[access.slot] == UNWRITTEN)
                             {
-                                kept = _fail(verifier, block, instruction, "it reads, or writes a field of, a slot no whole write of it dominates");
+                                kept = _ask_later(verifier, &joined, instruction, access.slot, false);
                             }
                             // The captures are read-only (006/01 R5, R6): read through `&`, pinned by the caller's
                             // make until its call, so no row writes them, binds them for writing or passes them on to
@@ -2821,7 +2921,7 @@ namespace pyco_script
                             {
                                 if (written.data[results.data[result]] == UNWRITTEN)
                                 {
-                                    kept = _fail(verifier, block, instruction, "a return leaves a struct result no whole write of it dominates");
+                                    kept = _ask_later(verifier, &joined, instruction, results.data[result], true);
                                 }
                             }
                         }
@@ -2847,9 +2947,55 @@ namespace pyco_script
                 }
                 verifier->stack.count -= 2;
             }
+            kept = kept && _check_joined(verifier, joined);
             core::destroy(&written);
             core::destroy(&log);
             core::destroy(&results);
+            core::destroy(&joined.bits);
+            core::destroy(&joined.reads);
+            return kept;
+        }
+
+        // ---- inlined calls (plans/008-speed 03 T1, T3) --------------------------------------------------------------
+
+        // Each inlined call names a function and stands in an earlier one, or in none; a row is of one of them, or of
+        // none; and a call whose rows are left is counted by one `call_inlined`, which is of the call around it and
+        // dominates every one of those rows, so none runs before it.
+        static bool _check_inlined(_verifier_t *verifier)
+        {
+            const function_t *function = verifier->function;
+            const core::array_t<inlined_t> &calls = function->inlined;
+            for (uint32_t call = 1; call < calls.count; call++)
+            {
+                if (calls.data[call].callee >= verifier->program->functions.count || calls.data[call].around >= call)
+                {
+                    return _fail(verifier, NO_BLOCK, UINT32_MAX, "an inlined call names no function, or stands in no earlier one");
+                }
+            }
+            core::array_t<uint32_t> counted = {.allocator = verifier->program->allocator};
+            bool kept = _fill(verifier, &counted, calls.count, UINT32_MAX);
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                if (row.inlined != 0 && row.inlined >= calls.count)
+                {
+                    kept = _fail(verifier, row.block, instruction, "it is of an inlined call that the function has not");
+                }
+                else if (row.opcode == opcode_t::call_inlined)
+                {
+                    const bool counts = row.immediate != 0 && row.immediate < calls.count && calls.data[row.immediate].around == row.inlined && counted.data[row.immediate] == UINT32_MAX;
+                    kept = counts || _fail(verifier, row.block, instruction, "it counts no inlined call of the one that it stands in, or one that is counted already");
+                    counted.data[counts ? row.immediate : 0] = instruction;
+                }
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept && calls.count > 0; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                const uint32_t by = row.inlined == 0 ? UINT32_MAX : counted.data[row.inlined];
+                const uint32_t from = by == UINT32_MAX ? 0 : function->instructions.data[by].block;
+                kept = row.inlined == 0 || (by != UINT32_MAX && (from == row.block ? by < instruction : _dominates(verifier, from, row.block))) || _fail(verifier, row.block, instruction, "it is of an inlined call that is not counted before it");
+            }
+            core::destroy(&counted);
             return kept;
         }
 
@@ -3947,7 +4093,7 @@ namespace pyco_script
                     kept = _fail(&verifier, row.block, instruction, "an instruction that may trap has no range");
                 }
             }
-            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_slot_writes(&verifier) && _check_destinations(&verifier) && _check_element_pins(&verifier) &&
+            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_inlined(&verifier) && _check_slot_writes(&verifier) && _check_destinations(&verifier) && _check_element_pins(&verifier) &&
                    _check_call_places(&verifier) && _check_regions(&verifier);
             _destroy(&verifier);
             return kept ? verified_t::held : verifier.refused ? verified_t::refused

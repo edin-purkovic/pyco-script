@@ -2689,6 +2689,7 @@ namespace pyco_script
             case ir::opcode_t::wrapping_convert:
             case ir::opcode_t::bit_cast:
             case ir::opcode_t::step:
+            case ir::opcode_t::call_inlined:
             case ir::opcode_t::jump:
             case ir::opcode_t::branch:
             case ir::opcode_t::switch_branch:

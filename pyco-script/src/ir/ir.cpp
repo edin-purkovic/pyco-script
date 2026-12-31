@@ -279,6 +279,28 @@ namespace pyco_script
 
         // ---- programs -----------------------------------------------------------------------------------------------
 
+        uint32_t inlined_levels(const function_t *function, uint32_t inlined)
+        {
+            uint32_t levels = 0;
+            for (uint32_t at = inlined; at != 0; at = function->inlined.data[at].around)
+            {
+                levels++;
+            }
+            return levels;
+        }
+
+        uint32_t reported_in(const program_t *program, uint32_t index, uint32_t inlined, source::range_t *range)
+        {
+            const function_t *function = &program->functions.data[index];
+            uint32_t at = inlined;
+            while (at != 0 && program->functions.data[function->inlined.data[at].callee].no_source)
+            {
+                *range = function->inlined.data[at].range;
+                at = function->inlined.data[at].around;
+            }
+            return at == 0 ? index : function->inlined.data[at].callee;
+        }
+
         void _empty_body(function_t *function, const allocator_t *allocator, uint64_t map_seed)
         {
             function->values = {.allocator = allocator};
@@ -291,6 +313,7 @@ namespace pyco_script
             function->slots = {.allocator = allocator};
             function->accesses = {.allocator = allocator};
             function->path = {.allocator = allocator};
+            function->inlined = {.allocator = allocator};
             function->_constants = {.allocator = allocator, .seed = map_seed};
         }
 
@@ -301,7 +324,7 @@ namespace pyco_script
             bool kept = core::resize(&to->values, from->values.count) && core::resize(&to->blocks, from->blocks.count) && core::resize(&to->instructions, from->instructions.count) &&
                         core::resize(&to->operands, from->operands.count) && core::resize(&to->edges, from->edges.count) && core::resize(&to->arguments, from->arguments.count) &&
                         core::resize(&to->regions, from->regions.count) && core::resize(&to->slots, from->slots.count) && core::resize(&to->accesses, from->accesses.count) &&
-                        core::resize(&to->path, from->path.count);
+                        core::resize(&to->path, from->path.count) && core::resize(&to->inlined, from->inlined.count);
             if (!kept)
             {
                 _destroy_body(to);
@@ -317,6 +340,7 @@ namespace pyco_script
             memcpy(to->slots.data, from->slots.data, sizeof(slot_t) * from->slots.count);
             memcpy(to->accesses.data, from->accesses.data, sizeof(access_t) * from->accesses.count);
             memcpy(to->path.data, from->path.data, sizeof(uint32_t) * from->path.count);
+            memcpy(to->inlined.data, from->inlined.data, sizeof(inlined_t) * from->inlined.count);
             return true;
         }
 
@@ -332,6 +356,7 @@ namespace pyco_script
             core::destroy(&function->slots);
             core::destroy(&function->accesses);
             core::destroy(&function->path);
+            core::destroy(&function->inlined);
             core::destroy(&function->_constants);
         }
 

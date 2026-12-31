@@ -728,7 +728,7 @@ static uint32_t _jumps_within(test::context_t *context, const char *text, bool o
     build_text(context->allocator, text, &built);
     if (optimized && built.built)
     {
-        optimize_program(&built);
+        optimize_program(&built, ir::WITHOUT_INLINING); // as `disassembles_as`
     }
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     bytecode::verified_program_t program = {};

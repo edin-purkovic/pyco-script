@@ -460,16 +460,17 @@ namespace pyco_script
             memcpy(result, a, count * sizeof(float32_t));
         }
 
-        // `a.x * b.x + a.y * b.y`, and the further components, each product rounded, summed left to right.
-        inline float32_t vector_dot(uint32_t count, const void *first, const void *second)
+        // `a.x * b.x + a.y * b.y`, and the further components, each product rounded, summed left to right: of N
+        // components, and below of a count known only as it runs.
+        template <uint32_t N>
+        float32_t vector_dot(const void *first, const void *second)
         {
-            PYCO_SCRIPT_ASSERT(count >= 1 && count <= 4, "a vector or a quaternion");
-            float32_t a[4];
-            float32_t b[4];
-            memcpy(a, first, count * sizeof(float32_t));
-            memcpy(b, second, count * sizeof(float32_t));
+            float32_t a[N];
+            float32_t b[N];
+            memcpy(a, first, sizeof(a));
+            memcpy(b, second, sizeof(b));
             float32_t sum = a[0] * b[0];
-            for (uint32_t component = 1; component < count; component++)
+            for (uint32_t component = 1; component < N; component++)
             {
                 float32_t product = a[component] * b[component];
                 sum = sum + product;
@@ -478,40 +479,78 @@ namespace pyco_script
         }
 
         // `sqrt(dot(v, v))`, with no scaling against overflow.
+        template <uint32_t N>
+        float32_t vector_length(const void *vector)
+        {
+            return math_sqrt(vector_dot<N>(vector, vector));
+        }
+
+        // `length(a - b)`, each difference rounded.
+        template <uint32_t N>
+        float32_t vector_distance(const void *first, const void *second)
+        {
+            float32_t a[N];
+            float32_t b[N];
+            memcpy(a, first, sizeof(a));
+            memcpy(b, second, sizeof(b));
+            for (uint32_t component = 0; component < N; component++)
+            {
+                a[component] = a[component] - b[component];
+            }
+            return vector_length<N>(a);
+        }
+
+        // `v / length(v)`, component by component, and `v` itself when `length(v)` is zero, an underflowed `dot`
+        // included.
+        template <uint32_t N>
+        void vector_normalize(const void *vector, void *result)
+        {
+            float32_t v[N];
+            memcpy(v, vector, sizeof(v));
+            const float32_t length = vector_length<N>(v);
+            if (length != 0.0f)
+            {
+                for (uint32_t component = 0; component < N; component++)
+                {
+                    v[component] = v[component] / length;
+                }
+            }
+            memcpy(result, v, sizeof(v));
+        }
+
+        // A count of 1 is `vector_dot`'s alone, a sum of one product.
+        inline float32_t vector_dot(uint32_t count, const void *first, const void *second)
+        {
+            PYCO_SCRIPT_ASSERT(count >= 1 && count <= 4, "a vector or a quaternion");
+            return count == 1 ? vector_dot<1>(first, second) : count == 2 ? vector_dot<2>(first, second) : count == 3 ? vector_dot<3>(first, second) : vector_dot<4>(first, second);
+        }
+
         inline float32_t vector_length(uint32_t count, const void *vector)
         {
             return math_sqrt(vector_dot(count, vector, vector));
         }
 
-        // `length(a - b)`, each difference rounded.
         inline float32_t vector_distance(uint32_t count, const void *first, const void *second)
         {
-            float32_t a[4];
-            float32_t b[4];
-            memcpy(a, first, count * sizeof(float32_t));
-            memcpy(b, second, count * sizeof(float32_t));
-            for (uint32_t component = 0; component < count; component++)
-            {
-                a[component] = a[component] - b[component];
-            }
-            return vector_length(count, a);
+            PYCO_SCRIPT_ASSERT(count >= 2 && count <= 4, "a vector or a quaternion");
+            return count == 2 ? vector_distance<2>(first, second) : count == 3 ? vector_distance<3>(first, second) : vector_distance<4>(first, second);
         }
 
-        // `v / length(v)`, component by component, and `v` itself when `length(v)` is zero, an underflowed `dot`
-        // included.
         inline void vector_normalize(uint32_t count, const void *vector, void *result)
         {
-            float32_t v[4];
-            memcpy(v, vector, count * sizeof(float32_t));
-            float32_t length = vector_length(count, v);
-            if (length != 0.0f)
+            PYCO_SCRIPT_ASSERT(count >= 2 && count <= 4, "a vector or a quaternion");
+            if (count == 2)
             {
-                for (uint32_t component = 0; component < count; component++)
-                {
-                    v[component] = v[component] / length;
-                }
+                vector_normalize<2>(vector, result);
             }
-            memcpy(result, v, count * sizeof(float32_t));
+            else if (count == 3)
+            {
+                vector_normalize<3>(vector, result);
+            }
+            else
+            {
+                vector_normalize<4>(vector, result);
+            }
         }
 
         // 15's `cross(a, b)`, `_cross`'s order.

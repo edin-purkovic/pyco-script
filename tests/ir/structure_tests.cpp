@@ -90,9 +90,9 @@ void structs_run_as_values(test::context_t *context)
         // A ternary of structs, each arm copied into its value.
         {"a ternary of structs", "point :: struct { x int }\n\npick :: function(left bool) point {\n    return if left then point { .x = 1 } else point { .x = 2 }\n}\n\nmain :: function() (point, point) {\n    return pick(true), pick(false)\n}\n",
          "returned point { 1 }, point { 2 }"},
-        // R18's compiled forms (005/01): each struct ternary's slot zeroed before its first condition, so a whole write
-        // dominates its read after the merge, at O0 and optimized: nested ternaries, an `else if` chain, a ternary as
-        // an argument, and a local from one (`return if c then a else b` is the row above).
+        // R18's compiled forms (005/01): each struct ternary's slot written whole by every way to its read after the
+        // merge, at O0 and optimized: nested ternaries, an `else if` chain, a ternary as an argument, and a local from
+        // one (`return if c then a else b` is the row above).
         {"nested ternaries",
          "point :: struct { x int }\n\npick :: function(a bool, b bool) point {\n    return if a then (if b then point { .x = 1 } else point { .x = 2 }) else point { .x = 3 }\n}\n\n"
          "main :: function() (point, point, point) {\n    return pick(true, true), pick(true, false), pick(false, true)\n}\n",
@@ -646,11 +646,11 @@ static uint32_t _zeros_moved(ir::function_t *holder)
 
 void the_verifier_takes_a_write_on_every_way(test::context_t *context)
 {
-    // T18 (plans/008-speed 03): a struct ternary's temporary, which the builder zeroes before the condition, written
-    // whole in each arm and read after the merge. Without the zero no whole write of it dominates the read, and every
-    // way to it has one: held. With one arm's write moved away too, one way has none: refused, by the words that it had
-    // when one write had to come before all ways (005/01 R18). Of 64 such slots each is asked about, and of 65 the last
-    // is refused.
+    // T18 (plans/008-speed 03): a struct ternary's temporary, written whole in each arm and read after the merge. No
+    // whole write of it dominates the read, and every way to it has one: held, as the builder writes it (04 U16). With
+    // one arm's write moved away, one way has none: refused, by the words that it had when one write had to come before
+    // all ways (005/01 R18). Of 64 such slots each is asked about, and the builder zeroes the 65th before its ways;
+    // without that zero it is refused.
     for (uint32_t form = 0; form < 4; form++)
     {
         const uint32_t count = form < 2 ? 1 : 62 + form; // 1, 1, 64, 65
@@ -666,7 +666,7 @@ void the_verifier_takes_a_write_on_every_way(test::context_t *context)
         build_text(context->allocator, reinterpret_cast<const char *>(text.bytes.data), &built);
         PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1);
         ir::function_t *holder = &built.ir.functions.data[0];
-        bool right = _zeros_moved(holder) == count;
+        bool right = _zeros_moved(holder) == (count > ir::SLOTS_BY_WAYS ? count - ir::SLOTS_BY_WAYS : 0);
         if (form == 1)
         {
             // The last arm's copy into the ternary's slot goes into `other` too.
@@ -685,7 +685,7 @@ void the_verifier_takes_a_write_on_every_way(test::context_t *context)
         right = right && (form % 2 == 0 ? held : !held && core::find(core::view(&message), core::text("a slot no whole write of it dominates"), &at));
         if (!right)
         {
-            printf("%u ternaries unzeroed, form %u: %s %.*s\n", count, form, held ? "held" : "refused", static_cast<int>(message.bytes.count), message.bytes.data);
+            printf("%u ternaries, form %u: %s %.*s\n", count, form, held ? "held" : "refused", static_cast<int>(message.bytes.count), message.bytes.data);
         }
         PYCO_SCRIPT_CHECK(context, right);
         core::destroy(&message.bytes);

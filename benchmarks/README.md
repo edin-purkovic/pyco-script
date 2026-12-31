@@ -160,6 +160,10 @@ The note of a stage that measures sets the three side by side.
 | a count, a sum, a least and a greatest kept in a struct over 4,096 numbers (008/02), `totals/` | `totals(walks int) uint32` | 50000 | 4, 1712127669 | 2, 3022541311 |
 | calls_1's call of a function in a cycle, which no caller takes (008/03), `counted/` | `calls_kept(n int) int` | 24000000 | 1000, 1000 | 500, 500 |
 | calls_through's likewise, its applier in a cycle | `calls_through_kept(n int) int` | 24000000 | 1000, 1000 | 500, 500 |
+| a vector or a struct chosen between two for 64 walkers a step (008/06), `chosen/` | `chosen(steps int) uint32` | 200000 | 200, 1447781603 | 100, 2498371481 |
+| 48 birds that look at eight others each: `length`, `dot`, `distance` and `normalize`, `flock/` | `flock(steps int) uint32` | 17500 | 40, 4099831516 | 20, 1737112354 |
+| 64 turrets that aim: `atan2`, `sin` and `cos`, `turrets/` | `turrets(steps int) uint32` | 18500 | 100, 4201222197 | 50, 3944832101 |
+| sums, a least, a greatest and a fill over whole arrays of 4,096, `wholes/` | `wholes(walks int) uint32` | 3500 | 10, 1234943965 | 5, 1836760587 |
 
 - **Full sizes:** each is set to give the plain C++ reference 15 ms or more and Pyco Script optimized 1 s or less, on
   `release` (Apple M4 Pro). A kernel is sized again once its reference has read under 10.5 ms, the floor and 5%, at a
@@ -250,6 +254,16 @@ The note of a stage that measures sets the three side by side.
 - **M6's kernel of a struct** (plans/008-speed 02 P), `totals/`: a record kept in a struct of four fields while a loop
   goes over an array, as a script keeps its own totals. The plain reference takes several numbers at once, so its ratio
   is past the floors' and the ceiling sets its size; the checked one's additions each hold, so it takes one at a time.
+- **M6's kernels of vectors, mathematics and whole arrays** (plans/008-speed 06 W3):
+  - `chosen`: 64 walkers a step, whose push, stance and goal are each picked by `if then else` or by `??` and read at
+    once. The references pick by `?:` over the same structs.
+  - `flock`: 48 birds a step, each of which looks at eight others by `math.length`, `math.dot` and `math.distance`
+    and takes its direction by `math.normalize`. The references write the four out, each product and sum rounded in
+    its order, as the language gives them.
+  - `turrets`: 64 turrets a step, an `atan2`, a `sin` and a `cos` each, over angles of a few turns. A `float`'s are
+    correctly rounded here, which C's float functions don't promise, so the references take the double ones and round.
+  - `wholes`: five loops over arrays of 4,096: two sums, a least, a greatest and a fill. The plain reference takes
+    several ints at once, and never the floats' sum, whose order is the program's.
 - **M5's kernels** (plans/007-boundary 02), `hosted/`: what a script's call of its host costs. The host's functions do
   nearly nothing and are offered by `pyco_script.h`'s typed lines, as an embedder offers them; the references call the
   same functions, noinline, a method through a table of one, a function of the script's through a pointer to one of

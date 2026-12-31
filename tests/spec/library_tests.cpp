@@ -931,6 +931,11 @@ void every_program_ends_alike_over_drawn_layouts(test::context_t *context)
     spec::destroy(&specification);
 }
 
+// Walks of the examples at most, and the calls refused for another program's text that end them: a walk draws about 13
+// of those, and one seed's drew 5.
+static constexpr uint32_t _WALKS_MOST = 8;
+static constexpr uint32_t _ANOTHERS_ENOUGH = 6;
+
 void a_host_calls_every_example_alike(test::context_t *context)
 {
     // plans/007-boundary 07-5: every example that compiles, called by a host that knows only what it says of itself.
@@ -938,10 +943,12 @@ void a_host_calls_every_example_alike(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
     differential::walk_report_t all = {};
-    uint32_t walked = 0;
+    uint32_t walked = 0; // programs, of the first walk
     uint32_t differ = 0;
-    for (uint32_t index = 0; index < specification.examples.count; index++)
+    const uint32_t count = specification.examples.count;
+    for (uint32_t at = 0; at < count || (at < count * _WALKS_MOST && differ == 0 && all.anothers < _ANOTHERS_ENOUGH); at++)
     {
+        const uint32_t index = at % count;
         const spec::example_t &example = specification.examples.data[index];
         core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
         for (uint32_t file = 0; file < example.file_count; file++)
@@ -958,14 +965,19 @@ void a_host_calls_every_example_alike(test::context_t *context)
                 printf("example %u (#%.*s): %.*s\n%.*s\n", index, static_cast<int>(example.anchor.length), example.anchor.data, static_cast<int>(report.difference.bytes.count), report.difference.bytes.data,
                        static_cast<int>(example.text.length), example.text.data);
             }
-            walked += report.entries > 0 ? 1 : 0;
+            walked += at < count && report.entries > 0 ? 1 : 0;
             differential::add(&all, report);
             differential::destroy(&report);
         }
         core::destroy(&files);
     }
     differential::print("pyco-script-spec-tests: a host's walk", walked, all);
-    PYCO_SCRIPT_CHECK(context, differ == 0 && walked > 200 && all.echoed > 1000 && all.spoiled > 100 && all.anothers > 5);
+    PYCO_SCRIPT_CHECK(context, differ == 0);
+    // Each kind by itself, so a failure names the one that was drawn too seldom; the line above gives its count.
+    PYCO_SCRIPT_CHECK(context, walked > 200);
+    PYCO_SCRIPT_CHECK(context, all.echoed > 1000);
+    PYCO_SCRIPT_CHECK(context, all.spoiled > 100);
+    PYCO_SCRIPT_CHECK(context, all.anothers >= _ANOTHERS_ENOUGH);
     spec::destroy(&specification);
 }
 

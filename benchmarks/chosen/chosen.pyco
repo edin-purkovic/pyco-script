@@ -1,0 +1,40 @@
+# Values chosen between two (plans/008-speed 06 W3): 64 walkers, each step's push, stance and target a vector or a struct
+# picked by `if then else` or by `??`, and read at once, as a game picks one of two each frame. The step's hash is of the
+# places' bits. The C++ references are in chosen.cpp.
+
+stance :: struct { push vec3, drag float, weight int }
+
+walker :: struct { at vec3, going vec3, goal ?vec3, grounded bool }
+
+export chosen :: function(n int) uint32 {
+    walkers := []walker{}
+    for i in 0 ..< 64 {
+        x := float(i) * 0.5
+        walkers.push(walker { .at = vec3(x, 4.0 + x, -x), .going = vec3(1.0, 0.0, 0.5), .goal = if i % 3 == 0 then vec3(x, 0.0, 8.0) else none, .grounded = i % 2 == 0 })
+    }
+    standing := stance { .push = vec3(0.0, 0.0, 0.0), .drag = 0.875, .weight = 3 }
+    falling := stance { .push = vec3(0.0, -0.5, 0.0), .drag = 1.0, .weight = 5 }
+    home := vec3(16.0, 0.0, 16.0)
+    h := uint32(2166136261)
+    for step in 0 ..< n {
+        carried := 0
+        for &mutable one in walkers {
+            now := if one.grounded then standing else falling
+            goal := one.goal ?? home
+            side := if one.at.x < goal.x then vec3(0.25, 0.0, 0.0) else vec3(-0.25, 0.0, 0.0)
+            one.going = one.going * now.drag + now.push + side
+            one.at = one.at + one.going * 0.0625
+            one.grounded = one.at.y <= 0.0
+            if one.grounded {
+                one.at.y = 0.0
+                one.going.y = 0.0
+            }
+            carried += now.weight
+        }
+        first := walkers[step & 63].at
+        h = wrapping_mul(h ^ bit_cast[uint32](first.x), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](first.y + first.z), uint32(16777619))
+        h = wrapping_mul(h ^ uint32(carried), uint32(16777619))
+    }
+    return h
+}

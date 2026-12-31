@@ -1,0 +1,45 @@
+import math
+
+# A flock's step (plans/008-speed 06 W3): 48 birds, each of which looks at its next eight, keeps apart from those near,
+# turns along with them and flies on at one speed: a `length`, a `dot`, a `distance` and a `normalize` of `vec3`s for
+# what each sees. The C++ references are in flock.cpp.
+
+bird :: struct { at vec3, going vec3 }
+
+export flock :: function(n int) uint32 {
+    birds := []bird{}
+    drawn := uint32(2463534242)
+    for _ in 0 ..< 48 {
+        drawn = wrapping_mul(drawn ^ (drawn >> 15), uint32(2654435769))
+        place := vec3(float(int(drawn & 1023)), float(int((drawn >> 10) & 1023)), float(int(drawn >> 22))) * 0.03125 - vec3(16.0)
+        birds.push(bird { .at = place, .going = math.normalize(vec3(place.z, 1.0, -place.x)) })
+    }
+    h := uint32(2166136261)
+    for step in 0 ..< n {
+        for index in 0 ..< birds.length() {
+            me := birds[index]
+            apart := vec3(0.0)
+            along := me.going
+            for near in 1 ..< 9 {
+                other := birds[(index + near) % birds.length()]
+                offset := me.at - other.at
+                far := math.length(offset)
+                if far > 0.0 && far < 6.0 {
+                    apart = apart + offset / (far * far)
+                }
+                if math.dot(me.going, other.going) > 0.25 {
+                    along = along + other.going * 0.125
+                }
+            }
+            back := if math.distance(me.at, vec3(0.0)) > 20.0 then me.at * -0.03125 else vec3(0.0)
+            going := math.normalize(along + apart * 0.5 + back)
+            birds[index].going = going
+            birds[index].at = me.at + going * 0.25
+        }
+        seen := birds[step % birds.length()].at
+        h = wrapping_mul(h ^ bit_cast[uint32](seen.x), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](seen.y), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](seen.z), uint32(16777619))
+    }
+    return h
+}

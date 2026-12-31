@@ -33,6 +33,10 @@ add_library(pyco-script-benchmark-objects OBJECT
     shapes/shapes.cpp
     baked/baked.cpp
     totals/totals.cpp
+    chosen/chosen.cpp
+    flock/flock.cpp
+    turrets/turrets.cpp
+    wholes/wholes.cpp
     hosted/hosted.cpp
     boundary/boundary.cpp
     entries/entries.cpp
@@ -96,7 +100,8 @@ endif()
 
 # One ctest entry for each benchmark, so a failing one is named by its entry.
 foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot appended passed calls_0 calls_1 calls_4 calls_16 sum_index sum_for pushed sieve fixed_index fixed_for copied_under copied_over particles transforms compositions
-        nbody words sorted_structs sorted_keys built states calls_through host_numbers host_struct host_property host_interface host_text host_callback host_emit totals calls_kept calls_through_kept)
+        nbody words sorted_structs sorted_keys built states calls_through host_numbers host_struct host_property host_interface host_text host_callback host_emit totals calls_kept calls_through_kept
+        chosen flock turrets wholes)
     add_test(NAME pyco-script-benchmark-${name} COMMAND pyco-script-benchmark-tests ${name}_is_benchmarked)
     if(TARGET pyco-script-switch)
         add_test(NAME pyco-script-benchmark-switch-${name} COMMAND pyco-script-benchmark-tests-switch ${name}_is_benchmarked)

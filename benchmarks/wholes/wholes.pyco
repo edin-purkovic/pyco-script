@@ -1,0 +1,43 @@
+# Whole arrays (plans/008-speed 06 W3, V7): 4,096 ints and as many floats, and n times over them their sums, the least and
+# the greatest, and another filled anew, each a loop of its own over the whole. The C++ references are in wholes.cpp.
+
+export wholes :: function(n int) uint32 {
+    numbers := []int{}
+    heights := []float{}
+    marks := []int{}
+    drawn := uint32(2463534242)
+    for _ in 0 ..< 4096 {
+        drawn = wrapping_mul(drawn ^ (drawn >> 15), uint32(2654435769))
+        numbers.push(int(drawn >> 14))
+        heights.push(float(int(drawn >> 20)) * 0.25)
+        marks.push(0)
+    }
+    h := uint32(2166136261)
+    for walk in 0 ..< n {
+        sum := 0
+        for number in numbers {
+            sum += number
+        }
+        least := numbers[0]
+        for number in numbers {
+            least = min(least, number)
+        }
+        highest := heights[0]
+        for height in heights {
+            highest = max(highest, height)
+        }
+        total := 0.0
+        for height in heights {
+            total += height
+        }
+        for index in 0 ..< marks.length() {
+            marks[index] = walk
+        }
+        at := walk & 4095
+        numbers[at] = (sum ^ least) & 262143
+        heights[at] = highest * 0.5
+        h = wrapping_mul(h ^ uint32(sum + marks[at]), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](total), uint32(16777619))
+    }
+    return h
+}

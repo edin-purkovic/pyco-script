@@ -81,10 +81,10 @@ void every_family_runs_alike_on_bytecode(test::context_t *context)
 void structs_run_alike_on_bytecode(test::context_t *context)
 {
     // plans/005-data 01 R18 and R19, on bytecode three ways at O0 and optimized: the interpreter, the evaluator and the
-    // VM. R18's compiled forms, each struct ternary's slot zeroed before its first condition so a whole write dominates
-    // its read after the merge; then R19's slots reused by live range, each case's value read after the temporaries
-    // that could have taken its slot: a local's interval ends at its last read, a loop's at the loop's end, and each
-    // record has its own free list.
+    // VM. R18's compiled forms, each struct ternary's slot written whole by each way to its read after the merge, and
+    // by nothing before them (plans/008-speed 04 U16); then R19's slots reused by live range, each case's value read
+    // after the temporaries that could have taken its slot: a local's interval ends at its last read, a loop's at the
+    // loop's end, and each record has its own free list.
     struct program_row_t
     {
         const char *name;
@@ -118,6 +118,28 @@ void structs_run_alike_on_bytecode(test::context_t *context)
          "make :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\ngrow :: function(n int) size {\n    return size { .x = n, .y = n * 2 }\n}\n\n"
          "join :: function(n int) line {\n    return line { .from = point { .x = n }, .to = point { .y = n } }\n}\n\n"
          "main :: function() int {\n    total := make(1).x\n    total += join(2).to.y\n    total += grow(3).y\n    total += make(4).y + join(5).from.x + grow(6).x\n    return total\n}\n"},
+        // 008/06-1: what the builder no longer writes before the ways: a way that traps, on it and past it; ways that
+        // leave by a failure; a slot that holds the round before's value; one read by a way before that way writes it;
+        // a choice in a choice's own literal; a part of a struct chosen; and a value that holds what is counted, whose
+        // slot is still written first.
+        {"a way that traps", "point :: struct { x int, y int }\n\npick :: function(n int) point {\n    kept := [point { .x = 1 }, point { .y = 2 }]\n    return if n < 5 then kept[n] else point { .x = n }\n}\n\nmain :: function() (int, int, int) {\n    return pick(1).y, pick(7).x, pick(2).x\n}\n"},
+        {"a way that traps, and one that doesn't", "point :: struct { x int, y int }\n\npick :: function(n int, part int) point {\n    return match n {\n        0 => point { .x = 7 / part }\n        1 => point { .y = 8 }\n        _ => (if part == 0 then point { .x = n } else point { .y = 9 % part })\n    }\n}\n\nmain :: function() (point, point, point, point) {\n    return pick(1, 0), pick(2, 0), pick(3, 4), pick(0, 0)\n}\n"},
+        {"ways that leave by a failure",
+         "problem :: enum { odd(n int) }\npoint :: struct { x int, y int }\n\nhalf :: function(n int) point or problem {\n    if n % 2 != 0 {\n        fail problem.odd(n)\n    }\n    return point { .x = n / 2, .y = n }\n}\n\n"
+         "maybe :: function(n int) ?point {\n    return if n > 4 then point { .x = n } else none\n}\n\n"
+         "all :: function(a int, b int, c int) int or problem {\n    p := if a > 9 then point { .x = 100 } else try half(a)\n    q := match b {\n        1 => point { .y = 1000 }\n        _ => try half(b)\n    }\n    r := maybe(c) ?? try half(c)\n    return p.x + p.y + q.x + q.y + r.x + r.y\n}\n\n"
+         "told :: function(a int, b int, c int) int {\n    return match all(a, b, c) {\n        .ok(sum) => sum\n        .failed(why) => match why {\n            .odd(n) => -n\n        }\n    }\n}\n\nmain :: function() (int, int, int, int, int, int) {\n    return told(11, 1, 5), told(2, 4, 2), told(3, 1, 5), told(2, 7, 5), told(2, 2, 1), told(4, 1, 4)\n}\n"},
+        {"a choice in a loop, over the round before's",
+         "point :: struct { x int, y int }\n\nmain :: function() (int, int) {\n    last := point { .x = 3, .y = 5 }\n    total := 0\n    for index in 0 ..< 9 {\n        now := if index % 3 == 0 then point { .x = index } else last\n        if index == 7 {\n            break\n        }\n"
+         "        last = if now.x > 2 then point { .x = now.y, .y = now.x } else point { .x = last.y + 1, .y = last.x }\n        if index % 2 == 0 {\n            continue\n        }\n        next := match index {\n            1 => last\n            3 | 5 => point { .x = now.x, .y = last.y }\n            _ => point { .y = total }\n        }\n"
+         "        total = total * 3 + next.x + next.y\n    }\n    return total, last.x * 100 + last.y\n}\n"},
+        {"a choice written over what its ways read",
+         "point :: struct { x int, y int }\n\nmain :: function() (point, point) {\n    spot := point { .x = 1, .y = 2 }\n    other := point { .x = 3, .y = 4 }\n    flag := true\n    for index in 0 ..< 5 {\n        spot = if flag then point { .x = spot.y, .y = spot.x + index } else spot\n        other = if flag then spot else point { .x = other.y, .y = other.x }\n        flag = !flag\n    }\n    return spot, other\n}\n"},
+        {"choices in choices' literals, and a part chosen",
+         "point :: struct { x int, y int }\nline :: struct { from point, to point, wide int }\n\nmake :: function(a bool, b bool) line {\n    return if a then line { .from = if b then point { .x = 1 } else point { .y = 2 }, .to = point { .x = 3 } } else line { .to = if b then point { .x = 4 } else point { .y = 5 }, .wide = 6 }\n}\n\n"
+         "main :: function() (line, line, line, line, line) {\n    held := line { .wide = 7 }\n    held.to = if held.wide > 6 then point { .x = 8 } else point{}\n    rows := [line{}, held]\n    rows[0].from = match rows[1].wide {\n        7 => point { .y = 9 }\n        _ => held.to\n    }\n    return make(true, true), make(true, false), make(false, true), make(false, false), rows[0]\n}\n"},
+        {"a chosen value that holds a string",
+         "named :: struct { text string, n int }\n\npick :: function(n int) named {\n    base := \"n{n}\"\n    return if n > 2 then named { .text = base + \"!\", .n = n } else named { .text = base }\n}\n\nmain :: function() (string, string, int) {\n    kept := pick(0)\n    all := \"\"\n    for index in 0 ..< 6 {\n        kept = if index % 2 == 0 then pick(index) else kept\n        all += kept.text\n    }\n    return all, kept.text, kept.n\n}\n"},
         // A struct result after a scalar parameter the body never reads, from a ternary of literals: the frame is the
         // larger of the parameters, the result's address among them, and the registers the code names.
         // AQ80: a struct result returned through a defer chain, whose exit to the function's return another exit

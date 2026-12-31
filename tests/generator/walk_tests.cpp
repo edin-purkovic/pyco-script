@@ -16,6 +16,10 @@ using namespace pyco_script;
 // Programs a run walks, and how many calls or batches of each entry.
 static constexpr uint32_t WALKED_PROGRAMS = 120;
 static constexpr uint32_t WALKED_ROUNDS = 3;
+// Calls refused for another program's text that a whole run makes: few entries take a text, so a run whose programs
+// held too few goes on, to four times as many programs.
+static constexpr uint32_t WALKED_ANOTHERS = 11;
+static constexpr uint32_t WALKED_PROGRAMS_MOST = WALKED_PROGRAMS * 4;
 
 void a_host_calls_every_program_alike(test::context_t *context)
 {
@@ -24,7 +28,8 @@ void a_host_calls_every_program_alike(test::context_t *context)
     differential::walk_report_t all = {};
     uint32_t walked = 0;
     bool whole = true;
-    for (uint32_t input = 0; input < test::iterations(context, WALKED_PROGRAMS) && whole; input++)
+    const uint32_t inputs = test::iterations(context, WALKED_PROGRAMS);
+    for (uint32_t input = 0; whole && (input < inputs || (inputs == WALKED_PROGRAMS && input < WALKED_PROGRAMS_MOST && all.anothers < WALKED_ANOTHERS)); input++)
     {
         generator::program_t program = {.allocator = context->allocator};
         PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, generator::DEFAULT_OPTIONS, &program));
@@ -51,8 +56,19 @@ void a_host_calls_every_program_alike(test::context_t *context)
     }
     differential::print("pyco-script-generator-tests: a host's walk", walked, all);
     PYCO_SCRIPT_CHECK(context, whole);
-    // Each thing it does, over a sample.
-    PYCO_SCRIPT_CHECK(context, !whole || walked < WALKED_PROGRAMS || (all.calls > 5000 && all.trapped > 100 && all.batches > 2000 && all.kept > 100 && all.given_again > 100 && all.spoiled > 500 && all.anothers > 10 && all.echoed > 2000));
+    // Each thing it does, over a sample, and by itself, so a failure names the one that was drawn too seldom; the line
+    // above gives its count.
+    if (whole && walked >= WALKED_PROGRAMS)
+    {
+        PYCO_SCRIPT_CHECK(context, all.calls > 5000);
+        PYCO_SCRIPT_CHECK(context, all.trapped > 100);
+        PYCO_SCRIPT_CHECK(context, all.batches > 2000);
+        PYCO_SCRIPT_CHECK(context, all.kept > 100);
+        PYCO_SCRIPT_CHECK(context, all.given_again > 100);
+        PYCO_SCRIPT_CHECK(context, all.spoiled > 500);
+        PYCO_SCRIPT_CHECK(context, all.anothers >= WALKED_ANOTHERS);
+        PYCO_SCRIPT_CHECK(context, all.echoed > 2000);
+    }
 }
 
 // ---- what the walk sees ---------------------------------------------------------------------------------------------

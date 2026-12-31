@@ -260,6 +260,16 @@ namespace benchmarks
     // Totals kept in a struct (totals/totals.cpp, plans/008-speed 02 P).
     uint64_t totals(const int32_t *arguments);
     bool totals_checked(const int32_t *arguments, uint64_t *result);
+    // Stage 06's kernels (plans/008-speed 06 W3): a vector or a struct chosen between two; vectors' lengths, products
+    // and directions; sines, cosines and angles; and sums, a least, a greatest and a fill of whole arrays.
+    uint64_t chosen(const int32_t *arguments);
+    bool chosen_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t flock(const int32_t *arguments);
+    bool flock_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t turrets(const int32_t *arguments);
+    bool turrets_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t wholes(const int32_t *arguments);
+    bool wholes_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

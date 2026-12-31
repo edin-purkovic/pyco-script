@@ -144,6 +144,12 @@ namespace
         // calls_1 and calls_through where no caller takes the callee (plans/008-speed 03): their sizes and references.
         {"calls_kept", "calls_kept", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
         {"calls_through_kept", "calls_through_kept", {"function(n int) int", 1, value_type_t::int32}, {24000000}, {3000000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
+        // Stage 06's kernels (plans/008-speed 06 W3), their sizes by the same rule, their results from the C++
+        // references.
+        {"chosen", "chosen", {"function(n int) uint32", 1, value_type_t::uint32}, {200000}, {25000}, {200}, {100}, 1447781603, 2498371481u, benchmarks::chosen, benchmarks::chosen_checked, nullptr},
+        {"flock", "flock", {"function(n int) uint32", 1, value_type_t::uint32}, {17500}, {2188}, {40}, {20}, 4099831516u, 1737112354, benchmarks::flock, benchmarks::flock_checked, nullptr},
+        {"turrets", "turrets", {"function(n int) uint32", 1, value_type_t::uint32}, {18500}, {2313}, {100}, {50}, 4201222197u, 3944832101u, benchmarks::turrets, benchmarks::turrets_checked, nullptr},
+        {"wholes", "wholes", {"function(n int) uint32", 1, value_type_t::uint32}, {3500}, {438}, {10}, {5}, 1234943965, 1836760587, benchmarks::wholes, benchmarks::wholes_checked, nullptr},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -1647,6 +1653,26 @@ void calls_through_kept_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[47]);
 }
 
+void chosen_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[48]);
+}
+
+void flock_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[49]);
+}
+
+void turrets_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[50]);
+}
+
+void wholes_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[51]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -1698,6 +1724,10 @@ static const test::case_t CASES[] = {
     {"totals_is_benchmarked", totals_is_benchmarked, false},
     {"calls_kept_is_benchmarked", calls_kept_is_benchmarked, false},
     {"calls_through_kept_is_benchmarked", calls_through_kept_is_benchmarked, false},
+    {"chosen_is_benchmarked", chosen_is_benchmarked, false},
+    {"flock_is_benchmarked", flock_is_benchmarked, false},
+    {"turrets_is_benchmarked", turrets_is_benchmarked, false},
+    {"wholes_is_benchmarked", wholes_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_entries_are_timed", the_entries_are_timed, false},
     {"the_batches_are_timed", the_batches_are_timed, false},

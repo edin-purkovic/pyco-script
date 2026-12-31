@@ -1,13 +1,26 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-04-5 (plans/008-speed 04 U13): the values that an int32 and a uint32 have alike, and a shift and a mask by a
-# constant
-cut 008-04-5
-_PAGES
+# 008-06-1 (plans/008-speed 06 V1, V3, V9): vectors' products, lengths and directions in their rows' own handlers, how
+# many components a row has asked once, and a function of a float called by its code
+cut 008-06-1
+_FLOAT32_FUNCTIONS
+_FLOAT64_FUNCTIONS
+_bound
+_called_by_code
+_coded_row
+_component
 _execute
-_narrow
-_value
-_vector_rows
-opcode_t
-takes_immediate
-type_set_t
+_fill_functions
+_function_of
+_functions_t
+_made_functions
+_vector_fixed
+_vector_in_place
+_vector_row
+_vector_row_narrow
+vector_binary
+vector_clamp
+vector_distance
+vector_dot
+vector_length
+vector_normalize

@@ -1,0 +1,34 @@
+import math
+
+# Turrets that aim (plans/008-speed 06 W3): 64 of them turn towards one target on its circle: an `atan2` for where it
+# stands, the turn there no faster than a step's, and the barrel's end by the angle's `sin` and `cos`, with angles of a
+# few turns as a game has them. The C++ references are in turrets.cpp.
+
+turret :: struct { x float, y float, angle float }
+
+export turrets :: function(n int) uint32 {
+    placed := []turret{}
+    for i in 0 ..< 64 {
+        placed.push(turret { .x = float(i % 8) * 4.0 - 14.0, .y = float(i / 8) * 4.0 - 14.0, .angle = 0.0 })
+    }
+    h := uint32(2166136261)
+    for step in 0 ..< n {
+        turned := float(step & 1023) * 0.0125
+        target_x := math.cos(turned) * 20.0
+        target_y := math.sin(turned) * 20.0
+        ends := 0.0
+        for &mutable one in placed {
+            wanted := math.atan2(target_y - one.y, target_x - one.x)
+            turn := wanted - one.angle
+            if turn > math.PI {
+                turn -= math.TAU
+            } else if turn < -math.PI {
+                turn += math.TAU
+            }
+            one.angle += clamp(turn, -0.0625, 0.0625)
+            ends += one.x + math.cos(one.angle) * 1.5 - (one.y + math.sin(one.angle) * 1.5)
+        }
+        h = wrapping_mul(h ^ bit_cast[uint32](ends), uint32(16777619))
+    }
+    return h
+}

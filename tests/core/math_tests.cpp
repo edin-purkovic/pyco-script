@@ -259,8 +259,65 @@ void the_integer_functions_trap_as_division_does_and_keep_the_identity(test::con
     PYCO_SCRIPT_CHECK(context, core::integer_division(integer_division_t::mod_euclid, -1, INT32_MIN, &made) == scalar_trap_t::none && made == INT32_MAX);
 }
 
+// `first op second` of two floats by the scalar evaluator.
+static float _applied(core::operation_t operation, float first, float second)
+{
+    const uint64_t operands[2] = {core::bits_of(first), core::bits_of(second)};
+    uint64_t bits = 0;
+    PYCO_SCRIPT_UNUSED(core::evaluate(operation, core::scalar_kind_t::float32, core::scalar_kind_t::float32, {operands, 2}, &bits));
+    return _f(static_cast<uint32_t>(bits));
+}
+
+// `math.dot`, `math.length`, `math.distance` and `math.normalize` of N components, each its formula's operations one
+// after another in 21's order, by the form that knows N as it compiles and by the one that is given a count.
+template <uint32_t N>
+static bool _follows_its_formula(const float *a, const float *b)
+{
+    float dot = 0.0f;
+    float squares = 0.0f;
+    float between = 0.0f;
+    for (uint32_t component = 0; component < N; component++)
+    {
+        const float apart = _applied(core::operation_t::subtract, a[component], b[component]);
+        const float products[3] = {_applied(core::operation_t::multiply, a[component], b[component]), _applied(core::operation_t::multiply, a[component], a[component]), _applied(core::operation_t::multiply, apart, apart)};
+        dot = component == 0 ? products[0] : _applied(core::operation_t::add, dot, products[0]);
+        squares = component == 0 ? products[1] : _applied(core::operation_t::add, squares, products[1]);
+        between = component == 0 ? products[2] : _applied(core::operation_t::add, between, products[2]);
+    }
+    const float length = core::math_sqrt(squares);
+    float made[2][5] = {{7.0f, 7.0f, 7.0f, 7.0f, 7.0f}, {7.0f, 7.0f, 7.0f, 7.0f, 7.0f}};
+    core::vector_normalize<N>(a, made[0]);
+    core::vector_normalize(N, a, made[1]);
+    bool held = _same(core::vector_dot<N>(a, b), core::bits_of(dot)) && _same(core::vector_dot(N, a, b), core::bits_of(dot)) && _same(core::vector_length<N>(a), core::bits_of(length)) && _same(core::vector_length(N, a), core::bits_of(length)) &&
+                _same(core::vector_distance<N>(a, b), core::bits_of(core::math_sqrt(between))) && _same(core::vector_distance(N, a, b), core::bits_of(core::math_sqrt(between)));
+    for (uint32_t component = 0; component < 5; component++)
+    {
+        // A vector of length 0 is its own direction, and nothing past N is written.
+        const float expected = component >= N ? 7.0f : length == 0.0f ? a[component] : _applied(core::operation_t::divide, a[component], length);
+        held = held && _same(made[0][component], core::bits_of(expected)) && _same(made[1][component], core::bits_of(expected));
+    }
+    return held;
+}
+
 void the_vector_functions_follow_their_formulas(test::context_t *context)
 {
+    // Of each size over drawn components, some of them edges, and small enough or large enough that a square runs out.
+    static const uint32_t EDGES[] = {0x00000000u, 0x80000000u, 0x7FC00000u, 0x7F800000u, 0xFF800000u, 0x7F7FFFFFu, 0x00000001u, 0x3F800000u, 0xBF800000u};
+    test::random_t random = {test::seed(context)};
+    uint32_t apart = 0;
+    for (uint32_t round = 0; round < test::iterations(context, 4000); round++)
+    {
+        float drawn[2][4];
+        for (uint32_t at = 0; at < 8; at++)
+        {
+            const uint32_t bits = static_cast<uint32_t>(test::next(&random));
+            const uint32_t way = test::below(&random, 8);
+            // Half of them near 1, so that sums round.
+            drawn[at / 4][at % 4] = _f(way == 0 ? EDGES[test::below(&random, PYCO_SCRIPT_COUNT_OF(EDGES))] : way < 5 ? (bits & 0x81FFFFFFu) | 0x3E000000u : bits);
+        }
+        apart += _follows_its_formula<2>(drawn[0], drawn[1]) && _follows_its_formula<3>(drawn[0], drawn[1]) && _follows_its_formula<4>(drawn[0], drawn[1]) ? 0 : 1;
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, apart, 0u);
     // 21's first example: dot, length, normalize of zero and of (3, 0, 4), distance.
     const float a[3] = {1.0f, 2.0f, 2.0f};
     PYCO_SCRIPT_CHECK(context, core::vector_dot(3, a, a) == 9.0f && core::vector_length(3, a) == 3.0f);

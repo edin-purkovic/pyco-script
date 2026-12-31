@@ -223,14 +223,14 @@ void a_function_past_a_limit_takes_the_fullest_form_that_fits(test::context_t *c
 
 // `kept`, whose body is `counts[kind]` lines of each kind of call, every line's constants its own: one of a function
 // that keeps what a function of two ways gave it (`held`), one of that function itself, whose result is `kept`'s own
-// slot (`chosen`), and one that is given `held` to call twice (`twice`).
+// slot (`chosen`), one that is given `held` to call twice (`twice`), and one of no call, whose ternary is `kept`'s own.
 static bool _write_by_ways(core::string_builder_t *text, const uint32_t *counts)
 {
-    static const char *const LINES[] = {"held(v, w, yes, t ^ ", "int(chosen(v, w, t > 0)[t & 3]) + ", "twice(v, w, yes, held) ^ "};
+    static const char *const LINES[] = {"held(v, w, yes, t ^ ", "int(chosen(v, w, t > 0)[t & 3]) + ", "twice(v, w, yes, held) ^ ", "int((if t > 0 then v else w)[t & 3]) + "};
     bool written = core::append(text, core::text("chosen :: function(v [4]int8, w [4]int8, yes bool) [4]int8 {\n    if yes {\n        return v\n    }\n    return w\n}\n\nheld :: function(v [4]int8, w [4]int8, yes bool, n int) int {\n"
                                                  "    p := chosen(v, w, yes)\n    return int(p[n & 3])\n}\n\ntwice :: function(v [4]int8, w [4]int8, yes bool, step function([4]int8, [4]int8, bool, int) int) int {\n"
                                                  "    return step(v, w, yes, 1) ^ step(w, v, yes, 2)\n}\n\nkept :: function(v [4]int8, w [4]int8, yes bool, n int) int {\n    t := n\n"));
-    for (uint32_t kind = 0; kind < 3; kind++)
+    for (uint32_t kind = 0; kind < 4; kind++)
     {
         for (uint32_t line = 0; line < counts[kind] && written; line++)
         {
@@ -246,14 +246,17 @@ void slots_that_ways_write_are_a_callers_share(test::context_t *context)
 {
     // AQ837: both verifiers take 64 slots of a function that more than one way writes with no write before them. Those
     // of a function that is taken are its caller's from then on, so a call past the caller's share stands, and what is
-    // left of it goes to the results of the calls taken, each past it zeroed first. Every program compiles and runs as
-    // the IR does; of the first kind 64 are taken and the rest stand.
+    // left of it goes to the results of the calls taken, each past it zeroed first. The caller's own ternaries are of
+    // it too, and come first, since the builder makes them: each past 64 is zeroed before its ways (008/06-1). Every
+    // program compiles and runs as the IR does; of the first kind 64 are taken, less the caller's own, and the rest
+    // stand.
     struct shared_t
     {
-        uint32_t counts[3];
+        uint32_t counts[4];
         uint32_t left; // of `kept`'s calls, or UINT32_MAX for some
     };
-    static const shared_t SHARED[] = {{{64, 0, 0}, 0}, {{65, 0, 0}, 1}, {{100, 0, 0}, 36}, {{0, 100, 0}, 0}, {{40, 40, 0}, 0}, {{70, 20, 0}, UINT32_MAX}, {{0, 0, 32}, 0}, {{0, 0, 33}, UINT32_MAX}, {{10, 30, 30}, UINT32_MAX}};
+    static const shared_t SHARED[] = {{{64, 0, 0, 0}, 0}, {{65, 0, 0, 0}, 1}, {{100, 0, 0, 0}, 36}, {{0, 100, 0, 0}, 0}, {{40, 40, 0, 0}, 0}, {{70, 20, 0, 0}, UINT32_MAX}, {{0, 0, 32, 0}, 0}, {{0, 0, 33, 0}, UINT32_MAX}, {{10, 30, 30, 0}, UINT32_MAX},
+                                      {{0, 0, 0, 64}, 0}, {{0, 0, 0, 70}, 0}, {{70, 0, 0, 10}, 16}, {{5, 0, 0, 70}, 5}, {{20, 40, 0, 40}, 0}};
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
     for (const shared_t &shared : SHARED)
     {
@@ -278,7 +281,7 @@ void slots_that_ways_write_are_a_callers_share(test::context_t *context)
         }
         if (shared.left == UINT32_MAX ? left == 0 : left != shared.left)
         {
-            printf("%u, %u and %u calls: %u left\n", shared.counts[0], shared.counts[1], shared.counts[2], left);
+            printf("%u, %u and %u calls beside %u ternaries: %u left\n", shared.counts[0], shared.counts[1], shared.counts[2], shared.counts[3], left);
         }
         PYCO_SCRIPT_CHECK(context, shared.left == UINT32_MAX ? left > 0 : left == shared.left);
         bytecode::destroy(&program);

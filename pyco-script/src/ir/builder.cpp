@@ -5194,13 +5194,31 @@ namespace pyco_script
             return {.slot = results.first_slot, .first = builder->path.count, .count = 0};
         }
 
-        // A struct `if c then a else b` (04): a temporary each arm is copied into, zeroed before the first condition,
-        // so a whole write of it dominates its read after the merge (005/01 R18).
+        // What a choice between ways needs of `into`, which each way writes whole, before they part (plans/008-speed 04
+        // U16): nothing, since both verifiers ask of a read only that every way to it wrote the slot (03 T18). But a
+        // write there too where a copy releases what it finds, a value that holds what is counted; where the slot holds
+        // a function value, which one row alone makes; and past as many such slots as a function may have, which are
+        // counted with the ones that inlining makes. A part of a slot has the write that its slot had.
+        static void _before_ways(_builder_t *builder, const _place_t &into, source::range_t range)
+        {
+            const program_t *ir = builder->ir;
+            const type_t type = _place_type(builder, into);
+            function_t *function = builder->function;
+            const bool whole = into.count == 0;
+            if (!holds_strings(ir, type) && !is_function_value(ir, type) && (!whole || function->ways < SLOTS_BY_WAYS))
+            {
+                function->ways += whole ? 1 : 0;
+                return;
+            }
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &into, 1);
+        }
+
+        // A struct `if c then a else b` (04): a temporary each arm is copied into.
         PYCO_SCRIPT_NOINLINE static _place_t _ternary_into(_builder_t *builder, uint32_t node, _place_t result)
         {
             uint32_t count = _count(builder, node);
             source::range_t range = _range(builder, node);
-            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &result, 1);
+            _before_ways(builder, result, range);
             _range_t variables = _written(builder, node);
             uint32_t merge = _join(builder, builder->region, variables, 0, TYPE_NONE, 0);
             uint32_t selection = UINT32_MAX;
@@ -7513,11 +7531,10 @@ namespace pyco_script
             return valued ? builder->extra : value_t{0};
         }
 
-        // A struct-typed `match` (005/03 R9) into `result`, zeroed before its subject so a whole write of it dominates
-        // its read after the merge, as a struct ternary's (005/01 R18).
+        // A struct-typed `match` (005/03 R9) into `result`, which each arm writes whole.
         static _place_t _match_into(_builder_t *builder, uint32_t node, _place_t result)
         {
-            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), &result, 1);
+            _before_ways(builder, result, _range(builder, node));
             PYCO_SCRIPT_UNUSED(_match(builder, node, true, &result));
             return result;
         }
@@ -8805,8 +8822,7 @@ namespace pyco_script
 
         // `a ?? b ?? c` (08), one list left to right (U6): each optional's presence, or result's `ok`, tested in turn,
         // the first present one's value taken, else the last operand's, each evaluated only when needed and every one
-        // jumping to the merge: a scalar's as the merge's value, a struct's copied into `into`, which is zeroed first
-        // (005/01 R18).
+        // jumping to the merge: a scalar's as the merge's value, a struct's copied into `into`.
         PYCO_SCRIPT_NOINLINE static value_t _fallback(_builder_t *builder, uint32_t node, const _place_t *into)
         {
             uint32_t count = _count(builder, node);
@@ -8814,7 +8830,7 @@ namespace pyco_script
             type_t type = _type(builder, node);
             if (into)
             {
-                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), into, 1);
+                _before_ways(builder, *into, _range(builder, node));
             }
             uint32_t merge = _join(builder, builder->region, variables, into ? 0 : 1, into ? TYPE_NONE : type, 0);
             uint32_t selection = UINT32_MAX;

@@ -42,6 +42,29 @@ namespace pyco_script
             equal, // true when every component is equal, by IEEE for floats
         };
 
+        // A component's `minimum`, or its `maximum`: core/scalars.h's bits, for every input, with no branch, so several
+        // components are done at once. A NaN second operand is taken, a NaN first one stands, since no comparison with
+        // it is true; and equal floats differ at most in the sign of a zero, which the least has where either has it.
+        template <vector_operation_t O, scalar_type T>
+        T _bound(T first, T second)
+        {
+            constexpr bool LEAST = O == vector_operation_t::minimum;
+            if constexpr (scalar_traits_t<T>::is_integer)
+            {
+                return LEAST ? minimum(first, second) : maximum(first, second);
+            }
+            else
+            {
+                using bits_t = typename scalar_traits_t<T>::bits_t;
+                const bits_t one = bits_of(first);
+                const bits_t other = bits_of(second);
+                const bool past = LEAST ? second < first : second > first;
+                const bits_t chosen = (past | (second != second)) ? other : one;
+                const bits_t alike = LEAST ? (one | other) : (one & other);
+                return from_bits<T>(first == second ? alike : chosen);
+            }
+        }
+
         // One component's binary operation, `first op second`, by core/scalars.h.
         template <scalar_type T>
         scalar_trap_t _component(vector_operation_t operation, T first, T second, T *result)
@@ -64,10 +87,10 @@ namespace pyco_script
             case vector_operation_t::scalar_remainder:
                 return remainder(first, second, result);
             case vector_operation_t::minimum:
-                *result = minimum(first, second);
+                *result = _bound<vector_operation_t::minimum>(first, second);
                 return scalar_trap_t::none;
             case vector_operation_t::maximum:
-                *result = maximum(first, second);
+                *result = _bound<vector_operation_t::maximum>(first, second);
                 return scalar_trap_t::none;
             case vector_operation_t::negate:
             case vector_operation_t::absolute:
@@ -81,7 +104,7 @@ namespace pyco_script
 
         // `left op right` component by component, two vectors of N components (add to maximum).
         template <scalar_type T, uint32_t N, vector_operation_t O>
-        scalar_trap_t vector_binary(const void *left, const void *right, void *result)
+        PYCO_SCRIPT_INLINE scalar_trap_t vector_binary(const void *left, const void *right, void *result)
         {
             T first[N];
             T second[N];
@@ -152,7 +175,7 @@ namespace pyco_script
             memcpy(highs, high, sizeof(highs));
             for (uint32_t index = 0; index < N; index++)
             {
-                value[index] = clamp(value[index], lows[index], highs[index]);
+                value[index] = _bound<vector_operation_t::minimum>(_bound<vector_operation_t::maximum>(value[index], lows[index]), highs[index]);
             }
             memcpy(result, value, sizeof(value));
         }

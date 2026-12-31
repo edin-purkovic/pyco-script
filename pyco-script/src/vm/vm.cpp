@@ -730,7 +730,7 @@ namespace pyco_script
         // A vector row of `N` components, by the routine's fixed form: each operand a register's address, a scalar
         // form's `c` a value; an int vector's first trap in component order, nothing written then (R11, Q4).
         template <opcode_t R, uint32_t N>
-        static inline core::scalar_trap_t _vector_fixed(uint64_t *registers, uint32_t word, uint32_t second)
+        static PYCO_SCRIPT_INLINE core::scalar_trap_t _vector_fixed(uint64_t *registers, uint32_t word, uint32_t second)
         {
             constexpr core::vector_operation_t OPERATION = _vector_operation(R);
             void *to = reinterpret_cast<void *>(registers[_a(word)]);
@@ -776,6 +776,34 @@ namespace pyco_script
             else if constexpr (R == opcode_t::vector_equal)
             {
                 registers[_a(word)] = core::vector_equal<float32_t, N>(left, right) ? 1 : 0;
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (R == opcode_t::vector_dot || R == opcode_t::vector_length || R == opcode_t::vector_distance)
+            {
+                float32_t made = 0.0f;
+                if constexpr (R == opcode_t::vector_dot)
+                {
+                    made = core::vector_dot<N>(left, right);
+                }
+                else if constexpr (R == opcode_t::vector_length)
+                {
+                    made = core::vector_length<N>(left);
+                }
+                else
+                {
+                    made = core::vector_distance<N>(left, right);
+                }
+                registers[_a(word)] = core::to_bits(made);
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (R == opcode_t::vector_normalize)
+            {
+                core::vector_normalize<N>(left, to);
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (R == opcode_t::vector_cross)
+            {
+                core::vector_cross(left, right, to);
                 return core::scalar_trap_t::none;
             }
             else if constexpr (R == opcode_t::vector_to_ivector)
@@ -945,31 +973,6 @@ namespace pyco_script
                 default:
                     return _vector_fixed<R, 4>(registers, word, second); // the verifier holds n to 2, 3 or 4, or 9 and 16 above
                 }
-            }
-        }
-
-        // An in-place float row of 2, 3 or 4 components (AQ301): its handler's whole routine, no call in it, so the
-        // handler is leaf code as 1d's was; 9 and 16 go out of line by `_vector_entry` before it.
-        template <opcode_t R>
-        static inline core::scalar_trap_t _vector_row_narrow(uint64_t *registers, uint32_t word, uint32_t second)
-        {
-            if constexpr (R == opcode_t::vector_math || R == opcode_t::vector_normalize || R == opcode_t::vector_cross || R == opcode_t::vector_dot || R == opcode_t::vector_length ||
-                          R == opcode_t::vector_distance)
-            {
-                return _vector_math<R>(registers, word, second); // never in place (R8): compiled, not reached
-            }
-            else if constexpr (R == opcode_t::matrix_math || R == opcode_t::matrix_determinant)
-            {
-                return _matrix_math<R>(registers, word, second); // never in place (R26): compiled, not reached
-            }
-            switch ((second >> 8) & 0xFF)
-            {
-            case 2:
-                return _vector_fixed<R, 2>(registers, word, second);
-            case 3:
-                return _vector_fixed<R, 3>(registers, word, second);
-            default:
-                return _vector_fixed<R, 4>(registers, word, second); // the handler sent 9 and 16 out of line
             }
         }
 
@@ -7514,19 +7517,32 @@ namespace pyco_script
     }                                                                                                                 \
     PYCO_SCRIPT_VM_NEXT();
 // A vector's row (plans/005-data 08 R19, R23): the float arithmetic rows run in place, the routine on the operands'
-// memory, n's fixed form by a switch (any one group of the rows alone in `_execute` keeps the dispatch's pc in its
-// register); every other runs out of `_execute`, with every vector row after it, by `_vector_rows` (AQ285, the
-// auditor's hybrid: 11 of 488 release dispatches through a copy of pc, against 275 of 557 with every row inline).
+// memory, by the form that knows n, which is asked once, a `vec3`'s 3 first (plans/008-speed 06 V3; any one group of
+// the rows alone in `_execute` keeps the dispatch's pc in its register); every other runs out of `_execute`, with every
+// vector row after it, by `_vector_rows` (AQ285, the auditor's hybrid: 11 of 488 release dispatches through a copy of
+// pc, against 275 of 557 with every row inline).
 #define PYCO_SCRIPT_VM_BODY_vector(format, page, result, operands, evaluation, kind, other)                    \
     {                                                                                                          \
         if constexpr (_vector_in_place(row_opcode))                                                            \
         {                                                                                                      \
             _check<format_t::vector, page_t::page, type_class_t::none>(net, pc, registers);                    \
-            if (((pc[1] >> 8) & 0xFF) > 4) [[unlikely]]                                                        \
+            const uint32_t components = (pc[1] >> 8) & 0xFF; /* asked once, a `vec3`'s first */                \
+            if (components == 3) [[likely]]                                                                    \
+            {                                                                                                  \
+                scalar = _vector_fixed<row_opcode, 3>(registers, word, pc[1]);                                 \
+            }                                                                                                  \
+            else if (components == 4)                                                                          \
+            {                                                                                                  \
+                scalar = _vector_fixed<row_opcode, 4>(registers, word, pc[1]);                                 \
+            }                                                                                                  \
+            else if (components == 2)                                                                          \
+            {                                                                                                  \
+                scalar = _vector_fixed<row_opcode, 2>(registers, word, pc[1]);                                 \
+            }                                                                                                  \
+            else                                                                                               \
             {                                                                                                  \
                 goto _vector_entry; /* a matrix's 9 or 16, out of line, so the handler stays a leaf (AQ301) */ \
             }                                                                                                  \
-            scalar = _vector_row_narrow<row_opcode>(registers, word, pc[1]);                                   \
             if (scalar != core::scalar_trap_t::none) [[unlikely]]                                              \
             {                                                                                                  \
                 goto _operation_trapped;                                                                       \
@@ -7543,11 +7559,22 @@ namespace pyco_script
             goto _vector_entry;                                                                                \
         }                                                                                                      \
     }
-// 21's coded rows (plans/005-data 09 R17, R8): out of `_execute`, run by `_vector_rows` as the vector rows are, an
-// integer division's trap left in `context->trap` as theirs.
+// 21's coded rows (plans/005-data 09 R17, R8): a function of a float, which traps never, called from its own handler by
+// its code (plans/008-speed 06 V9), and an integer division out of `_execute`, run by `_vector_rows` as the vector rows
+// are, its trap left in `context->trap` as theirs.
 #define PYCO_SCRIPT_VM_BODY_math_call(format, page, result, operands, evaluation, kind, other) \
     {                                                                                            \
-        goto _vector_entry;                                                                      \
+        _check<format_t::format, page_t::page, type_class_t::none>(net, pc, registers);          \
+        if constexpr (row_opcode == opcode_t::math_float32)                                      \
+        {                                                                                        \
+            registers[_a(word)] = _called_by_code(_FLOAT32_FUNCTIONS, registers, word, pc[1]);   \
+        }                                                                                        \
+        else                                                                                     \
+        {                                                                                        \
+            registers[_a(word)] = _called_by_code(_FLOAT64_FUNCTIONS, registers, word, pc[1]);   \
+        }                                                                                        \
+        pc += _WORDS<format_t::format, page_t::page>;                                            \
+        PYCO_SCRIPT_VM_NEXT();                                                                   \
     }
 #define PYCO_SCRIPT_VM_BODY_integer_division(format, page, result, operands, evaluation, kind, other) \
     {                                                                                                   \
@@ -8174,12 +8201,14 @@ namespace pyco_script
             return {trap, counted};
         }
 
-        // The float vector rows run in `_execute` (AQ285's hybrid): their arithmetic, which never traps (R11).
+        // The float vector rows run in `_execute` (AQ285's hybrid): their arithmetic, which never traps (R11), and what
+        // a game asks of a vector beside it (plans/008-speed 06 V1).
         static constexpr bool _vector_in_place(opcode_t row)
         {
             return row == opcode_t::vector_add || row == opcode_t::vector_subtract || row == opcode_t::vector_multiply || row == opcode_t::vector_divide || row == opcode_t::vector_scale ||
                    row == opcode_t::vector_divide_scalar || row == opcode_t::vector_scalar_divide || row == opcode_t::vector_negate || row == opcode_t::vector_absolute ||
-                   row == opcode_t::vector_minimum || row == opcode_t::vector_maximum;
+                   row == opcode_t::vector_minimum || row == opcode_t::vector_maximum || row == opcode_t::vector_dot || row == opcode_t::vector_length || row == opcode_t::vector_distance ||
+                   row == opcode_t::vector_normalize || row == opcode_t::vector_cross;
         }
 
         // The vector rows out of `_execute` (AQ285, the user's decision of 2026-11-19): the handler of each row that
@@ -8230,6 +8259,51 @@ namespace pyco_script
                 }
                 return core::scalar_trap_t::none;
             }
+        }
+
+        // 21's functions of one float by their codes (plans/008-speed 06 V9), each core's `math_scalar` with the
+        // function known, so a row asks nothing on its way to one: of three operands, of which a function reads its
+        // own.
+        template <typename T, core::math_function_t F>
+        static T _function_of(T first, T second, T third)
+        {
+            return core::math_scalar(F, first, second, third);
+        }
+
+        template <typename T>
+        struct _functions_t
+        {
+            using function_t = T (*)(T, T, T);
+            function_t by_code[core::MATH_FUNCTION_COUNT];
+        };
+
+        template <typename T, uint32_t CODE = 0>
+        static constexpr void _fill_functions(_functions_t<T> *functions)
+        {
+            if constexpr (CODE < core::MATH_FUNCTION_COUNT)
+            {
+                functions->by_code[CODE] = _function_of<T, static_cast<core::math_function_t>(CODE)>;
+                _fill_functions<T, CODE + 1>(functions);
+            }
+        }
+
+        template <typename T>
+        static constexpr _functions_t<T> _made_functions()
+        {
+            _functions_t<T> made = {};
+            _fill_functions<T>(&made);
+            return made;
+        }
+
+        static constexpr _functions_t<float32_t> _FLOAT32_FUNCTIONS = _made_functions<float32_t>();
+        static constexpr _functions_t<float64_t> _FLOAT64_FUNCTIONS = _made_functions<float64_t>();
+
+        // The function that a row's second word names, of its operands: the verifier holds the code to the table.
+        template <typename T>
+        static PYCO_SCRIPT_INLINE uint64_t _called_by_code(const _functions_t<T> &functions, const uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            PYCO_SCRIPT_ASSERT(((second >> 16) & 0xFF) < core::MATH_FUNCTION_COUNT, "a function's code");
+            return core::to_bits(functions.by_code[(second >> 16) & 0xFF](core::from_bits<T>(registers[_b(word)]), core::from_bits<T>(registers[static_cast<uint8_t>(second)]), core::from_bits<T>(registers[static_cast<uint8_t>(second >> 8)])));
         }
 
         // One row of `_vector_rows`: false for a row that is no vector's, which ends the run; the format a template

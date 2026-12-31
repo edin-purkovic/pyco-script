@@ -72,6 +72,7 @@ void a_hold_binds_for_writing_what_its_block_writes_beside_it(pyco_script::test:
 
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
 void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);
+void a_deferred_blocks_own_defers_keep_the_way_out(pyco_script::test::context_t *context);
 void the_limits_count_as_the_source_writes(pyco_script::test::context_t *context);
 void two_runs_are_alike_only_whole(pyco_script::test::context_t *context);
 
@@ -170,3 +171,8 @@ void the_verifier_holds_large_constants(pyco_script::test::context_t *context);
 void an_inline_function_is_named_after_what_holds_it(pyco_script::test::context_t *context);
 void the_dump_shows_large_constants(pyco_script::test::context_t *context);
 void a_types_parts_apart_are_what_it_holds(pyco_script::test::context_t *context);
+
+// case_tests.cpp: a case's payload bound and made where it lies (plans/008-speed 02 S15, S16).
+void a_payload_is_bound_where_its_enum_stands(pyco_script::test::context_t *context);
+void a_row_names_the_first_cases_of_an_enum(pyco_script::test::context_t *context);
+void the_verifier_holds_a_payloads_binding(pyco_script::test::context_t *context);

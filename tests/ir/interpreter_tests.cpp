@@ -9,6 +9,56 @@
 
 using namespace pyco_script;
 
+void a_deferred_blocks_own_defers_keep_the_way_out(test::context_t *context)
+{
+    // AQ821: the chain of a deferred block's own `defer` ends by that block, and what the outer one was entered for, a
+    // `break`, a `continue`, a `return` or a `try`, is still what its end goes to (04).
+    static const struct
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+    } ROWS[] = {
+        {"a break",
+         "closed :: function(n int) int {\n    log := 0\n    for k in 0 ..< 3 {\n        defer {\n            log = log * 10 + 1\n            defer { log = log * 10 + 2 }\n        }\n        if k == n { break }\n        log = log * 10 + 3\n    }\n    return log\n}\n\nmain :: function() (int, int, int) { return closed(0), closed(1), closed(9) }\n",
+         "returned 12, 31212, 312312312"},
+        {"a continue",
+         "passed :: function(n int) int {\n    log := 0\n    for k in 0 ..< 2 {\n        {\n            defer {\n                log = log * 10 + 1\n                defer { log = log * 10 + 2 }\n            }\n            if k == n { continue }\n            log = log * 10 + 3\n        }\n        log = log * 10 + 4\n    }\n    return log\n}\n\nmain :: function() (int, int) { return passed(0), passed(1) }\n",
+         "returned 123124, 312412"},
+        {"a return",
+         "left :: function(&mutable log int) int {\n    while {\n        defer {\n            log = log * 10 + 1\n            defer { log = log * 10 + 2 }\n        }\n        log = log * 10 + 3\n        if log > 300 { return log }\n    }\n}\n\nmain :: function() (int, int) {\n    log := 0\n    first := left(&mutable log)\n    return first, log\n}\n",
+         "returned 3123, 312312"},
+        {"a try",
+         "half :: function(n int) ?int {\n    if n % 2 == 1 { return none }\n    return n / 2\n}\n\nasked :: function(&mutable log int, n int) ?int {\n    {\n        defer {\n            log = log * 10 + 1\n            defer { log = log * 10 + 2 }\n        }\n        log = log * 10 + try half(n)\n    }\n    return log\n}\n\nmain :: function() (int, int, int) {\n    log := 0\n    a := asked(&mutable log, 4) ?? 99\n    b := asked(&mutable log, 3) ?? 98\n    return a, b, log\n}\n",
+         "returned 212, 98, 21212"},
+        {"a fail and a try of it",
+         "problem :: enum { odd, zero }\n\nhalf :: function(&mutable log int, n int) int or problem {\n    defer {\n        log = log * 10 + 1\n        defer { log = log * 10 + 2 }\n    }\n    if n % 2 == 1 { fail problem.odd }\n    log = log * 10 + 3\n    return n / 2\n}\n\nasked :: function(&mutable log int, n int) int or problem {\n    defer {\n        defer { log = log * 10 + 5 }\n        log = log * 10 + 4\n    }\n    n2 := try half(&mutable log, n)\n    log = log * 10 + n2\n    return n2\n}\n\nmain :: function() (int, int, int, int) {\n    log := 0\n    a := asked(&mutable log, 4) ?? 99\n    first := log\n    log = 0\n    b := asked(&mutable log, 3) ?? 98\n    return a, first, b, log\n}\n",
+         "returned 2, 312245, 98, 1245"},
+        {"one three deep",
+         "deep :: function(n int) int {\n    log := 0\n    for k in 0 ..< 2 {\n        defer {\n            log = log * 10 + 1\n            defer {\n                log = log * 10 + 2\n                defer { log = log * 10 + 5 }\n            }\n        }\n        if k == n { break }\n        log = log * 10 + 3\n    }\n    return log\n}\n\nmain :: function() (int, int, int) { return deep(0), deep(1), deep(2) }\n",
+         "returned 125, 3125125, 31253125"},
+        {"two of one block, each with its own",
+         "both :: function(n int) int {\n    log := 0\n    for k in 0 ..< 2 {\n        defer {\n            log = log * 10 + 1\n            defer { log = log * 10 + 2 }\n        }\n        defer {\n            defer { log = log * 10 + 5 }\n            log = log * 10 + 4\n        }\n        if k == n { break }\n        log = log * 10 + 3\n    }\n    return log\n}\n\nmain :: function() (int, int) { return both(0), both(1) }\n",
+         "returned 4512, 345124512"},
+        {"two of one block, the last with its own",
+         "last :: function(n int) int {\n    log := 0\n    for k in 0 ..< 2 {\n        defer { log = log * 10 + 1 }\n        defer {\n            log = log * 10 + 4\n            defer { log = log * 10 + 5 }\n        }\n        if k == n { break }\n        log = log * 10 + 3\n    }\n    return log\n}\n\nmain :: function() (int, int) { return last(0), last(1) }\n",
+         "returned 451, 3451451"},
+        {"two of one block, the first with its own",
+         "first :: function(n int) int {\n    log := 0\n    for k in 0 ..< 2 {\n        defer {\n            defer { log = log * 10 + 2 }\n            log = log * 10 + 1\n        }\n        defer { log = log * 10 + 4 }\n        if k == n { break }\n        log = log * 10 + 3\n    }\n    return log\n}\n\nmain :: function() (int, int) { return first(0), first(1) }\n",
+         "returned 412, 3412412"},
+        {"a labelled break past two of them",
+         "main :: function() int {\n    log := 0\n    outer: for i in 0 ..< 3 {\n        defer {\n            log = log * 10 + 1\n            defer { log = log * 10 + 2 }\n        }\n        for k in 0 ..< 3 {\n            defer {\n                defer { log = log * 10 + 4 }\n                log = log * 10 + 3\n            }\n            if k == 1 { break outer }\n        }\n        log = log * 10 + 5\n    }\n    return log\n}\n",
+         "returned 343412"},
+        {"a loop in the deferred block, with a defer and a break",
+         "main :: function() int {\n    log := 0\n    for k in 0 ..< 3 {\n        defer {\n            for l in 0 ..< 2 {\n                defer { log = log * 10 + 1 }\n                if l == 1 { break }\n                log = log * 10 + 2\n            }\n        }\n        if k == 1 { break }\n        log = log * 10 + 3\n    }\n    return log\n}\n",
+         "returned 3211211"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ROWS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, ROWS[index].text, ROWS[index].expected, ROWS[index].name));
+    }
+}
+
 void the_interpreter_runs_what_the_builder_makes(test::context_t *context)
 {
     struct row_t

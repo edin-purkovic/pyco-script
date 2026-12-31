@@ -217,6 +217,10 @@ namespace pyco_script
         {
             const ir::function_t *function = state->function;
             const _load_t &load = state->loads.data[feed - function->values.count];
+            if (load.constant == _NONE)
+            {
+                return !state->refused; // the slot's whole
+            }
             const ir::access_t &access = function->accesses.data[load.constant];
             uint8_t target = _register(state, feed);
             uint32_t source = load.base != _NONE ? load.base : _in_memory(state, load.slot) ? feed : state->slot_address.data[load.slot];
@@ -869,10 +873,33 @@ namespace pyco_script
         static bool _element_reference(_function_state_t *state, const ir::instruction_t &row)
         {
             const ir::function_t *function = state->function;
+            if (row.opcode == ir::opcode_t::case_reference && state->slot_case.data[function->accesses.data[row.first_access].slot] != _NONE)
+            {
+                return !state->refused; // each of its loads asks the tag by itself
+            }
             uint32_t place = state->access_feeds.data[row.first_access];
             uint32_t container = state->access_feeds.data[row.first_access + 1];
             uint32_t leaf = 0;
             ir::type_t type = ir::access_type(state->ir, function, function->accesses.data[row.first_access + 1], &leaf);
+            if (row.opcode == ir::opcode_t::case_reference)
+            {
+                // A case's payload where its enum stands (plans/008-speed 02 S15): named by its record and its case.
+                static_assert(ir::CASES_IN_PLACE == bytecode::CASES_IN_ROW && ir::PAYLOAD_IN_PLACE == bytecode::NOTHING_BYTES, "what the row has room for is the IR's rule");
+                uint32_t payload = 0;
+                if (!_record_of(state, function->slots.data[function->accesses.data[row.first_access].slot].type, &payload))
+                {
+                    state->refused = true;
+                    return false;
+                }
+                const bytecode::instruction_t made = {.opcode = bytecode::opcode_t::case_address, .a = _register(state, place), .b = _register(state, container), .c = static_cast<uint8_t>(_payload_offset(state, type, row.immediate)), .d = 0, .word = payload << 8 | row.immediate};
+                if (!_put(state, made, row.range))
+                {
+                    return false;
+                }
+                _read(state, made.b, container);
+                _write(state, made.a, place);
+                return !state->refused;
+            }
             bool fixed = ir::is_fixed(state->ir, type);
             // A map's record value at a live position (005/07 R7): its row names the map's record, as every map row's.
             bool map = ir::is_map(state->ir, type);
@@ -1759,6 +1786,18 @@ namespace pyco_script
             case ir::form_t::load:
             {
                 uint8_t type = static_cast<uint8_t>(type_of(function->values.data[row.first_result].type));
+                if (state->slot_case.data[access.slot] != _NONE)
+                {
+                    offset = bytecode::case_load_word(_case_load(state, state->slot_case.data[access.slot], access));
+                    emitted = {.opcode = bytecode::opcode_t::load_case, .a = _register(state, row.first_result), .b = _register(state, feed), .c = type, .d = 0, .word = offset};
+                    if (!_put(state, emitted, row.range))
+                    {
+                        return false;
+                    }
+                    _read(state, emitted.b, feed);
+                    _write(state, emitted.a, row.first_result);
+                    return !state->refused;
+                }
                 emitted = feed == _NONE ? bytecode::instruction_t{.opcode = bytecode::opcode_t::load_frame, .a = _register(state, row.first_result), .b = type, .c = 0, .d = 0, .word = state->slot_offset.data[access.slot] + offset}
                                         : bytecode::instruction_t{.opcode = bytecode::opcode_t::load_through, .a = _register(state, row.first_result), .b = _register(state, feed), .c = type, .d = 0, .word = offset};
                 if (!_put(state, emitted, row.range))
@@ -1920,6 +1959,26 @@ namespace pyco_script
                     _read(state, read.c, at);
                 }
                 _write(state, read.a, row.first_result);
+                return !state->refused;
+            }
+            case ir::form_t::make_case_of:
+            {
+                // An enum's case, or an optional's `some`, of its one scalar (plans/008-speed 02 S15): the row's words
+                // say what it needs of the layout, the enum's size, or its record where what stood there is let go of.
+                uint32_t leaf = 0;
+                const ir::type_t made = ir::access_type(state->ir, function, access, &leaf);
+                const bool some = ir::is_optional(state->ir, made);
+                const uint32_t value = _feed(state, row, 0);
+                const bytecode::type_t type = type_of(function->values.data[function->operands.data[row.first_operand]._value].type);
+                const bool counts = ir::holds_strings(state->ir, made);
+                const uint32_t whole = counts ? record : static_cast<uint32_t>(_layout_of(state, made).size);
+                emitted = {.opcode = bytecode::opcode_t::make_case_of, .a = _register(state, feed), .b = _register(state, value), .c = bytecode::case_make_layout(some ? 0 : _payload_offset(state, made, row.immediate), type, counts), .d = 0, .word = whole << 8 | row.immediate};
+                if (!_put(state, emitted, row.range))
+                {
+                    return false;
+                }
+                _read(state, emitted.a, feed);
+                _read(state, emitted.b, value);
                 return !state->refused;
             }
             case ir::form_t::make_case:
@@ -2198,7 +2257,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < row.instruction_count; index++)
             {
                 const ir::instruction_t &binds = _instruction(state, row.first_instruction + index);
-                if (binds.opcode == ir::opcode_t::element_reference)
+                if (ir::operation_info(binds.opcode).form == ir::form_t::element_reference && state->slot_case.data[state->function->accesses.data[binds.first_access].slot] == _NONE)
                 {
                     uint32_t place = state->access_feeds.data[binds.first_access];
                     uint32_t until = state->ranges.data[state->first_range.data[place]].to;

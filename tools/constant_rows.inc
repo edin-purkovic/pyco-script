@@ -36,7 +36,8 @@ constexpr uint32_t CONSTANT_OPCODE_COUNT = 0
 
 #define CONSTANT_OPCODE_ROW(name, kinds, reason) {static_cast<uint32_t>(pyco_script::bytecode::opcode_t::name), #name, kinds, reason, 0, 0}
 #define CONSTANT_MADE_ROW(name, of, added) {static_cast<uint32_t>(pyco_script::bytecode::opcode_t::name), #name, "", "", static_cast<uint32_t>(pyco_script::bytecode::opcode_t::of) + 1, added}
-// The rows of 8 and 16 bits (plans/008-speed 01 L1), an entry for each type a row might name, in `narrow_entry`'s order.
+// The rows of 8 and 16 bits (plans/008-speed 01 L1), an entry for each type a row might name, in `narrow_entry`'s
+// order.
 #define CONSTANT_NARROW(operation)                                                                                                                                     \
     operation##_int8 = pyco_script::bytecode::narrow_entry(pyco_script::bytecode::opcode_t::operation##_narrow, pyco_script::bytecode::type_t::int8),                  \
     operation##_int16 = pyco_script::bytecode::narrow_entry(pyco_script::bytecode::opcode_t::operation##_narrow, pyco_script::bytecode::type_t::int16),                \
@@ -367,6 +368,9 @@ static const constant_charge_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(not_equal_records, "row-not-equal-records", ""),
     CONSTANT_OPCODE_ROW(make_case, "chain-both-make-case-unpack-case, row-make-case-unpack-case", ""),
     CONSTANT_OPCODE_ROW(unpack_case, "chain-both-make-case-unpack-case, row-make-case-unpack-case", ""),
+    CONSTANT_MADE_ROW(load_case, load_through, 1),
+    CONSTANT_MADE_ROW(case_address, load_through, 1),
+    CONSTANT_MADE_ROW(make_case_of, make_case, 0),
     CONSTANT_OPCODE_ROW(string_append, "row-string-append", ""),
     CONSTANT_OPCODE_ROW(string_join, "block-join, row-string-join", ""),
     CONSTANT_OPCODE_ROW(string_compare, "row-string-compare", ""),

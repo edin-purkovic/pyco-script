@@ -203,3 +203,7 @@ int deliberate_past_a_constants_place();
 // vm/destination_tests.cpp: rows whose destination is one of their operands.
 void a_row_writes_what_it_reads(pyco_script::test::context_t *context);
 void a_vectors_row_writes_what_it_reads(pyco_script::test::context_t *context);
+
+// case_tests.cpp: a case's payload read and made where it lies (plans/008-speed 02 S15).
+void a_payload_is_read_and_made_where_it_lies(pyco_script::test::context_t *context);
+void a_payloads_enum_is_held_while_it_is_read(pyco_script::test::context_t *context);

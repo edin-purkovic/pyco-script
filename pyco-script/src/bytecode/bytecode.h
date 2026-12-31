@@ -221,6 +221,13 @@ namespace pyco_script
             memory_field,    // extended: a written, a reference; b a reference read; the second word an offset in b's record
             memory_case,     // extended: a a mutable reference, b a reference, read; a payload record above the low byte
                              // (plans/005-data 03 R9, C6): one slot an enum's, the other its case's payload's
+            // A case whose payload has no slot (plans/008-speed 02 S15); a case's number is a byte in each.
+            case_load, // a written, of the type c names; b a reference read; the second word `case_load_word`'s
+            case_at,   // a written, a reference; b a reference read, an enum's; c the payload's offset in it; the
+                       // case the second word's low byte, its payload's record above it
+            case_make, // a a mutable reference, an enum's; b read, of its payload's one scalar's type; c
+                       // `case_make_layout`'s; the case the second word's low byte, and above it the enum's size, or
+                       // its record where it counts anything
             // Strings (plans/005-data 05 R6, R21): each reference a string's, a record of kind `string`, which the
             // verifier holds; an int32 register an offset, a length or a code point.
             string_pair,    // extended: a a mutable reference, b a reference, read
@@ -325,6 +332,42 @@ namespace pyco_script
             narrow_ab,
             narrow_ab_immediate,
         };
+
+        // `load_case`'s second word: the case, where its enum lies in b's record, by 4, since a tag is a uint32, and
+        // where the field lies in the enum.
+        struct case_load_t
+        {
+            uint32_t which;
+            uint32_t place;
+            uint32_t field;
+        };
+        constexpr uint32_t CASES_IN_ROW = 256;
+        constexpr bool has_case_load_word(const case_load_t &row)
+        {
+            return row.which < CASES_IN_ROW && row.place % 4 == 0 && row.place / 4 < 4096 && row.field < 4096;
+        }
+        constexpr uint32_t case_load_word(const case_load_t &row)
+        {
+            return row.which | row.place / 4 << 8 | row.field << 20;
+        }
+        constexpr case_load_t case_load_of(uint32_t word)
+        {
+            return {.which = word & 0xFF, .place = (word >> 8 & 0xFFF) * 4, .field = word >> 20};
+        }
+
+        // `make_case_of`'s `c`: what its handler needs of the enum's layout. The scalar's type, the low four bits;
+        // where the payload begins, 4, 8 or 16, by 4 in the next three, or 0 for an optional's `some`, whose value
+        // begins it and whose presence comes right after; and the top one where the enum counts anything, so what stood
+        // there is let go of by its record.
+        constexpr uint8_t CASE_MAKE_COUNTS = 0x80;
+        static_assert(TYPE_COUNT <= 16, "a scalar's type in four bits");
+        constexpr uint8_t case_make_layout(uint32_t payload, type_t type, bool counts)
+        {
+            return static_cast<uint8_t>(static_cast<uint32_t>(type) | payload / 4 << 4 | (counts ? CASE_MAKE_COUNTS : 0));
+        }
+
+        // The zeros that `case_address` gives where the tag is another case's: the largest payload that has them.
+        constexpr uint32_t NOTHING_BYTES = 256;
 
         constexpr bool is_narrow(format_t format)
         {
@@ -968,6 +1011,9 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::through_load:
             case format_t::through_store:
+            case format_t::case_load:
+            case format_t::case_at:
+            case format_t::case_make:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::frame_release:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};

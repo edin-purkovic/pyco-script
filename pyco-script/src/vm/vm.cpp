@@ -1594,6 +1594,9 @@ namespace pyco_script
             core::free(PYCO_SCRIPT_VM_BLOCK_ALLOCATOR(kept), pointer, bytes, bytecode::PLACE_ALIGNMENT);
         }
 
+        // What `case_address` refers to where the tag is another case's: a payload's zeros, at any payload's alignment.
+        alignas(bytecode::PLACE_ALIGNMENT) constexpr uint8_t _NOTHING[bytecode::NOTHING_BYTES] = {};
+
         // ---- a block's count (plans/007-boundary 01, U8) ------------------------------------------------------------
         //
         // How many values hold a string's, an array's, a map's or an interface value's block. Values of two contexts
@@ -6172,6 +6175,13 @@ namespace pyco_script
                     PYCO_SCRIPT_ASSERT(a < frame && b < frame && c < bytecode::TYPE_COUNT, "registers inside the frame and a type (08 R1's 5, 6)");
                     PYCO_SCRIPT_ASSERT(registers[b] != 0, "a reference a slot's address (005/01 R17)");
                 }
+                else if constexpr (F == format_t::case_load || F == format_t::case_at || F == format_t::case_make)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && (F != format_t::case_load || c < bytecode::TYPE_COUNT), "registers inside the frame and a type (008/02 S15)");
+                    PYCO_SCRIPT_ASSERT(registers[F == format_t::case_make ? a : b] != 0, "a reference an enum's address (008/02 S15)");
+                    PYCO_SCRIPT_ASSERT(F != format_t::case_at || (pc[1] >> 8) < bytecode::record_count(net.program), "a payload's record of the program's (008/02 S15)");
+                    PYCO_SCRIPT_ASSERT(F != format_t::case_make || bytecode::is_canonical(static_cast<bytecode::type_t>(c & 0xF), registers[b]), "a stored register canonical for its type (08 R1's 9)");
+                }
                 else if constexpr (F == format_t::frame_release)
                 {
                     PYCO_SCRIPT_ASSERT(pc[1] < net.memory_size && (pc[0] >> 8) < bytecode::record_count(net.program), "a slot inside its memory and a record (07-8)");
@@ -7141,6 +7151,65 @@ namespace pyco_script
         }                                                                                                                                            \
         pc += _WORDS<format_t::memory_case, page_t::page>;                                                                                           \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                       \
+    }
+// A case whose payload has no slot (plans/008-speed 02 S15). What a row needs of the enum's layout stands in its words,
+// so no table of the program's is read on the way: the case, where the enum lies in its record, and where the payload
+// or its field does in the enum. A tag that is another case's gives what `unpack_case` leaves, zeros, for a reference
+// the library's own, which nothing writes, since the verifier holds such a reference to reading.
+#define PYCO_SCRIPT_VM_BODY_case_load(format, page, result, operands, evaluation, kind, other)                                          \
+    {                                                                                                                                   \
+        _check<format_t::case_load, page_t::page, type_class_t::none>(net, pc, registers);                                              \
+        const bytecode::case_load_t loads = bytecode::case_load_of(pc[1]);                                                              \
+        const uint8_t *place = reinterpret_cast<const uint8_t *>(registers[_b(word)]) + loads.place;                                    \
+        uint32_t tag = 0;                                                                                                               \
+        memcpy(&tag, place, sizeof(tag));                                                                                               \
+        registers[_a(word)] = tag == loads.which ? _load_field(place + loads.field, _c<format_t::case_load, page_t::page>(word, pc)) : 0; \
+        pc += _WORDS<format_t::case_load, page_t::page>;                                                                                \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                          \
+    }
+#define PYCO_SCRIPT_VM_BODY_case_at(format, page, result, operands, evaluation, kind, other)                       \
+    {                                                                                                              \
+        _check<format_t::case_at, page_t::page, type_class_t::none>(net, pc, registers);                           \
+        const uint8_t *place = reinterpret_cast<const uint8_t *>(registers[_b(word)]);                             \
+        uint32_t tag = 0;                                                                                          \
+        memcpy(&tag, place, sizeof(tag));                                                                          \
+        const uint8_t *payload = tag == (pc[1] & 0xFF) ? place + _c<format_t::case_at, page_t::page>(word, pc) : _NOTHING; \
+        registers[_a(word)] = reinterpret_cast<uintptr_t>(payload);                                                \
+        pc += _WORDS<format_t::case_at, page_t::page>;                                                             \
+        PYCO_SCRIPT_VM_NEXT();                                                                                     \
+    }
+#define PYCO_SCRIPT_VM_BODY_case_make(format, page, result, operands, evaluation, kind, other)                              \
+    {                                                                                                                       \
+        _check<format_t::case_make, page_t::page, type_class_t::none>(net, pc, registers);                                  \
+        const uint32_t layout = _c<format_t::case_make, page_t::page>(word, pc);                                            \
+        uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                     \
+        uint32_t size = pc[1] >> 8;                                                                                         \
+        if ((layout & bytecode::CASE_MAKE_COUNTS) != 0)                                                                     \
+        {                                                                                                                   \
+            const uint32_t enumeration = size;                                                                              \
+            size = static_cast<uint32_t>(bytecode::record_layout(context->program, enumeration).size);                      \
+            PYCO_SCRIPT_VM_CHARGE(steps_of(size, CHARGES.byte))                                                             \
+            _count_record(context, enumeration, to, _counting_t::release);                                                  \
+        }                                                                                                                   \
+        else                                                                                                                \
+        {                                                                                                                   \
+            PYCO_SCRIPT_VM_CHARGE(steps_of(size, CHARGES.byte))                                                             \
+        }                                                                                                                   \
+        memset(to, 0, size);                                                                                                \
+        const uint32_t payload = (layout >> 4 & 7) * 4;                                                                     \
+        const uint8_t type = static_cast<uint8_t>(layout & 0xF);                                                            \
+        if (payload == 0)                                                                                                   \
+        {                                                                                                                   \
+            to[bytecode::scalar_size(static_cast<bytecode::type_t>(type))] = 1; /* an optional's presence, after its value */ \
+        }                                                                                                                   \
+        else                                                                                                                \
+        {                                                                                                                   \
+            const uint32_t which = pc[1] & 0xFF;                                                                            \
+            memcpy(to, &which, sizeof(which));                                                                              \
+        }                                                                                                                   \
+        _store_field(to + payload, type, registers[_b(word)]);                                                              \
+        pc += _WORDS<format_t::case_make, page_t::page>;                                                                    \
+        PYCO_SCRIPT_VM_NEXT();                                                                                              \
     }
 // The vector rows (AQ285): run out of line from the first, `pc` past the last, or on the one that trapped, its trap in
 // the context (AQ301). The trap they leave is read as this run's: none may stand before it (AQ302), as `run` clears it

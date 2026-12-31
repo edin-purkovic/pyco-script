@@ -80,6 +80,9 @@ namespace pyco_script
             // type, which only a load or a store through it at 0 reads.
             bool scalar_element;
             uint32_t scalar;
+            // A case's payload in its enum (008/02 S15): `index` the case, and `word` the enum's tag at the binding,
+            // which it has at every use.
+            bool payload;
         };
 
         // A span (005/07 R23, R27, R28), the oracle's own: a view of its source's elements, kept by its source's
@@ -228,6 +231,7 @@ namespace pyco_script
             core::array_t<_taken_t> taken;                  // the call at hand's arguments' bytes (06 R43.3)
             // 1: an element's, a block's or a program constant's place, written whenever it is reached.
             uint8_t always_written;
+            alignas(bytecode::PLACE_ALIGNMENT) uint8_t nothing[bytecode::NOTHING_BYTES]; // another case's payload
             core::array_t<uint8_t> areas;
             core::array_t<_area_t> area_list;
             core::array_t<_field_t> fields;
@@ -458,6 +462,9 @@ namespace pyco_script
                 return static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c) <= frame_size && instruction.d < frame_size && instruction.b >= 1;
             case format_t::interface_make:
             case format_t::interface_make_scalar:
+            case format_t::case_load:
+            case format_t::case_at:
+            case format_t::case_make:
                 return instruction.a < frame_size && instruction.b < frame_size;
             case format_t::return_values:
                 return static_cast<uint32_t>(instruction.a) + instruction.b <= frame_size;
@@ -566,7 +573,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::frame_release || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures ||
                    format == format_t::interface_make || format == format_t::interface_make_scalar; // their own checks hold their references (006/02)
         }
@@ -1157,6 +1164,53 @@ namespace pyco_script
             uint32_t scalar;
         };
 
+        // The enum whose tag lies at `offset` in a struct of `record`, or UINT32_MAX: down through the structs, the
+        // fixed arrays and the optionals' values that hold the four bytes.
+        static uint32_t _enumeration_at(const _machine_t *machine, uint32_t record, uint64_t offset)
+        {
+            for (uint32_t level = 0; level <= bytecode::RECORD_DEPTH_MAXIMUM; level++)
+            {
+                if (_is_enumeration(machine, record))
+                {
+                    return offset == 0 ? record : UINT32_MAX;
+                }
+                const bytecode::record_t row = bytecode::record(machine->program, record);
+                if (!bytecode::record_holds_fields(bytecode::record_shape(row.kind)))
+                {
+                    return UINT32_MAX;
+                }
+                uint32_t held = UINT32_MAX;
+                if (row.kind == bytecode::record_kind_t::fixed)
+                {
+                    const uint64_t stride = _stride_of(machine, row.fields.data[0]);
+                    held = offset < stride * row.length ? row.fields.data[0] : UINT32_MAX;
+                    offset = stride == 0 ? offset : offset % stride;
+                }
+                for (uint32_t field = 0; field < row.fields.count && held == UINT32_MAX && row.kind != bytecode::record_kind_t::fixed; field++)
+                {
+                    const uint64_t at = machine->offsets.data[machine->field_first.data[record] + field];
+                    if (row.fields.data[field] >= bytecode::RECORD_BASE && offset >= at && offset < at + _record_size(machine, row.fields.data[field] - bytecode::RECORD_BASE))
+                    {
+                        held = row.fields.data[field];
+                        offset -= at;
+                    }
+                }
+                if (held == UINT32_MAX || held < bytecode::RECORD_BASE)
+                {
+                    return UINT32_MAX;
+                }
+                record = held - bytecode::RECORD_BASE;
+            }
+            return UINT32_MAX;
+        }
+
+        // The payload's record of an enum's case, or UINT32_MAX where it has none.
+        static uint32_t _payload_of(const _machine_t *machine, uint32_t enumeration, uint32_t which)
+        {
+            const core::view_t<const uint32_t> cases = bytecode::record(machine->program, enumeration).fields;
+            return which < cases.count && cases.data[which] >= bytecode::RECORD_BASE ? cases.data[which] - bytecode::RECORD_BASE : UINT32_MAX;
+        }
+
         // The struct constants' places laid out, none filled (R41, 006/05 R16): the constants of no reference side by
         // side, each at a multiple of 8, so together at most the block's own constants and their gaps.
         static bool _lay_places(_machine_t *machine)
@@ -1225,6 +1279,19 @@ namespace pyco_script
                         return false;
                     }
                     *referred = {.bytes = base.bytes, .record = element.record, .written = &machine->always_written, .field = false};
+                    return true;
+                }
+                if (element.payload)
+                {
+                    // Nothing written over the enum since: its tag is the binding's.
+                    uint32_t tag = 0;
+                    memcpy(&tag, base.bytes, sizeof(tag));
+                    if (*base.written == 0 || !_is_enumeration(machine, base.record) || tag != element.word)
+                    {
+                        return false;
+                    }
+                    uint8_t *bytes = element.word == element.index ? base.bytes + machine->offsets.data[machine->field_first.data[base.record] + element.index] : machine->nothing;
+                    *referred = {.bytes = bytes, .record = element.record, .written = &machine->always_written, .field = false};
                     return true;
                 }
                 if (element.map)
@@ -7500,6 +7567,7 @@ namespace pyco_script
                                   .span_consumed = {.allocator = allocator},
                                   .taken = {.allocator = allocator},
                                   .always_written = 1,
+                                  .nothing = {},
                                   .areas = {.allocator = allocator},
                                   .area_list = {.allocator = allocator},
                                   .fields = {.allocator = allocator},
@@ -8838,6 +8906,121 @@ namespace pyco_script
                     *target.written = 1;
                     break;
                 }
+                case format_t::case_load:
+                {
+                    // A scalar of a case's payload where its enum stands in b's record (008/02 S15), or zero where the
+                    // tag is another case's.
+                    const uint32_t type = instruction.c;
+                    const uint32_t which = instruction.word & 0xFF;
+                    const uint32_t place = (instruction.word >> 8 & 0xFFF) * 4;
+                    const uint32_t field = instruction.word >> 20;
+                    _referred_t referred = {};
+                    if (!_assumed(&machine, assumption_t::operands, type < bytecode::TYPE_COUNT) ||
+                        !_assumed(&machine, assumption_t::memory, _is_reference(shadows[instruction.b]) && _resolve(&machine, registers[instruction.b], &referred) && !referred.scalar_element && *referred.written != 0))
+                    {
+                        break;
+                    }
+                    const uint32_t enumeration = _enumeration_at(&machine, referred.record, place);
+                    const uint32_t payload = enumeration != UINT32_MAX ? _payload_of(&machine, enumeration, which) : UINT32_MAX;
+                    const uint64_t begins = payload != UINT32_MAX ? machine.offsets.data[machine.field_first.data[enumeration] + which] : 0;
+                    if (!_assumed(&machine, assumption_t::memory, payload != UINT32_MAX && field >= begins && _field_at(&machine, payload, field - begins, type, false)))
+                    {
+                        break;
+                    }
+                    const bool holds = _field_bits(referred.bytes + place, static_cast<uint32_t>(bytecode::type_t::uint32)) == which;
+                    registers[instruction.a] = holds ? _field_bits(referred.bytes + place + field, type) : 0;
+                    if (!_assumed(&machine, assumption_t::memory, bytecode::is_canonical(static_cast<bytecode::type_t>(type), registers[instruction.a])))
+                    {
+                        break;
+                    }
+                    shadows[instruction.a] = _shadow_of(bytecode::type_set(static_cast<bytecode::type_t>(type)));
+                    break;
+                }
+                case format_t::case_at:
+                {
+                    // A case's payload where its enum stands, for reading, for as long as the enum has the tag it has.
+                    const uint32_t payload = bytecode::record_of(instruction);
+                    const uint32_t which = instruction.word & 0xFF;
+                    _referred_t base = {};
+                    if (!_assumed(&machine, assumption_t::memory, _is_reference(shadows[instruction.b]) && _resolve(&machine, registers[instruction.b], &base) && *base.written != 0 && _is_enumeration(&machine, base.record)) ||
+                        !_assumed(&machine, assumption_t::memory,
+                                  _payload_of(&machine, base.record, which) == payload && instruction.c == machine.offsets.data[machine.field_first.data[base.record] + which] && _record_size(&machine, payload) <= bytecode::NOTHING_BYTES))
+                    {
+                        break;
+                    }
+                    const uint64_t tag = _field_bits(base.bytes, static_cast<uint32_t>(bytecode::type_t::uint32));
+                    const _element_t made = {.base = registers[instruction.b], .index = which, .record = payload, .word = tag, .payload = true};
+                    const uint64_t key = (made.base ^ static_cast<uint64_t>(which) << 40 ^ tag << 20) * 0x9E3779B97F4A7C15ull;
+                    const uint32_t *existing = core::find(&machine.element_index, key);
+                    uint32_t made_at = UINT32_MAX;
+                    if (existing != nullptr)
+                    {
+                        const _element_t &earlier = machine.elements.data[*existing];
+                        made_at = earlier.base == made.base && earlier.payload && earlier.index == made.index && earlier.word == made.word ? *existing : UINT32_MAX;
+                    }
+                    if (made_at == UINT32_MAX)
+                    {
+                        made_at = machine.elements.count;
+                        if (!core::push(&machine.elements, made) || !core::insert(&machine.element_index, key, made_at))
+                        {
+                            ran = ran_t::refused;
+                            break;
+                        }
+                    }
+                    registers[instruction.a] = uint64_t(_ELEMENT_SERIAL) << 32 | made_at;
+                    shadows[instruction.a] = _READ_ONLY;
+                    break;
+                }
+                case format_t::case_make:
+                {
+                    // An enum made of a case and its one scalar, whole: what stood there let go of, every other byte
+                    // zero.
+                    const uint32_t which = instruction.word & 0xFF;
+                    _referred_t target = {};
+                    if (!_assumed(&machine, assumption_t::memory, shadows[instruction.a] == _MUTABLE && _resolve(&machine, registers[instruction.a], &target) && (_is_enumeration(&machine, target.record) || _is_optional(&machine, target.record))) ||
+                        !_assumed(&machine, assumption_t::memory, !target.field || *target.written != 0))
+                    {
+                        break;
+                    }
+                    // An optional's `some` is its value and, right after it, its presence.
+                    const bool some = _is_optional(&machine, target.record);
+                    const uint32_t payload = !some ? _payload_of(&machine, target.record, which) : which == bytecode::OPTIONAL_SOME ? _payload_of(&machine, target.record, 0) : UINT32_MAX;
+                    const core::view_t<const uint32_t> held = payload != UINT32_MAX ? bytecode::record(program, payload).fields : core::view_t<const uint32_t>{};
+                    if (!_assumed(&machine, assumption_t::memory, held.count == 1 && held.data[0] < bytecode::TYPE_COUNT))
+                    {
+                        break;
+                    }
+                    const uint32_t type = held.data[0];
+                    const uint64_t begins = some ? 0 : machine.offsets.data[machine.field_first.data[target.record] + which];
+                    const uint64_t size = _record_size(&machine, target.record);
+                    const bool counts = machine.counted.data[target.record] != 0;
+                    if (!_assumed(&machine, assumption_t::operands, instruction.c == (type | begins / 4 << 4 | (counts ? 0x80u : 0u)) && instruction.word >> 8 == (counts ? target.record : size)) ||
+                        !_assumed(&machine, assumption_t::types, _is_set(shadows[instruction.b]) && bytecode::set_within(_set_of(shadows[instruction.b]), static_cast<bytecode::type_t>(type))))
+                    {
+                        break;
+                    }
+                    if (!_pay(&machine, unpaid_class_t::copied, size) || !_pay(&machine, unpaid_class_t::counted, machine.counted_bytes.data[target.record]))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
+                    if (!_count(&machine, target.record, target.bytes, _counting_t::release))
+                    {
+                        break;
+                    }
+                    memset(target.bytes, 0, static_cast<size_t>(size));
+                    if (some)
+                    {
+                        target.bytes[_presence_of(&machine, target.record)] = 1;
+                    }
+                    else
+                    {
+                        memcpy(target.bytes, &which, sizeof(which));
+                    }
+                    memcpy(target.bytes + begins, &registers[instruction.b], bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size);
+                    *target.written = 1;
+                    break;
+                }
                 case format_t::memory_field:
                 {
                     // A field's reference: the shallowest record field of b's record at the offset, mutable as b is
@@ -9135,6 +9318,8 @@ namespace pyco_script
             case format_t::constant_address:
             case format_t::element_at: // the bounds, then `_unique`, an allocation (06-3)
             case format_t::optional_at: // one presence byte
+            case format_t::case_load:   // a tag and a scalar
+            case format_t::case_at:
             case format_t::trap_message: // once a run, at its end
                 return unpaid_t::constant;
             case format_t::step:
@@ -9170,6 +9355,7 @@ namespace pyco_script
             case format_t::memory_compare:
                 return unpaid_t::compare;
             case format_t::memory_case:
+            case format_t::case_make: // its enum's bytes
                 return unpaid_t::payload;
             case format_t::string_compare:
                 return unpaid_t::text;

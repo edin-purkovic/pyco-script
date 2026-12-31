@@ -172,7 +172,7 @@ namespace pyco_script
         bool has_effect(opcode_t opcode)
         {
             const operation_info_t &info = operation_info(opcode);
-            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move || info.form == form_t::text || info.form == form_t::find || info.form == form_t::trim ||
+            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::make_case_of || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move || info.form == form_t::text || info.form == form_t::find || info.form == form_t::trim ||
                    info.form == form_t::array_store || info.form == form_t::array_push || info.form == form_t::array_pop || info.form == form_t::array_slice || info.form == form_t::array_record_load ||
                    info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split || info.form == form_t::fixed_store ||
                    info.form == form_t::fixed_record_load || info.form == form_t::fixed_record_store || info.form == form_t::fixed_fill || info.form == form_t::fixed_record_fill ||
@@ -184,6 +184,30 @@ namespace pyco_script
                    // An interface value's make writes its slot and may refuse its block; a member call calls (006/02
                    // R12).
                    info.form == form_t::interface_make || info.form == form_t::member_call;
+        }
+
+        type_t scalar_payload(const program_t *program, type_t type, uint64_t which)
+        {
+            if (!is_structure(type))
+            {
+                return TYPE_NONE;
+            }
+            const structure_t &made = structure(program, type);
+            type_t payload = TYPE_NONE;
+            if (made.kind == structure_kind_t::optional)
+            {
+                payload = which == OPTIONAL_SOME ? optional_payload(type) : TYPE_NONE;
+            }
+            else if (made.kind == structure_kind_t::enumeration)
+            {
+                payload = which < CASES_IN_PLACE && which + 1 < made.field_count ? program->fields.data[made.first_field + 1 + which] : TYPE_NONE;
+            }
+            if (!is_structure(payload) || structure(program, payload).field_count != 1)
+            {
+                return TYPE_NONE;
+            }
+            const type_t field = program->fields.data[structure(program, payload).first_field];
+            return is_scalar(field) ? field : TYPE_NONE;
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then

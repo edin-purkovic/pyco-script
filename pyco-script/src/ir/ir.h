@@ -166,6 +166,8 @@ namespace pyco_script
                            // too, as bytecode's row names the case by it (005/03 R9, C6); the immediate is the case
             unpack_case,   // an access to a payload slot, written whole, then one to an enum slot; the immediate is the
                            // case, whose payload it copies when the tag is that case, and zeros otherwise
+            make_case_of,  // an access to an enum slot or an optional's, written whole, and one operand, the one scalar
+                           // that the case's payload is; the immediate is the case (plans/008-speed 02 S15)
             append,        // two accesses to strings: the destination, appended to, then the piece (005/05)
             join,          // three accesses to strings: the destination, written whole, then the two joined
             measure,       // one access to a string; its length, an int32 (`int`), which R1's bound keeps below 2^31
@@ -216,7 +218,8 @@ namespace pyco_script
                                 // index and its end, of one 64-bit integer type (AQ184)
             // An element by reference (plans/005-data 06 R4, R43): an access to an element slot, bound to the element,
             // then one to the array or fixed array that holds it; an index of any integer type; the immediate 1 when it
-            // is bound for writing, which makes a dynamic array its own first, after the bounds.
+            // is bound for writing, which makes a dynamic array its own first, after the bounds. Or a case's payload,
+            // its container the enum, with no index, the immediate its case (`case_reference`, plans/008-speed 02 S16).
             element_reference,
             // Maps (005/07 R1): each map access a map slot's; a key or a value an operand when it is a scalar and a
             // slot of its type when it is a record (as an array's element is in `array_call`).
@@ -406,6 +409,12 @@ namespace pyco_script
             selection,    // an `if` chain, a ternary, an `&&` or `||` chain or an `assert`
             loop,
         };
+
+        // What a payload read in its enum's place may be (plans/008-speed 02 S16), which its row in bytecode holds: a
+        // case numbered below the first, and a payload no larger than the second, the zeros that stand for another
+        // case's. Any other is unpacked.
+        constexpr uint32_t CASES_IN_PLACE = 256;
+        constexpr uint64_t PAYLOAD_IN_PLACE = 256;
 
         // The exits a region records, which the merge-block model has no form for (R2), each a capability (R8).
         constexpr uint32_t REGION_EXIT_RETURN = 1u << 0; // a `return` inside it
@@ -1203,6 +1212,17 @@ namespace pyco_script
         // each table, struct constant, equality mark and leaf past its count, each run starting where the standing
         // ones end. From counts of zero it is `verify_program`.
         [[nodiscard]] verified_t verify_grown(const program_t *program, const grown_t &before, core::string_builder_t *message);
+
+        // Whether a row binds an element for writing: an `element_reference` by its immediate, a `case_reference`
+        // never.
+        inline bool binds_writable(const instruction_t &row)
+        {
+            return row.opcode == opcode_t::element_reference && row.immediate != 0;
+        }
+
+        // The one scalar that a case's payload is, or an optional's value, which `make_case_of` makes the whole of: its
+        // type, or TYPE_NONE for a payload of any other shape, or of a case that the row has no room for.
+        type_t scalar_payload(const program_t *program, type_t type, uint64_t which);
 
         // How an instruction's access touches its place, for an element's pin (005/06 R43). `copies` is the class the
         // bytecode's `retained_of` must give the row the form selects (AQ214), which a case holds by walking compiled

@@ -393,6 +393,9 @@ namespace pyco_script
             case format_t::address_of:
             case format_t::frame_release:
             case format_t::memory_field:
+            case format_t::case_load:
+            case format_t::case_at:   // a reference made, for reading, as an element's
+            case format_t::case_make: // from a scalar's register, no place at all
             case format_t::constant_address:
             case format_t::element_at: // a reference made, its binding the `writes` table's
             case format_t::optional_at:
@@ -777,9 +780,12 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.a;
                 break;
             case format_t::through_load:
+            case format_t::case_load:
+            case format_t::case_at:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 break;
+            case format_t::case_make:
             case format_t::through_store:
             case format_t::memory_copy:
             case format_t::memory_case:

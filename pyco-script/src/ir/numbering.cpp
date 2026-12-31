@@ -380,7 +380,7 @@ namespace pyco_script
             const instruction_t &row = pass->function->instructions.data[instruction];
             const uint32_t slot = pass->function->accesses.data[row.first_access].slot;
             const uint32_t container = row.first_access + 1;
-            const bool writing = row.immediate != 0;
+            const bool writing = binds_writable(row);
             const bool own = pass->own.data[_place(pass, container).slot] != 0;
             _fact_t fact = _fact_of(pass, row, container, slot);
             _fact_t *held = _known_as(pass, known, fact);
@@ -778,7 +778,10 @@ namespace pyco_script
             for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
             {
                 const instruction_t &row = function->instructions.data[instruction];
-                rewrite->writes.data[instruction] = row.opcode == opcode_t::element_reference && function->accesses.data[row.first_access + 1].index_count == 0 && pass.bound_writing.data[function->accesses.data[row.first_access + 1].slot] != 0 ? 1 : 0;
+                if (row.opcode == opcode_t::element_reference && function->accesses.data[row.first_access + 1].index_count == 0 && pass.bound_writing.data[function->accesses.data[row.first_access + 1].slot] != 0)
+                {
+                    rewrite->turned.data[instruction].immediate = 1;
+                }
             }
             _destroy(&pass);
             return kept;

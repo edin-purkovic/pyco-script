@@ -4017,6 +4017,28 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
                 break;
+            case format_t::case_load:
+                if (instruction.c >= TYPE_COUNT)
+                {
+                    return _rejected(verifier, rule_t::load_type, index, at);
+                }
+                break;
+            case format_t::case_at:
+            {
+                // A payload's record and its case, as its enum lists them, where it lies there, and no larger than the
+                // zeros that stand for another case's (plans/008-speed 02 S15).
+                const uint32_t payload = record_of(instruction);
+                const uint32_t enumeration = payload < verifier->record_count ? verifier->payload_enumerations.data[payload] : NO_RECORD;
+                const uint32_t which = instruction.word & 0xFF;
+                if (enumeration == NO_RECORD || _is_optional(verifier, enumeration) || which >= _fields_of(verifier, enumeration).count || _fields_of(verifier, enumeration).data[which] != RECORD_BASE + payload ||
+                    instruction.c != _offset_of(verifier, enumeration, which) || verifier->layouts.data[payload].size > NOTHING_BYTES)
+                {
+                    return _rejected(verifier, rule_t::record_index, index, at);
+                }
+                break;
+            }
+            case format_t::case_make:
+                break; // by its enum's record, which its reference gives (`_check_memory_reads`)
             case format_t::memory_constant:
                 if (instruction.word >= verifier->memory_constant_count)
                 {
@@ -4704,6 +4726,8 @@ namespace pyco_script
             case format_t::constant_address:
             case format_t::element_at:
             case format_t::optional_at:
+            case format_t::case_load:
+            case format_t::case_at:
             case format_t::memory_compare:
             case format_t::memory_field:
             case format_t::string_compare:
@@ -4748,6 +4772,7 @@ namespace pyco_script
             case format_t::memory_constant:
             case format_t::memory_zero:
             case format_t::memory_case:
+            case format_t::case_make:
             case format_t::string_pair:
             case format_t::string_join:
             case format_t::string_slice:
@@ -4795,11 +4820,11 @@ namespace pyco_script
             const opcode_info_t &info = opcode_info(instruction.opcode);
             type_t type = type_t::boolean;
             // A load's type is its own, and an address its slot's (plans/005-data 01 R17): none joins its reads.
-            if (info.format == format_t::memory_field || info.format == format_t::element_at || info.format == format_t::optional_at)
+            if (info.format == format_t::memory_field || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::case_at)
             {
                 return 1; // its reference's, whose target it reaches (R22a), or whose element or value it names (06 R4)
             }
-            if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
+            if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load || info.format == format_t::case_load ||
                 info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at ||
                 info.format == format_t::array_call || info.format == format_t::fixed_method || info.format == format_t::map_at || info.format == format_t::map_method ||
                 info.format == format_t::integer_division || is_narrow(info.format) || _one_type(info.result, &type))
@@ -4822,10 +4847,10 @@ namespace pyco_script
         {
             const opcode_info_t &info = opcode_info(instruction.opcode);
             type_t type = type_t::boolean;
-            if (info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load)
+            if (info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load || info.format == format_t::case_load)
             {
                 // The type a load names: `b`, or a load through a reference's `c` (plans/005-data 01 R17).
-                uint8_t named = info.format == format_t::through_load ? instruction.c : instruction.b;
+                uint8_t named = info.format == format_t::through_load || info.format == format_t::case_load ? instruction.c : instruction.b;
                 if (named >= TYPE_COUNT)
                 {
                     return false;
@@ -4833,7 +4858,7 @@ namespace pyco_script
                 *result = type_set(static_cast<type_t>(named));
                 return true;
             }
-            if (info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::optional_at)
+            if (info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::case_at)
             {
                 return false; // a reference, which is no set: the dataflow gives its state
             }
@@ -5256,6 +5281,54 @@ namespace pyco_script
             return _intern_target(verifier, index, _ELEMENT_TARGET | node, _ELEMENT_TARGET | (outer ? _OUTER_WRITABLE : 0) | target, element_record, 0, full);
         }
 
+        // A payload's target (plans/008-speed 02 S15): an element's, of the enum's place as a container of its one
+        // case, so whatever holds an array while an element of it is bound holds the enum. The place that it stands in
+        // is told by the payload's record, since two cases of one enum are two records at one offset.
+        static uint32_t _payload_target(_verifier_t *verifier, uint32_t index, _state_t base, uint32_t payload, bool *full)
+        {
+            const _function_record_t &record = verifier->records[index];
+            *full = false;
+            const uint32_t target = _target_of(base);
+            const bool slot = target < record.slots_count;
+            const uint32_t root = slot ? target : verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count)];
+            const uint32_t node = _place_node(verifier, root, slot ? 0 : _target_offset(verifier, record, base), payload, true);
+            if (node == UINT32_MAX)
+            {
+                return UINT32_MAX;
+            }
+            const bool outer = _is_reached_writable(verifier, record, base) && _chain_next(verifier, record, target) != UINT32_MAX;
+            return _intern_target(verifier, index, _ELEMENT_TARGET | node, _ELEMENT_TARGET | (outer ? _OUTER_WRITABLE : 0) | target, payload, 0, full);
+        }
+
+        // The enum that lies at `offset` in `record`, at any depth, as `_field_at` finds a scalar; UINT32_MAX for none.
+        static uint32_t _enumeration_at(const _verifier_t *verifier, uint32_t record, uint64_t offset)
+        {
+            for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM && record != UINT32_MAX && !(offset == 0 && _is_enumeration(verifier, record)); level++)
+            {
+                bool within = false;
+                record = _field_record(verifier, record, offset, &within);
+                offset = 0;
+            }
+            return record != UINT32_MAX && offset == 0 && _is_enumeration(verifier, record) ? record : UINT32_MAX;
+        }
+
+        // The payload of an enum's case, a struct's record, or UINT32_MAX where the enum has no such case or it none.
+        static uint32_t _payload_of(const _verifier_t *verifier, uint32_t enumeration, uint32_t which)
+        {
+            core::view_t<const uint32_t> cases = _fields_of(verifier, enumeration);
+            return which < cases.count && cases.data[which] >= RECORD_BASE ? cases.data[which] - RECORD_BASE : UINT32_MAX;
+        }
+
+        // The type of the one scalar that a case's payload is, or an optional's value, which `make_case_of` makes, or
+        // TYPE_COUNT for no such case.
+        static uint32_t _scalar_payload(const _verifier_t *verifier, uint32_t enumeration, uint32_t which)
+        {
+            const uint32_t payload = _is_enumeration(verifier, enumeration)                                  ? _payload_of(verifier, enumeration, which)
+                                     : _is_optional(verifier, enumeration) && which == OPTIONAL_SOME ? _payload_of(verifier, enumeration, 0)
+                                                                                                     : UINT32_MAX;
+            return payload != UINT32_MAX && _fields_of(verifier, payload).count == 1 && _fields_of(verifier, payload).data[0] < TYPE_COUNT ? _fields_of(verifier, payload).data[0] : TYPE_COUNT;
+        }
+
         static bool _is_constant_target(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
         {
             return _is_reference(state) && _target_slot(verifier, record, state) == _CONSTANT_SLOT;
@@ -5311,6 +5384,16 @@ namespace pyco_script
                 uint32_t value = record_of(instruction) < verifier->record_count ? _optional_value_record(verifier, record_of(instruction)) : UINT32_MAX;
                 uint32_t target = count == 1 && _is_reference(states[0]) && value != UINT32_MAX ? _element_target(verifier, index, states[0], true, value, &full) : UINT32_MAX;
                 return target == UINT32_MAX ? _UNSET : _reference(target, _is_mutable(states[0]));
+            }
+            // A case's payload in its enum's place (plans/008-speed 02 S15): for reading alone.
+            if (opcode_info(instruction.opcode).format == format_t::case_at)
+            {
+                bool full = false;
+                const uint32_t payload = record_of(instruction);
+                const uint32_t enumeration = payload < verifier->record_count ? verifier->payload_enumerations.data[payload] : NO_RECORD;
+                const bool held = count == 1 && _is_reference(states[0]) && enumeration != NO_RECORD && _target_record(verifier, verifier->records[index], states[0]) == enumeration;
+                const uint32_t target = held ? _payload_target(verifier, index, states[0], payload, &full) : UINT32_MAX;
+                return target == UINT32_MAX ? _UNSET : _reference(target, false);
             }
             // A program constant read in place (R41): a read-only reference to its target; a constant the row may not
             // name writes nothing a read can rely on, and `constant_place` rejects it at the instruction.
@@ -5910,7 +5993,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make || format == format_t::element_at || format == format_t::optional_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
                    format == format_t::map_method || format == format_t::function_make || format == format_t::function_make_captures || format == format_t::interface_make ||
                    format == format_t::interface_make_scalar;
         }
@@ -6246,7 +6329,15 @@ namespace pyco_script
                 value_types[value_count++] = instruction.b;
                 break;
             case format_t::through_load:
+            case format_t::case_load:
+            case format_t::case_at:
                 references[reference_count++] = instruction.b;
+                break;
+            case format_t::case_make:
+                // Its payload's scalar, of the type that its enum's case has.
+                references[reference_count++] = instruction.a;
+                values[value_count] = instruction.b;
+                value_types[value_count++] = static_cast<uint8_t>(_is_reference(frame[instruction.a]) ? _scalar_payload(verifier, _target_record(verifier, record, frame[instruction.a]), instruction.word & 0xFF) : TYPE_COUNT);
                 break;
             case format_t::through_store:
                 references[reference_count++] = instruction.b;
@@ -6631,6 +6722,27 @@ namespace pyco_script
                     {
                         fits = _is_string(verifier, held);
                     }
+                    break;
+                }
+                case format_t::case_load:
+                {
+                    // The enum there, a payload of the case, and a field of it that the row's type is.
+                    const case_load_t loads = case_load_of(instruction.word);
+                    const uint32_t enumeration = _enumeration_at(verifier, held, loads.place);
+                    const uint32_t payload = enumeration != UINT32_MAX ? _payload_of(verifier, enumeration, loads.which) : UINT32_MAX;
+                    fits = payload != UINT32_MAX && loads.field >= _offset_of(verifier, enumeration, loads.which) && _field_at(verifier, payload, loads.field - _offset_of(verifier, enumeration, loads.which), instruction.c, false);
+                    break;
+                }
+                case format_t::case_at:
+                    fits = held == verifier->payload_enumerations.data[record_of(instruction)];
+                    break;
+                case format_t::case_make:
+                {
+                    const uint32_t which = instruction.word & 0xFF;
+                    const uint32_t scalar = _scalar_payload(verifier, held, which);
+                    const bool counts = scalar < TYPE_COUNT && verifier->counted.data[held] != 0;
+                    fits = scalar < TYPE_COUNT && instruction.c == case_make_layout(_is_optional(verifier, held) ? 0 : static_cast<uint32_t>(_offset_of(verifier, held, which)), static_cast<type_t>(scalar), counts) &&
+                           instruction.word >> 8 == (counts ? held : static_cast<uint32_t>(verifier->layouts.data[held].size));
                     break;
                 }
                 case format_t::through_load:
@@ -7603,6 +7715,8 @@ namespace pyco_script
                             break;
                         case format_t::through_load:
                         case format_t::through_store:
+                        case format_t::case_load:
+                        case format_t::case_at: // its payload's target is written as its enum is, as an element's
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             break;
                         case format_t::memory_copy:
@@ -7621,6 +7735,7 @@ namespace pyco_script
                             break;
                         case format_t::memory_zero:
                         case format_t::memory_constant:
+                        case format_t::case_make:
                             if (_is_field_target(record, frame[instruction.a]))
                             {
                                 reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
@@ -8214,6 +8329,10 @@ namespace pyco_script
                 if (_is_optional(verifier, holder))
                 {
                     return _optional_value_record(verifier, holder);
+                }
+                if (verifier->payload_enumerations.data[holder] != NO_RECORD)
+                {
+                    return holder; // a case's payload, in the place that its own record names (`_payload_target`)
                 }
                 uint32_t element = _fields_of(verifier, holder).data[_is_map(verifier, holder) ? 1 : 0];
                 return element >= RECORD_BASE ? element - RECORD_BASE : UINT32_MAX;
@@ -9107,7 +9226,7 @@ namespace pyco_script
                     bool element = opcode_info(instruction.opcode).format == format_t::element_at;
                     bool constant = element && _in_constant(verifier, verifier->records[index], frame[instruction.b]);
                     constants = constants || constant;
-                    elements = elements || (element && !constant) || instruction.opcode == opcode_t::optional_value_mutable || _is_span_row(instruction.opcode) || instruction.opcode == opcode_t::function_make ||
+                    elements = elements || (element && !constant) || instruction.opcode == opcode_t::optional_value_mutable || instruction.opcode == opcode_t::case_address || _is_span_row(instruction.opcode) || instruction.opcode == opcode_t::function_make ||
                                instruction.opcode == opcode_t::function_make_captures;
                     _walk(verifier, index, instruction, frame);
                 }

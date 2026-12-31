@@ -126,6 +126,9 @@ PYCO_SCRIPT_OPERATION(not_equal_structures, "not_equal_structures", compare, non
 // by case and then payload.
 PYCO_SCRIPT_OPERATION(make_case, "make_case", make_case, none, 0, none, apart)
 PYCO_SCRIPT_OPERATION(unpack_case, "unpack_case", unpack_case, none, 0, none, apart)
+// A case whose payload is one scalar, or an optional's `some` of one, made of it (plans/008-speed 02 S15): what a
+// zeroed payload's slot, a store and `make_case` leave, with no slot. Forwarding makes it, the builder never.
+PYCO_SCRIPT_OPERATION(make_case_of, "make_case_of", make_case_of, scalars, 0, none, apart)
 
 // A string's slot (005/05 R2): one counted leaf, read and written by these, by `copy`, `copy_constant` and `zero`
 // (whole, or as a record's field), and compared by bytes by `equal_structures` and these orderings, which for UTF-8 is
@@ -223,6 +226,11 @@ PYCO_SCRIPT_OPERATION(fixed_slice, "fixed_slice", fixed_slice, none, TRAP_INDEX_
 // `none_unwrapped` (plans/006-abstraction 05, AQ626). So while its value is bound nothing writes, copies or refers to
 // the optional, and its presence stands. A read needs no binding: it reads the value by its fields' path.
 PYCO_SCRIPT_OPERATION(element_reference, "element_reference", element_reference, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY | TRAP_NONE_UNWRAPPED, none, apart)
+// A case's payload read where its enum stands (plans/008-speed 02 S15, S16): an element slot of the payload's type
+// bound for reading in the enum, whose container the enum is, so nothing writes, moves or lets go of the enum until the
+// slot's last use, and nothing writes through the slot. Where the tag is another case's it reads zeros, as
+// `unpack_case` leaves them, so it may stand anywhere. Forwarding makes it of an `unpack_case`; the builder never.
+PYCO_SCRIPT_OPERATION(case_reference, "case_reference", element_reference, none, 0, none, apart)
 // A map's slot (005/07 R1, R2, R8): one counted leaf, read and written by these, by `copy`, `copy_constant`, `zero` and
 // `move`, and compared key by key by `equal_structures` (R9). A key or a value is an operand when its type is a scalar
 // and a slot of its type when it is a record; each access order below puts a destination written whole first, then the

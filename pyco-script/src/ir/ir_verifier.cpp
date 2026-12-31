@@ -690,6 +690,19 @@ namespace pyco_script
             const instruction_t &row = function->instructions.data[instruction];
             const access_t &bound = function->accesses.data[row.first_access];
             type_t array = _access_type(verifier, row, 1);
+            // A case's payload in its enum's place (plans/008-speed 02 S16), for reading, of a case and a size that the
+            // row in bytecode has room for.
+            if (row.opcode == opcode_t::case_reference)
+            {
+                bool inside = false;
+                const bool whole = bound.slot < function->slots.count && function->slots.data[bound.slot].kind == slot_kind_t::element && bound.index_count == 0 && row.operand_count == 0;
+                if (!whole || !_case_of(verifier, array, row.immediate, function->slots.data[bound.slot].type) || row.immediate >= CASES_IN_PLACE || structure(program, function->slots.data[bound.slot].type).bytes > PAYLOAD_IN_PLACE ||
+                    _enters_enumeration(verifier, row, 1, &inside))
+                {
+                    return _fail(verifier, row.block, instruction, "a payload's reference binds no element slot of a case of an enum, or one that is to be unpacked");
+                }
+                return true;
+            }
             bool dynamic = is_array(program, array);
             // An optional's value, for writing, with no index (006/05, AQ626).
             bool optional = is_optional(program, array);
@@ -1635,6 +1648,10 @@ namespace pyco_script
             case form_t::move:
                 access_count = 2;
                 break;
+            case form_t::make_case_of:
+                access_count = 1;
+                operand_count = 1;
+                break;
             case form_t::join:
             case form_t::find:
                 access_count = 3;
@@ -2084,6 +2101,18 @@ namespace pyco_script
                 if (!known || !whole || !same(_access_type(verifier, row, 1), payload))
                 {
                     return _fail(verifier, block, instruction, "it makes no case of an enum slot from that case's payload");
+                }
+                return true;
+            }
+            case form_t::make_case_of:
+            {
+                bool tag = false;
+                const type_t type = _access_type(verifier, row, 0);
+                const bool whole = !_enters_enumeration(verifier, row, 0, &tag) && !_enters_optional(verifier, row, 0);
+                const type_t scalar = is_structure(type) && type._value - TYPE_COUNT < verifier->program->structures.count ? scalar_payload(verifier->program, type, row.immediate) : TYPE_NONE;
+                if (!whole || same(scalar, TYPE_NONE) || !same(_type(function, operands[0]), scalar))
+                {
+                    return _fail(verifier, block, instruction, "it makes no case of an enum slot, or `some` of an optional's, from the one scalar that is its payload");
                 }
                 return true;
             }
@@ -2668,7 +2697,7 @@ namespace pyco_script
             form_t form = operation_info(held.opcode).form;
             const type_t *types = program->types.data;
             uint32_t first_whole = held.access_count;
-            if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
+            if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::make_case_of || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
                 form == form_t::find || form == form_t::trim || form == form_t::strings_call || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
                 form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
                 (form == form_t::array_call &&
@@ -2831,7 +2860,7 @@ namespace pyco_script
             switch (operation_info(row.opcode).form)
             {
             case form_t::element_reference:
-                return index == 0 ? touch_t::writes : row.immediate != 0 ? touch_t::binds_mutable : touch_t::binds;
+                return index == 0 ? touch_t::writes : binds_writable(row) ? touch_t::binds_mutable : touch_t::binds;
             case form_t::span_call:
                 // A span made for writing binds its source as an element's reference does, so its storage stays while
                 // the span lives (R23). One made for reading passes it by `&` to the call it is made for, so it isn't
@@ -2941,6 +2970,7 @@ namespace pyco_script
             case form_t::array_load:
             case form_t::fixed_load:
                 return touch_t::reads;
+            case form_t::make_case_of:
             case form_t::store:
             case form_t::copy_constant:
             case form_t::zero:
@@ -3148,7 +3178,7 @@ namespace pyco_script
                     continue;
                 }
                 pins.place.data[slot] = place;
-                pins.writable.data[slot] = static_cast<uint32_t>(row.immediate);
+                pins.writable.data[slot] = binds_writable(row) ? 1 : 0;
             }
             for (uint32_t slot = 0; slot < slots && kept; slot++)
             {

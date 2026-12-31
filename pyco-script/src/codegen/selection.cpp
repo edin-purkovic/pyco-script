@@ -306,7 +306,7 @@ namespace pyco_script
                 return selection;
             }
             if (info.form == ir::form_t::load || info.form == ir::form_t::store || info.form == ir::form_t::copy || info.form == ir::form_t::copy_constant || info.form == ir::form_t::zero || info.form == ir::form_t::compare ||
-                info.form == ir::form_t::make_case || info.form == ir::form_t::unpack_case || info.form == ir::form_t::append || info.form == ir::form_t::join || info.form == ir::form_t::measure ||
+                info.form == ir::form_t::make_case || info.form == ir::form_t::make_case_of || info.form == ir::form_t::unpack_case || info.form == ir::form_t::append || info.form == ir::form_t::join || info.form == ir::form_t::measure ||
                 info.form == ir::form_t::byte || info.form == ir::form_t::slice || info.form == ir::form_t::decode || info.form == ir::form_t::move || info.form == ir::form_t::text || info.form == ir::form_t::find || info.form == ir::form_t::trim || info.form == ir::form_t::strings_call ||
                 info.form == ir::form_t::array_measure || info.form == ir::form_t::array_load || info.form == ir::form_t::array_store || info.form == ir::form_t::array_push || info.form == ir::form_t::array_pop ||
                 info.form == ir::form_t::array_slice || info.form == ir::form_t::array_record_load || info.form == ir::form_t::array_record_store || info.form == ir::form_t::array_record_push ||

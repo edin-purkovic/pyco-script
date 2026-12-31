@@ -33,6 +33,7 @@ namespace pyco_script
             core::destroy(&state->releases);
             core::destroy(&state->slot_constant);
             core::destroy(&state->constant_writer);
+            core::destroy(&state->slot_case);
             core::destroy(&state->feeds);
             core::destroy(&state->region_last);
             core::destroy(&state->outermost_loop);
@@ -174,6 +175,7 @@ namespace pyco_script
                     .quiet_words = {.allocator = allocator},
                     .slot_constant = {.allocator = allocator},
                     .constant_writer = {.allocator = allocator},
+                    .slot_case = {.allocator = allocator},
                     .feeds = {.allocator = allocator},
                     .region_last = {.allocator = allocator},
                     .outermost_loop = {.allocator = allocator},

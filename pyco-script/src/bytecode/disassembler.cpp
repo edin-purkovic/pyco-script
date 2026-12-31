@@ -539,6 +539,49 @@ namespace pyco_script
                 _register(disassembly, instruction.b);
                 _record_of(disassembly, instruction);
                 return;
+            case format_t::case_load:
+            {
+                // `load_case r1, int32 [r0 + 8], case 2, 4`: the enum's place, its case, and the field's place in it.
+                const case_load_t loads = case_load_of(instruction.word);
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _place(disassembly, true, instruction.c, instruction.b, loads.place);
+                _text(disassembly, core::text(", case "));
+                _unsigned(disassembly, loads.which);
+                _text(disassembly, core::text(" + "));
+                _unsigned(disassembly, loads.field);
+                return;
+            }
+            case format_t::case_at:
+                // `case_address r1, r0 + 4, case 2, record 9`: the payload's place in the enum, and its record.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(" + "));
+                _unsigned(disassembly, instruction.c);
+                _text(disassembly, core::text(", case "));
+                _unsigned(disassembly, instruction.word & 0xFF);
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::case_make:
+                // `make_case_of r1, r2, case 2, 8 bytes`, or its record where the enum counts anything.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", case "));
+                _unsigned(disassembly, instruction.word & 0xFF);
+                if ((instruction.c & CASE_MAKE_COUNTS) != 0)
+                {
+                    _record_of(disassembly, instruction);
+                    return;
+                }
+                _text(disassembly, core::text(", "));
+                _unsigned(disassembly, instruction.word >> 8);
+                _text(disassembly, core::text(" bytes"));
+                return;
             case format_t::memory_zero:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);

@@ -149,6 +149,16 @@ static instruction_t _sample(opcode_t opcode)
         instruction.b = 3;
         instruction.word = 0x7FFFFFF8; // an offset in b's record (R22a)
         break;
+    // An enum's payload where it lies (plans/008-speed 02 S15): `c` a type, a payload's offset or a layout, and the
+    // second word whole, its case the low byte.
+    case format_t::case_load:
+    case format_t::case_at:
+    case format_t::case_make:
+        instruction.a = 254;
+        instruction.b = 3;
+        instruction.c = 0x9A;
+        instruction.word = 0xFEDCBA98;
+        break;
     // A string's rows (plans/005-data 05): a third register the second word's low byte, a condition above it, and a
     // slice's offsets' registers and its `..=` bit.
     case format_t::string_pair:
@@ -438,6 +448,10 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, UINT32_MAX}; // c the second word's low byte, the record above it
     case format_t::memory_field:
         return {true, true, false, 2, UINT32_MAX};
+    case format_t::case_load:
+    case format_t::case_at:
+    case format_t::case_make:
+        return {true, true, true, 2, UINT32_MAX};
     case format_t::string_pair:
     case format_t::string_measure:
         return {true, true, false, 1, 0};
@@ -680,6 +694,10 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::equal_records, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
         {{.opcode = opcode_t::address_field, .a = 1, .b = 2, .c = 0, .d = 0, .word = 8}, "2", "1", -1},
         {{.opcode = opcode_t::make_case, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        // An enum's payload where it lies (008/02 S15): read into `a` through `b`, or made at `a` of `b`.
+        {{.opcode = opcode_t::load_case, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 20 | 1}, "2", "1", -1},
+        {{.opcode = opcode_t::case_address, .a = 1, .b = 2, .c = 4, .d = 0, .word = 3u << 8 | 1}, "2", "1", -1},
+        {{.opcode = opcode_t::make_case_of, .a = 1, .b = 2, .c = 0x13, .d = 0, .word = 8u << 8 | 1}, "12", "", -1},
         // A string's rows (plans/005-data 05): a condition is no register, and a slice's offsets are.
         {{.opcode = opcode_t::string_append, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "12", "", -1},
         {{.opcode = opcode_t::string_join, .a = 1, .b = 2, .c = 3, .d = 0, .word = 0}, "123", "", -1},

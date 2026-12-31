@@ -602,6 +602,8 @@ leaves: by reaching its end, by `break`, by `continue`, or by `return` and the f
 - A deferred block may not leave itself: `return`, `fail` and `try` ([08](08-optionals-and-results.md)), and a
   `break` or `continue` for a loop outside the deferred block, are errors in it (E0416). A loop entirely inside the
   deferred block may use them.
+- A deferred block may hold `defer` statements of its own. They run as it ends, and then control goes on where it was
+  going.
 - **Deferred blocks do not run when the program traps**: a trap stops the entry at once
   ([README](README.md#normative-terms)). Cancelling a coroutine runs them
   ([23](23-coroutines.md#cancellation)), so a deferred block can't wait or start a task: `await` and `async` in one are
@@ -638,6 +640,26 @@ main :: function() (int, int) {
     return result, exits
 }
 # expect: 0, 103
+```
+
+```pyco
+closed :: function(last int) int {
+    log := 0
+    for round in 0 ..< 3 {
+        defer {
+            log = log * 10 + 1
+            defer { log = log * 10 + 2 }
+        }
+        if round == last { break }
+        log = log * 10 + 3
+    }
+    return log
+}
+
+main :: function() (int, int) {
+    return closed(1), closed(3)
+}
+# expect: 31212, 312312312
 ```
 
 ```pyco

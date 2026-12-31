@@ -371,6 +371,22 @@ namespace pyco_script
             return offset;
         }
 
+        uint32_t _payload_offset(const _function_state_t *state, ir::type_t enumeration, uint32_t which)
+        {
+            return static_cast<uint32_t>(state->field_offsets.data[state->ir->structures.data[_structure_index(enumeration)].first_field + 1 + which]);
+        }
+
+        bytecode::case_load_t _case_load(const _function_state_t *state, uint32_t binding, const ir::access_t &loaded)
+        {
+            const ir::instruction_t &binds = state->function->instructions.data[binding];
+            const ir::access_t &held = state->function->accesses.data[binds.first_access + 1];
+            uint32_t leaf = 0;
+            const uint64_t field = _payload_offset(state, ir::access_type(state->ir, state->function, held, &leaf), binds.immediate) + _path_offset(state, loaded);
+            const uint64_t place = _path_offset(state, held);
+            const uint64_t past = UINT32_MAX - 3; // further than any row's word reaches
+            return {.which = binds.immediate, .place = static_cast<uint32_t>(place < past ? place : past), .field = static_cast<uint32_t>(field < past ? field : past)};
+        }
+
         bool _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached)
         {
             const ir::program_t *ir = state->ir;

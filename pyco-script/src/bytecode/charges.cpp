@@ -554,6 +554,11 @@ namespace pyco_script
             // it goes past is counted by that one's own stretch (008/01 L9).
             charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32)] = 1 + _fixed_row(opcode_t::branch_less_signed);
             charges.rows[static_cast<uint32_t>(opcode_t::round_less_int32_short)] = 1 + _fixed_row(opcode_t::branch_less_signed_short);
+            // A field of a case's payload, and the payload's address, are a load and a compare; a case made of a scalar
+            // is one made of its slot (008/02 S15).
+            charges.rows[static_cast<uint32_t>(opcode_t::load_case)] = 1 + _fixed_row(opcode_t::load_through);
+            charges.rows[static_cast<uint32_t>(opcode_t::case_address)] = 1 + _fixed_row(opcode_t::load_through);
+            charges.rows[static_cast<uint32_t>(opcode_t::make_case_of)] = _fixed_row(opcode_t::make_case);
             return charges;
         }
 
@@ -570,6 +575,7 @@ namespace pyco_script
             case opcode_t::release:
             case opcode_t::make_case:
             case opcode_t::unpack_case:
+            case opcode_t::make_case_of:
             case opcode_t::string_compare:
             case opcode_t::fixed_fill:
             case opcode_t::fixed_fill_record:

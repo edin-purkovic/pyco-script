@@ -386,8 +386,9 @@ void class_rows_are_closed_on_their_sets(test::context_t *context)
         const bytecode::instruction_t instruction = {.opcode = opcode, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
         uint32_t count = bytecode::joined_reads(instruction);
         // address_field joins its reference's target, not a set (plans/005-data 01 R22a), and an element's reference
-        // its array's (06 R4), as an optional's value's its optional's (006/05): the verifier's cases hold them.
-        if (count == 0 || info.format == format_t::memory_field || info.format == format_t::element_at || info.format == format_t::optional_at)
+        // its array's (06 R4), as an optional's value's its optional's (006/05) and a payload's its enum's (008/02
+        // S15): the verifier's cases hold them.
+        if (count == 0 || info.format == format_t::memory_field || info.format == format_t::element_at || info.format == format_t::optional_at || info.format == format_t::case_at)
         {
             continue;
         }

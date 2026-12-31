@@ -401,7 +401,7 @@ static bool _is_memory(format_t format)
 {
     return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
            format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-           format == format_t::memory_case;
+           format == format_t::memory_case || format == format_t::case_load || format == format_t::case_at || format == format_t::case_make;
 }
 
 static bool _is_case(format_t format)
@@ -4176,8 +4176,9 @@ static bool _swap_independent(const bytecode::program_t *program, uint8_t *block
 
 // A register renamed over the whole of a function, every read and write of it, to another, whose own reads and writes
 // take the first's name, or to one the function never names: two registers exchanged, each over all of its ranges.
-// Neither is a parameter, any call's window or past it, or a return's run, so no position fixes either. False when
-// no function has two such registers.
+// Neither is a parameter, any call's window or past it, or a return's run, so no position fixes either. The register
+// that alone makes the frame as high as it is, past the parameters and the results, goes to a named one only, or the
+// function would need a lower frame than it says (AQ822). False when no function has two such registers.
 static bool _rename_register(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     core::array_t<uint32_t> offsets = {.allocator = HEAP};
@@ -4233,18 +4234,16 @@ static bool _rename_register(const bytecode::program_t *program, uint8_t *block,
         uint32_t parameters = static_cast<uint32_t>(shown.parameters.count);
         uint32_t span = below > parameters ? below - parameters : 0;
         uint32_t pick = span == 0 ? 0 : test::below(random, span);
-        for (uint32_t step = 0; step < span; step++)
+        for (uint32_t step = 0; step < span && from == UINT32_MAX; step++)
         {
-            uint32_t candidate = parameters + (pick + step) % span;
-            bool free = !fixed[candidate];
-            if (from == UINT32_MAX && named[candidate] && free)
-            {
-                from = candidate;
-            }
-            else if (to == UINT32_MAX && free)
-            {
-                to = candidate;
-            }
+            const uint32_t candidate = parameters + (pick + step) % span;
+            from = named[candidate] && !fixed[candidate] ? candidate : from;
+        }
+        const bool highest = from + 1 == shown.frame_size && parameters < shown.frame_size && shown.results.count < shown.frame_size;
+        for (uint32_t step = 0; step < span && to == UINT32_MAX; step++)
+        {
+            const uint32_t candidate = parameters + (pick + step) % span;
+            to = candidate != from && !fixed[candidate] && (named[candidate] || !highest) ? candidate : to;
         }
         if (from == UINT32_MAX || to == UINT32_MAX)
         {
@@ -6395,7 +6394,8 @@ void a_rename_keeps_a_call_through_a_value_valid(test::context_t *context)
 
     // The hand-built block: record 0 a function value of signature 0, `function(int32) int32`; main(): r1 = 5, r2 = 6,
     // r0 = r1 + r2, its r1 and r2 free to exchange; apply(v, &f): r4 = 7, r5 = 1, r4 += r5, r2 = v + r4, r2 = f(r2),
-    // the call's window at r2 and its captures' register r3, r4 and r5 named and free above it, the frame exact (6).
+    // the call's window at r2 and its captures' register r3, r4 and r5 named and free above it, the frame exact (6);
+    // hole(): r1 = 5, r3 = 6, r0 = r1 + r3, whose r3 alone makes its frame 4, and which never names r2 (AQ822).
     using bytecode::opcode_t;
     using bytecode::type_t;
     const type_t one_int[] = {type_t::int32};
@@ -6411,12 +6411,16 @@ void a_rename_keeps_a_call_through_a_value_valid(test::context_t *context)
     const instruction_t apply_code[] = {{.opcode = opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 7}, {.opcode = opcode_t::load_immediate, .a = 5, .b = INT32, .c = 0, .d = 0, .word = 1},
                                         {.opcode = opcode_t::add_int32, .a = 4, .b = 4, .c = 5, .d = 0, .word = 0},           {.opcode = opcode_t::add_int32, .a = 2, .b = 0, .c = 4, .d = 0, .word = 0},
                                         {.opcode = opcode_t::call_function, .a = 2, .b = 1, .c = 1, .d = 1, .word = 0 << 8}, {.opcode = opcode_t::return_values, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}};
+    const instruction_t hole_code[] = {{.opcode = opcode_t::load_immediate, .a = 1, .b = INT32, .c = 0, .d = 0, .word = 5}, {.opcode = opcode_t::load_immediate, .a = 3, .b = INT32, .c = 0, .d = 0, .word = 6},
+                                       {.opcode = opcode_t::add_int32, .a = 0, .b = 1, .c = 3, .d = 0, .word = 0}, {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}};
     const bytecode::slot_t apply_slots[] = {{bytecode::slot_kind_t::parameter, 0, 0}};
     const hand_function_t functions[] = {
         {.name = "main", .parameters = {}, .results = {one_int, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
          .code = {main_code, 4}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
         {.name = "apply", .parameters = {int_and_address, 2}, .results = {one_int, 1}, .write_back_count = 0, .frame_size = 6, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
          .code = {apply_code, 6}, .name_range = {}, .modes = {value_and_read, 2}, .slots = {apply_slots, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+        {.name = "hole", .parameters = {}, .results = {one_int, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {hole_code, 4}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
     };
     bytecode::program_t built = {};
     PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, PYCO_SCRIPT_COUNT_OF(functions), false, &built, &memory));

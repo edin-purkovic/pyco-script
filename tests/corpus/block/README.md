@@ -69,7 +69,8 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   of them on the primary page now, and `debug_paths_past_their_size.block`'s 17 with 16 recoded, the word that a
   mutation left zero reading `add_int32` where it read `add_int8`. At version 28 (008/01-3: the two rows of a loop's
   round, after `branch_false` on the primary page) each was recoded by name once more, every other byte but the
-  version's as it was.
+  version's as it was. At version 29 (008/02-3: a case's payload read where it lies and a case made of a scalar, three
+  rows after `unpack_case` on the primary page) the same again.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

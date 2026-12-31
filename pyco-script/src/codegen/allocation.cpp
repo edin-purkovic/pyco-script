@@ -364,11 +364,55 @@ namespace pyco_script
             return kind == ir::slot_kind_t::local || kind == ir::slot_kind_t::temporary;
         }
 
+        // The payloads bound in their enums' places that only loads of scalars read, each of a field that `load_case`
+        // has room for, so none needs its address (plans/008-speed 02 S15).
+        [[nodiscard]] static bool _find_cases(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            if (!_fill(&state->slot_case, function->slots.count, _NONE))
+            {
+                return false;
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &row = _instruction(state, instruction);
+                if (row.opcode != ir::opcode_t::case_reference || state->rank.data[row.block] == _NONE)
+                {
+                    continue;
+                }
+                state->slot_case.data[function->accesses.data[row.first_access].slot] = instruction;
+                // The offsets of what holds the enum, and of the payload in it, are its record's.
+                uint32_t record = 0;
+                if (!_record_of(state, function->slots.data[function->accesses.data[row.first_access + 1].slot].type, &record))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &row = _instruction(state, instruction);
+                for (uint32_t access = row.opcode == ir::opcode_t::case_reference ? 1 : 0; access < row.access_count; access++)
+                {
+                    const ir::access_t &taken = function->accesses.data[row.first_access + access];
+                    uint32_t *held = &state->slot_case.data[taken.slot];
+                    *held = *held != _NONE && (row.opcode != ir::opcode_t::load || !bytecode::has_case_load_word(_case_load(state, *held, taken))) ? _NONE : *held;
+                }
+            }
+            return true;
+        }
+
+        // The slot that holds the enum whose payload `slot` is, where its loads ask the tag by themselves, or itself.
+        static uint32_t _case_holder(const _function_state_t *state, uint32_t slot)
+        {
+            const uint32_t binding = state->slot_case.data[slot];
+            return binding == _NONE ? slot : state->function->accesses.data[_instruction(state, binding).first_access + 1].slot;
+        }
+
         // Whether an operation reads a memory slot of its accesses by a reference in a register: a copy's, a constant's
         // copy, a zero, a comparison and a call do; a load and a store name a memory slot by its offset.
         static bool _takes_references(ir::form_t form)
         {
-            return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || ir::is_call(form) || form == ir::form_t::make_case ||
+            return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || ir::is_call(form) || form == ir::form_t::make_case || form == ir::form_t::make_case_of ||
                    form == ir::form_t::unpack_case || form == ir::form_t::append || form == ir::form_t::join || form == ir::form_t::measure || form == ir::form_t::byte || form == ir::form_t::slice ||
                    form == ir::form_t::decode || form == ir::form_t::move || form == ir::form_t::text || form == ir::form_t::find || form == ir::form_t::trim || form == ir::form_t::strings_call || form == ir::form_t::trap_message ||
                    form == ir::form_t::array_measure || form == ir::form_t::array_load || form == ir::form_t::array_store || form == ir::form_t::array_push || form == ir::form_t::array_pop || form == ir::form_t::array_slice ||
@@ -705,7 +749,11 @@ namespace pyco_script
                         continue; // a constant's copy whose reads take its place (R41)
                     }
                     bool references = _takes_references(ir::operation_info(row.opcode).form);
-                    bool binds = row.opcode == ir::opcode_t::element_reference;
+                    bool binds = ir::operation_info(row.opcode).form == ir::form_t::element_reference;
+                    if (binds && state->slot_case.data[function->accesses.data[row.first_access].slot] != _NONE)
+                    {
+                        continue; // its loads ask the tag by themselves
+                    }
                     _place_t held = {};
                     for (uint32_t access = binds ? 1 : 0; access < row.access_count; access++)
                     {
@@ -730,7 +778,7 @@ namespace pyco_script
                         uint32_t record = 0;
                         ir::type_t type = ir::access_type(state->ir, function, function->accesses.data[row.first_access + access], &leaf);
                         ir::type_t element = scalar ? type : function->slots.data[function->accesses.data[row.first_access].slot].type;
-                        if (!_record_of(state, element, &record) || !_enter_element(state, slots, record, scalar ? row.opcode == ir::opcode_t::span_store : row.immediate != 0, &held))
+                        if (!_record_of(state, element, &record) || !_enter_element(state, slots, record, scalar ? row.opcode == ir::opcode_t::span_store : ir::binds_writable(row), &held))
                         {
                             return false;
                         }
@@ -837,8 +885,15 @@ namespace pyco_script
                     uint32_t base = function->accesses.data[row.first_access + 1].slot;
                     uint32_t through = state->slot_next.data[bound];
                     uint32_t end = through != _NONE && through > state->slot_last.data[bound] ? through : state->slot_last.data[bound];
-                    uint32_t *held = function->slots.data[base].kind == ir::slot_kind_t::element ? &state->slot_next.data[base] : &state->slot_last.data[base];
+                    const bool element = function->slots.data[base].kind == ir::slot_kind_t::element;
+                    uint32_t *held = element ? &state->slot_next.data[base] : &state->slot_last.data[base];
                     *held = *held == _NONE || end > *held ? end : *held;
+                    // A payload whose loads ask the tag by themselves is read through the element's address, which
+                    // lasts as long (plans/008-speed 02 S15).
+                    if (element && state->slot_case.data[bound] != _NONE && state->slot_last.data[bound] > state->slot_last.data[base])
+                    {
+                        state->slot_last.data[base] = state->slot_last.data[bound];
+                    }
                 }
             }
             // The scan, by position: the intervals starting there take a frame slot, then those ending there free
@@ -1123,14 +1178,17 @@ namespace pyco_script
                 {
                     uint32_t instruction = row.first_instruction + index;
                     const ir::instruction_t &taking = _instruction(state, instruction);
-                    if (state->dropped.data[instruction] || !_takes_references(ir::operation_info(taking.opcode).form))
+                    const bool cased = taking.opcode == ir::opcode_t::load && state->slot_case.data[function->accesses.data[taking.first_access].slot] != _NONE;
+                    if (state->dropped.data[instruction] || (!cased && !_takes_references(ir::operation_info(taking.opcode).form)) ||
+                        (taking.opcode == ir::opcode_t::case_reference && state->slot_case.data[function->accesses.data[taking.first_access].slot] != _NONE))
                     {
                         continue;
                     }
                     for (uint32_t access = taking.first_access; access < taking.first_access + taking.access_count; access++)
                     {
                         uint32_t number = _NONE;
-                        if (!_path_number(state, function->accesses.data[access], true, &number))
+                        const ir::access_t taken = cased ? ir::access_t{.slot = _case_holder(state, function->accesses.data[access].slot), .first_index = 0, .index_count = 0} : function->accesses.data[access];
+                        if (!_path_number(state, taken, true, &number))
                         {
                             return false;
                         }
@@ -1139,7 +1197,7 @@ namespace pyco_script
                             continue;
                         }
                         uint32_t load = function->values.count + state->loads.count;
-                        if (!core::push(&state->loads, _load_t{.constant = access, .loop = loop, .use = _NONE, .kind = _load_kind_t::address, .slot = function->accesses.data[access].slot, .base = _NONE}) ||
+                        if (!core::push(&state->loads, _load_t{.constant = cased ? _NONE : access, .loop = loop, .use = _NONE, .kind = _load_kind_t::address, .slot = taken.slot, .base = _NONE}) ||
                             !core::insert(&state->hoisted, _path_key(number, loop), load))
                         {
                             return false;
@@ -1162,7 +1220,7 @@ namespace pyco_script
             for (uint32_t load = 0; load < planned; load++)
             {
                 const _load_t row = state->loads.data[load];
-                if (row.kind != _load_kind_t::address || row.loop == _NONE || function->accesses.data[row.constant].index_count == 0)
+                if (row.kind != _load_kind_t::address || row.loop == _NONE || row.constant == _NONE || function->accesses.data[row.constant].index_count == 0)
                 {
                     continue;
                 }
@@ -1220,9 +1278,14 @@ namespace pyco_script
             uint32_t values = function->values.count;
             for (uint32_t access = 0; access < row.access_count; access++)
             {
-                const ir::access_t &taken = function->accesses.data[row.first_access + access];
+                // A scalar of a payload in its enum's place is loaded through a reference to what holds the enum.
+                ir::access_t taken = function->accesses.data[row.first_access + access];
+                const bool cased = state->slot_case.data[taken.slot] != _NONE;
+                const uint32_t named = cased ? _NONE : row.first_access + access;
+                taken = cased ? ir::access_t{.slot = _case_holder(state, taken.slot), .first_index = 0, .index_count = 0} : taken;
+                references = references || cased;
                 uint32_t slot = taken.slot;
-                const uint32_t before = references ? _named_before(function, row, access) : access;
+                const uint32_t before = references && !cased ? _named_before(function, row, access) : access;
                 if (before != access)
                 {
                     state->access_feeds.data[row.first_access + access] = state->access_feeds.data[row.first_access + before];
@@ -1279,7 +1342,7 @@ namespace pyco_script
                 else if (references)
                 {
                     state->access_feeds.data[row.first_access + access] = values + state->loads.count;
-                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = _NONE}))
+                    if (!core::push(&state->loads, _load_t{.constant = named, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = _NONE}))
                     {
                         return false;
                     }
@@ -1347,11 +1410,11 @@ namespace pyco_script
             for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
             {
                 const ir::instruction_t &row = _instruction(state, instruction);
-                if (row.opcode != ir::opcode_t::element_reference || state->rank.data[row.block] == _NONE)
+                uint32_t slot = row.access_count > 0 ? function->accesses.data[row.first_access].slot : 0;
+                if (ir::operation_info(row.opcode).form != ir::form_t::element_reference || state->slot_case.data[slot] != _NONE || state->rank.data[row.block] == _NONE)
                 {
                     continue;
                 }
-                uint32_t slot = function->accesses.data[row.first_access].slot;
                 PYCO_SCRIPT_ASSERT(state->slot_address.data[slot] == _NONE, "an element slot bound by one instruction");
                 state->slot_address.data[slot] = function->values.count + state->loads.count;
                 if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = instruction, .kind = _load_kind_t::element, .slot = slot, .base = _NONE}))
@@ -1372,6 +1435,10 @@ namespace pyco_script
                     if (state->dropped.data[instruction])
                     {
                         continue; // a `zero` the entry already did (R41): no reference loaded for it
+                    }
+                    if (_instruction(state, instruction).opcode == ir::opcode_t::case_reference && state->slot_case.data[function->accesses.data[_instruction(state, instruction).first_access].slot] != _NONE)
+                    {
+                        continue; // its loads ask the tag by themselves
                     }
                     const ir::instruction_t &row = _instruction(state, instruction);
                     const ir::operation_info_t &info = ir::operation_info(row.opcode);
@@ -1394,6 +1461,7 @@ namespace pyco_script
                         }
                         break;
                     case ir::form_t::store:
+                    case ir::form_t::make_case_of:
                         // The stored value in a register, a constant loaded into one.
                         if (!_register_feed(state, function->operands.data[first]._value, instruction, &state->feeds.data[first]))
                         {
@@ -2654,6 +2722,7 @@ namespace pyco_script
             case ir::opcode_t::copy:
             case ir::opcode_t::copy_constant:
             case ir::opcode_t::make_case:
+            case ir::opcode_t::make_case_of:
             case ir::opcode_t::unpack_case:
             case ir::opcode_t::string_find:
             case ir::opcode_t::string_trim:
@@ -2766,6 +2835,7 @@ namespace pyco_script
             case ir::opcode_t::zero:
                 return _slot_effect_t::zeroes;
             case ir::opcode_t::element_reference:
+            case ir::opcode_t::case_reference:
             case ir::opcode_t::span_make:
             case ir::opcode_t::span_slice:
                 return _slot_effect_t::binds; // a span made in its temporary from its source, made its own when writable
@@ -2827,13 +2897,13 @@ namespace pyco_script
             case _slot_effect_t::moves:
                 return false;
             case _slot_effect_t::binds:
-                return row.immediate != 0;
+                return row.opcode != ir::opcode_t::case_reference && row.immediate != 0;
             case _slot_effect_t::writes_all:
                 return row.opcode != ir::opcode_t::store && row.opcode != ir::opcode_t::fixed_store && row.opcode != ir::opcode_t::fixed_fill && row.opcode != ir::opcode_t::swizzle_write;
             case _slot_effect_t::writes_first:
             {
                 ir::form_t form = ir::operation_info(row.opcode).form;
-                return !(form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::make_case || form == ir::form_t::unpack_case || form == ir::form_t::vector_call ||
+                return !(form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::make_case || form == ir::form_t::make_case_of || form == ir::form_t::unpack_case || form == ir::form_t::vector_call ||
                          row.opcode == ir::opcode_t::array_load_record || row.opcode == ir::opcode_t::fixed_load_record || row.opcode == ir::opcode_t::fixed_store_record ||
                          row.opcode == ir::opcode_t::fixed_fill_record || row.opcode == ir::opcode_t::string_find || row.opcode == ir::opcode_t::map_lookup || row.opcode == ir::opcode_t::map_key_at ||
                          row.opcode == ir::opcode_t::map_value_at || row.opcode == ir::opcode_t::array_last || row.opcode == ir::opcode_t::array_index_of || row.opcode == ir::opcode_t::function_make);
@@ -3170,7 +3240,7 @@ namespace pyco_script
             {
                 return false;
             }
-            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_rounds(state) || !_constants_in_place(state) || !_frame_slots(state))
+            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_rounds(state) || !_constants_in_place(state) || !_find_cases(state) || !_frame_slots(state))
             {
                 return false;
             }

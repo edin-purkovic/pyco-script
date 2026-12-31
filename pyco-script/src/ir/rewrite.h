@@ -66,6 +66,14 @@ namespace pyco_script
             uint64_t bits;
         };
 
+        // What a row is from now on: its operation and its immediate, with the operands, the results and the accesses
+        // that it has.
+        struct _turned_t
+        {
+            opcode_t opcode;
+            uint32_t immediate;
+        };
+
         struct _rewrite_t
         {
             core::array_t<_becomes_t> becomes; // each value's
@@ -76,7 +84,8 @@ namespace pyco_script
             core::array_t<uint32_t> appended;  // each block: the block merged into its end, its terminator gone, or NO_BLOCK
             core::array_t<uint32_t> into;      // each region: itself when kept, or the kept region it is dissolved into
             core::array_t<uint32_t> stands;    // each slot: itself, or the element slot whose binding stands for its own
-            core::array_t<uint8_t> writes;     // each instruction: a binding that is for writing from now on
+            core::array_t<_turned_t> turned;   // each instruction: itself, or what it becomes
+            core::array_t<uint8_t> elements;   // each slot: an element slot from now on, which its one maker binds
             core::array_t<access_t> places;    // each access: the place it names from now on, by `steps`; none, for the function's own
             core::array_t<uint32_t> steps;
         };

@@ -248,7 +248,8 @@ namespace pyco_script
             core::destroy(&rewrite->appended);
             core::destroy(&rewrite->into);
             core::destroy(&rewrite->stands);
-            core::destroy(&rewrite->writes);
+            core::destroy(&rewrite->turned);
+            core::destroy(&rewrite->elements);
             core::destroy(&rewrite->places);
             core::destroy(&rewrite->steps);
         }
@@ -259,7 +260,12 @@ namespace pyco_script
             bool kept = core::resize(&rewrite->becomes, function->values.count) && _fill(&rewrite->dropped, function->values.count, uint8_t{0}) &&
                         _fill(&rewrite->removed, function->instructions.count, uint8_t{0}) && _fill(&rewrite->taken, function->instructions.count, UINT32_MAX) &&
                         _fill(&rewrite->unreached, function->blocks.count, uint8_t{0}) && _fill(&rewrite->appended, function->blocks.count, NO_BLOCK) &&
-                        core::resize(&rewrite->into, function->regions.count) && core::resize(&rewrite->stands, function->slots.count) && _fill(&rewrite->writes, function->instructions.count, uint8_t{0});
+                        core::resize(&rewrite->into, function->regions.count) && core::resize(&rewrite->stands, function->slots.count) && core::resize(&rewrite->turned, function->instructions.count) &&
+                        _fill(&rewrite->elements, function->slots.count, uint8_t{0});
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                rewrite->turned.data[instruction] = {.opcode = function->instructions.data[instruction].opcode, .immediate = function->instructions.data[instruction].immediate};
+            }
             for (uint32_t value = 0; value < function->values.count && kept; value++)
             {
                 rewrite->becomes.data[value] = {.value = value, .constant = false, .bits = 0};
@@ -288,7 +294,8 @@ namespace pyco_script
             }
             for (uint32_t instruction = 0; instruction < function->instructions.count && !changes; instruction++)
             {
-                changes = rewrite->removed.data[instruction] != 0 || rewrite->taken.data[instruction] != UINT32_MAX || (rewrite->writes.data[instruction] != 0 && function->instructions.data[instruction].immediate != 1);
+                changes = rewrite->removed.data[instruction] != 0 || rewrite->taken.data[instruction] != UINT32_MAX || rewrite->turned.data[instruction].opcode != function->instructions.data[instruction].opcode ||
+                          rewrite->turned.data[instruction].immediate != function->instructions.data[instruction].immediate;
             }
             for (uint32_t block = 0; block < function->blocks.count && !changes; block++)
             {
@@ -713,7 +720,7 @@ namespace pyco_script
                         const instruction_t &kept = old->instructions.data[instruction];
                         bool folded = rewrite->taken.data[instruction] != UINT32_MAX;
                         instruction_t emitted = {
-                            .opcode = folded ? opcode_t::jump : kept.opcode,
+                            .opcode = folded ? opcode_t::jump : rewrite->turned.data[instruction].opcode,
                             .block = position,
                             .first_operand = made->operands.count,
                             .operand_count = folded ? 0 : kept.operand_count,
@@ -721,7 +728,7 @@ namespace pyco_script
                             .result_count = kept.result_count,
                             .first_edge = made->edges.count,
                             .edge_count = 0,
-                            .immediate = folded ? 0 : rewrite->writes.data[instruction] ? 1 : kept.immediate,
+                            .immediate = folded ? 0 : rewrite->turned.data[instruction].immediate,
                             .range = kept.range,
                             .first_access = made->accesses.count,
                             .access_count = folded ? 0 : kept.access_count,
@@ -813,7 +820,9 @@ namespace pyco_script
             }
             for (uint32_t slot = 0; slot < function->slots.count && kept; slot++)
             {
-                kept = core::push(&rebuild->made.slots, function->slots.data[slot]);
+                slot_t held = function->slots.data[slot];
+                held.kind = rewrite->elements.data[slot] != 0 ? slot_kind_t::element : held.kind;
+                kept = core::push(&rebuild->made.slots, held);
             }
             kept = kept && _resolve(rebuild) && _order(rebuild) && _number(rebuild) && _emit(rebuild);
             _take_body(&rebuild->spare, kept ? *function : rebuild->made);
@@ -1673,7 +1682,8 @@ namespace pyco_script
                 .appended = {.allocator = allocator},
                 .into = {.allocator = allocator},
                 .stands = {.allocator = allocator},
-                .writes = {.allocator = allocator},
+                .turned = {.allocator = allocator},
+                .elements = {.allocator = allocator},
                 .places = {.allocator = allocator},
                 .steps = {.allocator = allocator},
             };

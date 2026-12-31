@@ -58,6 +58,8 @@ static const test::case_t CASES[] = {
     {"verifying_scales_linearly_in_nodes", verifying_scales_linearly_in_nodes, true},
     {"verifying_zero_runs_takes_each_whole", verifying_zero_runs_takes_each_whole, true},
     {"memory_rules_hold_on_their_own_programs", memory_rules_hold_on_their_own_programs},
+    {"a_cases_rows_are_held_to_its_enum", a_cases_rows_are_held_to_its_enum},
+    {"an_enum_stands_while_its_payload_is_read_in_place", an_enum_stands_while_its_payload_is_read_in_place},
     {"field_references_hold_their_rules", field_references_hold_their_rules},
     {"an_elements_pins_hold", an_elements_pins_hold},
     {"a_slot_let_go_of_is_a_counted_one_whole", a_slot_let_go_of_is_a_counted_one_whole},

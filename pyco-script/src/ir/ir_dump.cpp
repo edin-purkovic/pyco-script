@@ -348,7 +348,15 @@ namespace pyco_script
             case form_t::fixed_slice:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]) && _append(dump, " ..< ") && _value(dump, operands[1]);
                 break;
+            case form_t::make_case_of:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", case ") && _number(dump, row.immediate) && _append(dump, " of ") && _value(dump, operands[0]);
+                break;
             case form_t::element_reference:
+                if (row.opcode == opcode_t::case_reference)
+                {
+                    written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", case ") && _number(dump, row.immediate);
+                    break;
+                }
                 // An optional's value has no index (006/05, AQ626).
                 written = written && _append(dump, row.immediate != 0 ? " mutable " : " ") && _accesses(dump, row, 0) && (row.operand_count == 0 || (_append(dump, ", ") && _values(dump, operands, row.operand_count)));
                 break;

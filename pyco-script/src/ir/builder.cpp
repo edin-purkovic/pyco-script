@@ -3003,7 +3003,8 @@ namespace pyco_script
         static void _block(_builder_t *builder, uint32_t block);
 
         // A scope's chain, built at its end: each cleanup that an edge reaches, its deferred block, then the next, the
-        // first one's end the dispatch.
+        // first one's end the dispatch. The selector is put back after each block, since one with a `defer` of its own
+        // sets it for its own chain (AQ821).
         static void _build_chain(_builder_t *builder, uint32_t scope)
         {
             const _scope_t row = core::at(&builder->scopes, scope);
@@ -3014,11 +3015,13 @@ namespace pyco_script
                 {
                     continue;
                 }
+                const value_t selector = core::at(&builder->values, _SELECTOR_VARIABLE);
                 _block(builder, _child(builder, defer.node, 0));
                 if (builder->current == NO_BLOCK)
                 {
                     continue;
                 }
+                core::at(&builder->values, _SELECTOR_VARIABLE) = selector;
                 if (index > 1)
                 {
                     source::range_t range = _range(builder, defer.node);

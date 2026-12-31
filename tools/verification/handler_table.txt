@@ -160,7 +160,10 @@ wrapping_add_uint32 0 0 0 baked,sorted,sorted_by  # leaf code, first held at 12-
 array_call 1 1 0 sorted                                   # first held at 12-1: one call, the array's method (`sort`)
 jump_table 1 5 0 states                                   # first held at 12-1: a `match`'s table, 2b's figures
 make_case 7 7 1 states                                    # first held at 12-1: a payload laid out by calls; stack 9 since 006-02-1 (2026-11-23): its own path per row (v6), `states` 1.006 of 8e3bee0's and 1.023 of M4a's, alone, then 008/01-2: 9 9 1 before
-unpack_case 9 5 1 states                                  # first held at 12-1: a payload read by calls, then 008/01-2: 9 7 1 before
+unpack_case 9 5 1 -  # first held at 12-1: a payload read by calls, then 008/01-2: 9 7 1 before, 008/02-3: no kernel's loop runs it
+load_case 0 0 0 states  # 008/02-3: a scalar of a payload where it lies, its tag asked
+case_address 0 0 1 states  # 008/02-3: a payload's place, or that of zeros
+make_case_of 2 0 0 states  # 008/02-3: what stood there let go of by calls where the enum counts
 convert_signed_to_float64 0 0 0 mandelbrot                # leaf code, first held at 008/01-3, whose `while` is entered at its test too, so the loop
 divide_float64 0 0 0 mandelbrot                           # around it is read as an inner one (handler_rows.py)
 load_constant 0 1 0 mandelbrot                            # the same; its stack access the constants' place

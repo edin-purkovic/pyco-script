@@ -370,6 +370,15 @@ PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address
 // enum's, the other the payload's, and each writes its `a` whole.
 PYCO_SCRIPT_OPCODE(make_case, memory_case, primary, none, address, 0, none, none, none, a, "a's enum = the payload's case, its tag that case, its payload b's slot, the rest of its union zero")
 PYCO_SCRIPT_OPCODE(unpack_case, memory_case, primary, none, address, 0, none, none, none, a, "a's payload = b's enum's payload when its tag is the payload's case, else zeros")
+// A case's payload read where it stands, and a case made with no slot of its payload's (plans/008-speed 02 S15). What
+// asks the tag gives what `unpack_case` gives where it is another case's, zeros, so each may stand anywhere:
+// `load_case` a scalar of the payload; `case_address` a reference to it, for reading alone, which stands in the enum's
+// place until its last use, so nothing writes, moves or lets go of the enum meanwhile, as an element's stands in its
+// array's. A payload past NOTHING_BYTES has no zeros to refer to and is unpacked. `make_case_of` makes the case whose
+// payload is one scalar.
+PYCO_SCRIPT_OPCODE(load_case, case_load, primary, scalar, address, 0, none, none, none, none, "a = the field of the type in c of a case's payload in b's record, when its enum's tag is the case, else zero")
+PYCO_SCRIPT_OPCODE(case_address, case_at, primary, address, address, 0, none, none, none, none, "a = the address of a case's payload in b's enum, when its tag is the case, else of zeros")
+PYCO_SCRIPT_OPCODE(make_case_of, case_make, primary, none, scalar, 0, none, none, none, a, "a's enum = the case, its tag that case, its payload b, the rest of its union zero; or a's optional = some of b")
 // Strings (plans/005-data 05 R1 to R6, R20, R21). Each reference is a string's, a record of kind `string`: a word that
 // points at a counted header and its bytes, or 0 for "". A write retains what it writes before it releases what it
 // overwrites, so `a = a` keeps its string; an append grows `a`'s own bytes in place when it holds the only count,

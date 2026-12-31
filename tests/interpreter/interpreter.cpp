@@ -2694,6 +2694,13 @@ namespace pyco_script
             const ir::program_t *program = machine->program;
             const ir::function_t &function = program->functions.data[frame->function];
             ir::type_t type = _access_type(machine, *frame, row, 1);
+            if (row.opcode == ir::opcode_t::case_reference)
+            {
+                // A case's payload where its enum's leaves hold it, all zeros where the tag is another's (008/02 S16).
+                const uint32_t leaves = program->field_leaves.data[ir::structure(program, type).first_field + 1 + static_cast<uint32_t>(row.immediate)];
+                machine->bindings.data[frame->bindings + function.accesses.data[row.first_access].slot] = _advanced(_binding_at(machine, *frame, row, 1), leaves);
+                return true;
+            }
             if (ir::is_optional(program, type))
             {
                 uint64_t *at = _leaf(machine, *frame, row, 1);
@@ -4036,6 +4043,7 @@ namespace pyco_script
             case ir::form_t::zero:
             case ir::form_t::move:
             case ir::form_t::make_case:
+            case ir::form_t::make_case_of:
             case ir::form_t::unpack_case:
             case ir::form_t::array_record_load:
             case ir::form_t::array_record_store:
@@ -4662,6 +4670,20 @@ namespace pyco_script
                     ir::type_t type = _access_type(&machine, *frame, row, 0);
                     _release_all(&machine, type, to);
                     memset(to, 0, sizeof(uint64_t) * ir::leaf_count(program, type));
+                    break;
+                }
+                case ir::form_t::make_case_of:
+                {
+                    // The same of a payload that is one scalar, or of an optional's (008/02 S15).
+                    uint64_t *to = _leaf(&machine, *frame, row, 0);
+                    const ir::type_t type = _access_type(&machine, *frame, row, 0);
+                    const ir::structure_t &made = ir::structure(program, type);
+                    const bool some = made.kind == ir::structure_kind_t::optional;
+                    const uint64_t value = _read(&machine, *frame, running.operands.data[row.first_operand]);
+                    _release_all(&machine, type, to);
+                    memset(to, 0, sizeof(uint64_t) * made.leaves);
+                    to[some ? program->field_leaves.data[made.first_field + ir::OPTIONAL_PRESENCE] : 0] = row.immediate;
+                    to[program->field_leaves.data[made.first_field + (some ? static_cast<uint32_t>(ir::OPTIONAL_PAYLOAD) : 1 + static_cast<uint32_t>(row.immediate))]] = value;
                     break;
                 }
                 case ir::form_t::make_case:

@@ -109,7 +109,7 @@ namespace pyco_script
             bool writing = false;
             for (uint32_t at = kept.slot; bound->binding.data[at] != UINT32_MAX && !writing; at = _container(bound, at).slot)
             {
-                writing = bound->function->instructions.data[bound->binding.data[at]].immediate != 0;
+                writing = binds_writable(bound->function->instructions.data[bound->binding.data[at]]);
             }
             return writing;
         }
@@ -123,7 +123,7 @@ namespace pyco_script
                 const uint32_t binding = bound->binding.data[at];
                 const access_t container = _container(bound, at);
                 const bears_t bears = _bears(bound, touched, container);
-                if (bears != bears_t::nothing && bears != bears_t::within && (bound->function->instructions.data[binding].immediate != 0) == writing)
+                if (bears != bears_t::nothing && bears != bears_t::within && binds_writable(bound->function->instructions.data[binding]) == writing)
                 {
                     return true;
                 }

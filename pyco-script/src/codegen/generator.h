@@ -108,7 +108,8 @@ namespace pyco_script
         // round uses it (plans/008-speed 01 B); a parameter's address is no load at all.
         struct _load_t
         {
-            uint32_t constant; // the IR constant value; for an address, its access; for a constant's, its bytecode index
+            uint32_t constant; // the IR constant value; for an address, its access, or _NONE for its slot's whole; for a
+                               // constant's, its bytecode index
             uint32_t loop;     // the loop region it is hoisted before, or _NONE: loaded right before `use`
             uint32_t use;      // the instruction it is loaded for, when not hoisted
             _load_kind_t kind;
@@ -322,6 +323,9 @@ namespace pyco_script
             bool reads_constants_in_place;
             core::array_t<uint32_t> slot_constant;
             core::array_t<uint32_t> constant_writer;
+            // Each slot: the binding of a case's payload that only loads of scalars read, so no address of it is made
+            // and each load asks the enum's tag by itself (plans/008-speed 02 S15), or _NONE.
+            core::array_t<uint32_t> slot_case;
             core::array_t<uint32_t> feeds; // an operand's register's value, an IR value or a load's, or _IMMEDIATE
             // Loops.
             core::array_t<uint32_t> region_last;    // a region's last position, its blocks' terminators' latest
@@ -515,6 +519,11 @@ namespace pyco_script
         // A struct's layout and an access's byte offset in its slot, by the records' layouts.
         bytecode::layout_t _layout_of(const _function_state_t *state, ir::type_t type);
         uint64_t _path_offset(const _function_state_t *state, const ir::access_t &access);
+        // Where the payload of an enum's case begins in the enum.
+        uint32_t _payload_offset(const _function_state_t *state, ir::type_t enumeration, uint32_t which);
+        // What `load_case` says of a payload's scalar: the case that `binding` names, where its enum lies in its slot,
+        // and where the scalar does in the enum.
+        bytecode::case_load_t _case_load(const _function_state_t *state, uint32_t binding, const ir::access_t &loaded);
         // One `address_field` of a reference's field path from `level` on, its fields' offsets' sum (R22a): the
         // verifier's descent stops at the last level whose field begins past zero, the shallowest record there,
         // `reach`; its struct, `reached`. Each step after it is a level at offset 0. Whether the step goes into an

@@ -343,3 +343,8 @@ void a_constant_held_apart_is_held_against_a_host(pyco_script::test::context_t *
 // layout_tests.cpp: the layout routine against C++'s sizeof, alignof and offsetof.
 void layouts_are_cpps(pyco_script::test::context_t *context);
 void records_lay_out_as_cpp_and_lay_out_do(pyco_script::test::context_t *context);
+
+// case_tests.cpp: a case's rows held to their enum, and an enum to a payload read in its place (plans/008-speed 02
+// S15).
+void a_cases_rows_are_held_to_its_enum(pyco_script::test::context_t *context);
+void an_enum_stands_while_its_payload_is_read_in_place(pyco_script::test::context_t *context);

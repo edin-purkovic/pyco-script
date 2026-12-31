@@ -13,6 +13,8 @@ static const test::case_t CASES[] = {
     {"a_round_over_an_array_takes_its_next_element", a_round_over_an_array_takes_its_next_element},
     {"a_conversion_that_cant_fail_is_no_instruction", a_conversion_that_cant_fail_is_no_instruction},
     {"a_value_read_as_both_its_types_has_one_register", a_value_read_as_both_its_types_has_one_register},
+    {"a_place_at_a_structs_start_is_made_by_no_row", a_place_at_a_structs_start_is_made_by_no_row},
+    {"records_of_every_size_are_copied_whole", records_of_every_size_are_copied_whole},
     {"a_round_spends_the_steps_of_the_calls_after_it", a_round_spends_the_steps_of_the_calls_after_it},
     {"a_function_past_a_limit_takes_the_fullest_form_that_fits", a_function_past_a_limit_takes_the_fullest_form_that_fits},
     {"slots_that_ways_write_are_a_callers_share", slots_that_ways_write_are_a_callers_share},

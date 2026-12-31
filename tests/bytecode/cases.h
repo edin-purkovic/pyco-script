@@ -356,6 +356,9 @@ void records_lay_out_as_cpp_and_lay_out_do(pyco_script::test::context_t *context
 void a_cases_rows_are_held_to_its_enum(pyco_script::test::context_t *context);
 void an_enum_stands_while_its_payload_is_read_in_place(pyco_script::test::context_t *context);
 
+// begun_tests.cpp: a struct's reference where a row wants the record that it begins with (plans/008-speed 06 W9).
+void a_struct_serves_for_the_record_it_begins_with(pyco_script::test::context_t *context);
+
 // written_tests.cpp: a slot written whole on each way to a read (plans/008-speed 03 T18).
 void a_slot_is_written_on_every_way_to_a_read(pyco_script::test::context_t *context);
 void slots_lost_one_after_another_scale_linearly(pyco_script::test::context_t *context);

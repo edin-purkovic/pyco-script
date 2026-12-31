@@ -61,6 +61,7 @@ static const test::case_t CASES[] = {
     {"memory_rules_hold_on_their_own_programs", memory_rules_hold_on_their_own_programs},
     {"a_cases_rows_are_held_to_its_enum", a_cases_rows_are_held_to_its_enum},
     {"an_enum_stands_while_its_payload_is_read_in_place", an_enum_stands_while_its_payload_is_read_in_place},
+    {"a_struct_serves_for_the_record_it_begins_with", a_struct_serves_for_the_record_it_begins_with},
     {"a_slot_is_written_on_every_way_to_a_read", a_slot_is_written_on_every_way_to_a_read},
     {"slots_lost_one_after_another_scale_linearly", slots_lost_one_after_another_scale_linearly, true},
     {"inlined_calls_are_kept_as_they_were_built", inlined_calls_are_kept_as_they_were_built},

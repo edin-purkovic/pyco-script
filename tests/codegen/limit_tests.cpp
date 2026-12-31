@@ -599,6 +599,33 @@ static bool _references_taken(core::string_builder_t *out, uint32_t count, uint3
                                                    "main :: function() int {\n    whole := table{}\n    wide(&mutable whole)\n    return 0\n}\n")) && core::append_byte(out, '\0');
 }
 
+// `wide` writes `count` vectors within its one parameter, each the first field of a struct past the parameter's start:
+// by one address, the struct's, and two targets, the struct's place and the vector's, which the row finds there.
+static bool _vectors_begun(core::string_builder_t *out, uint32_t count, uint32_t other, bool unused)
+{
+    PYCO_SCRIPT_UNUSED(other);
+    PYCO_SCRIPT_UNUSED(unused);
+    constexpr uint32_t FIELDS = 130; // 0 to 129, the first of each left out: 16,641 places, past the limit's half
+    bool written = core::append(out, core::text("spot :: struct { at vec3 }\nrow :: struct { "));
+    for (uint32_t index = 0; index < FIELDS && written; index++)
+    {
+        written = _append_number(out, index == 0 ? "b" : ", b", index, " spot");
+    }
+    written = written && core::append(out, core::text(" }\ntable :: struct { "));
+    for (uint32_t index = 0; index < FIELDS && written; index++)
+    {
+        written = _append_number(out, index == 0 ? "a" : ", a", index, " row");
+    }
+    written = written && core::append(out, core::text(" }\nwide :: function(&mutable whole table, times int) {\n    if times > 0 {\n        wide(&mutable whole, times - 1)\n    }\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        const uint32_t row = 1 + index / (FIELDS - 1);
+        const uint32_t field = 1 + index % (FIELDS - 1);
+        written = _append_number(out, "    whole.a", row, "") && _append_number(out, ".b", field, ".at = whole.a") && _append_number(out, "", row, "") && _append_number(out, ".b", field, ".at * 2.0\n");
+    }
+    return written && core::append(out, core::text("}\n\nmain :: function() int {\n    whole := table{}\n    wide(&mutable whole, 1)\n    return 0\n}\n")) && core::append_byte(out, '\0');
+}
+
 void e9917_counts_every_place_a_reference_reaches(test::context_t *context)
 {
     // 006/05 AQ622: the count is the verifier's, a place each and not a struct type each: the parameter and 32,762 of
@@ -609,6 +636,9 @@ void e9917_counts_every_place_a_reference_reaches(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _generates(context, _references_taken, bytecode::SLOTS_MAXIMUM, 0, false, codegen::generated_t::limited, "E9917 main.pyco 4:1\n", "32,763 fields passed by reference"));
     PYCO_SCRIPT_CHECK(context, _generates(context, _references_taken, (bytecode::SLOTS_MAXIMUM - 1) / 2, 0, true, codegen::generated_t::generated, "", "16,381 elements passed by reference"));
     PYCO_SCRIPT_CHECK(context, _generates(context, _references_taken, (bytecode::SLOTS_MAXIMUM - 1) / 2 + 1, 0, true, codegen::generated_t::limited, "E9917 main.pyco 4:1\n", "16,382 elements passed by reference"));
+    // The vector that a struct begins with is a place of its own, whether an address is made of it or not (008/06 W9).
+    PYCO_SCRIPT_CHECK(context, _generates(context, _vectors_begun, (bytecode::SLOTS_MAXIMUM - 1) / 2, 0, false, codegen::generated_t::generated, "", "16,381 vectors at their structs' starts"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _vectors_begun, (bytecode::SLOTS_MAXIMUM - 1) / 2 + 1, 0, false, codegen::generated_t::limited, "E9917 main.pyco 4:1\n", "16,382 vectors at their structs' starts"));
 }
 
 void e9917_is_met_at_its_number(test::context_t *context)

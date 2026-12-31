@@ -75,7 +75,7 @@ add_immediate_int32 0 0 0 collatz,constants,counted,hosted,mandelbrot,primes,sha
 add_immediate_int64 0 0 0 collatz
 add_int32 0 0 0 arrays,batches,boundary,chosen,constants,counted,entries,fib,flock,hosted,loops,states,totals,wholes
 add_int64 0 0 0 loops
-address_field 0 0 0 chosen,entries,nbody,particles,states
+address_field 0 0 0 chosen,nbody,particles,states
 address_of 0 0 0 batches,chosen,counted,shapes,states
 array_element 0 0 0 hosted,shapes,sorted,sorted_by,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
 array_element_mutable 0 0 0 chosen,nbody,particles,shapes,turrets  # 008/04-2: 1 0 0 before, the same call; adrp 0 since 1a6e633 (1d), better, held
@@ -90,7 +90,7 @@ bit_xor 0 0 0 baked,built,flock,hash,matrices,nbody,particles,sorted,sorted_by,t
 constant_address 0 0 0 counted,entries
 convert_checked_signed_to_uint32 0 0 0 baked,built,sorted,sorted_by,states
 convert_signed_to_float32 0 0 0 chosen,flock,matrices,nbody,particles,shapes,turrets,wholes
-copy 3 0 1 chosen,flock,nbody,particles,states        # since 1a6e633 (1d): stack 0 (better, held), adrp 1
+copy 2 0 1 chosen,flock,nbody,particles,states  # 008/06-2: a record of 8 to 64 bytes in line; 3 0 1 before
 copy_constant 3 0 0 batches,built,chosen,matrices,states
 divide_int64 0 0 0 collatz
 fixed_load 0 0 0 arrays,baked  # 008/01-2: 1 0 0 before
@@ -119,7 +119,7 @@ wrapping_add_int64 0 0 0 -
 wrapping_add_uint64 0 0 0 fib_iterative
 wrapping_multiply_uint32 0 0 0 baked,built,flock,hash,matrices,nbody,particles,sorted,sorted_by,totals,wholes,words
 release 2 0 1 built,counted,hosted                                  # 007/07-8: as `zero`, its record's one count let go of or walked, each out of line, then 008/01-2: adrp 1, the dispatch table's base rebuilt, two instructions, where `call` runs 7 fewer
-zero 2 0 0 chosen,counted,flock,matrices,nbody,particles,shapes,sorted,sorted_by,states,turrets
+zero 1 0 0 chosen,counted,flock,matrices,nbody,particles,shapes,sorted,sorted_by,states,turrets  # 008/06-2: the same; 2 0 0 before
 
 # The vector rows: the eleven run in place (vm.cpp's `_vector_in_place`) and the matrix products out of line.
 matrix_multiply 1 0 0 matrices                            # absent at dd85112; one call, `_vector_rows` (AQ285)

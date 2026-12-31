@@ -412,6 +412,32 @@ namespace pyco_script
             return within;
         }
 
+        ir::access_t _made_access(const _function_state_t *state, const ir::instruction_t &row, const ir::access_t &taken)
+        {
+            const ir::form_t form = ir::operation_info(row.opcode).form;
+            // The rows that bytecode's verifier serves so: a string's comparisons are of the form of a struct's, and
+            // aren't among them.
+            const bool served = form == ir::form_t::vector_call || form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::move || row.opcode == ir::opcode_t::equal_structures ||
+                                row.opcode == ir::opcode_t::not_equal_structures;
+            ir::access_t made = taken;
+            if (!served || taken.index_count == 0)
+            {
+                return made;
+            }
+            const ir::program_t *ir = state->ir;
+            ir::type_t type = state->function->slots.data[taken.slot].type;
+            made.index_count = 0;
+            for (uint32_t step = 0; step < taken.index_count; step++)
+            {
+                const ir::structure_t &holder = ir->structures.data[_structure_index(type)];
+                const uint32_t field = holder.first_field + state->function->path.data[taken.first_index + step];
+                const bool begins = (holder.kind == ir::structure_kind_t::structure || holder.kind == ir::structure_kind_t::payload) && state->field_offsets.data[field] == 0;
+                made.index_count = begins ? made.index_count : step + 1;
+                type = ir->fields.data[field];
+            }
+            return made;
+        }
+
         // A text type's form as bytecode holds it: its kind, its operand (a scalar's type, a record, or a distinct
         // type's base's form), its name and its children, each child's form one made before it. The two kinds are one
         // list (text_kinds.inc), so a kind's value is the same in both.

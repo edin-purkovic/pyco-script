@@ -237,9 +237,9 @@ namespace pyco_script
         {
             const ir::function_t *function = state->function;
             const _load_t &load = state->loads.data[feed - function->values.count];
-            if (load.constant == _NONE)
+            if (load.steps == 0)
             {
-                return !state->refused; // the slot's whole
+                return !state->refused; // the slot's whole, or what begins it
             }
             const ir::access_t &access = function->accesses.data[load.constant];
             uint8_t target = _register(state, feed);
@@ -247,7 +247,7 @@ namespace pyco_script
             // The path, a step at a time, each the shallowest record at its offset (R22a).
             ir::type_t type = function->slots.data[load.slot].type;
             uint32_t level = 0;
-            while (level < access.index_count)
+            while (level < load.steps)
             {
                 uint64_t offset = 0;
                 uint32_t reach = level;

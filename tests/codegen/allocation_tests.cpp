@@ -1519,6 +1519,38 @@ void a_conversion_that_cant_fail_is_no_instruction(test::context_t *context)
 // What reads a free conversion's result reads its operand's register, so a value that is read as both its types has one
 // and no `move` keeps the two apart (plans/008-speed 04 U13). Each program's moves, but where a call's own or an
 // edge's stand among them, and what it gives by every form and machine.
+void a_place_at_a_structs_start_is_made_by_no_row(test::context_t *context)
+{
+    // plans/008-speed 06 W9: the last steps of a path that are a struct's field at its start make no address for a row
+    // that reads or writes through it, so `address_field` is left where a field lies past the start, where a step goes
+    // into an optional, for a call's argument, and for a row of an array's element.
+    struct begun_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t addresses;
+    };
+    static const begun_t BEGUN[] = {
+        {"a field at the start and one past it", "body :: struct { at vec3, going vec3, n int }\n\nmain :: function() (vec3, vec3) {\n    bodies := []body{}\n    for i in 0 ..< 5 {\n        x := float(i)\n        bodies.push(body { .at = vec3(x, 1.0, -x), .going = vec3(0.5, x, 2.0), .n = i })\n    }\n    for &mutable one in bodies {\n        one.at = one.at + one.going * 0.5\n    }\n    return bodies[1].at, bodies[4].at\n}\n", 2},
+        {"three structs down, read and written", "body :: struct { at vec3, going vec3, n int }\n\nrow :: struct { first body, k int }\nboard :: struct { top row, k int }\n\nmain :: function() (vec3, vec3) {\n    boards := []board{}\n    for i in 0 ..< 4 {\n        boards.push(board { .k = i })\n    }\n    for &mutable one in boards {\n        one.top.first.at = one.top.first.at + vec3(1.0, 2.0, float(one.k))\n    }\n    return boards[0].top.first.at, boards[3].top.first.at\n}\n", 0},
+        {"a struct copied out of what begins with it, and compared", "body :: struct { at vec3, going vec3, n int }\n\npair :: struct { first body, second body }\n\nmain :: function() (vec3, int) {\n    bodies := []body{}\n    for i in 0 ..< 5 {\n        x := float(i)\n        bodies.push(body { .at = vec3(x, 1.0, -x), .going = vec3(0.5, x, 2.0), .n = i })\n    }\n    pairs := [pair { .first = bodies[1], .second = bodies[2] }, pair { .first = bodies[2], .second = bodies[3] }]\n    same := 0\n    held := body{}\n    for one in pairs {\n        if one.first == bodies[2] {\n            same += 1\n        }\n        held = one.first\n    }\n    return held.at, same\n}\n", 5},
+        {"a vector alone in its struct", "spot :: struct { at vec3 }\n\nmain :: function() (vec3, float) {\n    spots := []spot{}\n    for i in 0 ..< 4 {\n        spots.push(spot { .at = vec3(float(i), 2.0, 1.0) })\n    }\n    total := vec3(0.0)\n    for &one in spots {\n        total = total + one.at\n    }\n    return total, total.y\n}\n", 0},
+        {"an optional's value, which a row steps into", "held :: struct { goal ?vec3, n int }\n\nmain :: function() vec3 {\n    all := []held{}\n    for i in 0 ..< 4 {\n        all.push(held { .goal = if i % 2 == 0 then vec3(1.0, float(i), 0.0) else none })\n    }\n    total := vec3(0.0)\n    for &one in all {\n        total = total + (one.goal ?? vec3(5.0))\n    }\n    return total\n}\n", 2},
+        {"a string's rows, compared and searched in a struct and in an optional", "named :: struct { text string, n int }\n\nmain :: function() (bool, bool, ?int, bool) {\n    name := ?string{}\n    all := []named{}\n    for i in 0 ..< 3 {\n        name = \"bob{i} \"\n        all.push(named { .text = \"b{i}\", .n = i })\n    }\n    return name?.ends_with(\" \") ?? false, all[1].text < all[2].text, name?.find(all[2].text), all[0].text == \"b0\"\n}\n", 9},
+        {"a place given to a function", "body :: struct { at vec3, going vec3, n int }\n\ngrow :: function(&mutable place vec3, times int) {\n    if times > 0 {\n        place = place * 2.0\n        grow(&mutable place, times - 1)\n    }\n}\n\nmain :: function() vec3 {\n    bodies := []body{}\n    for i in 0 ..< 5 {\n        x := float(i)\n        bodies.push(body { .at = vec3(x, 1.0, -x), .going = vec3(0.5, x, 2.0), .n = i })\n    }\n    for &mutable one in bodies {\n        grow(&mutable one.at, 2)\n    }\n    return bodies[3].at\n}\n", 2},
+    };
+    for (const begun_t &begun : BEGUN)
+    {
+        const uint32_t addresses = opcodes_in(context, begun.text, true, bytecode::opcode_t::address_field);
+        if (addresses != begun.addresses)
+        {
+            printf("%s: %u addresses of a field, %u expected\n", begun.name, addresses, begun.addresses);
+        }
+        PYCO_SCRIPT_CHECK(context, addresses == begun.addresses);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, begun.text, begun.name));
+    }
+}
+
 void a_value_read_as_both_its_types_has_one_register(test::context_t *context)
 {
     struct both_t

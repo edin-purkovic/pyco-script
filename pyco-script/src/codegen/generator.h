@@ -114,6 +114,7 @@ namespace pyco_script
             uint32_t use;      // the instruction it is loaded for, when not hoisted
             _load_kind_t kind;
             uint32_t slot; // the IR slot an address's is
+            uint32_t steps; // of its access's path, those that an address makes: `_made_access`'s
             // For an address, the load that holds the address its path begins at: a constant's own always, or, hoisted,
             // its slot's, or that of the field made last of the slot's (`_share_addresses`); or _NONE, where it begins
             // at a parameter's address or makes its slot's own in its register.
@@ -540,6 +541,11 @@ namespace pyco_script
         // `reach`; its struct, `reached`. Each step after it is a level at offset 0. Whether the step goes into an
         // optional's value.
         bool _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached);
+        // `taken` with the steps of its path that an address for `row` makes (plans/008-speed 06 W9): a row that reads
+        // or writes a record through a reference takes one to a struct that begins with that record, so the last steps
+        // that are a struct's field at its start are left out, and the address with them where its register holds it
+        // already.
+        ir::access_t _made_access(const _function_state_t *state, const ir::instruction_t &row, const ir::access_t &taken);
         // The bytecode text form of an IR text type (005/05 R25), added with every form it names first; false when the
         // builder refused, or `records_past` when the encoding names no more.
         [[nodiscard]] bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form);

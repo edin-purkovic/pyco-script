@@ -3232,6 +3232,62 @@ namespace pyco_script
             PYCO_SCRIPT_UNUSED(written);
         }
 
+        // N words, as one value.
+        template <uint32_t N>
+        struct _words_t
+        {
+            uint64_t words[N];
+        };
+
+        // `size` bytes that end where the first of them does, or later: two T from either end, both read before either
+        // is written, as `memmove` reads what it writes over.
+        template <typename T>
+        static PYCO_SCRIPT_INLINE void _copy_ends(uint8_t *to, const uint8_t *from, uint64_t size)
+        {
+            T first;
+            T last;
+            memcpy(&first, from, sizeof(T));
+            memcpy(&last, from + size - sizeof(T), sizeof(T));
+            memcpy(to, &first, sizeof(T));
+            memcpy(to + size - sizeof(T), &last, sizeof(T));
+        }
+
+        // A record's bytes copied, the two places one, apart, or over one another: of 8 bytes to 64, from a vector's to
+        // a matrix's, in its handler's line (plans/008-speed 06 V2).
+        static PYCO_SCRIPT_INLINE void _copy_bytes(uint8_t *to, const uint8_t *from, uint64_t size)
+        {
+            if (size - 8 > 56) [[unlikely]]
+            {
+                memmove(to, from, size);
+            }
+            else if (size <= 16)
+            {
+                _copy_ends<uint64_t>(to, from, size);
+            }
+            else if (size <= 32)
+            {
+                _copy_ends<_words_t<2>>(to, from, size);
+            }
+            else
+            {
+                _copy_ends<_words_t<4>>(to, from, size);
+            }
+        }
+
+        // And made zero.
+        static PYCO_SCRIPT_INLINE void _zero_bytes(uint8_t *to, uint64_t size)
+        {
+            static constexpr uint8_t ZEROS[64] = {};
+            if (size - 8 <= 56) [[likely]]
+            {
+                _copy_bytes(to, ZEROS, size);
+            }
+            else
+            {
+                memset(to, 0, size);
+            }
+        }
+
         static bool _counted(const context_t *context, uint32_t record)
         {
             return bytecode::record_counted(context->program, record);
@@ -3900,7 +3956,7 @@ namespace pyco_script
                 _count_record(context, element, from, _counting_t::retain);
                 _count_record(context, element, to, _counting_t::release);
             }
-            memmove(to, from, size);
+            _copy_bytes(to, from, size);
             return bytecode::trap_t::none;
         }
 
@@ -4155,7 +4211,7 @@ namespace pyco_script
                 _hold_storage(header);
                 _count_record(context, record, to, _counting_t::release);
             }
-            memcpy(to, element, size);
+            _copy_bytes(to, element, size);
             if (counted)
             {
                 _drop_storage(context, header);
@@ -4186,7 +4242,7 @@ namespace pyco_script
                 _count_record(context, record, const_cast<uint8_t *>(from), _counting_t::retain);
                 _count_record(context, record, element, _counting_t::release);
             }
-            memmove(element, from, size);
+            _copy_bytes(element, from, size);
             return bytecode::trap_t::none;
         }
 
@@ -4237,7 +4293,7 @@ namespace pyco_script
             {
                 _count_record(context, record, const_cast<uint8_t *>(from), _counting_t::retain);
             }
-            memcpy(header->elements + uint64_t{length} * size, from, size);
+            _copy_bytes(header->elements + uint64_t{length} * size, from, size);
             header->length = length + 1;
             return bytecode::trap_t::none;
         }
@@ -7335,7 +7391,7 @@ namespace pyco_script
                 _count_record(context, record, from, _counting_t::retain);                                         \
                 _count_record(context, record, to, _counting_t::release);                                          \
             }                                                                                                      \
-            memmove(to, from, size);                                                                               \
+            _copy_bytes(to, from, size);                                                                           \
         }                                                                                                          \
         pc += _WORDS<format_t::memory_copy, page_t::page>;                                                         \
         PYCO_SCRIPT_VM_NEXT();                                                                                     \
@@ -7387,7 +7443,7 @@ namespace pyco_script
         {                                                                                                     \
             _count_record(context, record, to, _counting_t::release);                                         \
         }                                                                                                     \
-        memset(to, 0, bytecode::record_layout(context->program, record).size);                                \
+        _zero_bytes(to, bytecode::record_layout(context->program, record).size);                              \
         pc += _WORDS<format_t::memory_zero, page_t::page>;                                                    \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }

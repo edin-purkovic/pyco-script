@@ -48,7 +48,7 @@ namespace pyco_script
         // `round_less_int32_short`; 34 from 008/04-5: the shift and the
         // mask by a constant, after `remainder_immediate_int32`, and registers read by the ninth set, which an older
         // verifier refuses.
-        constexpr uint32_t _VERSION = 34;
+        constexpr uint32_t _VERSION = 35;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
         constexpr uint32_t _DEFAULT_PAST = 1u << 31; // in its field's word, of a default no program holds whole
@@ -375,7 +375,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xae7ee0374bf78f7full; // 008/04-5, version 34
+        constexpr uint64_t _FINGERPRINT = 0xae7ee0374bf78f7full; // 008/04-5, version 34; 35 is a rule's alone (008/06-2)
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

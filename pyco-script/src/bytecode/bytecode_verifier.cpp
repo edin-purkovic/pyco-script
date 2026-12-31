@@ -5468,6 +5468,96 @@ namespace pyco_script
                                   _target_offset(verifier, record, from) + offset, full);
         }
 
+        // A reference to a struct serves a row that reads or writes through it a record that the struct begins with,
+        // down the first fields of structs alone (plans/008-speed 06 W9), as the one that `address_field` makes at 0
+        // does, so no program needs that row for its type. While the row is asked about its register holds that
+        // reference's state, the same place's with the record that the row wants, and then its own again. Never a
+        // call's argument, a return's or what a join meets, whose records are one exactly.
+        constexpr uint32_t _SERVED_MOST = 4; // a vector's row's destination and three sources
+
+        struct _served_t
+        {
+            uint8_t registers[_SERVED_MOST];
+            _state_t states[_SERVED_MOST];
+            uint32_t count;
+        };
+
+        static void _unserve(_state_t *frame, const _served_t &served)
+        {
+            for (uint32_t at = served.count; at-- > 0;)
+            {
+                frame[served.registers[at]] = served.states[at];
+            }
+        }
+
+        // False where the row is rejected, its targets past a function's, or an allocator refused.
+        static bool _serve(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, _state_t *frame, _served_t *served)
+        {
+            served->count = 0;
+            uint32_t wanted = NO_RECORD; // a vector's row's: the first that is no struct
+            switch (opcode_info(instruction.opcode).format)
+            {
+            case format_t::vector:
+                break;
+            case format_t::memory_copy:
+                if (_is_span_row(instruction.opcode))
+                {
+                    return true;
+                }
+                wanted = record_of(instruction);
+                break;
+            case format_t::memory_zero:
+            case format_t::memory_compare:
+                wanted = record_of(instruction);
+                break;
+            case format_t::memory_constant:
+                if (instruction.word >= verifier->memory_constant_count)
+                {
+                    return true; // rejected as the row is read
+                }
+                wanted = verifier->memory_constants[5 * instruction.word];
+                break;
+            default:
+                return true;
+            }
+            registers_t registers = {};
+            registers_of(instruction, &registers);
+            for (uint32_t read = 0; read < registers.read_count; read++)
+            {
+                const uint8_t held = registers.reads[read];
+                const _state_t state = frame[held];
+                if (!_is_reference(state))
+                {
+                    continue;
+                }
+                const _function_record_t &record = verifier->records[index];
+                uint32_t found = _target_record(verifier, record, state);
+                bool within = false; // never: no step is into an optional's value
+                while (found != UINT32_MAX && found != wanted && _is_structure(verifier, found))
+                {
+                    found = _field_record(verifier, found, 0, &within);
+                }
+                if (found == UINT32_MAX || found == _target_record(verifier, record, state) || (wanted != NO_RECORD && found != wanted))
+                {
+                    continue; // its own record, or none that the row takes
+                }
+                bool full = false;
+                const uint32_t target = _intern_target(verifier, index, _target_slot(verifier, record, state), _target_base(verifier, record, _target_of(state)), _is_marked(verifier, record, state) ? found | _REACHED_WRITABLE : found,
+                                                       _target_offset(verifier, record, state), &full);
+                if (target == UINT32_MAX)
+                {
+                    _unserve(frame, *served);
+                    served->count = 0;
+                    return !verifier->refused && _rejected(verifier, rule_t::reference_targets, index, at);
+                }
+                PYCO_SCRIPT_ASSERT(served->count < _SERVED_MOST, "a row's registers that hold references");
+                served->registers[served->count] = held;
+                served->states[served->count++] = state;
+                frame[held] = _reference(target, _is_mutable(state));
+            }
+            return true;
+        }
+
         // A program constant's target (005/06 R41): a field target whose slot is _CONSTANT_SLOT, which no frame has,
         // and whose record is the constant's; a field of it is one too, at its offset, and an element of it an
         // element's target whose chain ends there (plans/006-abstraction 05 R16). Its reference is read-only, and so is
@@ -6266,7 +6356,8 @@ namespace pyco_script
         }
 
         // A memory row's reads (plans/005-data 01 R17), in this order: each reference a reference, and each value a
-        // value (reference_read); each reference's slot of the record the instruction names, or with a field of its
+        // value (reference_read); each reference's slot of the record the instruction names, or of a struct that begins
+        // with it where `_serve` says so (plans/008-speed 06 W9), or with a field of its
         // type at its offset, or a string row's a string's (reference_record); a reference written through mutable
         // (reference_mutable), a move's source too; then each value within its type (operand_type).
         // An array method's element (005/06-2c): its array register's target's element type word, or UINT32_MAX when it
@@ -8218,7 +8309,10 @@ namespace pyco_script
             for (uint32_t at = verifier->block_first.data[block]; at < verifier->block_first.data[block + 1]; at += words)
             {
                 PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
+                _served_t served;
+                PYCO_SCRIPT_UNUSED(_serve(verifier, index, at, instruction, frame, &served)); // its targets made before
                 PYCO_SCRIPT_UNUSED(_slot_uses(verifier, record, index, at, instruction, frame, &uses)); // rejected before, if it is
+                _unserve(frame, served);
                 for (uint32_t slot = first_result; slot < slots && first != nullptr && opcode_info(instruction.opcode).format == format_t::return_values; slot++)
                 {
                     if (d.written[slot] == _ASKED && (d.log[slot] == 0 || (*held >> (d.log[slot] - 1) & 1) == 0))
@@ -8432,7 +8526,10 @@ namespace pyco_script
                     for (uint32_t at = verifier->block_first.data[block]; at < verifier->block_first.data[block + 1]; at += words)
                     {
                         PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
-                        if (!_slot_uses(verifier, record, index, at, instruction, frame, &uses))
+                        _served_t served;
+                        const bool used = _serve(verifier, index, at, instruction, frame, &served) && _slot_uses(verifier, record, index, at, instruction, frame, &uses);
+                        _unserve(frame, served);
+                        if (!used)
                         {
                             return false;
                         }
@@ -9476,6 +9573,12 @@ namespace pyco_script
                         }
                     }
                     uint32_t count = _pin_uses(verifier, instruction, uses);
+                    // What a row reads through a struct's reference is the record that it wants, not the struct (W9).
+                    _served_t served;
+                    if (!_serve(verifier, index, at, instruction, frame, &served))
+                    {
+                        return false;
+                    }
                     for (uint32_t use = 0; use < count; use++)
                     {
                         _state_t used = frame[uses[use].register_index];
@@ -9502,6 +9605,7 @@ namespace pyco_script
                             return _rejected(verifier, touch == _pin_touch_t::binds_mutable ? rule_t::element_writable : rule_t::element_pinned, index, at);
                         }
                     }
+                    _unserve(frame, served);
                     if (!_check_span_slots(verifier, index, at, instruction, set, frame, frame_size, made, &made_count))
                     {
                         return false;
@@ -9604,7 +9708,10 @@ namespace pyco_script
                 for (uint32_t at = verifier->block_first.data[block]; at < verifier->block_first.data[block + 1]; at += words)
                 {
                     PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
-                    if (!_check_reads(verifier, index, at, instruction, frame))
+                    _served_t served;
+                    const bool read = _serve(verifier, index, at, instruction, frame, &served) && _check_reads(verifier, index, at, instruction, frame);
+                    _unserve(frame, served);
+                    if (!read)
                     {
                         return false;
                     }

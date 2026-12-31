@@ -180,6 +180,48 @@ void structs_run_alike_on_bytecode(test::context_t *context)
     }
 }
 
+// A struct of `size` bytes, a field a byte, copied and made zero in a place between two others, pushed into an array,
+// loaded from it and stored in it, and what stands there and beside it read after.
+static bool _write_record_of(core::string_builder_t *text, uint32_t size)
+{
+    bool written = core::append(text, core::text("held :: struct { "));
+    for (uint32_t field = 0; field < size && written; field++)
+    {
+        written = core::append(text, core::text(field == 0 ? "f" : ", f")) && core::append_unsigned(text, field) && core::append(text, core::text(" uint8"));
+    }
+    written = written && core::append(text, core::text(" }\nplace :: struct { before uint8, a held, middle uint8, b held, after uint8 }\n\nfill :: function(&mutable one held, from int) {\n"));
+    for (uint32_t field = 0; field < size && written; field++)
+    {
+        written = core::append(text, core::text("    one.f")) && core::append_unsigned(text, field) && core::append(text, core::text(" = uint8((from + ")) && core::append_unsigned(text, field * 7 + 1) && core::append(text, core::text(") % 251)\n"));
+    }
+    written = written && core::append(text, core::text("}\n\nsum :: function(&one held) int {\n    total := 0\n"));
+    for (uint32_t field = 0; field < size && written; field++)
+    {
+        written = core::append(text, core::text("    total = total * 3 % 100003 + int(one.f")) && core::append_unsigned(text, field) && core::append(text, core::text(")\n"));
+    }
+    return written && core::append(text, core::text("    return total\n}\n\nmain :: function() (int, int, int, int, int) {\n    kept := place { .before = 201, .middle = 202, .after = 203 }\n    fill(&mutable kept.a, 1)\n    fill(&mutable kept.b, 90)\n    all := []held{}\n"
+                                                    "    for index in 0 ..< 3 {\n        all.push(if index % 2 == 0 then kept.a else kept.b)\n    }\n    kept.b = all[0]\n    all[0] = all[1]\n    all[2] = held{}\n    first := sum(kept.b)\n    kept.a = held{}\n"
+                                                    "    guards := int(kept.before) * 10000 + int(kept.middle) * 100 + int(kept.after)\n    return first, sum(kept.a), sum(all[0]), sum(all[1]) + sum(all[2]), guards\n}\n")) &&
+           core::append_byte(text, '\0');
+}
+
+void records_of_every_size_are_copied_whole(test::context_t *context)
+{
+    // plans/008-speed 06 W8: the VM copies a record of 8 to 64 bytes by a load and a store from either end, and a
+    // smaller or a larger one by the library's routine: each size, past both ends of that, at places that no size
+    // aligns.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (uint32_t size = 1; size <= 80; size++)
+    {
+        core::clear(&text);
+        PYCO_SCRIPT_REQUIRE(context, _write_record_of(&text, size));
+        char name[32];
+        snprintf(name, sizeof(name), "a record of %u bytes", size);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, name));
+    }
+    core::destroy(&text.bytes);
+}
+
 // A branch whose two edges go to one block: the IR's rules allow it, though no M3 source makes one, so its body is
 // built by hand over SHARED_TEXT's `shared`, whose signature, types and name it keeps. On `c`, values 2 and 3 being `a`
 // and `b`, the true edge passes `first` and the false edge `second` to a block of `count` int32 parameters, which

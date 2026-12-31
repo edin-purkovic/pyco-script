@@ -763,9 +763,20 @@ namespace pyco_script
                             continue; // a slot's own offsets, or an element's own address
                         }
                         taken.index_count = references ? taken.index_count : 0; // a constant's part, at its offset
-                        if (!_place_of(state, slots, taken, &held))
+                        const ir::access_t made = references && !binds ? _made_access(state, row, taken) : taken;
+                        if (!_place_of(state, slots, made, &held))
                         {
                             return false;
+                        }
+                        if (made.index_count != taken.index_count)
+                        {
+                            // The record that the row wants, where the struct that it takes stands.
+                            uint32_t ignored = 0;
+                            uint32_t wanted = 0;
+                            if (!_record_of(state, ir::access_type(state->ir, function, taken, &ignored), &wanted) || !_intern_target(state, slots, held.base, held.offset, wanted | (held.record & _WITHIN_OPTIONAL), &held))
+                            {
+                                return false;
+                            }
                         }
                         bool scalar = access == 0 && (row.opcode == ir::opcode_t::span_load || row.opcode == ir::opcode_t::span_store);
                         if (!binds && !scalar)
@@ -1083,7 +1094,7 @@ namespace pyco_script
                 return true;
             }
             *load = state->function->values.count + state->loads.count;
-            return core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE, .kind = kind, .slot = _NONE, .base = _NONE}) && core::insert(&state->hoisted, key, *load);
+            return core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE, .kind = kind, .slot = _NONE, .steps = 0, .base = _NONE}) && core::insert(&state->hoisted, key, *load);
         }
 
         // A register of its own for a constant an instruction reads, in `load`: hoisted before its outermost loop when
@@ -1099,7 +1110,7 @@ namespace pyco_script
                 return _hoist(state, constant, kind, loop, load);
             }
             *load = state->function->values.count + state->loads.count;
-            return core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction, .kind = kind, .slot = _NONE, .base = _NONE});
+            return core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction, .kind = kind, .slot = _NONE, .steps = 0, .base = _NONE});
         }
 
         // The value whose register holds `value`'s bits: its own, or, of a free conversion, its operand's, on from
@@ -1212,7 +1223,7 @@ namespace pyco_script
                     for (uint32_t access = taking.first_access; access < taking.first_access + taking.access_count; access++)
                     {
                         uint32_t number = _NONE;
-                        const ir::access_t taken = cased ? ir::access_t{.slot = _case_holder(state, function->accesses.data[access].slot), .first_index = 0, .index_count = 0} : function->accesses.data[access];
+                        const ir::access_t taken = cased ? ir::access_t{.slot = _case_holder(state, function->accesses.data[access].slot), .first_index = 0, .index_count = 0} : _made_access(state, taking, function->accesses.data[access]);
                         if (!_path_number(state, taken, true, &number))
                         {
                             return false;
@@ -1222,7 +1233,7 @@ namespace pyco_script
                             continue;
                         }
                         uint32_t load = function->values.count + state->loads.count;
-                        if (!core::push(&state->loads, _load_t{.constant = cased ? _NONE : access, .loop = loop, .use = _NONE, .kind = _load_kind_t::address, .slot = taken.slot, .base = _NONE}) ||
+                        if (!core::push(&state->loads, _load_t{.constant = cased ? _NONE : access, .loop = loop, .use = _NONE, .kind = _load_kind_t::address, .slot = taken.slot, .steps = taken.index_count, .base = _NONE}) ||
                             !core::insert(&state->hoisted, _path_key(number, loop), load))
                         {
                             return false;
@@ -1245,7 +1256,7 @@ namespace pyco_script
             for (uint32_t load = 0; load < planned; load++)
             {
                 const _load_t row = state->loads.data[load];
-                if (row.kind != _load_kind_t::address || row.loop == _NONE || row.constant == _NONE || function->accesses.data[row.constant].index_count == 0)
+                if (row.kind != _load_kind_t::address || row.loop == _NONE || row.constant == _NONE || row.steps == 0)
                 {
                     continue;
                 }
@@ -1316,6 +1327,7 @@ namespace pyco_script
                     state->access_feeds.data[row.first_access + access] = state->access_feeds.data[row.first_access + before];
                     continue;
                 }
+                taken = cased ? taken : _made_access(state, row, taken);
                 uint32_t loop = references ? _hoisting_loop(state, row.block) : _NONE;
                 uint32_t number = _NONE;
                 if (loop != _NONE && !_path_number(state, taken, false, &number))
@@ -1342,7 +1354,7 @@ namespace pyco_script
                     if (references && taken.index_count > 0)
                     {
                         *feed = values + state->loads.count;
-                        if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = base}))
+                        if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .steps = taken.index_count, .base = base}))
                         {
                             return false;
                         }
@@ -1355,7 +1367,7 @@ namespace pyco_script
                     // own for the instruction, which its element's reference is made into, the span read from the
                     // slot's reference or address.
                     state->access_feeds.data[row.first_access + access] = values + state->loads.count;
-                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = _NONE}))
+                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .steps = taken.index_count, .base = _NONE}))
                     {
                         return false;
                     }
@@ -1367,7 +1379,7 @@ namespace pyco_script
                 else if (references)
                 {
                     state->access_feeds.data[row.first_access + access] = values + state->loads.count;
-                    if (!core::push(&state->loads, _load_t{.constant = named, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = _NONE}))
+                    if (!core::push(&state->loads, _load_t{.constant = named, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .steps = taken.index_count, .base = _NONE}))
                     {
                         return false;
                     }
@@ -1422,7 +1434,7 @@ namespace pyco_script
             {
                 uint32_t slot = state->parameter_slots.data[place];
                 state->slot_address.data[slot] = function->values.count + state->loads.count;
-                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = _NONE, .kind = _load_kind_t::parameter, .slot = slot, .base = _NONE}))
+                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = _NONE, .kind = _load_kind_t::parameter, .slot = slot, .steps = 0, .base = _NONE}))
                 {
                     return false;
                 }
@@ -1442,7 +1454,7 @@ namespace pyco_script
                 }
                 PYCO_SCRIPT_ASSERT(state->slot_address.data[slot] == _NONE, "an element slot bound by one instruction");
                 state->slot_address.data[slot] = function->values.count + state->loads.count;
-                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = instruction, .kind = _load_kind_t::element, .slot = slot, .base = _NONE}))
+                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = instruction, .kind = _load_kind_t::element, .slot = slot, .steps = 0, .base = _NONE}))
                 {
                     return false;
                 }

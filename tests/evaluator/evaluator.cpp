@@ -1197,6 +1197,38 @@ namespace pyco_script
             uint32_t scalar;
         };
 
+        // What a row that wants a record of `wanted`, or with NO_RECORD one that is no struct, finds through a
+        // reference to a struct that begins with it, down the first fields of structs alone (plans/008-speed 06 W9):
+        // that record, a field's from then on. A struct that begins with none is left as it is, for the row's own
+        // assumption.
+        static void _begin_with(const _machine_t *machine, uint32_t wanted, _referred_t *referred)
+        {
+            uint32_t found = referred->record;
+            while (!referred->scalar_element && found != wanted)
+            {
+                const bytecode::record_t row = bytecode::record(machine->program, found);
+                if (row.kind != bytecode::record_kind_t::structure)
+                {
+                    break;
+                }
+                uint32_t inner = UINT32_MAX;
+                for (uint32_t field = 0; field < row.fields.count; field++)
+                {
+                    inner = machine->offsets.data[machine->field_first.data[found] + field] == 0 && row.fields.data[field] >= bytecode::RECORD_BASE ? row.fields.data[field] - bytecode::RECORD_BASE : inner;
+                }
+                if (inner == UINT32_MAX)
+                {
+                    return;
+                }
+                found = inner;
+            }
+            if (found != referred->record && (wanted == bytecode::NO_RECORD || found == wanted))
+            {
+                referred->record = found;
+                referred->field = true;
+            }
+        }
+
         // The enum whose tag lies at `offset` in a struct of `record`, or UINT32_MAX: down through the structs, the
         // fixed arrays and the optionals' values that hold the four bytes.
         static uint32_t _enumeration_at(const _machine_t *machine, uint32_t record, uint64_t offset)
@@ -1428,6 +1460,17 @@ namespace pyco_script
             const bytecode::slot_t &slot = function.slots.data[index];
             *referred = {.bytes = machine->memory.data + frame.memory_first + slot.place, .record = slot.record, .written = machine->written.data + frame.slot_first + index, .field = false};
             return true;
+        }
+
+        // A reference resolved, and what a row that wants a record of `wanted` finds through it.
+        static bool _resolved_as(_machine_t *machine, uint64_t bits, uint32_t wanted, _referred_t *referred)
+        {
+            const bool resolved = _resolve(machine, bits, referred);
+            if (resolved)
+            {
+                _begin_with(machine, wanted, referred);
+            }
+            return resolved;
         }
 
         // A field's canonical bits as a register holds them, from its bytes.
@@ -5546,6 +5589,7 @@ namespace pyco_script
                 {
                     return true;
                 }
+                _begin_with(machine, bytecode::NO_RECORD, &referred[which]);
             }
             uint8_t d = bytecode::vector_d_of(instruction);
             if (scalar && !_assumed(machine, assumption_t::types, _is_set(shadows[d]) && bytecode::set_within(_set_of(shadows[d]), bytecode::type_t::float32)))
@@ -5620,6 +5664,7 @@ namespace pyco_script
                 {
                     return true;
                 }
+                _begin_with(machine, bytecode::NO_RECORD, &referred[which]);
             }
             if (swizzle)
             {
@@ -8831,6 +8876,8 @@ namespace pyco_script
                     {
                         break;
                     }
+                    const bool named = info.format != format_t::memory_constant || instruction.word < bytecode::memory_constant_count(program);
+                    _begin_with(&machine, !named ? target.record : info.format == format_t::memory_constant ? bytecode::memory_constant(program, instruction.word).record : bytecode::record_of(instruction), &target);
                     uint64_t size = _record_size(&machine, target.record);
                     if (info.format == format_t::memory_constant)
                     {
@@ -8913,7 +8960,7 @@ namespace pyco_script
                     // source mutable too, leaves its source zero, its counts moved.
                     bool moving = instruction.opcode == opcode_t::move_record;
                     _referred_t source = {};
-                    if (!_assumed(&machine, assumption_t::memory, (moving ? shadows[instruction.b] == _MUTABLE : _is_reference(shadows[instruction.b])) && _resolve(&machine, registers[instruction.b], &source) &&
+                    if (!_assumed(&machine, assumption_t::memory, (moving ? shadows[instruction.b] == _MUTABLE : _is_reference(shadows[instruction.b])) && _resolved_as(&machine, registers[instruction.b], target.record, &source) &&
                                                                        source.record == target.record && *source.written != 0))
                     {
                         break;
@@ -9206,8 +9253,8 @@ namespace pyco_script
                     _referred_t left = {};
                     _referred_t right = {};
                     uint32_t record = bytecode::record_of(instruction);
-                    if (!_assumed(&machine, assumption_t::memory, _is_reference(shadows[instruction.b]) && _is_reference(shadows[instruction.c]) && _resolve(&machine, registers[instruction.b], &left) &&
-                                                                       _resolve(&machine, registers[instruction.c], &right) && left.record == record && right.record == record && *left.written != 0 && *right.written != 0))
+                    if (!_assumed(&machine, assumption_t::memory, _is_reference(shadows[instruction.b]) && _is_reference(shadows[instruction.c]) && _resolved_as(&machine, registers[instruction.b], record, &left) &&
+                                                                       _resolved_as(&machine, registers[instruction.c], record, &right) && left.record == record && right.record == record && *left.written != 0 && *right.written != 0))
                     {
                         break;
                     }

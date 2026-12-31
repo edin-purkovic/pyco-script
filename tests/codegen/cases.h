@@ -191,6 +191,8 @@ void inlined_calls_are_counted_together(pyco_script::test::context_t *context);
 void a_round_over_an_array_takes_its_next_element(pyco_script::test::context_t *context);
 void a_conversion_that_cant_fail_is_no_instruction(pyco_script::test::context_t *context);
 void a_value_read_as_both_its_types_has_one_register(pyco_script::test::context_t *context);
+void a_place_at_a_structs_start_is_made_by_no_row(pyco_script::test::context_t *context);
+void records_of_every_size_are_copied_whole(pyco_script::test::context_t *context);
 void a_round_spends_the_steps_of_the_calls_after_it(pyco_script::test::context_t *context);
 void a_function_past_a_limit_takes_the_fullest_form_that_fits(pyco_script::test::context_t *context);
 void slots_that_ways_write_are_a_callers_share(pyco_script::test::context_t *context);

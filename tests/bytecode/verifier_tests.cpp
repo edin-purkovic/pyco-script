@@ -867,11 +867,12 @@ static void _zero_of_another_record(bytecode::program_t *program)
     _code(program, 1)[7] = 1u << 8;
 }
 
-// main's equal_records comparing s3, a point, with r10, the pair: its second reference, c in the second word's low
-// byte, of another record.
-static void _point_compared_with_a_pair(bytecode::program_t *program)
+// main's equal_records comparing r10, the pair, with s3, a point, as pairs: its second reference is of a record that
+// doesn't begin with one. (As points the two may be compared: a pair begins with a point.)
+static void _pair_compared_with_a_point(bytecode::program_t *program)
 {
-    _set_byte(&_code(program, 1)[32], 0, 10);
+    _set_byte(&_code(program, 1)[31], 2, 10);
+    _set_byte(&_code(program, 1)[32], 1, 1);
 }
 
 // main's store_frame storing r9, an int32, as the pair's bool at 32.
@@ -3011,7 +3012,7 @@ static const _rule_case_t STRUCT_CASES[] = {
     {"a reference stored as a value", bytecode::rule_t::reference_read, 1, 19, false, _reference_stored},
     {"a pair constant into a point", bytecode::rule_t::reference_record, 1, 2, false, _constant_into_another_record},
     {"a point zeroed as a pair", bytecode::rule_t::reference_record, 1, 6, false, _zero_of_another_record},
-    {"a point compared with a pair", bytecode::rule_t::reference_record, 1, 31, false, _point_compared_with_a_pair},
+    {"a pair compared with a point", bytecode::rule_t::reference_record, 1, 31, false, _pair_compared_with_a_point},
     {"an int32 stored as a bool", bytecode::rule_t::operand_type, 1, 19, false, _int32_stored_as_a_bool},
     {"a copy into a read-only reference", bytecode::rule_t::reference_mutable, 0, 4, false, _copy_into_a_read_only_reference},
     {"a field of type 12", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _field_between_scalars_and_records},
@@ -4657,6 +4658,8 @@ namespace
     const bytecode::slot_t POINT_AND_PAIR[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 1, 8}};
     const instruction_t PAIR_INTO_POINT[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 0), _i(opcode_t::address_of, 1, 0, 0, 8), _i(opcode_t::zero, 1, 0, 0, 1u << 8),
                                              _i(opcode_t::copy, 0, 1, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    const instruction_t POINT_INTO_PAIR[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 0), _i(opcode_t::address_of, 1, 0, 0, 8), _i(opcode_t::zero, 1, 0, 0, 1u << 8),
+                                             _i(opcode_t::copy, 1, 0, 0, 1u << 8), _i(opcode_t::return_values, 0, 0, 0, 0)};
     const instruction_t CONSTANT_THROUGH[] = {_i(opcode_t::copy_constant, 0, 0, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
     // A point at 100, the last slot of its function, and the next function's address of 100, past its own one point:
     // no slot of its own, though the slot before its slots is at 100.
@@ -4777,8 +4780,16 @@ void memory_rules_hold_on_their_own_programs(test::context_t *context)
          bytecode::rule_t::slot_unwritten,
          0,
          2},
-        {"a pair copied into a point",
+        {"a pair's point copied into a point",
          {{.name = "copied", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PAIR_INTO_POINT, 6}, .name_range = {}, .modes = {},
+           .slots = {POINT_AND_PAIR, 2}, .memory_size = 32}},
+         1,
+         true,
+         bytecode::rule_t::block_size,
+         0,
+         0},
+        {"a point copied into a pair",
+         {{.name = "copied", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {POINT_INTO_PAIR, 6}, .name_range = {}, .modes = {},
            .slots = {POINT_AND_PAIR, 2}, .memory_size = 32}},
          1,
          false,
@@ -5093,8 +5104,8 @@ namespace
     const instruction_t AT_A_SCALAR[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 8), _i(opcode_t::return_values, 0, 0, 0, 0)};
     const instruction_t POINT_ZEROED_AS_A_PAIR[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 1u << 8),
                                                     _i(opcode_t::return_values, 0, 0, 0, 0)};
-    // A holder's field at 0 is its pair, the shallowest record there, not the pair's point: zeroed as a pair, accepted;
-    // as a point, reference_record.
+    // A holder's field at 0 is its pair, the shallowest record there: zeroed as a pair, accepted, and as the point that
+    // the pair begins with, which leaves the rest of the pair as it was.
     const instruction_t HOLDER_AS_A_PAIR[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 2u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 1u << 8),
                                               _i(opcode_t::return_values, 0, 0, 0, 0)};
     const instruction_t HOLDER_AS_A_POINT[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 2u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 0u << 8),
@@ -5141,7 +5152,7 @@ void field_references_hold_their_rules(test::context_t *context)
         {"a field's offset at a scalar", {pair_function("scalar", AT_A_SCALAR, 4, 2)}, 1, false, bytecode::rule_t::field_offset, 0, 4},
         {"a field's point zeroed as a pair", {pair_function("zeroed", POINT_ZEROED_AS_A_PAIR, 5, 2)}, 1, false, bytecode::rule_t::reference_record, 0, 6},
         {"a holder's field at 0 zeroed as its pair", {holder_function("pair", HOLDER_AS_A_PAIR, 5)}, 1, true, bytecode::rule_t::block_size, 0, 0},
-        {"a holder's field at 0 zeroed as the pair's point", {holder_function("point", HOLDER_AS_A_POINT, 5)}, 1, false, bytecode::rule_t::reference_record, 0, 6},
+        {"a holder's field at 0 zeroed as the pair's point", {holder_function("point", HOLDER_AS_A_POINT, 5)}, 1, true, bytecode::rule_t::block_size, 0, 0},
         {"a field of a read-only reference zeroed",
          {{.name = "read_only", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {READ_ONLY_FIELD, 3}, .name_range = {},
            .modes = {READ_ONLY_MODE, 1}, .slots = {PAIR_PARAMETER, 1}, .memory_size = 0}},

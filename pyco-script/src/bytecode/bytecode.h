@@ -2603,7 +2603,9 @@ namespace pyco_script
             const slot_t *counted_slots;
             uint32_t counted_place;
             uint32_t counted_bytes;
+            uint64_t unused[2]; // to 64 bytes, so a call finds its callee by a shift
         };
+        static_assert(sizeof(callee_t) == 64, "a callee found by a shift (plans/008-speed 03 T13)");
 
         // Where a value of a host's function's call, or of an entry's, stands (plans/007-boundary 02, 03-2), one for
         // each parameter and then one for each declared result, as their forms are given: made once, so a call reads no
@@ -2833,6 +2835,12 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(index < verified->_function_count, "a function of the program");
             return verified->_callees[index];
+        }
+
+        // The first function's, for a run that finds each of its callees from it.
+        inline const callee_t *callees(const verified_program_t *verified)
+        {
+            return verified->_callees;
         }
 
         // The host's function at `index`, as the run calls it.

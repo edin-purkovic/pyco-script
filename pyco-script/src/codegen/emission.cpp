@@ -2606,7 +2606,8 @@ namespace pyco_script
                     return false;
                 }
             }
-            if (!_put(state, {.opcode = bytecode::opcode_t::return_values, .a = static_cast<uint8_t>(base), .b = static_cast<uint8_t>(count), .c = 0, .d = 0, .word = 0}, row.range))
+            const bytecode::opcode_t returns = count == 0 ? bytecode::opcode_t::return_none : count == 1 ? bytecode::opcode_t::return_value : bytecode::opcode_t::return_values;
+            if (!_put(state, {.opcode = returns, .a = static_cast<uint8_t>(base), .b = static_cast<uint8_t>(count), .c = 0, .d = 0, .word = 0}, row.range))
             {
                 return false;
             }

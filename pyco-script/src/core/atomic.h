@@ -1,10 +1,10 @@
 #pragma once
 // core/atomic.h - atomic loads, stores, adds and raises on 32- and 64-bit unsigned integers, the one place their
 // platform branches are written. The relaxed ones are for a value another thread writes, which must be seen and needs
-// no order with anything else, such as the VM's interrupt flag (plans/003 09 R9). The ordered two are for a count of
-// the values that hold a block (plans/007-boundary 01), where the last holder must see all that the others did. Each
-// is __atomic_* under clang and gcc, and under MSVC a volatile read or the _Interlocked* family. MSVC's branch is
-// written from the reading and not yet built (docs/claude/verification.md, by hand).
+// no order with anything else, such as the VM's step limit, by which it is interrupted (plans/003 09 R9). The ordered
+// two are for a count of the values that hold a block (plans/007-boundary 01), where the last holder must see all that
+// the others did. Each is __atomic_* under clang and gcc, and under MSVC a volatile read or the _Interlocked* family.
+// MSVC's branch is written from the reading and not yet built (docs/claude/verification.md, by hand).
 //
 // A volatile read of an aligned uint64_t is single-copy atomic only on a 64-bit target. Pyco Script builds only for
 // arm64 and x86-64, as core/float_environment.h requires; a 32-bit x86 target would need
@@ -53,6 +53,16 @@ namespace pyco_script
             _InterlockedExchange64(reinterpret_cast<volatile long long *>(value), static_cast<long long>(stored));
 #else
             __atomic_store_n(value, stored, __ATOMIC_RELAXED);
+#endif
+        }
+
+        // Stores the value and returns the one before it, in one step.
+        inline uint64_t exchange_relaxed(uint64_t *value, uint64_t stored)
+        {
+#if defined(_MSC_VER)
+            return static_cast<uint64_t>(_InterlockedExchange64(reinterpret_cast<volatile long long *>(value), static_cast<long long>(stored)));
+#else
+            return __atomic_exchange_n(value, stored, __ATOMIC_RELAXED);
 #endif
         }
 

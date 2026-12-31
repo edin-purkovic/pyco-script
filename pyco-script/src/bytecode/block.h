@@ -40,8 +40,9 @@ namespace pyco_script
         // counted slot let go of where its value ends; 27 from 008/01-2: the rows of 8 and 16 bits typed in their
         // second word, on the extended page, and 37 rows moved to the primary one; 28 from 008/01-3: the two
         // rows of a loop's round, after `branch_false`; 29 from 008/02-3: a case's payload read where it stands and a
-        // case made of a scalar, after `unpack_case`.
-        constexpr uint32_t _VERSION = 29;
+        // case made of a scalar, after `unpack_case`; 30 from 008/03-1: a return of one scalar and of none, after
+        // `return_values`.
+        constexpr uint32_t _VERSION = 30;
         // A field's default's words in the `type_defaults` section (007-boundary 03-3).
         constexpr uint32_t _TYPE_DEFAULT_WORDS = 4;
         constexpr uint32_t _DEFAULT_PAST = 1u << 31; // in its field's word, of a default no program holds whole
@@ -365,7 +366,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0x858e0d8d2dcfd652ull; // 008/02-3, version 29
+        constexpr uint64_t _FINGERPRINT = 0xbbbba261c3b44b15ull; // 008/03-1, version 30
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

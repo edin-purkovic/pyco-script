@@ -25,7 +25,7 @@ import handler_check  # noqa: E402
 # The compile entry's programs, compiled and never run: their loops run on the charging VM alone, whose handlers
 # charge_measure.py holds.
 COMPILED_ALONE = {"compiled"}
-NO_FALL_THROUGH = {"jump", "return_values", "jump_table", "trap"}
+NO_FALL_THROUGH = {"jump", "return_values", "return_value", "return_none", "jump_table", "trap"}
 
 
 def listing(lldb, program, files):

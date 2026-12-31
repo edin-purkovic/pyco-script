@@ -1130,11 +1130,11 @@ void constant_indexes_fold_to_offsets(test::context_t *context)
                                  "    14  address_of r2, [frame + 0]\n"
                                  "    16  fixed_load r0, r2[r0], int32, record 0\n"
                                  "    18  add_int32 r0, r1, r0\n"
-                                 "    19  return_values r0, 1\n"
+                                 "    19  return_value r0\n"
                                  "function 1 main () -> (int32), frame 1\n"
                                  "     0  load_immediate r0, int32 3\n"
                                  "     2  call 0 pick, r0, 1 in, 1 out\n"
-                                 "     4  return_values r0, 1\n";
+                                 "     4  return_value r0\n";
     PYCO_SCRIPT_CHECK(context, disassembles_as(context, TEXT, false, EXPECTED, "constant indexes folded"));
 }
 

@@ -70,7 +70,8 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   mutation left zero reading `add_int32` where it read `add_int8`. At version 28 (008/01-3: the two rows of a loop's
   round, after `branch_false` on the primary page) each was recoded by name once more, every other byte but the
   version's as it was. At version 29 (008/02-3: a case's payload read where it lies and a case made of a scalar, three
-  rows after `unpack_case` on the primary page) the same again.
+  rows after `unpack_case` on the primary page) the same again, and at version 30 (008/03-1: a return of one scalar and
+  of none, two rows after `return_values`).
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

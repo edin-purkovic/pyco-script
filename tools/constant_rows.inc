@@ -507,6 +507,8 @@ static const constant_charge_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(call, "chain-both-store-through-load-through, chain-call, chain-call-function, chain-span-element, chain-span-element-float32, chain-span-element-float64, chain-span-element-uint8, fill-scalars, fixed-call, fixed-call-function, frame, frame-map-slots, frame-slots, host-entered, host-entered-batch, lone-returned, place-span-slice, row-function-make-captures-call-function-call, row-interface-make-scalar, row-optional-value-mutable, row-span-element-mutable, row-span-make-mutable, row-span-make-span-element, row-span-slice, row-span-slice-mutable", ""),
     CONSTANT_OPCODE_ROW(call_function, "chain-call-function, fixed-array-sort-by, fixed-call-function, ints-sort-by, row-fixed-sort-by, row-function-make-captures-call-function-call", ""),
     CONSTANT_OPCODE_ROW(return_values, "", "a return, paid by its call's fixed charge"),
+    CONSTANT_OPCODE_ROW(return_value, "", "a return, paid by its call's fixed charge"),
+    CONSTANT_OPCODE_ROW(return_none, "", "a return, paid by its call's fixed charge"),
     CONSTANT_OPCODE_ROW(step, "", "a register move or an address"),
     CONSTANT_OPCODE_ROW(trap, "", "ends the run, so it runs once"),
     CONSTANT_OPCODE_ROW(extended, "", "an extended row's first word, which spends nothing"),

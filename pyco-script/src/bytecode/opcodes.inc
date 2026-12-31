@@ -623,13 +623,16 @@ PYCO_SCRIPT_OPCODE(fixed_sort_by, fixed_method, extended, none, address, TRAP_IN
 // results back there; `call_function` is `call` through a function value (plans/006-abstraction 01 R1): the second
 // word's low byte `d` the register referring to its slot and the signature's index above it, the function's index and
 // its captures' address read from the slot, the captures' address written into register a + b, past the arguments, then
-// as `call`; `return_values` gives its caller the b registers from a; `trap` raises the trap in a; `extended` runs the
+// as `call`; `return_values` gives its caller the b registers from a, and `return_value` and `return_none` are it with
+// b 1 and 0, which most functions return by (plans/008-speed 03 T13); `trap` raises the trap in a; `extended` runs the
 // extended page's row in c.
 PYCO_SCRIPT_OPCODE(jump, jump, primary, none, none, 0, none, none, none, none, "jump by the offset")
 PYCO_SCRIPT_OPCODE(jump_table, switch_table, primary, none, integer, 0, none, none, none, none, "jump by the table's entry for a, or its default")
 PYCO_SCRIPT_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, none, "call the function the second word names, its window at a")
 PYCO_SCRIPT_OPCODE(call_function, call_function, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, none, "call the function value d refers to, its window at a, its captures' address into register a + b, of the signature above d")
 PYCO_SCRIPT_OPCODE(return_values, return_values, primary, none, none, 0, none, none, none, none, "return the b registers from a")
+PYCO_SCRIPT_OPCODE(return_value, return_values, primary, none, none, 0, none, none, none, none, "return the one register a")
+PYCO_SCRIPT_OPCODE(return_none, return_values, primary, none, none, 0, none, none, none, none, "return nothing")
 PYCO_SCRIPT_OPCODE(step, step, primary, none, none, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "count one step")
 PYCO_SCRIPT_OPCODE(trap, trap, primary, none, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED | TRAP_INVALID_STEP, none, none, none, none, "raise the trap in a")
 PYCO_SCRIPT_OPCODE(extended, extended, primary, none, none, 0, none, none, none, none, "run the extended page's row in c")

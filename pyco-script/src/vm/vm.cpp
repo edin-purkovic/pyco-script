@@ -2224,7 +2224,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            if (header != nullptr && _held_alone(&header->count))
+            if (header != nullptr && _held_alone(&header->count)) [[likely]]
             {
                 if (growing && header->used == header->capacity && _map_compacts(header->used, header->length))
                 {
@@ -2724,7 +2724,7 @@ namespace pyco_script
         {
             bytecode::interface_slot_t held = {};
             memcpy(&held, slot, sizeof(held));
-            if (_held_alone(&held.block->count))
+            if (_held_alone(&held.block->count)) [[likely]]
             {
                 return true;
             }
@@ -2801,7 +2801,7 @@ namespace pyco_script
             uint64_t word = _word_at(slot);
             bytecode::array_header_t *header = word == 0 ? nullptr : _array(word);
             uint64_t stride = _stride(context->program, element);
-            if (header != nullptr && _held_alone(&header->count) && header->owner == nullptr)
+            if (header != nullptr && _held_alone(&header->count) && header->owner == nullptr) [[likely]]
             {
                 if (header->capacity >= room)
                 {
@@ -3238,7 +3238,7 @@ namespace pyco_script
             {
                 return true;
             }
-            if (held != 0 && _held_alone(&_text(held)->count))
+            if (held != 0 && _held_alone(&_text(held)->count)) [[likely]] // AQ825: the way of a new string laid first, each append in place took a branch
             {
                 bytecode::string_header_t *header = _text(held);
                 if (header->capacity < length)
@@ -4262,7 +4262,7 @@ namespace pyco_script
         constexpr uint32_t _WALK_MAP_PAIRS = 1u << 29;
         static_assert(sizeof(_equal_entry_t) == 24, "an equality walk entry of 24 bytes");
 
-        static inline bool _interrupted(const context_t *context);
+        static inline uint64_t _step_limit(const context_t *context);
 
         // What `==` found (R33): equal, unequal, the budget spent or an interrupt met at an element pair, or the walk's
         // entries refused by the allocator (06 R25: `out_of_memory`).
@@ -4285,7 +4285,7 @@ namespace pyco_script
         // shape and a fixed array's length, which the run counts nothing, are paid; the bytes two strings' order and
         // two plain records' `memcmp` read, both operands' together; and the removed entries a map pair's walk passes.
         // Its keys' lookups are charged as `map_find`'s row is: its fixed charge, its probes, and the key's hash.
-        static _equality_t _equal_walk(const context_t *context, _equal_walk_t *walk, uint64_t *steps, uint64_t budget)
+        static _equality_t _equal_walk(const context_t *context, _equal_walk_t *walk, uint64_t *steps)
         {
             const bytecode::verified_program_t *verified = context->program;
             const bytecode::program_t *program = bytecode::program(verified);
@@ -4315,7 +4315,7 @@ namespace pyco_script
                         walk->count--;
                         continue;
                     }
-                    if (++*steps > budget || _interrupted(context)) [[unlikely]]
+                    if (++*steps > _step_limit(context)) [[unlikely]]
                     {
                         return _equality_t::exhausted;
                     }
@@ -4358,7 +4358,7 @@ namespace pyco_script
                         walk->count--;
                         continue;
                     }
-                    if ((top.type & _WALK_COUNTED) != 0 && (++*steps > budget || _interrupted(context))) [[unlikely]]
+                    if ((top.type & _WALK_COUNTED) != 0 && (++*steps > _step_limit(context))) [[unlikely]]
                     {
                         return _equality_t::exhausted;
                     }
@@ -4522,7 +4522,7 @@ namespace pyco_script
             return _equality_t::equal;
         }
 
-        static _equality_t _records_equal(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t *steps, uint64_t budget)
+        static _equality_t _records_equal(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t *steps)
         {
             // Its fixed entries, 3 KiB, are left as they are, each written before it is read (AQ517): a search's every
             // record pair begins a walk.
@@ -4531,7 +4531,7 @@ namespace pyco_script
             walk.count = 0;
             walk.capacity = _COUNT_WALK;
             walk.entries[walk.count++] = {.left = left, .right = right, .type = record, .next = 0};
-            _equality_t equality = _equal_walk(context, &walk, steps, budget);
+            _equality_t equality = _equal_walk(context, &walk, steps);
             _equal_done(context, &walk);
             return equality;
         }
@@ -4649,7 +4649,7 @@ namespace pyco_script
         // charging VM charges besides (R24, AQ501, AQ517): a fixed array's pairs, which the run counts nothing, an
         // element each; a dynamic one's scalar pairs the pair's rate, past the step each spends; and each record pair
         // what `equal_records` pays before its walk, whose visits and bytes the walk charges.
-        static _equality_t _search(const context_t *context, const _elements_t &elements, const uint8_t *slot, uint64_t bits, uint64_t *steps, uint64_t budget, uint32_t *found)
+        static _equality_t _search(const context_t *context, const _elements_t &elements, const uint8_t *slot, uint64_t bits, uint64_t *steps, uint32_t *found)
         {
             *found = elements.length;
             PYCO_SCRIPT_VM_OPERATION_UNITS(compared_elements)
@@ -4662,7 +4662,7 @@ namespace pyco_script
             }
             for (uint32_t index = 0; index < elements.length; index++)
             {
-                if (elements.counted && (++*steps > budget || _interrupted(context))) [[unlikely]]
+                if (elements.counted && (++*steps > _step_limit(context))) [[unlikely]]
                 {
                     return _equality_t::exhausted;
                 }
@@ -4678,7 +4678,7 @@ namespace pyco_script
                 }
                 else
                 {
-                    equality = _records_equal(context, elements.element - bytecode::RECORD_BASE, at, slot, steps, budget);
+                    equality = _records_equal(context, elements.element - bytecode::RECORD_BASE, at, slot, steps);
                 }
                 if (equality != _equality_t::unequal)
                 {
@@ -4792,7 +4792,7 @@ namespace pyco_script
         // dynamic one's, since a sort's work passes its data's size; added, then held to the budget, the interrupt
         // read with it. False when it passes them, before anything is made or moved. The charging VM charges each
         // of those pairs the pair's rate past its step (AQ517).
-        static bool _sort_charged(const context_t *context, const _elements_t &elements, uint64_t *steps, uint64_t budget)
+        static bool _sort_charged(const context_t *context, const _elements_t &elements, uint64_t *steps)
         {
             if (elements.length < 2)
             {
@@ -4805,7 +4805,7 @@ namespace pyco_script
             }
             PYCO_SCRIPT_VM_ROUTINE_CHARGE(uint64_t{elements.length} * levels + steps_of(uint64_t{elements.length} * levels, CHARGES.pair), false)
             *steps += uint64_t{elements.length} * levels;
-            return *steps <= budget && !_interrupted(context);
+            return *steps <= _step_limit(context);
         }
 
         // The elements sorted stably, by their size's word, with a scratch of their size from the run's allocator:
@@ -4941,7 +4941,7 @@ namespace pyco_script
         // An `array_call` row (005/06-2c), its method the second word's low byte, `c` above it: each method's trap
         // decided first, then its array made its own where it writes it. `budget_exhausted` when the budget or an
         // interrupt stopped it, which the row's body takes as the `step` row does, consuming the interrupt.
-        static bytecode::trap_t _array_call(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, uint64_t *steps, uint64_t budget)
+        static bytecode::trap_t _array_call(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, uint64_t *steps)
         {
             auto method = static_cast<bytecode::array_method_t>(second & 0xFF);
             uint8_t a = _a(word);
@@ -4960,7 +4960,7 @@ namespace pyco_script
                 _elements_t elements = _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])));
                 uint32_t found = 0;
                 bool slot = elements.length > 0 && elements.element >= bytecode::RECORD_BASE;
-                _equality_t equality = _search(context, elements, slot ? reinterpret_cast<const uint8_t *>(registers[c]) : nullptr, registers[c], steps, budget, &found);
+                _equality_t equality = _search(context, elements, slot ? reinterpret_cast<const uint8_t *>(registers[c]) : nullptr, registers[c], steps, &found);
                 if (equality == _equality_t::exhausted)
                 {
                     return bytecode::trap_t::budget_exhausted;
@@ -5010,7 +5010,7 @@ namespace pyco_script
                 }
                 break;
             case bytecode::array_method_t::sort:
-                if (!_sort_charged(context, elements, steps, budget))
+                if (!_sort_charged(context, elements, steps))
                 {
                     return bytecode::trap_t::budget_exhausted;
                 }
@@ -5022,7 +5022,7 @@ namespace pyco_script
                 {
                     return bytecode::trap_t::index_out_of_bounds;
                 }
-                if (!_sort_charged(context, elements, steps, budget))
+                if (!_sort_charged(context, elements, steps))
                 {
                     return bytecode::trap_t::budget_exhausted;
                 }
@@ -5708,7 +5708,7 @@ namespace pyco_script
         // A fixed array's row (005/06-2c, R7): `fixed_contains` and `fixed_index_of` a the result, b the fixed array, c
         // the value; `fixed_sort` a the fixed array; `fixed_reversed` a the destination, b the fixed array;
         // `fixed_swap` a the fixed array, b and c the indexes. The fixed record above the second word's low byte.
-        static bytecode::trap_t _fixed_method(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record, uint64_t *steps, uint64_t budget)
+        static bytecode::trap_t _fixed_method(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record, uint64_t *steps)
         {
             switch (opcode)
             {
@@ -5718,7 +5718,7 @@ namespace pyco_script
                 _elements_t elements = _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[b]), record);
                 uint32_t found = 0;
                 bool slot = elements.element >= bytecode::RECORD_BASE;
-                _equality_t equality = _search(context, elements, slot ? reinterpret_cast<const uint8_t *>(registers[c]) : nullptr, registers[c], steps, budget, &found);
+                _equality_t equality = _search(context, elements, slot ? reinterpret_cast<const uint8_t *>(registers[c]) : nullptr, registers[c], steps, &found);
                 if (equality == _equality_t::exhausted)
                 {
                     return bytecode::trap_t::budget_exhausted;
@@ -5740,7 +5740,7 @@ namespace pyco_script
             case opcode_t::fixed_sort:
             {
                 _elements_t elements = _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[a]), record);
-                if (!_sort_charged(context, elements, steps, budget))
+                if (!_sort_charged(context, elements, steps))
                 {
                     return bytecode::trap_t::budget_exhausted;
                 }
@@ -5763,7 +5763,7 @@ namespace pyco_script
                 {
                     return bytecode::trap_t::index_out_of_bounds;
                 }
-                if (!_sort_charged(context, elements, steps, budget))
+                if (!_sort_charged(context, elements, steps))
                 {
                     return bytecode::trap_t::budget_exhausted;
                 }
@@ -6343,6 +6343,24 @@ namespace pyco_script
             return true;
         }
 
+        // The deepest that the entry has nested, and the mark that a call asks by it (plans/008-speed 03 T13): the one
+        // place that either is written.
+        static PYCO_SCRIPT_INLINE void _set_deepest(context_t *context, uint32_t deepest)
+        {
+            context->deepest = deepest;
+            context->frame_mark = context->relocate_at_every_call ? 0 : deepest;
+        }
+
+        // A frame pushed, whose record stands past the last one's, and the deepest told where none stood so deep.
+        static PYCO_SCRIPT_INLINE void _count_frame(context_t *context)
+        {
+            context->frame_count++;
+            if (context->frame_count > context->deepest) [[unlikely]]
+            {
+                _set_deepest(context, context->frame_count);
+            }
+        }
+
         // The frame records grown by one, doubling up to the limit, which the depth, checked first, keeps the count
         // within; in the test mode a new block at every call. Out of line, as `_next_chunk` is, so a call's handler
         // holds only `_hold_frames`'s test (handler_check.py), and a constant's run counts the growth here (04 R6).
@@ -6405,30 +6423,32 @@ namespace pyco_script
             return _grow_frames(context);
         }
 
-        // Room for a callee's frame, its registers up to `needed` and its record: `call`'s one test, and the growth of
-        // whichever lacks it, out of line. False when the allocator or the count refused.
-        static PYCO_SCRIPT_INLINE bool _stacks_hold(const context_t *context, uint64_t needed)
-        {
-            return needed <= context->register_capacity && context->frame_count < context->frame_capacity && !context->relocate_at_every_call;
-        }
-
-        PYCO_SCRIPT_NOINLINE static bool _grow_stacks(context_t *context, uint64_t needed, uint32_t used)
-        {
-            return _hold_registers(context, needed, used) && _hold_frames(context);
-        }
-
         // ---- the interrupt (R9) -------------------------------------------------------------------------------------
 
-        // Read relaxed at every `step` and call (core/atomic.h): it needs no order with anything else the run does,
-        // only to be seen.
-        static inline bool _interrupted(const context_t *context)
+        // One word says both what the steps are held to and that another thread interrupted them (plans/008-speed 03
+        // T14): the budget, or 0, which no entry's is, since its own call is a step. So a step, a round and a call ask
+        // both by one comparison. It is read relaxed (core/atomic.h): it needs no order with anything else that the
+        // run does, only to be seen.
+        static inline uint64_t _step_limit(const context_t *context)
         {
-            return core::load_relaxed(&context->_interrupted) != 0;
+            return core::load_relaxed(&context->_step_limit);
         }
 
-        static void _set_interrupt(context_t *context, uint32_t value)
+        static inline bool _interrupted(const context_t *context)
         {
-            core::store_relaxed(&context->_interrupted, value);
+            return _step_limit(context) == 0;
+        }
+
+        // The limit written from the budget, wherever that changed. An interrupt that stood there is put back, and one
+        // sent between the two writes is that same 0, so none is lost, and one ends no more than it stands for.
+        static void _hold_steps(context_t *context)
+        {
+            const uint64_t limit = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
+            PYCO_SCRIPT_ASSERT(limit != 0, "a run's limit is no interrupt");
+            if (core::exchange_relaxed(&context->_step_limit, limit) == 0)
+            {
+                core::store_relaxed(&context->_step_limit, uint64_t{0});
+            }
         }
 
         // The interrupt an entry traps by, met: it stays for the entries that one stands in, so it ends them all, and
@@ -6442,7 +6462,7 @@ namespace pyco_script
         // The run's VM's alone: no host reaches a constant's run.
         void interrupt(context_t *context)
         {
-            _set_interrupt(context, 1);
+            core::store_relaxed(&context->_step_limit, uint64_t{0});
         }
 #endif
 
@@ -6851,7 +6871,7 @@ namespace pyco_script
     {                                                                                     \
         _check<format_t::step, page_t::page, type_class_t::none>(net, pc, registers);     \
         PYCO_SCRIPT_VM_HELD                                                               \
-        if (++steps > budget || _interrupted(context)) [[unlikely]]                       \
+        if (++steps > _step_limit(context)) [[unlikely]]                                  \
         {                                                                                 \
             goto _budget_trapped;                                                         \
         }                                                                                 \
@@ -6875,7 +6895,7 @@ namespace pyco_script
         }                                                                                            \
         pc = _target(pc, _WORDS<format_t::format, page_t::page>, pc[1]);                             \
         PYCO_SCRIPT_VM_ARRIVED                                                                       \
-        if (steps < budget && !_interrupted(context)) [[likely]]                                     \
+        if (steps < _step_limit(context)) [[likely]]                                                 \
         {                                                                                            \
             PYCO_SCRIPT_VM_PASSED(step)                                                              \
             PYCO_SCRIPT_VM_HELD                                                                      \
@@ -6943,7 +6963,19 @@ namespace pyco_script
     {                                                                                            \
         goto _member_call;                                                                       \
     }
-#define PYCO_SCRIPT_VM_BODY_return_values(format, page, result, operands, evaluation, kind, other) goto _return;
+#define PYCO_SCRIPT_VM_BODY_return_values(format, page, result, operands, evaluation, kind, other) \
+    if constexpr (row_opcode == opcode_t::return_value)                                            \
+    {                                                                                              \
+        goto _return_value;                                                                        \
+    }                                                                                              \
+    else if constexpr (row_opcode == opcode_t::return_none)                                        \
+    {                                                                                              \
+        goto _return_none;                                                                         \
+    }                                                                                              \
+    else                                                                                           \
+    {                                                                                              \
+        goto _return;                                                                              \
+    }
 #define PYCO_SCRIPT_VM_BODY_trap(format, page, result, operands, evaluation, kind, other) goto _trap_instruction;
 #define PYCO_SCRIPT_VM_BODY_extended(format, page, result, operands, evaluation, kind, other) \
     {                                                                                         \
@@ -7276,7 +7308,7 @@ namespace pyco_script
     {                                                                                                                                                                             \
         _check<format_t::memory_compare, page_t::page, type_class_t::none>(net, pc, registers);                                                                                   \
         _counted_equality_t compared = _records_equal_counted(context, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                       \
-                                                              reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::page>(word, pc)]), steps, budget);    \
+                                                              reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::page>(word, pc)]), steps);    \
         steps = compared.steps;                                                                                                                                                  \
         _equality_t found = compared.equality;                                                                                                                                   \
         if (found == _equality_t::exhausted) [[unlikely]]                                                                                                                         \
@@ -7696,7 +7728,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_array_call(format, page, result, operands, evaluation, kind, other)                         \
     {                                                                                                                  \
         _check<format_t::array_call, page_t::page, type_class_t::none>(net, pc, registers);                           \
-        _counted_trap_t called = _array_call_counted(context, registers, word, pc[1], steps, budget);                  \
+        _counted_trap_t called = _array_call_counted(context, registers, word, pc[1], steps);                  \
         trap = called.trap;                                                                                            \
         steps = called.steps;                                                                                          \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
@@ -7742,7 +7774,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_fixed_method(format, page, result, operands, evaluation, kind, other)                       \
     {                                                                                                                  \
         _check<format_t::fixed_method, page_t::page, type_class_t::none>(net, pc, registers);                         \
-        _counted_trap_t called = _fixed_method_counted(context, registers, row_opcode, _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, steps, budget);               \
+        _counted_trap_t called = _fixed_method_counted(context, registers, row_opcode, _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, steps);               \
         trap = called.trap;                                                                                            \
         steps = called.steps;                                                                                          \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
@@ -7841,25 +7873,25 @@ namespace pyco_script
             return {.trap = trap, .steps = steps};
         }
 
-        PYCO_SCRIPT_NOINLINE static _counted_equality_t _records_equal_counted(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t steps, uint64_t budget)
+        PYCO_SCRIPT_NOINLINE static _counted_equality_t _records_equal_counted(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t steps)
         {
             uint64_t counted = steps;
-            _equality_t equality = _records_equal(context, record, left, right, &counted, budget);
+            _equality_t equality = _records_equal(context, record, left, right, &counted);
             return {equality, counted};
         }
 
-        PYCO_SCRIPT_NOINLINE static _counted_trap_t _array_call_counted(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, uint64_t steps, uint64_t budget)
+        PYCO_SCRIPT_NOINLINE static _counted_trap_t _array_call_counted(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, uint64_t steps)
         {
             uint64_t counted = steps;
-            bytecode::trap_t trap = _array_call(context, registers, word, second, &counted, budget);
+            bytecode::trap_t trap = _array_call(context, registers, word, second, &counted);
             PYCO_SCRIPT_VM_ENTRY_HOLD(trap)
             return {trap, counted};
         }
 
-        PYCO_SCRIPT_NOINLINE static _counted_trap_t _fixed_method_counted(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record, uint64_t steps, uint64_t budget)
+        PYCO_SCRIPT_NOINLINE static _counted_trap_t _fixed_method_counted(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record, uint64_t steps)
         {
             uint64_t counted = steps;
-            bytecode::trap_t trap = _fixed_method(context, registers, opcode, a, b, c, record, &counted, budget);
+            bytecode::trap_t trap = _fixed_method(context, registers, opcode, a, b, c, record, &counted);
             PYCO_SCRIPT_VM_ENTRY_HOLD(trap)
             return {trap, counted};
         }
@@ -8010,7 +8042,7 @@ namespace pyco_script
             bool interrupted;      // a refused step's, an interrupt's or the budget's, which `_budget_trapped` raises
         };
 
-        static PYCO_SCRIPT_INLINE _entered_t _enter_value(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps, uint64_t budget)
+        static _entered_t _enter_value(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps)
         {
             frame_t *frame = &context->frames[context->frame_count - 1];
             // The depth first, since a call not made is no step; then its step, or an interrupt, as `call` counts them.
@@ -8019,7 +8051,7 @@ namespace pyco_script
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
             }
             PYCO_SCRIPT_VM_ROUTINE_HELD((_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
-            if (++steps > budget || _interrupted(context)) [[unlikely]]
+            if (++steps > _step_limit(context)) [[unlikely]]
             {
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true};
             }
@@ -8047,9 +8079,46 @@ namespace pyco_script
                 }
                 _zero_counted(callee, made.memory);
             }
-            frame = &context->frames[context->frame_count++];
+            frame = &context->frames[context->frame_count];
             *frame = made;
-            context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
+            _count_frame(context);
+            uint64_t *registers = context->registers + base;
+            _poison(registers, callee.parameter_count, callee.frame_size);
+            return {.frame = frame, .registers = registers, .code = callee.code, .steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
+        }
+
+        // `call` with more to do than push a frame (plans/008-speed 03 T13): one that traps, by the depth, by its step
+        // or by the room, one whose frame or registers have none yet, or the first so deep. Each is asked in the order
+        // that 20 has them: the depth first, since a call not made is no step.
+        static _entered_t _enter_call(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps)
+        {
+            frame_t *frame = &context->frames[context->frame_count - 1];
+            if (context->frame_count >= context->recursion_limit)
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
+            }
+            PYCO_SCRIPT_VM_ROUTINE_HELD((_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
+            if (++steps > _step_limit(context))
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true};
+            }
+            const bytecode::callee_t &callee = context->callees[pc[1]];
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(callee.counted_bytes / 8, CHARGES.frame_word), (_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
+            const uint32_t base = frame->base + _a(word);
+            const bool held = _hold_registers(context, uint64_t(base) + callee.frame_size, base + _b(word)) && _hold_frames(context);
+            frame = &context->frames[context->frame_count - 1];
+            frame_t made = {.function = pc[1], .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
+            if (!held || (callee.memory_size != 0 && !_hold_memory(context, &made, callee.memory_size)))
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
+            }
+            if (callee.memory_size != 0)
+            {
+                _zero_counted(callee, made.memory);
+            }
+            frame = &context->frames[context->frame_count];
+            *frame = made;
+            _count_frame(context);
             uint64_t *registers = context->registers + base;
             _poison(registers, callee.parameter_count, callee.frame_size);
             return {.frame = frame, .registers = registers, .code = callee.code, .steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
@@ -8064,7 +8133,7 @@ namespace pyco_script
         // `out_of_memory` when refused); then the table's function for the member, the stacks held as `_enter_value`
         // holds them, and the held value's address, in the block, never moved, written into the window's first
         // register, the receiver's, past every hold.
-        static PYCO_SCRIPT_NOINLINE _entered_t _enter_member(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps, uint64_t budget, bool writes)
+        static _entered_t _enter_member(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps, bool writes)
         {
             frame_t *frame = &context->frames[context->frame_count - 1];
             uint8_t *slot = reinterpret_cast<uint8_t *>(context->registers[frame->base + static_cast<uint8_t>(pc[1])]);
@@ -8079,7 +8148,7 @@ namespace pyco_script
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
             }
             PYCO_SCRIPT_VM_ROUTINE_HELD((_entered_t{.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true}))
-            if (++steps > budget || _interrupted(context)) [[unlikely]]
+            if (++steps > _step_limit(context)) [[unlikely]]
             {
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true};
             }
@@ -8119,12 +8188,36 @@ namespace pyco_script
                 }
                 _zero_counted(callee, made.memory);
             }
-            frame = &context->frames[context->frame_count++];
+            frame = &context->frames[context->frame_count];
             *frame = made;
-            context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
+            _count_frame(context);
             uint64_t *registers = context->registers + base;
             _poison(registers, callee.parameter_count, callee.frame_size);
             return {.frame = frame, .registers = registers, .code = callee.code, .steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
+        }
+
+        // A call that has more to do than push a frame, whole, by its row.
+        static PYCO_SCRIPT_NOINLINE _entered_t _enter_whole(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps)
+        {
+            const uint32_t code = word & 0xFF;
+            return code == bytecode::code_of(opcode_t::call)            ? _enter_call(context, pc, word, steps)
+                   : code == bytecode::code_of(opcode_t::call_function) ? _enter_value(context, pc, word, steps)
+                                                                         : _enter_member(context, pc, word, steps, code == bytecode::code_of(opcode_t::member_call_mutable));
+        }
+
+        // The record of a frame, past the caller's, and the frame counted: a call that asked the mark, so there is room
+        // and none stands deeper than the deepest told. Its memory, where it has any, is taken after.
+        static PYCO_SCRIPT_INLINE frame_t *_push_frame(context_t *context, frame_t *frame, const uint32_t *pc, uint32_t index, const bytecode::callee_t *callee, uint32_t base)
+        {
+            PYCO_SCRIPT_ASSERT(uint64_t{base} + callee->frame_size <= context->register_capacity && context->frame_count < context->frame_mark && context->frame_count < context->frame_capacity && context->frame_count < context->recursion_limit, "a call that asked the mark");
+            frame_t *made = frame + 1;
+            made->function = index;
+            made->base = base;
+            made->call = pc;
+            made->constants = callee->constants;
+            made->memory = nullptr;
+            context->frame_count++;
+            return made;
         }
 
         // ---- the host's functions (plans/007-boundary 02) -----------------------------------------------------------
@@ -8449,7 +8542,6 @@ namespace pyco_script
             // never lives in the frame (AQ194: three bodies given `&steps` at 06-2c made every step a load and a store,
             // and the loop kernels 21 to 49% slower).
             uint64_t steps = context->steps;
-            uint64_t budget = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
             PYCO_SCRIPT_VM_STRETCHES
             PYCO_SCRIPT_VM_ARRIVED
             uint32_t word = 0;
@@ -8497,57 +8589,55 @@ namespace pyco_script
             PYCO_SCRIPT_VM_NEXT();
         }
 
-        // A call: the depth first, since a call not made is no step; then its step, or an interrupt; then the room
-        // for the callee's frame from its window, growing the stacks (R2). Its arguments are already the callee's first
-        // registers (07 R2), and the rest of its frame is not zeroed (R3). It relies on R1's 5, the window and counts
-        // inside the frame, and 8, the callee and its counts its signature's.
+        // A call (plans/008-speed 03 T13): its step, the room for the callee's registers from its window, and the mark
+        // that stands for the depth, the records' room and the deepest. Where one of them says no, or the frame is the
+        // first so deep and takes memory, `_enter_call` does it whole, in 20's order. Its arguments are already the
+        // callee's first registers (07 R2), and the rest of its frame is not zeroed (R3). It relies on R1's 5, the
+        // window and counts inside the frame, and 8, the callee and its counts its signature's.
         _call:
         {
             _check<format_t::call, page_t::primary, type_class_t::none>(net, pc, registers);
-            if (context->frame_count >= context->recursion_limit) [[unlikely]]
+            const uint32_t count = context->frame_count;
+#if PYCO_SCRIPT_VM_CHARGING
+            if (count >= context->recursion_limit) [[unlikely]] // before the work: a call not made is none
             {
-                trap = bytecode::trap_t::stack_overflow;
-                goto _trapped;
+                goto _call_whole;
             }
             PYCO_SCRIPT_VM_HELD
-            if (++steps > budget || _interrupted(context)) [[unlikely]]
-            {
-                goto _budget_trapped;
-            }
-            uint32_t index = pc[1];
-            const bytecode::callee_t *callee = &bytecode::callee(context->program, index);
-            PYCO_SCRIPT_VM_CHARGE(steps_of(callee->counted_bytes / 8, CHARGES.frame_word))
+#endif
+            const bytecode::callee_t *callee = &context->callees[pc[1]];
+            PYCO_SCRIPT_ASSERT(callee == &bytecode::callee(context->program, pc[1]), "the running program's callees");
             uint32_t base = frame->base + _a(word);
-            if (!_stacks_hold(context, uint64_t(base) + callee->frame_size)) [[unlikely]]
+            if (steps >= _step_limit(context) || base + callee->frame_size > context->register_capacity) [[unlikely]]
             {
-                const bool held = _grow_stacks(context, uint64_t(base) + callee->frame_size, base + _b(word));
-                // Either may have moved its stack: no pointer into one outlives a call, so `frame` and `registers` are
-                // found again from the context. And what stands above is read again, not kept: a value of the handler's
-                // held over the growth takes a register from the run on every call (plans/008-speed 01).
-                frame = &context->frames[context->frame_count - 1];
-                if (!held) [[unlikely]]
-                {
-                    trap = bytecode::trap_t::out_of_memory;
-                    goto _trapped;
-                }
-                index = pc[1];
-                callee = &bytecode::callee(context->program, index);
-                base = frame->base + _a(word);
+                goto _call_whole;
             }
-            PYCO_SCRIPT_ASSERT(uint64_t(base) + callee->frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
+            if (count >= context->frame_mark) [[unlikely]]
+            {
+                if (count >= context->recursion_limit || count >= context->frame_capacity || context->relocate_at_every_call || callee->memory_size != 0)
+                {
+                    goto _call_whole;
+                }
+                _set_deepest(context, count + 1);
+            }
+            steps++;
+            PYCO_SCRIPT_VM_CHARGE(steps_of(callee->counted_bytes / 8, CHARGES.frame_word))
+            PYCO_SCRIPT_ASSERT(uint64_t(base) + callee->frame_size <= context->register_capacity && count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
+            PYCO_SCRIPT_ASSERT(count < context->recursion_limit, "a frame no deeper than the depth allowed");
             // A function of no frame memory, so of no counted slot, takes none and its return gives none back: its
-            // record's `chunk` and `used` are never read, so a call pays what M3's did (AQ137).
+            // record's `chunk`, `used` and `counted` are never read, so a call pays what M3's did (AQ137).
             // The record is written where it will stand, and counted last, so a refusal leaves the caller's the last.
-            frame_t *made = &context->frames[context->frame_count];
-            made->function = index;
+            frame_t *made = frame + 1;
+            PYCO_SCRIPT_ASSERT(made == &context->frames[count], "the running frame the last");
+            made->function = pc[1];
             made->base = base;
             made->call = pc;
             made->constants = callee->constants;
             made->memory = nullptr;
-            made->counted = callee->counted_count;
             PYCO_SCRIPT_ASSERT(callee->memory_size != 0 || callee->counted_count == 0, "a counted slot is frame memory's (R19)");
             if (callee->memory_size != 0) [[unlikely]]
             {
+                made->counted = callee->counted_count;
                 if (!_take_memory(context, made, callee->memory_size)) [[unlikely]]
                 {
                     if (!_new_memory(context, made, callee->memory_size)) [[unlikely]]
@@ -8555,100 +8645,158 @@ namespace pyco_script
                         trap = bytecode::trap_t::out_of_memory;
                         goto _trapped;
                     }
-                    made = &context->frames[context->frame_count]; // read again, as past the stacks' growth
-                    callee = &bytecode::callee(context->program, pc[1]);
+                    made = &context->frames[context->frame_count]; // read again: no value of the handler's lives over a call
+                    callee = &context->callees[pc[1]];
                     base = made->base;
                 }
                 _zero_counted(*callee, made->memory);
             }
             frame = made;
             context->frame_count++;
-            context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
-            registers = context->registers + base;
+            registers += _a(word); // the stack hasn't moved
             _poison(registers, callee->parameter_count, callee->frame_size);
             _watch(&net, program, pc[1]);
+            constants = callee->constants;
             pc = callee->code;
             PYCO_SCRIPT_VM_ARRIVED
-            constants = callee->constants;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        // Any of the four calls whole, by its row (`_enter_whole`): the callee's frame, registers and first
+        // instruction, or the caller's frame and a trap, and the step count either way.
+        _call_whole:
+        {
+            _entered_t made = _enter_whole(context, pc, word, steps);
+            steps = made.steps;
+            frame = made.frame;
+            if (made.code == nullptr) [[unlikely]]
+            {
+                if (made.interrupted)
+                {
+                    goto _budget_trapped;
+                }
+                trap = made.trap;
+                goto _trapped;
+            }
+            registers = made.registers;
+            _watch(&net, program, frame->function);
+            pc = made.code;
+            PYCO_SCRIPT_VM_ARRIVED
+            constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
 
         static_assert(_WORDS<format_t::call_function, page_t::primary> == _WORDS<format_t::call, page_t::primary> && _WORDS<format_t::member_call, page_t::primary> == _WORDS<format_t::call, page_t::primary>,
                       "a return resumes two words past any call (006/01 R1, 006/02 R6)");
 
-        // A call through a function value (006/01 R1): its depth, its step and its entry (`_enter_value`, inline),
-        // which gives the callee's frame, registers and first instruction, or the caller's frame and a trap, and the
-        // step count either way. `call`'s own handler is left as it was, so a call through a value costs `call`
-        // nothing.
+        // A call through a function value (006/01 R1), and a member call that writes nothing (006/02 R6), by the same
+        // three questions as `call`: the callee is the slot's or the table's, and the captures' address or the held
+        // value's goes into the window. The first so deep is made whole, as is a member that writes, whose block is
+        // made its own first, and an empty interface's, which traps before any of the three.
         _call_function:
         {
             _check<format_t::call_function, page_t::primary, type_class_t::none>(net, pc, registers);
-            _entered_t made = _enter_value(context, pc, word, steps, budget);
-            steps = made.steps;
-            frame = made.frame;
-            if (made.code == nullptr) [[unlikely]]
+            const uint32_t count = context->frame_count;
+#if PYCO_SCRIPT_VM_CHARGING
+            if (count >= context->recursion_limit) [[unlikely]]
             {
-                if (made.interrupted)
-                {
-                    goto _budget_trapped;
-                }
-                trap = made.trap;
-                goto _trapped;
+                goto _call_whole;
             }
-            registers = made.registers;
-            _watch(&net, program, frame->function);
-            pc = made.code;
+            PYCO_SCRIPT_VM_HELD
+#endif
+            const bytecode::function_slot_t *slot = reinterpret_cast<const bytecode::function_slot_t *>(registers[pc[1] & 0xFF]);
+            const uint32_t index = slot->function;
+            const bytecode::callee_t *callee = &context->callees[index];
+            const uint32_t base = frame->base + _a(word);
+            const uint32_t past = _b(word) + 1u; // the arguments and the captures' address
+            if (steps >= _step_limit(context) || count >= context->frame_mark || base + (callee->frame_size > past ? callee->frame_size : past) > context->register_capacity) [[unlikely]]
+            {
+                goto _call_whole;
+            }
+            steps++;
+            PYCO_SCRIPT_VM_CHARGE(steps_of(callee->counted_bytes / 8, CHARGES.frame_word))
+            registers += _a(word);
+            registers[_b(word)] = reinterpret_cast<uint64_t>(slot->captures);
+            frame = _push_frame(context, frame, pc, index, callee, base);
+            _poison(registers, callee->parameter_count, callee->frame_size);
+            _watch(&net, program, index);
+            constants = callee->constants;
+            if (callee->memory_size != 0) [[unlikely]]
+            {
+                goto _frame_memory;
+            }
+            pc = callee->code;
             PYCO_SCRIPT_VM_ARRIVED
-            constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
 
-        // A member call (006/02 R6): `_enter_member`, out of line, where `call_function` enters `_enter_value` inline;
-        // the `mutable` row makes the block its own first. Two labels, so each row's handler is one straight line.
         _member_call:
         {
             _check<format_t::member_call, page_t::primary, type_class_t::none>(net, pc, registers);
-            _entered_t made = _enter_member(context, pc, word, steps, budget, false);
-            steps = made.steps;
-            frame = made.frame;
-            if (made.code == nullptr) [[unlikely]]
+            const bytecode::interface_slot_t *slot = reinterpret_cast<const bytecode::interface_slot_t *>(registers[pc[1] & 0xFF]);
+            const uint32_t count = context->frame_count;
+            if (slot->table == nullptr) [[unlikely]]
             {
-                if (made.interrupted)
-                {
-                    goto _budget_trapped;
-                }
-                trap = made.trap;
-                goto _trapped;
+                goto _call_whole;
             }
-            registers = made.registers;
-            _watch(&net, program, frame->function);
-            pc = made.code;
+#if PYCO_SCRIPT_VM_CHARGING
+            if (count >= context->recursion_limit) [[unlikely]]
+            {
+                goto _call_whole;
+            }
+            PYCO_SCRIPT_VM_HELD
+#endif
+            const uint32_t index = slot->table[(pc[1] >> 8) & 0xFF];
+            const bytecode::callee_t *callee = &context->callees[index];
+            const uint32_t base = frame->base + _a(word);
+            if (steps >= _step_limit(context) || count >= context->frame_mark || base + (callee->frame_size > _b(word) ? callee->frame_size : _b(word)) > context->register_capacity) [[unlikely]]
+            {
+                goto _call_whole;
+            }
+            steps++;
+            PYCO_SCRIPT_VM_CHARGE(steps_of(callee->counted_bytes / 8, CHARGES.frame_word))
+            registers += _a(word);
+            registers[0] = reinterpret_cast<uint64_t>(reinterpret_cast<uint8_t *>(slot->block) + bytecode::INTERFACE_VALUE_OFFSET);
+            frame = _push_frame(context, frame, pc, index, callee, base);
+            _poison(registers, callee->parameter_count, callee->frame_size);
+            _watch(&net, program, index);
+            constants = callee->constants;
+            if (callee->memory_size != 0) [[unlikely]]
+            {
+                goto _frame_memory;
+            }
+            pc = callee->code;
             PYCO_SCRIPT_VM_ARRIVED
-            constants = frame->constants;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        // The memory of a frame that a call through a value or a member pushed, its counted slots zero, as `call` takes
+        // its own. Refused, the call isn't made, and the trap stands in its caller.
+        _frame_memory:
+        {
+            const bytecode::callee_t *callee = &context->callees[frame->function];
+            frame->counted = callee->counted_count;
+            if (!_take_memory(context, frame, callee->memory_size)) [[unlikely]]
+            {
+                if (!_new_memory(context, frame, callee->memory_size)) [[unlikely]]
+                {
+                    context->frame_count--;
+                    frame--;
+                    trap = bytecode::trap_t::out_of_memory;
+                    goto _trapped;
+                }
+                callee = &context->callees[frame->function]; // read again: no value of the handler's lives over a call
+            }
+            _zero_counted(*callee, frame->memory);
+            pc = callee->code;
+            PYCO_SCRIPT_VM_ARRIVED
             PYCO_SCRIPT_VM_NEXT();
         }
 
         _member_call_mutable:
         {
             _check<format_t::member_call, page_t::primary, type_class_t::none>(net, pc, registers);
-            _entered_t made = _enter_member(context, pc, word, steps, budget, true);
-            steps = made.steps;
-            frame = made.frame;
-            if (made.code == nullptr) [[unlikely]]
-            {
-                if (made.interrupted)
-                {
-                    goto _budget_trapped;
-                }
-                trap = made.trap;
-                goto _trapped;
-            }
-            registers = made.registers;
-            _watch(&net, program, frame->function);
-            pc = made.code;
-            PYCO_SCRIPT_VM_ARRIVED
-            constants = frame->constants;
-            PYCO_SCRIPT_VM_NEXT();
+            goto _call_whole;
         }
 
         // A call of a host's function (plans/007-boundary 02 B2): out of line, no step and no level its own (T4). The
@@ -8677,6 +8825,7 @@ namespace pyco_script
         _return:
         {
             _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
+        _return_whole:
             PYCO_SCRIPT_VM_END_HELD
             uint32_t first = _a(word);
             uint32_t count = _b(word);
@@ -8723,7 +8872,45 @@ namespace pyco_script
             pc = frame->call + _WORDS<format_t::call, page_t::primary>;
             PYCO_SCRIPT_VM_ARRIVED
             context->frame_count--;
-            frame = &context->frames[context->frame_count - 1];
+            frame--; // its caller's record stands before its own
+            PYCO_SCRIPT_ASSERT(frame == &context->frames[context->frame_count - 1], "the running frame the last");
+            registers = context->registers + frame->base;
+            constants = frame->constants;
+            _watch(&net, program, frame->function);
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        // A return of one scalar, and of none, as most functions return (plans/008-speed 03 T13): to a caller of the
+        // script's, from a frame that took no memory. Any other goes the whole way, its b read as `return_values`' is.
+        _return_value:
+        {
+            _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
+            if (frame->memory != nullptr || frame->call == nullptr) [[unlikely]]
+            {
+                goto _return_whole;
+            }
+            registers[0] = registers[_a(word)];
+            pc = frame->call + _WORDS<format_t::call, page_t::primary>;
+            PYCO_SCRIPT_VM_ARRIVED
+            context->frame_count--;
+            frame--;
+            registers = context->registers + frame->base;
+            constants = frame->constants;
+            _watch(&net, program, frame->function);
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        _return_none:
+        {
+            _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
+            if (frame->memory != nullptr || frame->call == nullptr) [[unlikely]]
+            {
+                goto _return_whole;
+            }
+            pc = frame->call + _WORDS<format_t::call, page_t::primary>;
+            PYCO_SCRIPT_VM_ARRIVED
+            context->frame_count--;
+            frame--;
             registers = context->registers + frame->base;
             constants = frame->constants;
             _watch(&net, program, frame->function);
@@ -8785,7 +8972,7 @@ namespace pyco_script
             for (uint32_t standing = context->entry->first_frame; standing < context->frame_count; standing++)
             {
                 const frame_t &held = context->frames[standing];
-                if (held.counted != 0)
+                if (held.memory != nullptr && held.counted != 0) // which a frame of no memory never writes
                 {
                     _release_counted(context, bytecode::callee(context->program, held.function), held.memory);
                 }
@@ -8841,7 +9028,7 @@ namespace pyco_script
                         .chunk_count = 0,
                         .chunk = 0,
                         .used = 0,
-                        ._interrupted = 0,
+                        ._step_limit = options.step_budget == 0 ? UINT64_MAX : options.step_budget,
                         .program = nullptr,
                         .trap = bytecode::trap_t::none,
                         .trap_function = 0,
@@ -8849,7 +9036,7 @@ namespace pyco_script
                         .trap_range = {},
                         .trap_at_entry = false,
                         .steps = 0,
-                        .deepest = 0};
+                        .deepest = 0}; // and `frame_mark` so 0, until an entry stands
             context->memory_chunk_size = options.memory_chunk_size == 0 ? VM_MEMORY_CHUNK_SIZE : options.memory_chunk_size;
             context->first_register_capacity = capacity;
             context->first_frame_capacity = frames;
@@ -8899,6 +9086,7 @@ namespace pyco_script
             }
             context->recursion_limit = _limit(recursion_limit);
             context->step_budget = step_budget;
+            _hold_steps(context);
         }
 
         bool shrink(context_t *context)
@@ -9531,6 +9719,7 @@ namespace pyco_script
             const frame_t *below = own->first_frame == 0 ? nullptr : &context->frames[own->first_frame - 1];
             uint32_t base = below == nullptr ? 0 : below->base + bytecode::callee(own->program, below->function).frame_size;
             context->program = verified;
+            context->callees = bytecode::callees(verified);
             // An entry inside another given none has the other's, so what the two hand each other is one allocator's.
             context->run_allocator = run_allocator != nullptr ? run_allocator : own->outer != nullptr ? own->run_allocator : context->allocator;
 #if PYCO_SCRIPT_VM_CHARGING
@@ -9557,7 +9746,7 @@ namespace pyco_script
             {
                 return _entry_trapped(context, entry, bytecode::trap_t::stack_overflow); // a call not made is no step
             }
-            bool stopped = ++context->steps > (context->step_budget == 0 ? UINT64_MAX : context->step_budget) || _interrupted(context);
+            bool stopped = ++context->steps > _step_limit(context);
             PYCO_SCRIPT_VM_ENTERED(stopped, function)
             if (below != nullptr && !stopped && !_hold_frames(context))
             {
@@ -9566,8 +9755,8 @@ namespace pyco_script
             if (below == nullptr || !stopped)
             {
                 context->frames[own->first_frame] = {.function = function, .base = base, .call = nullptr, .constants = entry.constants.data, .memory = nullptr, .chunk = 0, .used = 0, .counted = 0};
-                context->frame_count = own->first_frame + 1;
-                context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
+                context->frame_count = own->first_frame;
+                _count_frame(context);
             }
             if (stopped)
             {
@@ -9670,8 +9859,9 @@ namespace pyco_script
                       .used = context->used};
             context->entry = entry;
             context->step_budget = step_budget != 0 ? step_budget : context->step_budget;
+            _hold_steps(context);
             context->steps = entry->own_steps ? 0 : context->steps;
-            context->deepest = outer == nullptr ? 0 : context->deepest;
+            _set_deepest(context, outer == nullptr ? 0 : context->deepest);
             return true;
         }
 
@@ -9695,6 +9885,7 @@ namespace pyco_script
             }
             context->entry = outer;
             context->step_budget = entry.step_budget;
+            _hold_steps(context);
             context->elements_done = entry.batch != nullptr ? entry.batch->element : 0;
             context->trap_has_element = entry.batch != nullptr && ran == ran_t::trapped;
             if (outer != nullptr || ran != ran_t::trapped)
@@ -9705,6 +9896,7 @@ namespace pyco_script
             {
                 context->frame_count = entry.first_frame;
                 context->program = entry.program;
+                context->callees = bytecode::callees(entry.program);
                 context->run_allocator = entry.run_allocator;
                 context->steps = entry.own_steps ? entry.steps : context->steps;
                 return;
@@ -9712,7 +9904,7 @@ namespace pyco_script
             if (context->interrupt_met) [[unlikely]]
             {
                 context->interrupt_met = false;
-                _set_interrupt(context, 0);
+                core::store_relaxed(&context->_step_limit, UINT64_MAX); // the next entry holds its own
             }
             if (context->limits_waiting)
             {
@@ -9865,7 +10057,7 @@ namespace pyco_script
                 }
             }
             const bytecode::callee_t &callee = bytecode::callee(context->program, frame->function);
-            bool stopped = ++context->steps > (context->step_budget == 0 ? UINT64_MAX : context->step_budget) || _interrupted(context);
+            bool stopped = ++context->steps > _step_limit(context);
             PYCO_SCRIPT_VM_ENTERED(stopped, frame->function)
             bool held = !stopped && _hold_memory(context, frame, callee.memory_size);
             for (uint32_t index = 0; index < batch->bound_count && batch->takes && held; index++)
@@ -9964,7 +10156,7 @@ namespace pyco_script
             frame_t *frame = &context->frames[context->entry->first_frame];
             const uint32_t element = batch->element + 1;
             const bool stands = batch->memory == 0 || (context->used + batch->memory <= context->chunks[context->chunk].size && frame->memory == context->chunks[context->chunk].bytes + context->used);
-            if (element == batch->count || context->steps >= batch->budget || _interrupted(context) || !stands) [[unlikely]]
+            if (element == batch->count || context->steps >= _step_limit(context) || !stands) [[unlikely]]
             {
                 return _next_element(context);
             }
@@ -10050,7 +10242,6 @@ namespace pyco_script
             }
             batch->callee = &bytecode::callee(context->program, entered.function);
             batch->memory = bytecode::place_aligned(batch->callee->memory_size);
-            batch->budget = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
             batch->next = PYCO_SCRIPT_VM_TURN(plain && !batch->looks && !batch->takes);
         }
 
@@ -10064,7 +10255,7 @@ namespace pyco_script
                 return ran_t::busy;
             }
             entry.function = entered.function;
-            batch_t batch = {.next = _next_element, .spans = spans, .count = count, .element = 0, .given = nullptr, .given_count = 0, .bound = nullptr, .bound_count = 0, .looks = false, .takes = false, .callee = nullptr, .memory = 0, .budget = 0, .wrong = 0};
+            batch_t batch = {.next = _next_element, .spans = spans, .count = count, .element = 0, .given = nullptr, .given_count = 0, .bound = nullptr, .bound_count = 0, .looks = false, .takes = false, .callee = nullptr, .memory = 0, .wrong = 0};
             entry.batch = &batch;
             uint32_t base = 0;
             uint8_t *own = nullptr;

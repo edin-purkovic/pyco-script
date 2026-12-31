@@ -587,6 +587,8 @@ namespace pyco_script
             case opcode_t::map_find:
             case opcode_t::span_make:
             case opcode_t::return_values:
+            case opcode_t::return_value:
+            case opcode_t::return_none:
                 return true;
             default:
                 return false;

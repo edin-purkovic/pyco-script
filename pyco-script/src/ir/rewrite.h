@@ -103,9 +103,12 @@ namespace pyco_script
             core::array_t<uint32_t> first_passed; // each edge's first of those
         };
 
-        inline const uint32_t *_steps_of(const function_t *function, const _rewrite_t *rewrite)
+        // The steps of a place, as the rows before have it.
+        inline core::view_t<const uint32_t> _steps_of(const function_t *function, const _rewrite_t *rewrite, const access_t &place)
         {
-            return rewrite->places.count > 0 ? rewrite->steps.data : function->path.data;
+            const core::array_t<uint32_t> &steps = rewrite->places.count > 0 ? rewrite->steps : function->path;
+            PYCO_SCRIPT_ASSERT(uint64_t{place.first_index} + place.index_count <= steps.count, "a place's steps, each written (AQ827)");
+            return {.data = steps.data + place.first_index, .count = place.index_count};
         }
 
         // An access as the rows before have it.

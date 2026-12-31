@@ -122,6 +122,7 @@ CHARGING = ('PYCO_SCRIPT_VM_CHARGE', 'PYCO_SCRIPT_VM_ROUTINE_CHARGE', 'PYCO_SCRI
             'PYCO_SCRIPT_VM_ORDER_COUNT', 'PYCO_SCRIPT_VM_OWE', 'PYCO_SCRIPT_VM_FAR')
 # R25's statement blocks under `#if PYCO_SCRIPT_VM_CHARGING`, by the routine each stands in.
 KNOWN_BLOCKS = {'_call_built_in': "the text form's room and its written bytes (R24 kind A)",
+                '_execute': "a call's depth asked before its work is held, since a call not made is none (plans/008-speed 03 T13)",
                 '_open_entry': "the counting allocator put in front of the run's allocator, its count from none (R30)"}
 # R30's counting allocator and the count itself, a charging block of these functions alone.
 COUNTING = {'_owe', '_worked', '_work_left', '_blocks_of', '_far_forgotten', '_far_freed', '_hold_pages', '_far_read', '_counts_standing', '_owed_charged', '_block_made', '_storing_allocate', '_storing_reallocate', '_storing_free', '_counting_allocate', '_counting_reallocate', '_counting_free'}
@@ -439,7 +440,7 @@ class _Reader:
     def _kind(self, code, routine):
         if routine == '_execute':
             return 'handler'
-        if routine in ('_enter_value', '_enter_member'):
+        if routine in ('_enter_value', '_enter_call', '_enter_member'):
             return 'call-entry'
         if routine.endswith('_counted') and '_t _' in code or routine in ('_map_row_counted', '_array_call_counted', '_fixed_method_counted', '_records_equal_counted'):
             return 'counted-entry'

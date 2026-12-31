@@ -547,6 +547,17 @@ static void _return_of_none_at_r1(bytecode::program_t *program)
     _set_byte(&_code(program, 4)[4], 1, 1);
 }
 
+// `main`'s return of one by the row for none, its b left as it was, and `wait`'s of none by the row for one (008/03-1).
+static void _return_of_one_as_none(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 2)[6], 0, _primary_code(opcode_t::return_none));
+}
+
+static void _return_of_none_as_one(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 4)[4], 0, _primary_code(opcode_t::return_value));
+}
+
 // `pick`'s jump at 4 a second switch of its one table (AQ14).
 static void _table_named_twice(bytecode::program_t *program)
 {
@@ -3069,6 +3080,8 @@ static const _rule_case_t CASES[] = {
     {"a call taking no result of one", bytecode::rule_t::call_counts, 2, 2, true, _call_taking_none},
     {"a return of no value of one", bytecode::rule_t::return_count, 2, 6, true, _return_of_none},
     {"a return of none naming r1", bytecode::rule_t::return_count, 4, 4, true, _return_of_none_at_r1},
+    {"a return of one by the row for none (008/03-1)", bytecode::rule_t::return_count, 2, 6, true, _return_of_one_as_none},
+    {"a return of none by the row for one (008/03-1)", bytecode::rule_t::return_count, 4, 4, true, _return_of_none_as_one},
     {"a table named by a second switch", bytecode::rule_t::table_use, 1, 4, true, _table_named_twice},
     {"a trap of the budget", bytecode::rule_t::trap_code, 3, 0, true, _trap_of_the_budget},
     {"a frame past its code's registers", bytecode::rule_t::frame_exact, 1, bytecode::NO_OFFSET, true, _frame_past_its_code},

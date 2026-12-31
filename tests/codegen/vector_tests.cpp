@@ -227,7 +227,7 @@ function 0 shade (address, address) -> (), frame 4
      0  constant_address r2, struct constant 0 in place
      2  constant_address r3, struct constant 1 in place
      4  vector_clamp r1, r0, r2, r3, n 3
-     6  return_values r0, 0
+     6  return_none
 function 1 main () -> (float32, float32, float32), frame 3, memory 12
   slot 0: memory, record 0 at 0
      0  constant_address r0, struct constant 2 in place

@@ -127,7 +127,7 @@ function 0 same (address, address) -> (), frame 2
   slot 0: parameter 0, record 0
   slot 1: result 0, record 0
      0  copy r1, r0, record 0
-     2  return_values r0, 0
+     2  return_none
 function 1 main () -> (int32), frame 2, memory 16, counted slots 0 to 1
   slot 0: memory, record 0 at 0
   slot 1: memory, record 0 at 8
@@ -143,7 +143,7 @@ function 1 main () -> (int32), frame 2, memory 16, counted slots 0 to 1
     17  array_push r1, r0, int32
     18  address_of r0, [frame + 0]
     20  array_length r0, r0
-    21  return_values r0, 1
+    21  return_value r0
 )text";
     PYCO_SCRIPT_CHECK(context, disassembles_as(context, TEXT, true, LISTING, "a result let go of before its array grows"));
 }

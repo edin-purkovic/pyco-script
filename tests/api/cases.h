@@ -238,3 +238,9 @@ void a_hosts_types_are_laid_out_as_cpp_lays_them(pyco_script::test::context_t *c
 void api_operations_fuzzed(pyco_script::test::context_t *context);
 void a_call_into_a_mutant_is_judged_as_it_runs(pyco_script::test::context_t *context);
 void the_oracle_ends_unpaid_work_before_the_vm(pyco_script::test::context_t *context);
+
+// limit_tests.cpp: what a call asks before it is made, and an interrupt from another thread (plans/008-speed 03 T13,
+// T14).
+void a_call_asks_its_depth_then_its_step(pyco_script::test::context_t *context);
+void a_frames_memory_is_its_own_by_each_way(pyco_script::test::context_t *context);
+void an_interrupt_ends_one_entry(pyco_script::test::context_t *context);

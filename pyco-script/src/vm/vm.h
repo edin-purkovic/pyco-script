@@ -298,7 +298,6 @@ namespace pyco_script
             bool takes; // an element has something of its own that holds a count
             const bytecode::callee_t *callee; // of the function that runs, and what a turn asks of it and of the entry
             uint64_t memory;                  // its frame's, as it is held
-            uint64_t budget;                  // the entry's steps, UINT64_MAX for as many as there are
             uint32_t wrong; // the value whose bytes ended it
         };
 
@@ -350,7 +349,7 @@ namespace pyco_script
         };
 
         // One thread's execution context (D8): its stacks and limits, and its last entry's report, which stays until
-        // the next. The one field another thread may write is `_interrupted`, through interrupt().
+        // the next. The one field another thread may write is `_step_limit`, through interrupt().
         struct context_t
         {
             const allocator_t *allocator;
@@ -368,17 +367,24 @@ namespace pyco_script
             frame_t *frames;
             uint32_t frame_capacity;
             uint32_t frame_count; // after an outermost entry's trap as they stood, the trapping one's last
+            // Below how many frames a call does nothing but push one more (plans/008-speed 03 T13): the deepest that
+            // the entry has nested, since what stood before is within the depth allowed and the records' room, which
+            // neither shrink while an entry runs. 0 in the test that moves the stacks at every call.
+            uint32_t frame_mark;
             memory_chunk_t *chunks; // the frames' memory, each chunk kept once made
             uint32_t chunk_capacity;
             uint32_t chunk_count;
             uint32_t chunk;   // in use
             uint64_t used;    // bytes of it
-            uint32_t _interrupted;
+            // The steps the run is held to: the innermost entry's budget, UINT64_MAX without one, and 0 once it was
+            // interrupted, which stays until the outermost entry takes it back (plans/008-speed 03 T14).
+            uint64_t _step_limit;
             // The last entry's report: its trap, `none` when it returned, the trapping instruction's function and word
             // offset and its debug range (for a trap at the entry, the function's name range, the offset 0, and
             // `trap_at_entry`), and the steps it took and the deepest it nested. `program` is the running entry's, or
             // the last's; the report's own, with its frames' place among the context's, stands past the host's below.
             const bytecode::verified_program_t *program;
+            const bytecode::callee_t *callees; // the running entry's program's
             bytecode::trap_t trap;
             uint32_t trap_function;
             uint32_t trap_offset;

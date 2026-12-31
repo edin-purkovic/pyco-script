@@ -302,7 +302,7 @@ void an_interrupt_stops_the_next_step_or_call(test::context_t *context)
     uint64_t result = 0;
     vm::interrupt(&machine);
     PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {three, 1}, &result), bytecode::trap_t::budget_exhausted, COUNT_FUNCTION, 0, 1, 6, 1, 1, 1, "interrupted between entries"));
-    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {three, 1}, &result) == vm::ran_t::returned && result == 3 && machine._interrupted == 0);
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {three, 1}, &result) == vm::ran_t::returned && result == 3 && machine._step_limit != 0);
     vm::destroy(&machine);
     // During a run: the stacks move at every call, so each call allocates twice, and the 9th allocation interrupts.
     // The context's own 2 come first and the entry's move third, so the 3rd call's second move sends it, after the
@@ -313,7 +313,7 @@ void an_interrupt_stops_the_next_step_or_call(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = &interrupting.view, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = true}, &machine));
     const uint64_t forever[] = {1000000}; // far past the 4th turn, and over in moments when no interrupt stops it
     PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, CALLS_FUNCTION, {forever, 1}, &result), bytecode::trap_t::budget_exhausted, CALLS_FUNCTION, 0, 10, 11, 8, 2, 1, "interrupted during a run"));
-    PYCO_SCRIPT_CHECK(context, machine._interrupted == 0);
+    PYCO_SCRIPT_CHECK(context, machine._step_limit != 0);
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
@@ -338,7 +338,7 @@ void an_interrupt_stops_a_comparison_within_a_pair(test::context_t *context)
     vm::ran_t ran = vm::run(&machine, &program, entry, {}, &result, &interrupting.view);
     // At the comparison's `==`, a range of two bytes, its debug range (the registry's locations start at 1).
     uint32_t start = static_cast<uint32_t>(strstr(TEXT, "== b") - TEXT) + 1;
-    bool stopped = ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.steps == 2 && machine._interrupted == 0 && interrupting.count >= 1 &&
+    bool stopped = ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.steps == 2 && machine._step_limit != 0 && interrupting.count >= 1 &&
                    machine.trap_range.start._value == start && machine.trap_range.end._value == start + 2;
     if (!stopped)
     {
@@ -409,7 +409,7 @@ void a_sort_is_charged_before_it_starts(test::context_t *context)
     uint64_t result = 0;
     vm::ran_t ran = vm::run(&machine, &program, entry, {}, &result, &interrupting.view);
     int32_t values[8] = {};
-    bool stopped = ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.steps == 25 && machine._interrupted == 0 && machine.trap_range.start._value >= start &&
+    bool stopped = ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.steps == 25 && machine._step_limit != 0 && machine.trap_range.start._value >= start &&
                    _standing_fixed(&machine, &program, entry, values) && memcmp(values, UNSORTED, sizeof(UNSORTED)) == 0;
     if (!stopped)
     {

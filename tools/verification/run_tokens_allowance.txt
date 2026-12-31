@@ -1,23 +1,54 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-02-3 (plans/008-speed 02 S15): the rows that read a case's payload where it lies and make a case of a scalar, their
-# asserts, and the zeros that another case's payload is read as
-cut 008-02-3
-CASES_IN_ROW
-CASE_MAKE_COUNTS
-NOTHING_BYTES
-_NOTHING
+# 008-03-1 (plans/008-speed 03 T13, T14): what a call asks before it pushes a frame, the two short returns, and the one
+# word that the steps are held to, with every routine that took the budget beside it
+cut 008-03-1
 _PAGES
-_check
+_append_bytes
+_own_map
+_unique
+_unique_interface
+callee
+_array_call
+_array_call_counted
+_begin_entry
+_count_frame
+_end_entry
+_enter_call
+_enter_member
+_enter_value
+_enter_whole
+_equal_walk
 _execute
-_fields
+_fixed_method
+_fixed_method_counted
+_grow_stacks
+_hold_steps
+_interrupted
+_make_rows
 _narrow
+_next_element
+_next_plainly
+_open_entry
+_push_frame
+_records_equal
+_records_equal_counted
+_search
+_set_deepest
+_set_interrupt
+_sort_charged
+_stacks_hold
+_step_limit
 _vector_rows
-case_load_of
-case_load_t
-case_load_word
-case_make_layout
-format_t
-has_case_load_word
+batch_t
+callee_t
+callees
+context_t
+create
+enter_batch
+exchange_relaxed
+interrupt
+let_go
 opcode_t
+set_limits
 static_assert

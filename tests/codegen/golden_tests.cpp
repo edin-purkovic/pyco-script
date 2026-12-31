@@ -40,7 +40,7 @@ function 0 lend (&mutable address, int32) -> (), frame 3
      0  load_through r2, int32 [r0 + 0]
      2  add_int32 r1, r2, r1
      3  store_through int32 [r0 + 0], r1
-     5  return_values r0, 0
+     5  return_none
 function 1 held (int32) -> (int32), frame 6, memory 40
   slot 0: memory, record 0 at 0
   slot 1: memory, record 0 at 8
@@ -94,7 +94,7 @@ function 1 held (int32) -> (int32), frame 6, memory 40
     80  add_int32 r0, r0, r1
     81  load_frame r1, int32 [frame + 32]
     83  add_int32 r0, r0, r1
-    84  return_values r0, 1
+    84  return_value r0
 function 2 skips (int32) -> (int32), frame 4, memory 16
   slot 0: memory, record 0 at 0
   slot 1: memory, record 0 at 8
@@ -118,14 +118,14 @@ function 2 skips (int32) -> (int32), frame 4, memory 16
     31  load_frame r0, int32 [frame + 0]
     33  load_frame r1, int32 [frame + 8]
     35  add_int32 r0, r0, r1
-    36  return_values r0, 1
+    36  return_value r0
 function 3 main () -> (int32), frame 2
      0  load_immediate r0, int32 8
      2  call 1 held, r0, 1 in, 1 out
      4  load_immediate r1, int32 4
      6  call 2 skips, r1, 1 in, 1 out
      8  add_int32 r0, r0, r1
-     9  return_values r0, 1
+     9  return_value r0
 )text",
      R"text(record 0: int32, int32
 record 1: record 0, record 0
@@ -144,7 +144,7 @@ function 0 lend (&mutable address, int32) -> (), frame 3
      0  load_through r2, int32 [r0 + 0]
      2  add_int32 r1, r2, r1
      3  store_through int32 [r0 + 0], r1
-     5  return_values r0, 0
+     5  return_none
 function 1 held (int32) -> (int32), frame 9, memory 40
   slot 0: memory, record 0 at 0
   slot 1: memory, record 0 at 8
@@ -197,7 +197,7 @@ function 1 held (int32) -> (int32), frame 9, memory 40
     77  add_int32 r0, r0, r1
     78  load_frame r1, int32 [frame + 32]
     80  add_int32 r0, r0, r1
-    81  return_values r0, 1
+    81  return_value r0
 function 2 skips (int32) -> (int32), frame 5, memory 16
   slot 0: memory, record 0 at 0
   slot 1: memory, record 0 at 8
@@ -222,14 +222,14 @@ function 2 skips (int32) -> (int32), frame 5, memory 16
     32  load_frame r0, int32 [frame + 0]
     34  load_frame r1, int32 [frame + 8]
     36  add_int32 r0, r0, r1
-    37  return_values r0, 1
+    37  return_value r0
 function 3 main () -> (int32), frame 2
      0  load_immediate r0, int32 8
      2  call 1 held, r0, 1 in, 1 out
      4  load_immediate r1, int32 4
      6  call 2 skips, r1, 1 in, 1 out
      8  add_int32 r0, r0, r1
-     9  return_values r0, 1
+     9  return_value r0
 )text"},
     {"a while of two tests",
      "halved :: function(n int) int {\n    left := n\n    turns := 0\n    while left > 1 && turns < 20 {\n        left = left / 2\n        turns += 1\n    }\n    return turns\n}\n\nmain :: function() int {\n    return halved(1000)\n}\n",
@@ -247,13 +247,13 @@ function 0 halved (int32) -> (int32), frame 5
     12  divide_int32 r0, r0, r3
     13  add_immediate_int32 r1, r1, 1
     15  jump -> 6
-    17  return_values r1, 1
+    17  return_value r1
     18  load_immediate r4, bool false
     20  jump -> 9
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 1000
      2  call 0 halved, r0, 1 in, 1 out
-     4  return_values r0, 1
+     4  return_value r0
 )text",
      R"text(text form 0: scalar, int32
 callable halved: forms 0, 0
@@ -270,13 +270,13 @@ function 0 halved (int32) -> (int32), frame 5
     13  add_immediate_int32 r1, r1, 1
     15  branch_greater_signed_short r0, 1 -> 8
     17  jump -> 20
-    19  return_values r1, 1
+    19  return_value r1
     20  load_immediate r4, bool false
     22  jump -> 9
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 1000
      2  call 0 halved, r0, 1 in, 1 out
-     4  return_values r0, 1
+     4  return_value r0
 )text"},
     {"operations and immediates",
      "compute :: function(a int, b int, c int64) (int, int, int64, int64) {\n    return a + 5, b - a, c * 3000000000, c + 1\n}\n\n"
@@ -337,38 +337,38 @@ callable main: forms 0
 callable pick: forms 0, 0, 0
 function 0 pick (int32, int32) -> (int32), frame 2
      0  branch_less_equal_signed r1, r0 -> 3
-     2  return_values r0, 1
+     2  return_value r0
      3  branch_less_equal_signed_short r0, 10 -> 8
      5  load_immediate r0, int32 10
-     7  return_values r0, 1
+     7  return_value r0
      8  branch_not_equal_signed_short r0, 300 -> 13
     10  load_immediate r0, int32 0
-    12  return_values r0, 1
-    13  return_values r1, 1
+    12  return_value r0
+    13  return_value r1
 function 1 main () -> (int32), frame 2
      0  load_immediate r0, int32 3
      2  load_immediate r1, int32 4
      4  call 0 pick, r0, 2 in, 1 out
-     6  return_values r0, 1
+     6  return_value r0
 )text",
      R"text(text form 0: scalar, int32
 callable main: forms 0
 callable pick: forms 0, 0, 0
 function 0 pick (int32, int32) -> (int32), frame 2
      0  branch_less_equal_signed r1, r0 -> 3
-     2  return_values r0, 1
+     2  return_value r0
      3  branch_less_equal_signed_short r0, 10 -> 8
      5  load_immediate r0, int32 10
-     7  return_values r0, 1
+     7  return_value r0
      8  branch_not_equal_signed_short r0, 300 -> 13
     10  load_immediate r0, int32 0
-    12  return_values r0, 1
-    13  return_values r1, 1
+    12  return_value r0
+    13  return_value r1
 function 1 main () -> (int32), frame 2
      0  load_immediate r0, int32 3
      2  load_immediate r1, int32 4
      4  call 0 pick, r0, 2 in, 1 out
-     6  return_values r0, 1
+     6  return_value r0
 )text"},
     {"float branches",
      "order :: function(x float64, y float64) int {\n    if x < y {\n        return 1\n    }\n    if !(y <= x) {\n        return 2\n    }\n    return 3\n}\n\n"
@@ -380,21 +380,21 @@ callable order: forms 0, 0, 1
 function 0 order (float64, float64) -> (int32), frame 2
      0  branch_unless_less_float64 r0, r1 -> 5
      2  load_immediate r0, int32 1
-     4  return_values r0, 1
+     4  return_value r0
      5  less_equal_float64 r0, r1, r0
      6  logic_not r0, r0
      7  branch_false r0 -> 12
      9  load_immediate r0, int32 2
-    11  return_values r0, 1
+    11  return_value r0
     12  load_immediate r0, int32 3
-    14  return_values r0, 1
+    14  return_value r0
 function 1 main () -> (int32), frame 2
   constant 0: 0x3ff8000000000000
   constant 1: 0x4004000000000000
      0  load_constant r0, float64 constant 0 (1.5)
      2  load_constant r1, float64 constant 1 (2.5)
      4  call 0 order, r0, 2 in, 1 out
-     6  return_values r0, 1
+     6  return_value r0
 )text",
      R"text(text form 0: scalar, float64
 text form 1: scalar, int32
@@ -403,21 +403,21 @@ callable order: forms 0, 0, 1
 function 0 order (float64, float64) -> (int32), frame 2
      0  branch_unless_less_float64 r0, r1 -> 5
      2  load_immediate r0, int32 1
-     4  return_values r0, 1
+     4  return_value r0
      5  less_equal_float64 r0, r1, r0
      6  logic_not r0, r0
      7  branch_false r0 -> 12
      9  load_immediate r0, int32 2
-    11  return_values r0, 1
+    11  return_value r0
     12  load_immediate r0, int32 3
-    14  return_values r0, 1
+    14  return_value r0
 function 1 main () -> (int32), frame 2
   constant 0: 0x3ff8000000000000
   constant 1: 0x4004000000000000
      0  load_constant r0, float64 constant 0 (1.5)
      2  load_constant r1, float64 constant 1 (2.5)
      4  call 0 order, r0, 2 in, 1 out
-     6  return_values r0, 1
+     6  return_value r0
 )text"},
     {"a loop",
      "sum :: function(limit int) int {\n    total := 0\n    for index in 0 ..< limit {\n        total += index\n    }\n    return total\n}\n\n"
@@ -434,13 +434,13 @@ function 0 sum (int32) -> (int32), frame 4
      9  add_int32 r2, r2, r1
     10  wrapping_add_int32 r1, r1, r3
     11  branch_less_signed r1, r0 -> 8
-    13  return_values r2, 1
+    13  return_value r2
     14  load_immediate r2, int32 0
     16  jump -> 13
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 sum, r0, 1 in, 1 out
-     4  return_values r0, 1
+     4  return_value r0
 )text",
      R"text(text form 0: scalar, int32
 callable main: forms 0
@@ -452,13 +452,13 @@ function 0 sum (int32) -> (int32), frame 3
      6  step
      7  add_int32 r2, r2, r1
      8  round_less_int32 r1, r0 -> 6
-    10  return_values r2, 1
+    10  return_value r2
     11  load_immediate r2, int32 0
     13  jump -> 10
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 sum, r0, 1 in, 1 out
-     4  return_values r0, 1
+     4  return_value r0
 )text"},
     {"a swap in a loop",
      "swap :: function(first int, second int, times int) (int, int) {\n    a := first\n    b := second\n    for _index in 0 ..< times {\n"
@@ -546,8 +546,8 @@ function 0 find (int32) -> (int32), frame 6
     35  wrapping_add_int32 r1, r1, r5
     36  branch_less_signed r1, r0 -> 12
     38  jump -> 41
-    40  return_values r3, 1
-    41  return_values r4, 1
+    40  return_value r3
+    41  return_value r4
     42  load_immediate r2, uint32 0
     44  load_immediate r3, int32 0
     46  load_immediate r4, int32 0
@@ -555,7 +555,7 @@ function 0 find (int32) -> (int32), frame 6
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 find, r0, 1 in, 1 out
-     4  return_values r0, 1
+     4  return_value r0
 )text",
      R"text(text form 0: scalar, int32
 callable find: forms 0, 0
@@ -580,14 +580,14 @@ function 0 find (int32) -> (int32), frame 6
     27  jump_table r5, table 0
     29  round_less_int32 r1, r0 -> 8
     31  jump -> 34
-    33  return_values r2, 1
-    34  return_values r3, 1
+    33  return_value r2
+    34  return_value r3
     35  load_immediate r3, int32 0
     37  jump -> 34
 function 1 main () -> (int32), frame 1
      0  load_immediate r0, int32 10
      2  call 0 find, r0, 1 in, 1 out
-     4  return_values r0, 1
+     4  return_value r0
 )text"},
     {"calls and write-backs",
      "pair :: function(value int, &mutable total int) (int, int) {\n    total += value\n    return value * 2, value + 1\n}\n\n"
@@ -646,29 +646,29 @@ callable main: forms 0
 callable subtract: forms 0, 0, 0
 function 0 subtract (int32, int32) -> (int32), frame 2
      0  subtract_int32 r0, r0, r1
-     1  return_values r0, 1
+     1  return_value r0
 function 1 flip (int32, int32) -> (int32), frame 3
      0  move r2, r1
      1  move r1, r0
      2  move r0, r2
      3  call 0 subtract, r0, 2 in, 1 out
-     5  return_values r0, 1
+     5  return_value r0
 function 2 fib (int32) -> (int32), frame 3
      0  branch_greater_equal_signed_short r0, 2 -> 3
-     2  return_values r0, 1
+     2  return_value r0
      3  subtract_immediate_int32 r1, r0, 1
      5  call 2 fib, r1, 1 in, 1 out
      7  subtract_immediate_int32 r0, r0, 2
      9  move r2, r0
     10  call 2 fib, r2, 1 in, 1 out
     12  add_int32 r0, r1, r2
-    13  return_values r0, 1
+    13  return_value r0
 function 3 main () -> (int32), frame 2
      0  load_immediate r0, int32 10
      2  call 2 fib, r0, 1 in, 1 out
      4  load_immediate r1, int32 3
      6  call 1 flip, r0, 2 in, 1 out
-     8  return_values r0, 1
+     8  return_value r0
 )text",
      R"text(text form 0: scalar, int32
 callable fib: forms 0, 0
@@ -677,26 +677,26 @@ callable main: forms 0
 callable subtract: forms 0, 0, 0
 function 0 subtract (int32, int32) -> (int32), frame 2
      0  subtract_int32 r0, r0, r1
-     1  return_values r0, 1
+     1  return_value r0
 function 1 flip (int32, int32) -> (int32), frame 3
      0  move r2, r0
      1  call 0 subtract, r1, 2 in, 1 out
-     3  return_values r1, 1
+     3  return_value r1
 function 2 fib (int32) -> (int32), frame 3
      0  branch_greater_equal_signed_short r0, 2 -> 3
-     2  return_values r0, 1
+     2  return_value r0
      3  subtract_immediate_int32 r1, r0, 1
      5  call 2 fib, r1, 1 in, 1 out
      7  subtract_immediate_int32 r2, r0, 2
      9  call 2 fib, r2, 1 in, 1 out
     11  add_int32 r0, r1, r2
-    12  return_values r0, 1
+    12  return_value r0
 function 3 main () -> (int32), frame 2
      0  load_immediate r0, int32 10
      2  call 2 fib, r0, 1 in, 1 out
      4  load_immediate r1, int32 3
      6  call 1 flip, r0, 2 in, 1 out
-     8  return_values r0, 1
+     8  return_value r0
 )text"},
     {"conversions",
      "convert :: function(a int, f float) (int64, int8, uint8, int8, uint32) {\n"
@@ -766,13 +766,13 @@ callable main: forms 0
 function 0 divide (int32, int32) -> (int32), frame 2
      0  branch_equal_signed_short r1, 0 -> 4
      2  divide_int32 r0, r0, r1
-     3  return_values r0, 1
+     3  return_value r0
      4  trap assertion_failed
 function 1 main () -> (int32), frame 2
      0  load_immediate r0, int32 9
      2  load_immediate r1, int32 3
      4  call 0 divide, r0, 2 in, 1 out
-     6  return_values r0, 1
+     6  return_value r0
 )text",
      R"text(text form 0: scalar, int32
 callable divide: forms 0, 0, 0
@@ -780,13 +780,13 @@ callable main: forms 0
 function 0 divide (int32, int32) -> (int32), frame 2
      0  branch_equal_signed_short r1, 0 -> 4
      2  divide_int32 r0, r0, r1
-     3  return_values r0, 1
+     3  return_value r0
      4  trap assertion_failed
 function 1 main () -> (int32), frame 2
      0  load_immediate r0, int32 9
      2  load_immediate r1, int32 3
      4  call 0 divide, r0, 2 in, 1 out
-     6  return_values r0, 1
+     6  return_value r0
 )text"},
 };
 

@@ -178,14 +178,17 @@ namespace pyco_script
         {
             const uint32_t first = pass->rewrite->steps.count;
             const uint32_t count = place.index_count + inner.index_count;
-            pass->refused = pass->refused || !core::reserve_grown(&pass->rewrite->steps, first + count);
-            for (uint32_t step = 0; step < count && !pass->refused; step++)
+            bool kept = !pass->refused && core::reserve_grown(&pass->rewrite->steps, first + count);
+            for (uint32_t step = 0; step < count && kept; step++)
             {
                 const uint32_t from = step < place.index_count ? place.first_index + step : inner.first_index + step - place.index_count;
                 const uint32_t field = pass->rewrite->steps.data[from];
-                pass->refused = !core::push(&pass->rewrite->steps, field);
+                kept = core::push(&pass->rewrite->steps, field);
             }
-            return {.slot = place.slot, .first_index = first, .index_count = count};
+            pass->refused = !kept;
+            // Refused, the pass ends with its block and nothing that it found is taken: until then the slot whole,
+            // since a place's steps are read wherever two are compared (AQ827).
+            return {.slot = place.slot, .first_index = kept ? first : 0, .index_count = kept ? count : 0};
         }
 
         // Every access of a version names its place in `place` from now on. The last of them.

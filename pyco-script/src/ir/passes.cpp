@@ -892,7 +892,7 @@ namespace pyco_script
                             }
                             for (uint32_t at = 0; at < access.index_count; at++)
                             {
-                                if (!core::push(&made->path, _steps_of(old, rewrite)[access.first_index + at]))
+                                if (!core::push(&made->path, _steps_of(old, rewrite, access).data[at]))
                                 {
                                     return false;
                                 }

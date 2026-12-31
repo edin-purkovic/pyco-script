@@ -1056,7 +1056,7 @@ void a_block_made_is_charged_where_the_count_is_held(test::context_t *context)
         bytecode::instruction_t row = {};
         uint32_t words = 0;
         PYCO_SCRIPT_REQUIRE(context, bytecode::decode(code.data, code.count, under.offset, &row, &words));
-        const bool returning = row.opcode == opcode_t::return_values;
+        const bool returning = row.opcode == opcode_t::return_value;
         at_return += returning && at_return + 1 == less ? 1 : 0;
         next = !returning && at_return + 1 == less ? under.offset : next;
         PYCO_SCRIPT_CHECK(context, returning == (less <= owed) && (returning || under.offset == next));

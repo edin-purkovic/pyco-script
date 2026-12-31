@@ -46,19 +46,18 @@ namespace pyco_script
 
         bool _is_place(const _bound_t *bound, const access_t &first, const access_t &second)
         {
-            const uint32_t *steps = _steps_of(bound->function, bound->rewrite);
+            const core::view_t<const uint32_t> steps[2] = {_steps_of(bound->function, bound->rewrite, first), _steps_of(bound->function, bound->rewrite, second)};
             bool same = first.slot == second.slot && first.index_count == second.index_count;
             for (uint32_t step = 0; step < first.index_count && same; step++)
             {
-                same = steps[first.first_index + step] == steps[second.first_index + step];
+                same = steps[0].data[step] == steps[1].data[step];
             }
             return same;
         }
 
         static bool _paths_meet(const _bound_t *bound, const access_t &first, const access_t &second)
         {
-            const uint32_t *steps = _steps_of(bound->function, bound->rewrite);
-            return paths_meet(0, {.data = steps + first.first_index, .count = first.index_count}, 0, {.data = steps + second.first_index, .count = second.index_count});
+            return paths_meet(0, _steps_of(bound->function, bound->rewrite, first), 0, _steps_of(bound->function, bound->rewrite, second));
         }
 
         bears_t _bears(const _bound_t *bound, const access_t &touched, const access_t &kept)

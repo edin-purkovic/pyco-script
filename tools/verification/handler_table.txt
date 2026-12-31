@@ -11,20 +11,21 @@
 # pyco-script-handler-rows, fails when a kernel's loop runs a row this table does not name or names the wrong kernels:
 # a kernel added or changed brings its rows here in the same cut.
 
-# The calls, the return and the step (dd85112: call 61 instructions to its dispatch, return_values 34, step 10).
-call 0 2 0 baked,counted,fib,shapes,sorted,sorted_by,states,tak  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 0 4 1 before
-call_function 0 17 1 counted,sorted_by  # 006-01-2c: its entry `_enter_value` inline, Q1's form R2 was set on (out of line it cost 1 ns a call); 007-01, AQ673, AQ689: 19 before the frames stood on 64 bytes, so its local frame is past `stp`'s reach of sp and two pairs of words are four stores, its line one instruction shorter, then 008/01-2: 0 21 1 before
+# The calls, the returns and the step (dd85112: call 61 instructions to its dispatch, return_values 34, step 10;
+# 008/03-1: 36, 31 and 8).
+call 0 1 0 baked,counted,fib,shapes,sorted,sorted_by,states,tak  # 008/03-1: one mark for four questions, its callee by a shift, 36 instructions
+call_function 0 1 0 counted,sorted_by  # 008/03-1: `call`'s own way, 42 instructions; one that has more to do goes to `_enter_whole`, out of line
 function_make 0 0 0 counted,hosted,sorted_by  # 006/01-2's calls_through: made once, outside the loop; listed because a function with no loop gives all its rows (AQ403); and in host_callback's loop (007/07), whose call of the host is most of it
 host_call 1 0 0 entries,hosted  # 007/02 B3: the call of a host's function is `call_host`, out of line; the frame and the registers found again after it
-member_call 1 5 0 hosted,shapes  # 006/02 R1 (Q1): a member's function found in the value's table and entered by `_enter_member`, out of line
-member_call_mutable 1 5 0 shapes  # the same, its receiver writable
+member_call 0 1 0 hosted,shapes  # 008/03-1: the same, 46 instructions, the member's function found in the value's table
+member_call_mutable 1 4 0 shapes  # 008/03-1: always whole, since the value's block is made its own first
 interface_make 1 0 0 shapes  # 006/02: `_make_interface` holds the value's block, out of line
 interface_make_scalar 1 0 0 shapes  # the same of a scalar
 function_make_captures 0 0 0 sorted_by  # 006/05-3's sorted_by_captured: made once, outside the loop, as function_make's
-return_values 0 1 0 batches,boundary,counted,entries,fib,hosted,matrices,shapes,sorted,sorted_by,states,tak
-step 0 1 0 arrays,baked,built,collatz,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,totals,words
-
-# The jump, the move and the conditional branches, every one of the primary page's.
+return_values 0 1 0 boundary
+return_value 0 1 0 batches,boundary,counted,entries,fib,hosted,matrices,shapes,sorted,sorted_by,states,tak  # 008/03-1: a return of one scalar, 20 instructions where `return_values` has 31
+return_none 0 1 0 batches,entries,shapes,states  # 008/03-1: of none, 17
+step 0 0 0 arrays,baked,built,collatz,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,primes,shapes,sorted,sorted_by,states,totals,words
 branch_equal 0 0 0 -
 branch_equal_float32 0 0 0 -
 branch_equal_float64 0 0 0 -
@@ -62,10 +63,8 @@ move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by
 
 # A loop's round (008/01-3), first held there by its own figures: the add, the compare and the `step` it goes past, 22
 # instructions and 20 against a constant, where the three rows took 31; its one stack access is the budget's, `step`'s.
-round_less_int32 0 1 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,states,totals,words
-round_less_int32_short 0 1 0 arrays,baked,matrices,nbody,particles,shapes,states,totals
-
-# Every other row a kernel's inner loop runs: scalar arithmetic, conversions, arrays, records, frames.
+round_less_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,particles,shapes,sorted,sorted_by,states,totals,words
+round_less_int32_short 0 0 0 arrays,baked,matrices,nbody,particles,shapes,states,totals
 add_float64 0 0 0 mandelbrot
 add_immediate_int32 0 0 0 collatz,constants,counted,hosted,mandelbrot,primes,shapes,sorted,states,totals,words
 add_immediate_int64 0 0 0 collatz
@@ -157,13 +156,13 @@ shift_right_uint32 0 0 0 baked,sorted,sorted_by,totals  # leaf code, first held 
 sqrt_float32 0 0 0 nbody                                  # leaf code, first held at 12-1
 string_byte 0 0 0 words                                   # leaf code, first held at 12-1
 wrapping_add_uint32 0 0 0 baked,sorted,sorted_by  # leaf code, first held at 12-1
-array_call 1 1 0 sorted                                   # first held at 12-1: one call, the array's method (`sort`)
+array_call 1 0 0 sorted  # first held at 12-1: one call, the array's method (`sort`)
 jump_table 1 5 0 states                                   # first held at 12-1: a `match`'s table, 2b's figures
 make_case 7 7 1 states                                    # first held at 12-1: a payload laid out by calls; stack 9 since 006-02-1 (2026-11-23): its own path per row (v6), `states` 1.006 of 8e3bee0's and 1.023 of M4a's, alone, then 008/01-2: 9 9 1 before
 unpack_case 9 5 1 -  # first held at 12-1: a payload read by calls, then 008/01-2: 9 7 1 before, 008/02-3: no kernel's loop runs it
 load_case 0 0 0 states  # 008/02-3: a scalar of a payload where it lies, its tag asked
 case_address 0 0 1 states  # 008/02-3: a payload's place, or that of zeros
-make_case_of 2 0 0 states  # 008/02-3: what stood there let go of by calls where the enum counts
+make_case_of 2 0 1 states  # 008/02-3: what stood there let go of by calls where the enum counts; 008/03-1: past such a call the handlers' table is named again, two instructions
 convert_signed_to_float64 0 0 0 mandelbrot                # leaf code, first held at 008/01-3, whose `while` is entered at its test too, so the loop
 divide_float64 0 0 0 mandelbrot                           # around it is read as an inner one (handler_rows.py)
 load_constant 0 1 0 mandelbrot                            # the same; its stack access the constants' place

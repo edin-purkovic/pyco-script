@@ -619,10 +619,17 @@ namespace pyco_script
                 _unsigned(disassembly, instruction.word);
                 return;
             case format_t::return_values:
+                if (instruction.opcode == opcode_t::return_none)
+                {
+                    return;
+                }
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
-                _text(disassembly, core::text(", "));
-                _unsigned(disassembly, instruction.b);
+                if (instruction.opcode == opcode_t::return_values)
+                {
+                    _text(disassembly, core::text(", "));
+                    _unsigned(disassembly, instruction.b);
+                }
                 return;
             case format_t::string_pair:
             case format_t::string_measure:

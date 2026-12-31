@@ -4335,8 +4335,8 @@ namespace pyco_script
                 }
                 break;
             case format_t::return_values:
-                // A return of none names r0, so it has one form (08-1b's audit).
-                if (instruction.b != record.result_count || (instruction.b == 0 && instruction.a != 0))
+                // A return of none names r0, so it has one form (08-1b's audit); the rows for one and for none say so.
+                if (instruction.b != record.result_count || (instruction.b == 0 && instruction.a != 0) || (instruction.opcode == opcode_t::return_value && instruction.b != 1) || (instruction.opcode == opcode_t::return_none && instruction.b != 0))
                 {
                     return _rejected(verifier, rule_t::return_count, index, at);
                 }

@@ -468,12 +468,11 @@ Three things hold the implementation to the specification:
 
 ## Contributing
 
-Bug reports are welcome. Please [open an issue](https://github.com/edin-purkovic/pyco-script/issues) with the script,
-what you expected, what happened instead, and your platform and compiler. Reports from other platforms are especially
-useful.
+Pyco Script isn't taking outside contributions yet, so please don't send pull requests for now. The language and its API
+are still changing.
 
-The language and its API are still changing, so please open an issue before you work on a larger change. A pull request
-should pass `ctest --preset debug`.
+Bug reports are welcome: [open an issue](https://github.com/edin-purkovic/pyco-script/issues) with the script, what you
+expected, what happened instead, and your platform and compiler.
 
 ## License
 

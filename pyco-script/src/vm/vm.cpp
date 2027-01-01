@@ -1168,81 +1168,29 @@ namespace pyco_script
         }
 
         // A row of 8 and 16 bits (plans/008-speed 01 L1), of the type its second word names, one of the row's by the
-        // verifier (narrow_type); its immediate is canonical for it.
-        template <format_t F, core::operation_t E, core::scalar_kind_t K>
-        static inline core::scalar_trap_t _narrow_of(uint64_t *registers, uint32_t word, uint32_t second)
+        // verifier (narrow_type); its immediate is canonical for it. The four types' numbers say what core/narrow.h
+        // asks: the odd two have 8 bits, and 4 stands in the two without a sign.
+        template <format_t F, core::operation_t E>
+        static PYCO_SCRIPT_INLINE core::scalar_trap_t _narrow(uint64_t *registers, uint32_t word, uint32_t second)
         {
-            uint64_t *written = &registers[_a(word)];
-            uint64_t first = registers[_b(word)];
-            if constexpr (F == format_t::narrow_abc)
+            static_assert(static_cast<uint32_t>(bytecode::type_t::int8) == 1 && static_cast<uint32_t>(bytecode::type_t::int16) == 2, "a signed narrow type's number");
+            static_assert(static_cast<uint32_t>(bytecode::type_t::uint8) == 5 && static_cast<uint32_t>(bytecode::type_t::uint16) == 6, "an unsigned one's");
+            const uint32_t named = (second >> 16) & 0xFF;
+            const core::narrow_t type = {.above = 48 | ((named & 1) << 3), .is_unsigned = (named & 4) != 0};
+            uint64_t other = 0;
+            if constexpr (F == format_t::narrow_abc || F == format_t::narrow_abc_count)
             {
-                return _binary<E, K>(first, registers[static_cast<uint8_t>(second)], written);
-            }
-            else if constexpr (F == format_t::narrow_abc_count)
-            {
-                return _count<E, K, core::scalar_kind_t::int64>(first, registers[static_cast<uint8_t>(second)], written);
+                other = registers[static_cast<uint8_t>(second)];
             }
             else if constexpr (F == format_t::narrow_ab_immediate)
             {
-                return _binary<E, K>(first, bytecode::narrow_immediate(static_cast<bytecode::type_t>(K), second), written);
+                other = type.is_unsigned ? second & 0xFFFF : static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(static_cast<uint16_t>(second))));
             }
             else
             {
                 static_assert(F == format_t::narrow_ab, "a narrow format");
-                return _unary<E, K, K>(first, written);
             }
-        }
-
-        template <format_t F, type_class_t S, core::operation_t E>
-        static inline core::scalar_trap_t _narrow_row(uint64_t *registers, uint32_t word, uint32_t second)
-        {
-            bytecode::type_t type = static_cast<bytecode::type_t>((second >> 16) & 0xFF);
-            if constexpr (S != type_class_t::narrow_unsigned)
-            {
-                if (type == bytecode::type_t::int8)
-                {
-                    return _narrow_of<F, E, core::scalar_kind_t::int8>(registers, word, second);
-                }
-                if (S == type_class_t::narrow_signed || type == bytecode::type_t::int16)
-                {
-                    return _narrow_of<F, E, core::scalar_kind_t::int16>(registers, word, second);
-                }
-            }
-            if constexpr (S != type_class_t::narrow_signed)
-            {
-                return type == bytecode::type_t::uint8 ? _narrow_of<F, E, core::scalar_kind_t::uint8>(registers, word, second) : _narrow_of<F, E, core::scalar_kind_t::uint16>(registers, word, second);
-            }
-        }
-
-        // A narrow row's work, all of them in one routine: no kernel runs one, so `_execute` holds a call of it and
-        // none of its 58 forms.
-        template <opcode_t R, format_t F, type_class_t S, core::operation_t E>
-        static inline core::scalar_trap_t _narrow_case(uint64_t *registers, uint32_t word, uint32_t second)
-        {
-            if constexpr (bytecode::is_narrow(F))
-            {
-                return _narrow_row<F, S, E>(registers, word, second);
-            }
-            else
-            {
-                PYCO_SCRIPT_UNUSED(registers);
-                PYCO_SCRIPT_UNUSED(word);
-                PYCO_SCRIPT_UNUSED(second);
-                PYCO_SCRIPT_UNREACHABLE();
-            }
-        }
-
-        PYCO_SCRIPT_NOINLINE static core::scalar_trap_t _narrow(opcode_t row, uint64_t *registers, uint32_t word, uint32_t second)
-        {
-            switch (row)
-            {
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, ...) \
-    case opcode_t::name:                                                                \
-        return _narrow_case<opcode_t::name, format_t::format, type_class_t::operands, _evaluations::evaluation>(registers, word, second);
-#include "../bytecode/opcodes.inc"
-#undef PYCO_SCRIPT_OPCODE
-            }
-            PYCO_SCRIPT_UNREACHABLE();
+            return core::narrow<E>(type, static_cast<int64_t>(registers[_b(word)]), static_cast<int64_t>(other), &registers[_a(word)]);
         }
 
         // A branch: the comparison of `a` with `b` or with the short immediate, or `a`'s bool, and the next instruction
@@ -7344,11 +7292,11 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_branch_short PYCO_SCRIPT_VM_BRANCH
 #define PYCO_SCRIPT_VM_BODY_branch_bool PYCO_SCRIPT_VM_BRANCH
 #define PYCO_SCRIPT_VM_BODY_branch_bool_unless PYCO_SCRIPT_VM_BRANCH
-// A row of 8 and 16 bits: its work out of line (`_narrow`).
+// A row of 8 and 16 bits (`_narrow`).
 #define PYCO_SCRIPT_VM_NARROW(format, page, result, operands, evaluation, kind, other)               \
     {                                                                                                 \
         _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);           \
-        scalar = _narrow(row_opcode, registers, word, pc[1]);                                         \
+        scalar = _narrow<format_t::format, _evaluations::evaluation>(registers, word, pc[1]);                                         \
         if (scalar != core::scalar_trap_t::none) [[unlikely]]                                         \
         {                                                                                             \
             goto _operation_trapped;                                                                  \

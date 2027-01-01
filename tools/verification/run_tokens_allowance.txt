@@ -1,8 +1,13 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-06-8 (plans/008-speed 06 W22): min, max, clamp, abs and - of a float by lanes
-cut 008-06-8
-_binary
-_value
-float32_lanes_t
-float32_scalars_t
+# 008-06-9 (plans/008-speed 06 W23): 8 and 16 bits worked on in 64, in the row's handler
+cut 008-06-9
+<namespace>
+_execute
+_narrow
+_narrow_case
+_narrow_of
+_narrow_row
+narrow
+narrow_t
+narrowed

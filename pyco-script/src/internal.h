@@ -398,3 +398,4 @@ namespace pyco_script
 #include "core/math.h"
 #include "core/lanes.h"
 #include "core/dominators.h"
+#include "core/narrow.h"

@@ -133,6 +133,8 @@ void vector_conversions_trap_in_order(pyco_script::test::context_t *context);
 
 // lane_tests.cpp: core/lanes.h, a float's register worked on whole (plans/008-speed 06 W14).
 void a_floats_register_is_whole_by_lanes_as_by_one(pyco_script::test::context_t *context);
+void every_pair_of_eight_bits_is_worked_on_as_its_type(pyco_script::test::context_t *context);
+void sixteen_bits_are_worked_on_as_their_type(pyco_script::test::context_t *context);
 void a_vectors_float_is_a_whole_register_by_lanes(pyco_script::test::context_t *context);
 
 // element_tests.cpp: core/elements.h, 09's `sum`, `min`, `max` and `fill` over a whole run (plans/008-speed 06 V7).

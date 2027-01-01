@@ -98,43 +98,48 @@ long. An array's own `sum()` runs as one instruction of the VM and needs no such
 M5's baseline has 45 of these 53 kernels. M6 runs them in 0.46 of its time, in the geometric mean. 40 of the 53 are
 within M6's aims beside C++.
 
-## Beside GDScript and Python
+## Beside other languages
 
-Seventeen of the kernels in typed GDScript, `gdscript/kernels.gd`, and in Python, `python/kernels.py`, each the same
-algorithm at the same size. The times are milliseconds on the same Apple M4 Pro, with nothing else running: C++'s and
-Pyco Script's from `m6-baseline.txt`, the others' from the same day. **In the geometric mean GDScript takes 6.8 times as
-long as Pyco Script, and Python 12 times.**
+Seventeen of the kernels in typed GDScript (`gdscript/kernels.gd`), in Python (`python/kernels.py`) and in JavaScript
+(`javascript/kernels.js`), each the same algorithm at the same size. The times are milliseconds on the same Apple M4
+Pro, with nothing else running: C++'s and Pyco Script's from `m6-baseline.txt`, the others' from the same day. The
+first four columns are interpreters. The last two run as machine code: C++ is compiled ahead, and a JIT compiles
+JavaScript while it runs, which iOS and game consoles generally don't let a game do.
 
-| Kernel | C++ | Pyco Script | GDScript | Python | GDScript / Pyco Script | Python / Pyco Script |
+| Kernel | Pyco Script | JavaScript, no JIT | GDScript | Python | JavaScript, JIT | C++ |
 |---|---|---|---|---|---|---|
-| `fib` | 14.25 | 91.26 | 2219.15 | 562.18 | 24.3 | 6.2 |
-| `loops` | 11.91 | 60.36 | 478.26 | 728.88 | 7.9 | 12.1 |
-| `primes` | 11.14 | 61.67 | 498.98 | 541.92 | 8.1 | 8.8 |
-| `collatz` | 16.26 | 151.66 | 859.06 | 953.01 | 5.7 | 6.3 |
-| `hash` | 18.17 | 42.79 | 309.23 | 1143.53 | 7.2 | 26.7 |
-| `mandelbrot` | 15.02 | 88.09 | 488.80 | 550.63 | 5.5 | 6.3 |
-| `calls_0` | 16.34 | 43.72 | 1584.05 | 606.00 | 36.2 | 13.9 |
-| `sum_index` | 4.23 | 194.86 | 1370.26 | 1954.16 | 7.0 | 10.0 |
-| `sum_for` | 4.37 | 203.78 | 1010.39 | 1414.36 | 5.0 | 6.9 |
-| `pushed` | 16.19 | 81.93 | 303.21 | 549.41 | 3.7 | 6.7 |
-| `sieve` | 15.89 | 132.23 | 654.02 | 730.13 | 4.9 | 5.5 |
-| `particles` | 16.25 | 111.80 | 594.05 | 2834.71 | 5.3 | 25.4 |
-| `transforms` | 10.86 | 56.85 | 207.67 | 2111.40 | 3.7 | 37.1 |
-| `compositions` | 10.87 | 28.42 | 187.01 | 2373.63 | 6.6 | 83.5 |
-| `nbody` | 16.32 | 113.30 | 648.58 | 2194.26 | 5.7 | 19.4 |
-| `flock` | 15.72 | 109.58 | 695.21 | 1817.97 | 6.3 | 16.6 |
-| `turrets` | 15.11 | 45.63 | 174.38 | 269.94 | 3.8 | 5.9 |
+| `fib` | 91.26 | 404.32 | 2219.15 | 565.33 | 31.37 | 14.25 |
+| `loops` | 60.36 | 1024.57 | 478.26 | 727.71 | 21.61 | 11.91 |
+| `primes` | 61.67 | 535.60 | 498.98 | 538.23 | 11.76 | 11.14 |
+| `collatz` | 151.66 | 583.97 | 859.06 | 957.90 | 122.92 | 16.26 |
+| `hash` | 42.79 | 261.35 | 309.23 | 1152.27 | 18.19 | 18.17 |
+| `mandelbrot` | 88.09 | 202.50 | 488.80 | 549.46 | 15.39 | 15.02 |
+| `calls_0` | 43.72 | 366.53 | 1584.05 | 586.50 | 5.48 | 16.34 |
+| `sum_index` | 194.86 | 942.50 | 1370.26 | 2099.02 | 33.81 | 4.23 |
+| `sum_for` | 203.78 | 1155.82 | 1010.39 | 1415.77 | 89.15 | 4.37 |
+| `pushed` | 81.93 | 507.27 | 303.21 | 545.80 | 54.52 | 16.19 |
+| `sieve` | 132.23 | 334.36 | 654.02 | 726.80 | 65.98 | 15.89 |
+| `particles` | 111.80 | 958.35 | 594.05 | 2051.88 | 45.74 | 16.25 |
+| `transforms` | 56.85 | 764.33 | 207.67 | 2051.51 | 24.41 | 10.86 |
+| `compositions` | 28.42 | 1021.34 | 187.01 | 2272.97 | 23.19 | 10.87 |
+| `nbody` | 113.30 | 810.78 | 648.58 | 1769.34 | 29.29 | 16.32 |
+| `flock` | 109.58 | 689.98 | 695.21 | 1773.27 | 31.57 | 15.72 |
+| `turrets` | 45.63 | 119.79 | 174.38 | 252.67 | 23.64 | 15.11 |
+| *Times Pyco Script's, geometric mean* | 1 | 6.5 | 6.8 | 12 | 0.36 | 0.15 |
 
-- **One warm-up, then the least of three runs,** for both.
+- **One warm-up, then the least of three runs,** for each. Each is written the way that was the quickest of those
+  tried in its language: a struct is an object in Python and JavaScript, and in GDScript a packed array for each of
+  its fields.
+- **JavaScript: JavaScriptCore's shell, from macOS 15.7.3,** with `--useJIT=false` and without it.
 - **GDScript: Godot 4.7 stable, headless, by the editor's binary.** That is a debug build with its checks, so an
-  exported game is faster than these times. Each script is typed, and a struct is a packed array for each of its fields,
-  the quickest way GDScript has.
-- **Python: CPython 3.14.2 from python.org, with no package.** Python has no vectors or matrices of its own, so those
-  kernels work on the components one by one. A package such as NumPy would do much of that work in C. `compositions` was
-  timed a minute after the others, beside three of them again, which came within 3% of their first times.
-- **The results are the ones checked in,** but for some last bits: GDScript's and Python's `float` has 64, so `nbody`
-  and `turrets` differ in GDScript, and in Python `flock` too. At full size Python's `transforms` and `compositions`
-  differ as well.
+  exported game is faster than these times.
+- **Python: CPython 3.14.2 from python.org, with no package.** A package such as NumPy would do much of the work on
+  vectors and matrices in C.
+- **Vectors and matrices** are built in only in Pyco Script and GDScript. Python and JavaScript work on their
+  components one by one.
+- **The results are the ones checked in,** but for some last bits, since the three languages' numbers have 64 bits:
+  `nbody` and `turrets` differ in all three, and `flock`, `transforms` and `compositions` at full size in Python and
+  JavaScript.
 
 By hand only, from the repository's root. `check` runs each kernel once at the size that ctest runs, and holds its
 result to the one checked in:
@@ -142,6 +147,9 @@ result to the one checked in:
 ```sh
 <Godot's binary> --headless --script benchmarks/gdscript/kernels.gd [-- check]
 python3 benchmarks/python/kernels.py [check]
+jsc=/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc
+$jsc --useJIT=false benchmarks/javascript/kernels.js [-- check]
+$jsc benchmarks/javascript/kernels.js
 ```
 
 ## The guards

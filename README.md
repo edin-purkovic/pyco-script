@@ -386,27 +386,30 @@ cmake --build build --target pyco_script_c
 
 ## Performance
 
-Pyco Script is interpreted, with no JIT. Times are in milliseconds on an Apple M4 Pro, and lower is better:
+Pyco Script is interpreted. Times are in milliseconds on an Apple M4 Pro, and lower is better. The first four columns
+are interpreters, and the last two run as machine code:
 
-| Benchmark | C++ (optimized) | Pyco Script | GDScript | Python |
-|---|---|---|---|---|
-| `fib`: recursive calls | 14 | 91 | 2,219 | 562 |
-| `loops`: nested integer loops | 12 | 60 | 478 | 729 |
-| `hash`: bytes into a hash | 18 | 43 | 309 | 1,144 |
-| `sieve`: primes in an array | 16 | 132 | 654 | 730 |
-| `particles`: 10,000 structs of vectors | 16 | 112 | 594 | 2,835 |
-| `nbody`: 64 bodies pulling on each other | 16 | 113 | 649 | 2,194 |
-| `flock`: 48 birds steering together | 16 | 110 | 695 | 1,818 |
-| `turrets`: 64 turrets aiming | 15 | 46 | 174 | 270 |
+| Benchmark | Pyco Script | JavaScript, no JIT | GDScript | Python | JavaScript, JIT | C++ |
+|---|---|---|---|---|---|---|
+| `fib`: recursive calls | **91** | 404 | 2,219 | 565 | 31 | 14 |
+| `loops`: nested integer loops | **60** | 1,025 | 478 | 728 | 22 | 12 |
+| `hash`: bytes into a hash | **43** | 261 | 309 | 1,152 | 18 | 18 |
+| `sieve`: primes in an array | **132** | 334 | 654 | 727 | 66 | 16 |
+| `particles`: 10,000 structs of vectors | **112** | 958 | 594 | 2,052 | 46 | 16 |
+| `nbody`: 64 bodies pulling on each other | **113** | 811 | 649 | 1,769 | 29 | 16 |
+| `flock`: 48 birds steering together | **110** | 690 | 695 | 1,773 | 32 | 16 |
+| `turrets`: 64 turrets aiming | **46** | 120 | 174 | 253 | 24 | 15 |
 
-Of its 53 benchmarks, 37 take less than 10 times as long as C++. The furthest from it are loops that add up an array one
-number at a time, which C++ turns into vector instructions (46 to 69 times; the array's own `sum()` avoids the loop),
-and a host that enters a script again and again for very little work (62 times).
+Over seventeen benchmarks JavaScript without its JIT takes 6.5 times as long as Pyco Script on average, GDScript 6.8
+times and Python 12 times. With its JIT JavaScript takes about a third of Pyco Script's time. A JIT makes machine code
+while a program runs, which iOS and game consoles generally don't let a game do.
 
-Over seventeen benchmarks GDScript takes 6.8 times as long as Pyco Script on average, and Python 12 times. GDScript
-ran in Godot 4.7's editor binary, a debug build, so an exported game is faster than that. Python is CPython 3.14 with
-no packages.
+Beside optimized C++, 37 of Pyco Script's 53 benchmarks take less than 10 times as long. The furthest from it are
+loops that add up an array one number at a time, which C++ turns into vector instructions (46 to 69 times; the array's
+own `sum()` avoids the loop), and a host that enters a script again and again for very little work (62 times).
 
+JavaScript ran in JavaScriptCore, the engine of Safari, and Python is CPython 3.14 with no packages. GDScript ran in
+Godot 4.7's editor binary, a debug build, so an exported game is faster than these times.
 [`benchmarks/`](benchmarks/README.md) has every benchmark with its source, all the results and how they were measured.
 
 ## Status
@@ -466,7 +469,7 @@ Three things hold the implementation to the specification:
 | `docs/language/` | The language specification |
 | `examples/` | Programs that embed Pyco Script, written to be read |
 | `tests/` | The test suites, the oracles they compare against, the fuzzer and its corpora |
-| `benchmarks/` | The benchmarks, their C++, GDScript and Python versions, and the runner |
+| `benchmarks/` | The benchmarks, their versions in C++ and other languages, and the runner |
 | `tools/` | Generators for committed tables, and the verification scripts |
 
 ## Contributing

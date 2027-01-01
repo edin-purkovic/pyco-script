@@ -1,6 +1,6 @@
 # benchmarks/python/kernels.py - by hand only, never in ctest: seventeen of the benchmarks in Python, each the same
 # algorithm at the same size as benchmarks/<name>/<name>.pyco, to set beside `pyco-script-benchmark-tests
-# --benchmark`'s table. Plain Python with no package: a struct's fields are a list each, and vectors and matrices are
+# --benchmark`'s table. Plain Python with no package: a struct is an object with slots, and vectors and matrices are
 # worked on by their components, which are locals. One warm-up, then three timed runs, the least printed in milliseconds
 # after the result. `check` runs the sizes that ctest runs, and says whether each result is the one
 # checked in. Python's float has 64 bits where the kernels' has 32, so nbody's, flock's and turrets' results differ in
@@ -153,31 +153,37 @@ def hash_of(h, *values):
     return h
 
 
-def hash_places(xs, ys, zs):
+def hash_places(bodies):
     global where
     h = 2166136261
     where = 0.0
-    for x, y, z in zip(xs, ys, zs):
-        where += x + y * 2.0 + z * 3.0
-        h = hash_of(h, x, y, z)
+    for one in bodies:
+        where += one.x + one.y * 2.0 + one.z * 3.0
+        h = hash_of(h, one.x, one.y, one.z)
     return h
 
 
+class Particle:
+    __slots__ = ("x", "y", "z", "vx", "vy", "vz")
+
+    def __init__(self, index):
+        self.x = index * 0.5
+        self.y = float(index % 7)
+        self.z = index * -0.25
+        self.vx = (index % 13) * 0.125 - 0.75
+        self.vy = 1.0
+        self.vz = (index % 5) * 0.0625
+
+
 def particles(steps):
-    count = 10000
-    xs = [index * 0.5 for index in range(count)]
-    ys = [float(index % 7) for index in range(count)]
-    zs = [index * -0.25 for index in range(count)]
-    vxs = [(index % 13) * 0.125 - 0.75 for index in range(count)]
-    vys = [1.0 for _ in range(count)]
-    vzs = [(index % 5) * 0.0625 for index in range(count)]
+    items = [Particle(index) for index in range(10000)]
     dt = 0.015625
     for _ in range(steps):
-        for index in range(count):
-            xs[index] += vxs[index] * dt
-            ys[index] += vys[index] * dt
-            zs[index] += vzs[index] * dt
-    return hash_places(xs, ys, zs)
+        for one in items:
+            one.x += one.vx * dt
+            one.y += one.vy * dt
+            one.z += one.vz * dt
+    return hash_places(items)
 
 
 def transforms(rounds):
@@ -221,77 +227,88 @@ def compositions(rounds):
     return hash_of(hash_of(2166136261, fx, fy, fz, fw), gx, gy, gz, gw)
 
 
+class Body:
+    __slots__ = ("x", "y", "z", "vx", "vy", "vz", "mass")
+
+    def __init__(self, index):
+        self.x = (index % 8) * 1.5
+        self.y = (index // 8) * 1.25
+        self.z = (index % 5) * 0.5
+        self.vx = (index % 3) * 0.0625
+        self.vy = (index % 7) * -0.03125
+        self.vz = 0.0
+        self.mass = 1.0 + (index % 4) * 0.25
+
+
 def nbody(steps):
-    count = 64
-    xs = [(index % 8) * 1.5 for index in range(count)]
-    ys = [(index // 8) * 1.25 for index in range(count)]
-    zs = [(index % 5) * 0.5 for index in range(count)]
-    vxs = [(index % 3) * 0.0625 for index in range(count)]
-    vys = [(index % 7) * -0.03125 for index in range(count)]
-    vzs = [0.0 for _ in range(count)]
-    masses = [1.0 + (index % 4) * 0.25 for index in range(count)]
+    bodies = [Body(index) for index in range(64)]
     sqrt = math.sqrt
     dt = 0.0078125
     for _ in range(steps):
-        for i in range(count):
-            for j in range(i + 1, count):
-                dx = xs[i] - xs[j]
-                dy = ys[i] - ys[j]
-                dz = zs[i] - zs[j]
+        for i in range(len(bodies)):
+            one = bodies[i]
+            for j in range(i + 1, len(bodies)):
+                other = bodies[j]
+                dx = one.x - other.x
+                dy = one.y - other.y
+                dz = one.z - other.z
                 squared = dx * dx + dy * dy + dz * dz + 0.015625
                 magnitude = dt / (squared * sqrt(squared))
-                pull = masses[j] * magnitude
-                vxs[i] -= dx * pull
-                vys[i] -= dy * pull
-                vzs[i] -= dz * pull
-                pull = masses[i] * magnitude
-                vxs[j] += dx * pull
-                vys[j] += dy * pull
-                vzs[j] += dz * pull
-        for index in range(count):
-            xs[index] += vxs[index] * dt
-            ys[index] += vys[index] * dt
-            zs[index] += vzs[index] * dt
-    return hash_places(xs, ys, zs)
+                pull = other.mass * magnitude
+                one.vx -= dx * pull
+                one.vy -= dy * pull
+                one.vz -= dz * pull
+                pull = one.mass * magnitude
+                other.vx += dx * pull
+                other.vy += dy * pull
+                other.vz += dz * pull
+        for one in bodies:
+            one.x += one.vx * dt
+            one.y += one.vy * dt
+            one.z += one.vz * dt
+    return hash_places(bodies)
+
+
+class Bird:
+    __slots__ = ("x", "y", "z", "gx", "gy", "gz")
 
 
 def flock(n):
-    global where
     count = 48
     sqrt = math.sqrt
-    xs, ys, zs, gxs, gys, gzs = [], [], [], [], [], []
+    birds = []
     drawn = 2463534242
     for _ in range(count):
         drawn = ((drawn ^ (drawn >> 15)) * 2654435769) & MASK
-        x = (drawn & 1023) * 0.03125 - 16.0
-        y = ((drawn >> 10) & 1023) * 0.03125 - 16.0
-        z = (drawn >> 22) * 0.03125 - 16.0
-        length = sqrt(z * z + 1.0 + x * x)
-        xs.append(x)
-        ys.append(y)
-        zs.append(z)
-        gxs.append(z / length)
-        gys.append(1.0 / length)
-        gzs.append(-x / length)
+        one = Bird()
+        one.x = (drawn & 1023) * 0.03125 - 16.0
+        one.y = ((drawn >> 10) & 1023) * 0.03125 - 16.0
+        one.z = (drawn >> 22) * 0.03125 - 16.0
+        length = sqrt(one.z * one.z + 1.0 + one.x * one.x)
+        one.gx = one.z / length
+        one.gy = 1.0 / length
+        one.gz = -one.x / length
+        birds.append(one)
     h = 2166136261
     for step in range(n):
         for index in range(count):
-            x, y, z = xs[index], ys[index], zs[index]
-            gx, gy, gz = gxs[index], gys[index], gzs[index]
+            me = birds[index]
+            x, y, z = me.x, me.y, me.z
+            gx, gy, gz = me.gx, me.gy, me.gz
             apart_x = apart_y = apart_z = 0.0
             along_x, along_y, along_z = gx, gy, gz
             for near in range(1, 9):
-                other = (index + near) % count
-                dx = x - xs[other]
-                dy = y - ys[other]
-                dz = z - zs[other]
+                other = birds[(index + near) % count]
+                dx = x - other.x
+                dy = y - other.y
+                dz = z - other.z
                 far = sqrt(dx * dx + dy * dy + dz * dz)
                 if 0.0 < far < 6.0:
                     squared = far * far
                     apart_x += dx / squared
                     apart_y += dy / squared
                     apart_z += dz / squared
-                ox, oy, oz = gxs[other], gys[other], gzs[other]
+                ox, oy, oz = other.gx, other.gy, other.gz
                 if gx * ox + gy * oy + gz * oz > 0.25:
                     along_x += ox * 0.125
                     along_y += oy * 0.125
@@ -304,22 +321,28 @@ def flock(n):
             gx /= length
             gy /= length
             gz /= length
-            gxs[index], gys[index], gzs[index] = gx, gy, gz
-            xs[index] = x + gx * 0.25
-            ys[index] = y + gy * 0.25
-            zs[index] = z + gz * 0.25
-        seen = step % count
-        h = hash_of(h, xs[seen], ys[seen], zs[seen])
-    hash_places(xs, ys, zs)
+            me.gx, me.gy, me.gz = gx, gy, gz
+            me.x = x + gx * 0.25
+            me.y = y + gy * 0.25
+            me.z = z + gz * 0.25
+        seen = birds[step % count]
+        h = hash_of(h, seen.x, seen.y, seen.z)
+    hash_places(birds)
     return h
+
+
+class Turret:
+    __slots__ = ("x", "y", "angle")
+
+    def __init__(self, i):
+        self.x = (i % 8) * 4.0 - 14.0
+        self.y = (i // 8) * 4.0 - 14.0
+        self.angle = 0.0
 
 
 def turrets(n):
     global where
-    count = 64
-    xs = [(i % 8) * 4.0 - 14.0 for i in range(count)]
-    ys = [(i // 8) * 4.0 - 14.0 for i in range(count)]
-    angles = [0.0 for _ in range(count)]
+    placed = [Turret(i) for i in range(64)]
     sin, cos, atan2, pi, tau = math.sin, math.cos, math.atan2, math.pi, math.tau
     h = 2166136261
     for step in range(n):
@@ -327,15 +350,15 @@ def turrets(n):
         target_x = cos(turned) * 20.0
         target_y = sin(turned) * 20.0
         ends = 0.0
-        for index in range(count):
-            x, y, angle = xs[index], ys[index], angles[index]
+        for one in placed:
+            x, y, angle = one.x, one.y, one.angle
             turn = atan2(target_y - y, target_x - x) - angle
             if turn > pi:
                 turn -= tau
             elif turn < -pi:
                 turn += tau
             angle += -0.0625 if turn < -0.0625 else 0.0625 if turn > 0.0625 else turn
-            angles[index] = angle
+            one.angle = angle
             ends += x + cos(angle) * 1.5 - (y + sin(angle) * 1.5)
         where = ends
         h = hash_of(h, ends)

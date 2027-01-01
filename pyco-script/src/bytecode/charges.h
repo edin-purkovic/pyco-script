@@ -69,6 +69,10 @@ namespace pyco_script
             // array's, a map's, an interface value's or a scratch's, new or grown, counted by the allocator and charged
             // where the count is next held to its budget; a byte exchanged one at a time.
             uint32_t moved_element;
+            // A number that a row over a whole array adds or compares (008/06 W13): each component of an integer
+            // element, since a sum whose parts could pass their type goes one by one, and a float's element whole,
+            // whose components go side by side. A fill is charged by its bytes alone.
+            uint32_t whole_number;
             uint32_t block_made;
             uint32_t swapped_byte; // a byte exchanged by `swap` or an in-place reversal
             // The units AQ510 found charged at another's rate or not at all: a byte a parse, `trim`, `from_bytes` or a

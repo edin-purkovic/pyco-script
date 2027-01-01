@@ -24,8 +24,6 @@ namespace pyco_script
             case opcode_t::wrapping_multiply_uint32:
             case opcode_t::wrapping_multiply_uint64:
             case opcode_t::saturating_add_uint64:
-            case opcode_t::saturating_subtract_uint8:
-            case opcode_t::saturating_subtract_uint16:
             case opcode_t::saturating_subtract_uint32:
             case opcode_t::saturating_subtract_uint64:
             case opcode_t::saturating_negate_int32:
@@ -47,11 +45,7 @@ namespace pyco_script
             case opcode_t::not_equal_float64:
             case opcode_t::less_float64:
             case opcode_t::less_equal_float64:
-            case opcode_t::convert_checked_float32_to_uint8:
-            case opcode_t::convert_checked_float32_to_uint32:
             case opcode_t::saturating_signed_to_uint32:
-            case opcode_t::saturating_float32_to_uint8:
-            case opcode_t::saturating_float32_to_uint16:
             case opcode_t::saturating_float32_to_uint32:
             case opcode_t::saturating_float32_to_uint64:
             case opcode_t::wrap_to_uint8:
@@ -130,8 +124,11 @@ namespace pyco_script
             case opcode_t::less_float32:
             case opcode_t::less_equal_float32:
             case opcode_t::convert_unsigned_to_float64:
-            case opcode_t::saturating_float32_to_int32:
-            case opcode_t::saturating_float32_to_int64:
+            case opcode_t::convert_checked_float32_to_uint8:
+            case opcode_t::convert_checked_float32_to_uint32:
+            case opcode_t::convert_checked_float32_to_uint64:
+            case opcode_t::saturating_float32_to_uint8:
+            case opcode_t::saturating_float32_to_uint16:
             case opcode_t::saturating_float64_to_uint8:
             case opcode_t::saturating_float64_to_uint16:
             case opcode_t::saturating_float64_to_uint32:
@@ -149,22 +146,18 @@ namespace pyco_script
             case opcode_t::saturating_multiply_int64:
             case opcode_t::saturating_multiply_uint32:
             case opcode_t::subtract_float32:
-            case opcode_t::minimum_float32:
-            case opcode_t::maximum_float32:
+            case opcode_t::clamp_float32:
             case opcode_t::equal_float32:
             case opcode_t::convert_bool_to_float32:
             case opcode_t::convert_bool_to_float64:
-            case opcode_t::convert_checked_float32_to_int8:
-            case opcode_t::convert_checked_float32_to_int16:
-            case opcode_t::convert_checked_float32_to_int32:
-            case opcode_t::saturating_float32_to_int8:
-            case opcode_t::bit_cast_float32_to_uint32:
+            case opcode_t::convert_checked_float32_to_uint16:
             case opcode_t::load_through:
             case opcode_t::store_through:
             case opcode_t::string_compare:
             case opcode_t::fixed_store:
             case opcode_t::fixed_swap:
             case opcode_t::fixed_element_mutable:
+            case opcode_t::span_slice:
             case opcode_t::vector_absolute:
             case opcode_t::ivector_subtract:
             case opcode_t::ivector_scale:
@@ -184,8 +177,6 @@ namespace pyco_script
             case opcode_t::divide_float64:
             case opcode_t::convert_signed_to_float32:
             case opcode_t::convert_signed_to_float64:
-            case opcode_t::convert_checked_float32_to_int64:
-            case opcode_t::saturating_float32_to_int16:
             case opcode_t::load_frame:
             case opcode_t::store_frame:
             case opcode_t::ivector_multiply:
@@ -197,6 +188,7 @@ namespace pyco_script
                 return 6;
             case opcode_t::minimum_float64:
             case opcode_t::maximum_float64:
+            case opcode_t::branch_less_signed:
             case opcode_t::branch_equal_unsigned_short:
             case opcode_t::bit_cast_float32_to_int32:
             case opcode_t::bit_cast_int32_to_float32:
@@ -211,14 +203,16 @@ namespace pyco_script
             case opcode_t::divide_float32:
             case opcode_t::branch_equal:
             case opcode_t::branch_not_equal:
-            case opcode_t::branch_less_signed:
             case opcode_t::branch_less_unsigned:
             case opcode_t::branch_less_equal_signed:
             case opcode_t::branch_less_equal_unsigned:
             case opcode_t::branch_equal_signed_short:
+            case opcode_t::branch_not_equal_signed_short:
             case opcode_t::branch_not_equal_unsigned_short:
             case opcode_t::branch_less_signed_short:
+            case opcode_t::branch_less_equal_signed_short:
             case opcode_t::branch_greater_signed_short:
+            case opcode_t::branch_greater_equal_signed_short:
             case opcode_t::branch_less_unsigned_short:
             case opcode_t::branch_less_equal_unsigned_short:
             case opcode_t::branch_greater_unsigned_short:
@@ -231,11 +225,7 @@ namespace pyco_script
             case opcode_t::fixed_load:
             case opcode_t::vector_maximum:
             case opcode_t::sqrt_float32:
-            case opcode_t::whole_sum:
                 return 8;
-            case opcode_t::branch_not_equal_signed_short:
-            case opcode_t::branch_less_equal_signed_short:
-            case opcode_t::branch_greater_equal_signed_short:
             case opcode_t::branch_unless_less_float64:
             case opcode_t::branch_unless_less_equal_float64:
             case opcode_t::bit_cast_float64_to_int64:
@@ -246,7 +236,6 @@ namespace pyco_script
             case opcode_t::ivector_remainder:
             case opcode_t::swizzle_read:
                 return 9;
-            case opcode_t::clamp_float32:
             case opcode_t::clamp_float64:
             case opcode_t::branch_equal_float64:
             case opcode_t::branch_not_equal_float64:
@@ -264,22 +253,29 @@ namespace pyco_script
             case opcode_t::branch_unless_less_equal_float32:
             case opcode_t::branch_less_float64:
             case opcode_t::branch_less_equal_float64:
+            case opcode_t::convert_checked_float32_to_int16:
+            case opcode_t::convert_checked_float32_to_int32:
+            case opcode_t::convert_checked_float32_to_int64:
+            case opcode_t::saturating_float32_to_int8:
+            case opcode_t::saturating_float32_to_int64:
+            case opcode_t::bit_cast_float32_to_uint32:
             case opcode_t::vector_divide:
             case opcode_t::call:
                 return 11;
             case opcode_t::branch_less_float32:
+            case opcode_t::branch_less_equal_float32:
+            case opcode_t::convert_checked_float32_to_int8:
+            case opcode_t::saturating_float32_to_int16:
+            case opcode_t::saturating_float32_to_int32:
             case opcode_t::quaternion_rotate:
                 return 12;
-            case opcode_t::branch_less_equal_float32:
             case opcode_t::array_pop_record:
             case opcode_t::array_insert_record:
-            case opcode_t::whole_sum_record:
+            case opcode_t::whole_sum:
                 return 13;
             case opcode_t::array_store:
             case opcode_t::array_element_mutable:
             case opcode_t::vector_length:
-            case opcode_t::whole_fill:
-            case opcode_t::whole_fill_record:
                 return 14;
             case opcode_t::make_case:
             case opcode_t::unpack_case:
@@ -287,20 +283,22 @@ namespace pyco_script
                 return 15;
             case opcode_t::array_insert:
                 return 16;
-            case opcode_t::member_call:
-                return 17;
             case opcode_t::jump_table:
+            case opcode_t::member_call:
+            case opcode_t::whole_sum_record:
+            case opcode_t::whole_fill:
+            case opcode_t::whole_fill_record:
+                return 17;
             case opcode_t::call_function:
                 return 18;
-            case opcode_t::span_slice:
             case opcode_t::vector_dot:
-            case opcode_t::whole_least:
-            case opcode_t::whole_greatest:
                 return 19;
             case opcode_t::span_make_mutable:
                 return 20;
             case opcode_t::array_push:
             case opcode_t::array_pop:
+            case opcode_t::whole_least:
+            case opcode_t::whole_greatest:
                 return 22;
             case opcode_t::remainder_float32:
                 return 23;
@@ -324,7 +322,7 @@ namespace pyco_script
             case opcode_t::map_remove:
                 return 88;
             case opcode_t::remainder_float64:
-                return 3713;
+                return 3587;
             default:
                 return 0;
             }
@@ -335,46 +333,46 @@ namespace pyco_script
             charges_t charges = {
                 .rows = {},
                 .narrow = {
-                    2,     // add_int8
-                    2,     // add_int16
-                    3,     // add_uint8
-                    3,     // add_uint16
-                    3,     // subtract_int8
-                    2,     // subtract_int16
+                    0,     // add_int8
+                    0,     // add_int16
+                    0,     // add_uint8
+                    0,     // add_uint16
+                    0,     // subtract_int8
+                    0,     // subtract_int16
                     0,     // subtract_uint8
                     0,     // subtract_uint16
-                    4,     // multiply_int8
-                    4,     // multiply_int16
-                    4,     // multiply_uint8
-                    4,     // multiply_uint16
-                    4,     // divide_int8
-                    4,     // divide_int16
-                    4,     // divide_uint8
-                    4,     // divide_uint16
-                    4,     // remainder_int8
-                    5,     // remainder_int16
-                    5,     // remainder_uint8
+                    0,     // multiply_int8
+                    0,     // multiply_int16
+                    0,     // multiply_uint8
+                    0,     // multiply_uint16
+                    3,     // divide_int8
+                    3,     // divide_int16
+                    2,     // divide_uint8
+                    2,     // divide_uint16
+                    5,     // remainder_int8
+                    6,     // remainder_int16
+                    6,     // remainder_uint8
                     5,     // remainder_uint16
-                    2,     // negate_int8
-                    2,     // negate_int16
+                    0,     // negate_int8
+                    0,     // negate_int16
                     0,     // negate_uint8
                     0,     // negate_uint16
                     0,     // absolute_int8
-                    2,     // absolute_int16
+                    0,     // absolute_int16
                     0,     // absolute_uint8
                     0,     // absolute_uint16
-                    2,     // add_immediate_int8
-                    2,     // add_immediate_int16
-                    2,     // add_immediate_uint8
-                    3,     // add_immediate_uint16
-                    2,     // subtract_immediate_int8
-                    2,     // subtract_immediate_int16
+                    0,     // add_immediate_int8
+                    0,     // add_immediate_int16
+                    0,     // add_immediate_uint8
+                    0,     // add_immediate_uint16
+                    0,     // subtract_immediate_int8
+                    0,     // subtract_immediate_int16
                     0,     // subtract_immediate_uint8
-                    2,     // subtract_immediate_uint16
+                    0,     // subtract_immediate_uint16
                     0,     // wrapping_add_int8
                     0,     // wrapping_add_int16
                     0,     // wrapping_add_uint8
-                    0,     // wrapping_add_uint16
+                    2,     // wrapping_add_uint16
                     0,     // wrapping_subtract_int8
                     0,     // wrapping_subtract_int16
                     0,     // wrapping_subtract_uint8
@@ -407,26 +405,26 @@ namespace pyco_script
                     0,     // round
                     0,     // sqrt
                     9,     // fract
-                    9,     // sign
+                    13,    // sign
                     0,     // radians
                     0,     // degrees
                     12,    // mod
                     11,    // step
                     17,    // mix
                     17,    // smoothstep
-                    34,    // sin
-                    55,    // cos
-                    56,    // tan
+                    29,    // sin
+                    29,    // cos
+                    36,    // tan
                     64,    // asin
-                    58,    // acos
-                    48,    // atan
-                    41,    // exp
-                    40,    // exp2
-                    47,    // log
-                    49,    // log2
-                    49,    // log10
-                    54,    // atan2
-                    84,    // pow
+                    55,    // acos
+                    49,    // atan
+                    23,    // exp
+                    25,    // exp2
+                    33,    // log
+                    34,    // log2
+                    34,    // log10
+                    53,    // atan2
+                    80,    // pow
                 },
                 .math_float64 = {
                     0,     // floor
@@ -444,16 +442,16 @@ namespace pyco_script
                     17,    // smoothstep
                     47,    // sin
                     87,    // cos
-                    88,    // tan
-                    98,    // asin
-                    102,   // acos
-                    64,    // atan
+                    83,    // tan
+                    94,    // asin
+                    97,    // acos
+                    61,    // atan
                     40,    // exp
                     51,    // exp2
                     48,    // log
                     55,    // log2
                     54,    // log10
-                    78,    // atan2
+                    76,    // atan2
                     92,    // pow
                 },
                 .vector_math = {
@@ -530,28 +528,29 @@ namespace pyco_script
                     19,    // swap
                     0,     // sort_by
                 },
-                .byte = 94,
+                .byte = 86,
                 .room_byte = 5,
-                .searched_byte = 1166,
-                .written_byte = 7139,
-                .piece = 13895,
-                .element = 8164,
-                .entry = 10190,
+                .searched_byte = 1103,
+                .written_byte = 6508,
+                .piece = 14694,
+                .element = 9326,
+                .entry = 13071,
                 .probe = 2825,
                 .dead_entry = 972,
                 .frame_word = 2073,
                 .moved_element = 4128,
-                .block_made = 104056,
+                .whole_number = 814,
+                .block_made = 84254,
                 .swapped_byte = 32,
-                .scanned_byte = 2281,
-                .exact_place = 14660,
-                .pair = 6387,
-                .visit = 9159,
+                .scanned_byte = 2223,
+                .exact_place = 14275,
+                .pair = 6908,
+                .visit = 10342,
                 .key_visit = 12641,
-                .counted_visit = 13430,
-                .far_page = 252928,
-                .host_called = 48128,
-                .host_entered = 180224,
+                .counted_visit = 10711,
+                .far_page = 229376,
+                .host_called = 13312,
+                .host_entered = 145408,
             };
             for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(charges.rows); row++)
             {

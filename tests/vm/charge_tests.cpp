@@ -238,7 +238,7 @@ namespace
     // Two programs' E apart at `given`, on the charging VM, is `expected`, on the run's 0; and the edge holds for
     // the first, on both. A step more or fewer is `expected` too: what rows owe is one sum with all owed since the
     // count was last held to its budget, rounded down once (07/06), so the same units may make a step more in one
-    // program than in the other. The least unit owed, a visit, is 9.
+    // program than in the other. The least unit owed, a visit, is 10.
     void _apart(test::context_t *context, const bytecode::verified_program_t program[2], const uint32_t function[2], const uint64_t *given, uint32_t count, uint64_t expected, const char *name)
     {
         uint64_t arguments[4] = {};
@@ -406,7 +406,7 @@ void a_struct_keys_bytes_are_its_parts(test::context_t *context)
     // length. A present key looked up is hashed once and compared once, two keys' bytes, so the lookup counts
     // 3 x (8 + L) bytes into the operation, lent by `_map_entry_of` and `_map_find`, beside the 8 of the value it
     // copies out (`_charge_map_part`), one count settled at the byte's rate: by hand, at L = 5000 against L = 0,
-    // floor(15032 x 94 / 1024) - floor(32 x 94 / 1024) = 1379 - 2 steps. Its loop gives the run's VM steps enough for
+    // floor(15032 x 86 / 1024) - floor(32 x 86 / 1024) = 1262 - 2 steps. Its loop gives the run's VM steps enough for
     // an edge.
     const char *const TEXT = "import strings\n\nnamed :: struct { id int, name string }\n\n"
                              "work :: function(on bool, length int) int {\n    total := 0\n    for index in 0 ..< 2 {\n        total += index\n    }\n    held := [named: int]{}\n    held[named{ .id = 7, .name = strings.repeat(\"x\", length) }] = 1\n"
@@ -415,7 +415,7 @@ void a_struct_keys_bytes_are_its_parts(test::context_t *context)
     const uint64_t LONG[2] = {0, 5000};
     const uint64_t EMPTY[2] = {0, 0};
     uint64_t expected = steps_of(8 + 3 * (8 + 5000), CHARGES.byte) - steps_of(8 + 3 * 8, CHARGES.byte);
-    PYCO_SCRIPT_CHECK(context, expected == 1377);
+    PYCO_SCRIPT_CHECK(context, expected == 1260);
     _counted(context, TEXT, LONG, EMPTY, 2, expected, "a struct key of an int and 5,000 bytes looked up");
 }
 
@@ -423,7 +423,7 @@ void a_lone_counted_value_owes_its_count(test::context_t *context)
 {
     // A record that is itself one counted value is counted where it stands, with no walk, and owes a visit for each
     // count (AQ660), an empty one's too. One written over another retains the new and releases the old: 2 visits, by
-    // hand floor(2 x 13430 / 1024) = 26 steps more than the same row pays for a struct of its size that counts nothing.
+    // hand floor(2 x 10711 / 1024) = 20 steps more than the same row pays for a struct of its size that counts nothing.
     // The program's loop gives the run's VM steps enough for an edge.
     const char *const SHAPES = "sized :: interface {\n    size :: function() int,\n}\n\nbox :: struct { side int }\n\nbox.size :: function() int {\n    return this.side\n}\n\n";
     const char *const PLAIN[2] = {"plain :: struct { a int, b int }\n\n", "plain :: struct { a int, b int, c int, d int }\n\n"};
@@ -436,7 +436,7 @@ void a_lone_counted_value_owes_its_count(test::context_t *context)
         {"an interface value written over one", SHAPES, "sized(box { .side = 3 })", 1},
     };
     uint64_t expected = steps_of(2, CHARGES.counted_visit);
-    PYCO_SCRIPT_CHECK(context, expected == 26);
+    PYCO_SCRIPT_CHECK(context, expected == 20);
     for (const _lone_value_t &value : VALUES)
     {
         static char text[2][4096];
@@ -457,17 +457,17 @@ void elements_charged_by_their_number_owe_no_count(test::context_t *context)
 {
     // A copy of strings is charged an element for each before it retains them, so the counts it makes owe nothing more
     // (AQ660). The same operation on structs of a string's size, which count nothing: three strings are by hand
-    // floor(3 x 8164 / 1024) = 23 steps more. A fixed array's place is released before it is written, a walk of a turn
-    // for each element and one that ends it, floor(4 x 13430 / 1024) = 52. `keys` and `values` are charged an element
+    // floor(3 x 9326 / 1024) = 27 steps more. A fixed array's place is released before it is written, a walk of a turn
+    // for each element and one that ends it, floor(4 x 10711 / 1024) = 41. `keys` and `values` are charged an element
     // whatever they hold, so none. A map of three entries made its own is read against one of one entry, a write of the
-    // same key each: 23 - 7 = 16 steps. A string's 16 bytes are what the struct's two ints count as a key. A struct of
+    // same key each: 27 - 9 = 18 steps. A string's 16 bytes are what the struct's two ints count as a key. A struct of
     // an int and a string is walked, a turn for each field and one that ends the walk, which its element's charge does
-    // not cover: nine turns, owed together with the copy's block, floor((104056 + 9 x 13430) / 1024) - 101 = 118 more.
+    // not cover: nine turns, owed together with the copy's block, floor((84254 + 9 x 10711) / 1024) - 82 = 94 more.
     const uint64_t THREE = steps_of(3, CHARGES.element);
     const uint64_t TWO_MORE = THREE - steps_of(1, CHARGES.element);
     const uint64_t WALKED = steps_of(4, CHARGES.counted_visit);
     const uint64_t HELD = (uint64_t{CHARGES.block_made} + 9 * CHARGES.counted_visit) / 1024 - CHARGES.block_made / 1024;
-    PYCO_SCRIPT_CHECK(context, THREE == 23 && TWO_MORE == 16 && WALKED == 52 && HELD == 118);
+    PYCO_SCRIPT_CHECK(context, THREE == 27 && TWO_MORE == 18 && WALKED == 41 && HELD == 94);
     const _copy_form_t FORMS[9] = {
         {false, "a list of strings made its own", "    names := []", "{}\n    for at in 0 ..< 3 {\n        names.push(made(at))\n    }\n    if on {\n        changed := names\n        changed.swap(0, 1)\n        return changed.length() + names.length()\n    }\n", THREE},
         {false, "a slice of a fixed array's strings", "    names := [3]", "{}\n    for at in 0 ..< 3 {\n        names[at] = made(at)\n    }\n    if on {\n        return names[0 ..< 3].length() + 3\n    }\n", THREE},
@@ -506,7 +506,7 @@ void a_row_over_a_whole_array_is_charged_its_elements(test::context_t *context)
     // 09's `sum`, `min`, `max` and `fill` (plans/008-speed 06 V7): each element's bytes, and each element as one moved
     // by itself, 1,024 of them against 512, so no charge leaves a part of a step; a filled array that shares its
     // storage, that storage's bytes besides, since it is made its own first; one filled with a string, two counts an
-    // element, the new one's and the old one's. By hand, of 4-byte elements, 512 x (4 x 94 + 4128) / 1024 = 2,252.
+    // element, the new one's and the old one's. By hand, of 4-byte elements, 512 x (4 x 86 + 814) / 1024 = 579.
     struct row_t
     {
         const char *name;
@@ -514,18 +514,20 @@ void a_row_over_a_whole_array_is_charged_its_elements(test::context_t *context)
         const char *made;
         const char *before; // what `work` does before it asks `on`
         const char *work;
-        uint64_t size;   // an element's bytes
-        uint64_t copied; // of them, those a shared array's copy moves
+        uint64_t size;    // an element's bytes
+        uint64_t numbers; // what an element counts as, of those a whole row adds or compares
+        uint64_t copied;  // of its bytes, those a shared array's copy moves
         bool counts;
     };
     const row_t ROWS[] = {
-        {"an array of ints summed", "int", "at % 7", "", "total = data.sum()", 4, 0, false},
-        {"an array of vectors summed", "vec3", "vec3(1.0, float(at % 7), 2.0)", "", "total = int(data.sum().x) % 7", 12, 0, false},
-        {"the greatest of an array of int64s", "int64", "int64(at)", "", "total = int(data.max() ?? 0)", 8, 0, false},
-        {"the least of a span of bytes", "uint8", "uint8(at % 100)", "", "total = least(data)", 1, 0, false},
-        {"an array of ints filled", "int", "at", "", "data.fill(5)", 4, 0, false},
-        {"a shared array of ints filled", "int", "at", "    kept := data\n", "data.fill(5)\n        total = kept[0]", 4, 4, false},
-        {"an array of strings filled", "string", "\"a\"", "", "data.fill(\"b\")", 8, 0, true},
+        {"an array of ints summed", "int", "at % 7", "", "total = data.sum()", 4, 1, 0, false},
+        {"an array of vectors summed", "vec3", "vec3(1.0, float(at % 7), 2.0)", "", "total = int(data.sum().x) % 7", 12, 1, 0, false},
+        {"an array of ivec3s summed", "ivec3", "ivec3(1, at % 7, 2)", "", "total = data.sum().x % 7", 12, 3, 0, false},
+        {"the greatest of an array of int64s", "int64", "int64(at)", "", "total = int(data.max() ?? 0)", 8, 1, 0, false},
+        {"the least of a span of bytes", "uint8", "uint8(at % 100)", "", "total = least(data)", 1, 1, 0, false},
+        {"an array of ints filled", "int", "at", "", "data.fill(5)", 4, 0, 0, false},
+        {"a shared array of ints filled", "int", "at", "    kept := data\n", "data.fill(5)\n        total = kept[0]", 4, 0, 4, false},
+        {"an array of strings filled", "string", "\"a\"", "", "data.fill(\"b\")", 8, 0, 0, true},
     };
     for (const row_t &row : ROWS)
     {
@@ -542,12 +544,12 @@ void a_row_over_a_whole_array_is_charged_its_elements(test::context_t *context)
         for (uint32_t which = 0; which < 2; which++)
         {
             const uint64_t count = which == 0 ? MANY[1] : FEW[1];
-            const uint64_t steps = steps_of(count * row.size, CHARGES.byte) + steps_of(count, CHARGES.moved_element) + steps_of(count * row.copied, CHARGES.byte) + (row.counts ? steps_of(2 * count, CHARGES.counted_visit) : 0);
+            const uint64_t steps = steps_of(count * row.size, CHARGES.byte) + steps_of(count * row.numbers, CHARGES.whole_number) + steps_of(count * row.copied, CHARGES.byte) + (row.counts ? steps_of(2 * count, CHARGES.counted_visit) : 0);
             expected = which == 0 ? steps : expected - steps;
         }
         _counted(context, text, MANY, FEW, 2, expected, row.name);
     }
-    PYCO_SCRIPT_CHECK(context, steps_of(512 * 4, CHARGES.byte) + steps_of(512, CHARGES.moved_element) == 2252);
+    PYCO_SCRIPT_CHECK(context, steps_of(512 * 4, CHARGES.byte) + steps_of(512, CHARGES.whole_number) == 579);
 }
 
 void a_run_holds_at_most_twice_what_it_counts(test::context_t *context)
@@ -1081,7 +1083,7 @@ void a_block_made_is_charged_where_the_count_is_held(test::context_t *context)
     // R30's block made, 07/06's G5: the blocks that rows allocate are charged where the count is next held to its
     // budget, a step row, a call or the run's end, all since the last such place as one operation's units. Here none
     // stands before the function's return. Three lists each let go of what stood in their slot, a count, and make a
-    // block, floor(3 x (13430 + 104056) / 1024) = 344: so 344 budgets in a row, from the
+    // block, floor(3 x (10711 + 84254) / 1024) = 278: so 278 budgets in a row, from the
     // run's own steps down, end at that return, and one fewer ends at the first row that charges its data, since the
     // whole stretch is counted by then. On the charging VM.
     constexpr uint32_t BUDGETS = 352;
@@ -1095,7 +1097,7 @@ void a_block_made_is_charged_where_the_count_is_held(test::context_t *context)
     const _ran_t whole = _run(context, &program, function, arguments, 1, true, 0);
     PYCO_SCRIPT_REQUIRE(context, whole.returned && whole.steps > BUDGETS);
     const uint64_t owed = 3 * (uint64_t{CHARGES.counted_visit} + CHARGES.block_made) / 1024;
-    PYCO_SCRIPT_CHECK(context, owed == 344);
+    PYCO_SCRIPT_CHECK(context, owed == 278);
     const core::view_t<const uint32_t> code = bytecode::function(bytecode::program(&program), function).code;
     uint32_t at_return = 0; // the budgets in a row, from one fewer than the run's steps, that end at its return
     uint32_t next = 0;      // where the one after them ends

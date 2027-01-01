@@ -376,7 +376,7 @@ them.
 
 - The whole pipeline: lexer, parser, type checker, SSA IR with optimization passes, bytecode generation, the
   bytecode verifier and the VM.
-- The specification's examples: 544 of 575 pass as tests. The other 31 need coroutines, which aren't built yet, and are
+- The specification's examples: 556 of 587 pass as tests. The other 31 need coroutines, which aren't built yet, and are
   listed in [`tests/spec/unsupported.txt`](tests/spec/unsupported.txt). The compiler names the missing feature when a
   program uses it.
 - The host API: a host's modules of functions, types, properties, constants, events and annotations; typed calls in
@@ -415,9 +415,9 @@ Correctness is held by more than unit tests:
   must stop naming the feature it needs.
 - **Independent engines must agree.** An IR interpreter, a bytecode evaluator and the VM run the same programs and
   are compared.
-- **Some answers are known apart from the compiler.** [`tests/answers/`](tests/answers/) holds programs, over
-  thirteen thousand, whose results were worked out from the specification with no part of the library, and each must give
-  its own at both levels.
+- **Some answers are known apart from the compiler.** [`tests/answers/`](tests/answers/) holds nearly
+  seventeen thousand programs whose results were worked out from the specification with no part of the library, and each
+  must give its own at both levels.
 - **Fuzzing.** A program generator and a coverage-guided fuzzer exercise the compiler, the verifier and the VM;
   past failures are kept in `tests/corpus/` and replayed on every run.
 - **Build checks.** The build fails if the library gains a dependency outside its allowlist or a module reaches
@@ -430,7 +430,34 @@ project's working document, so it also cites plan and finding numbers that are n
 
 [`benchmarks/`](benchmarks/README.md) holds kernels written in Pyco Script beside C++ references of the same
 algorithm, and a runner, a host of the public API alone, that times each kernel beside its references. Recorded
-runs are kept beside them as baselines.
+runs are kept beside them as baselines. The newest is [`m6-baseline.txt`](benchmarks/m6-baseline.txt), on an Apple
+M4 Pro with nothing else running. Its times, as multiples of optimized C++'s:
+
+| What the kernel does | Kernels | Times C++ |
+|---|---|---|
+| Arithmetic in a loop | `loops`, `primes`, `collatz`, `mandelbrot`, `hash`, `fib_iterative` | 2.4 to 9.7 |
+| Vectors, matrices and the fields of structs | `compositions`, `turrets`, `transforms`, `particles`, `nbody`, `flock` | 2.6 to 7.0 |
+| Calls of small functions | `calls_0` to `calls_16`, `calls_through`, `fib`, `tak` | 2.7 to 16 |
+| Calls in a cycle, and through an interface | `calls_kept`, `calls_through_kept`, `shapes`, `shapes_grown` | 9.2 to 13 |
+| Branches over an enum's cases | `states`, `chosen` | 15 to 24 |
+| Sorting, and a map of words | `sorted_keys`, `sorted_by`, `sorted_structs`, `words` | 1.3 to 8.4 |
+| Writing to arrays and growing them | `pushed`, `sieve`, `appended` | 5.1 to 9.6 |
+| A call from a script into its host, and an event | `host_numbers`, `host_struct`, `host_text`, `host_property`, `host_emit` | 4.0 to 12 |
+| A host's member called through an interface | `host_interface` | 18 |
+| A host that calls back into the script each round | `host_callback` | 62 |
+| Summing an array by a loop | `sum_for`, `sum_index`, `fixed_for`, `fixed_index`, `totals` | 46 to 69 |
+
+The kernels not named here, 9 of the 53, take 8.5 times C++'s time at most. `host_callback`'s
+C++ is one call through a pointer, and its script's a whole entry from the host.
+
+The C++ compiler turns the last row's loops into vector instructions that add several numbers at once and checks
+nothing. Beside C++ that checks each index and each overflow, as Pyco Script does, they take 6.6 to 8.4 times as
+long. An array's own `sum()` runs as one instruction of the VM and needs no such loop.
+
+The milestone before, M5, has 45 of these 53 kernels in its baseline. M6 runs them in 0.46 of its time, in the
+geometric mean. 40 of the 53 are within the milestone's aims beside C++. Written in typed GDScript, Godot's own
+language, seventeen of them take 6.8 times as long as in Pyco Script
+([the table](benchmarks/README.md#beside-gdscript)).
 
 ## Repository layout
 

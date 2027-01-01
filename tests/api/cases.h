@@ -133,6 +133,7 @@ void a_loop_ends_at_the_step_that_is_refused(pyco_script::test::context_t *conte
 void a_loop_over_an_array_ends_as_its_plain_form(pyco_script::test::context_t *context);
 void a_batch_is_held_to_its_work_at_each_element(pyco_script::test::context_t *context);
 void what_a_host_makes_is_worked_for(pyco_script::test::context_t *context);
+void a_row_over_a_whole_array_stops_before_it_writes(pyco_script::test::context_t *context);
 void a_text_of_separators_ends_within_a_piece(pyco_script::test::context_t *context);
 void a_refused_table_of_pages_ends_what_it_is_for(pyco_script::test::context_t *context);
 void an_entry_inside_another_is_given_texts(pyco_script::test::context_t *context);

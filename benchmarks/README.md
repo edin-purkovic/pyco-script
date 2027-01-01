@@ -37,35 +37,74 @@ gets.
   grew past 10% against the recorded one's (AQ137), and of each measured benchmark the recorded file holds no readable
   line of (AQ151). It ends with how many were compared of how many were measured, and the warnings, never failing on
   a time.
-- **The newest baseline** is what each stage's last half runs `--benchmark --against` on, alone (the auditor's ruling
-  on AQ137, 2026-11-10). A warning is a finding to explain or fix before that stage's commit. A stage whose figures
-  moved past their spread, either way, records its own baseline, a `--benchmark` run's own output on its frozen bytes
-  on `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2),
-  `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's), `005-06-baseline.txt`
-  (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48), `005-10-baseline.txt` (stage 10's,
-  005-10-2b's release build with `_execute` on a 64-byte boundary, AQ329 and AQ340), M4a's kept figures,
-  `m4a-baseline.txt` and its switch twin `m4a-baseline-switch.txt` (3245e33's release runners, 12-2, plans/005-data
-  12 R8), M4b's, `m4b-baseline.txt` and its switch twin `m4b-baseline-switch.txt` (006-05-3's release runners at the
-  sizes of 006/05 R8), and **M5's, `m5-baseline.txt`** (007-06-4's release runner), the newest; a later run is set
-  beside `m5-baseline.txt`, and the switch runner's beside M4b's twin, since M5 took none of its own (`baseline.sh`'s
-  seventh argument names the runner). It is taken by
+- **The newest baseline** is what each stage's last half runs `--benchmark --against` on, alone (the auditor's ruling on
+  AQ137, 2026-11-10). A warning is a finding to explain or fix before that stage's commit. A stage whose figures moved
+  past their spread, either way, records its own baseline, a `--benchmark` run's own output on its frozen bytes on
+  `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2), `005-05-baseline.txt`
+  (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's), `005-06-baseline.txt` (stage 06's, 501a854's
+  release build, from R40's timed round 2; 005/06 R48), `005-10-baseline.txt` (stage 10's, 005-10-2b's release build
+  with `_execute` on a 64-byte boundary, AQ329 and AQ340), M4a's kept figures, `m4a-baseline.txt` and its switch twin
+  `m4a-baseline-switch.txt` (3245e33's release runners, 12-2, plans/005-data 12 R8), M4b's, `m4b-baseline.txt` and its
+  switch twin `m4b-baseline-switch.txt` (006-05-3's release runners at the sizes of 006/05 R8), and M5's,
+  `m5-baseline.txt` (007-06-4's release runner), and **M6's, `m6-baseline.txt`** (008-06-9's release runner), the
+  newest. A later run is set beside `m6-baseline.txt`, and the switch runner's beside M4b's twin, since neither M5 nor
+  M6 took one of its own (`baseline.sh`'s seventh argument names the runner). It is taken by
   `tools/verification/baseline.sh`, which writes the file as git stores it, with no carriage return (AQ150), and its
   one-file manifest. One launch is one draw (AQ331, 005-10): it launches the runner five times whole and ten more for
   `fib_iterative` alone, and `baseline_lines.py` writes each kernel's lines from its median launch by its optimized
-  least time, `fib_iterative`'s of fifteen, whose least time has two levels (005-10, the ruling on its window).
-  M4b's stages added `006-01-baseline.txt`, `calls_through`'s lines alone (006-01-2c's release runner), a kernel M4a's
-  figures have no line for, held at each window by its ratio to `calls_1` (006/01 R2) until 008/03-3, whose compiler
-  takes `calls_1`'s call into its caller, so each is held by its own instructions since. A kernel whose slower figure is
-  its code's place in memory and not the code, a placement mark, records no line: three of `m4b-baseline.txt`'s are
-  M4a's for that reason, `copied_over`'s, `fib_iterative`'s and, on M4a's VM at the size it has now, `calls_1`'s. So
-  does one whose slower figure is the machine's, or whose C++ reference moved by its place: the lines of `words`,
-  `baked`, `shapes` and `shapes_grown` in `m5-baseline.txt` are M4b's, since side by side the two versions took 0.914
-  to 1.011 of the same cycles. A reference in a slow place would make a gain that nobody made. The machine moves
-  between baselines too: over the 38 kernels that both hold, C++'s own least time read about 2.5% higher in M5's at the
-  median, so a kernel's figure beside an earlier baseline's is read with its C++ beside it.
+  least time, `fib_iterative`'s of fifteen, whose least time has two levels (005-10, the ruling on its window). M4b's
+  stages added `006-01-baseline.txt`, `calls_through`'s lines alone (006-01-2c's release runner), a kernel M4a's figures
+  have no line for, held at each window by its ratio to `calls_1` (006/01 R2) until 008/03-3, whose compiler takes
+  `calls_1`'s call into its caller, so each is held by its own instructions since. A kernel whose slower figure is its
+  code's place in memory and not the code, a placement mark, records no line: three of `m4b-baseline.txt`'s are M4a's
+  for that reason, `copied_over`'s, `fib_iterative`'s and, on M4a's VM at the size it has now, `calls_1`'s. So does one
+  whose slower figure is the machine's, or whose C++ reference moved by its place: the lines of `words`, `baked`,
+  `shapes` and `shapes_grown` in `m5-baseline.txt` are M4b's, since side by side the two versions took 0.914 to 1.011 of
+  the same cycles. `m6-baseline.txt` holds every line as measured, `words`'s among them. The machine no longer gives
+  M4b's 37.82 ms: M5 measured 47.11 and M6 46.13, though M5's code took 0.914 of M4b's cycles side by side, and a line
+  held to the old figure would hide a real slowdown of up to a fifth. A reference in a slow place would make a gain that
+  nobody made. The machine moves between baselines too: over the 38 kernels that both hold, C++'s own least time read
+  about 2.5% higher in M5's at the median, so a kernel's figure beside an earlier baseline's is read with its C++ beside
+  it.
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
   C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.
+
+## Beside GDScript
+
+Seventeen of the kernels in typed GDScript, `gdscript/kernels.gd`, each the same algorithm at the same size. The times
+are milliseconds on the same Apple M4 Pro, C++'s and Pyco Script's from `m6-baseline.txt`, GDScript's from the same
+hour. **Pyco Script is 6.8 times as fast in the geometric mean.**
+
+| Kernel | C++ | Pyco Script | GDScript | GDScript / Pyco Script |
+|---|---|---|---|---|
+| `fib` | 14.25 | 91.26 | 2219.15 | 24.3 |
+| `loops` | 11.91 | 60.36 | 478.26 | 7.9 |
+| `primes` | 11.14 | 61.67 | 498.98 | 8.1 |
+| `collatz` | 16.26 | 151.66 | 859.06 | 5.7 |
+| `hash` | 18.17 | 42.79 | 309.23 | 7.2 |
+| `mandelbrot` | 15.02 | 88.09 | 488.80 | 5.5 |
+| `calls_0` | 16.34 | 43.72 | 1584.05 | 36.2 |
+| `sum_index` | 4.23 | 194.86 | 1370.26 | 7.0 |
+| `sum_for` | 4.37 | 203.78 | 1010.39 | 5.0 |
+| `pushed` | 16.19 | 81.93 | 303.21 | 3.7 |
+| `sieve` | 15.89 | 132.23 | 654.02 | 4.9 |
+| `particles` | 16.25 | 111.80 | 594.05 | 5.3 |
+| `transforms` | 10.86 | 56.85 | 207.67 | 3.7 |
+| `compositions` | 10.87 | 28.42 | 187.01 | 6.6 |
+| `nbody` | 16.32 | 113.30 | 648.58 | 5.7 |
+| `flock` | 15.72 | 109.58 | 695.21 | 6.3 |
+| `turrets` | 15.11 | 45.63 | 174.38 | 3.8 |
+
+- **Godot 4.7 stable, headless, by the editor's binary.** That is a debug build with its checks, so an exported game is
+  faster than these times.
+- **Each script is typed, and a struct is a packed array for each of its fields,** the quickest way GDScript has. One
+  warm-up, then the least of three runs.
+- **Fifteen of the seventeen give the results checked in.** `nbody` and `turrets` differ in their last bits, since
+  GDScript's `float` has 64.
+
+By hand only: `<Godot's binary> --headless --script benchmarks/gdscript/kernels.gd`, from the repository's root, and
+with `-- check` after it each kernel once at the size that ctest runs, its result held to the one checked in.
 
 ## The guards
 

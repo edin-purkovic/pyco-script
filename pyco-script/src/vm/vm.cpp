@@ -6101,16 +6101,28 @@ namespace pyco_script
             }
         }
 
+#if PYCO_SCRIPT_VM_CHARGING
+        // The numbers that a row over a whole collection adds or compares, as CHARGES.whole_number counts them: none
+        // where it fills.
+        static uint64_t _charge_whole_numbers(const context_t *context, bool fills, const _elements_t &elements)
+        {
+            core::scalar_kind_t kind = core::scalar_kind_t::boolean;
+            const uint32_t components = fills ? 0 : _whole_components(context, elements.element, elements.stride, &kind);
+            const bool together = kind == core::scalar_kind_t::float32 || kind == core::scalar_kind_t::float64;
+            return uint64_t{elements.length} * (together ? 1 : components);
+        }
+#endif
+
         // A row over a whole array, fixed array or span (09, plans/008-speed 06 V7), its collection's record above the
         // second word's low byte: `whole_sum` b's numbers added into a, `whole_sum_record` b's vectors into a's slot;
         // `whole_least` and `whole_greatest` a's optional from b's elements; `whole_fill` and `whole_fill_record` b's
-        // value into a's elements. Its elements read or written one after another, each charged as one moved by itself.
+        // value into a's elements. Charged by their bytes, and by the numbers added or compared.
         PYCO_SCRIPT_NOINLINE static bytecode::trap_t _whole_row(const context_t *context, uint64_t *registers, opcode_t opcode, uint32_t word, uint32_t second)
         {
             const bool fills = opcode == opcode_t::whole_fill || opcode == opcode_t::whole_fill_record;
             uint8_t *place = reinterpret_cast<uint8_t *>(registers[fills ? _a(word) : _b(word)]);
             const _elements_t elements = _whole_elements(context, place, second >> 8);
-            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(uint64_t{elements.length} * elements.stride, CHARGES.byte) + steps_of(elements.length, CHARGES.moved_element), bytecode::trap_t::budget_exhausted)
+            PYCO_SCRIPT_VM_ROUTINE_CHARGE(steps_of(uint64_t{elements.length} * elements.stride, CHARGES.byte) + steps_of(_charge_whole_numbers(context, fills, elements), CHARGES.whole_number), bytecode::trap_t::budget_exhausted)
             if (fills)
             {
                 return _whole_fill(context, registers, opcode, word, second, place, elements);

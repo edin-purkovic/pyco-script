@@ -95,6 +95,10 @@ export told :: function(length int) int {
 }
 
 export pieces :: function(text string) int { return text.split(",").length() }
+
+export filled :: function(&mutable values span[int], value int) { values.fill(value) }
+
+export summed :: function(&mutable into span[ivec3], &values span[ivec3]) { into[0] = values.sum() }
 )";
 }
 
@@ -394,6 +398,76 @@ void what_a_host_makes_is_worked_for(test::context_t *context)
     const uint64_t wanted = bytes * bytecode::CHARGES.byte / 1024;
     printf("pyco-script-api-tests: a host's text of 100 bytes and of a megabyte: work of %llu and %llu\n", static_cast<unsigned long long>(costs[0]), static_cast<unsigned long long>(costs[1]));
     PYCO_SCRIPT_CHECK(context, costs[1] - costs[0] >= wanted && costs[1] - costs[0] <= wanted + 1);
+    destroy(running);
+    destroy(program);
+    destroy(host);
+}
+
+// A row over a whole array is charged before it works (008/06 W13): at each budget under what the entry costs, the
+// host's own elements are all as they were or all written, never some of them, and written only where the budget ends
+// it in the few steps after the row.
+void a_row_over_a_whole_array_stops_before_it_writes(test::context_t *context)
+{
+    struct three_t
+    {
+        int32_t x;
+        int32_t y;
+        int32_t z;
+    };
+    constexpr uint32_t COUNT = 1024;
+    int32_t numbers[COUNT];
+    three_t values[COUNT];
+    three_t into[1];
+    host_t *host = _host(context->allocator);
+    program_t *program = _compiled(context, host, true, false);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    work_t work = {.program = program};
+    context_t *running = create_context({.allocator = context->allocator, .user_data = &work});
+    for (uint32_t index = 0; index < COUNT; index++)
+    {
+        values[index] = {.x = static_cast<int32_t>(index), .y = 1, .z = -2};
+    }
+    const int32_t nine = 9;
+    const span_t<int32_t> all = {.first = numbers, .count = COUNT, .stride = sizeof(int32_t)};
+    const span_t<three_t> from = {.first = values, .count = COUNT, .stride = sizeof(three_t)};
+    const span_t<three_t> to = {.first = into, .count = 1, .stride = sizeof(three_t)};
+    const argument_t fill[] = {_of(&all), _of(&nine)};
+    const argument_t sum[] = {_of(&to), _of(&from)};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        const bool fills = which == 0;
+        const function_t entry = fills ? find(program, "filled", "function(&mutable values span[int], value int)")
+                                       : find(program, "summed", "function(&mutable into span[ivec3], &values span[ivec3])");
+        PYCO_SCRIPT_REQUIRE(context, entry._of != nullptr);
+        uint64_t budget = _PLENTY;
+        uint32_t whole = 0;
+        uint32_t untouched = 0;
+        bool held = true;
+        do
+        {
+            for (uint32_t index = 0; index < COUNT; index++)
+            {
+                numbers[index] = -1 - static_cast<int32_t>(index);
+            }
+            into[0] = {.x = 7, .y = 7, .z = 7};
+            const call_status_t status = call(running, entry, fills ? fill : sum, 2, {.work_budget = budget});
+            uint32_t written = 0;
+            for (uint32_t index = 0; index < COUNT; index++)
+            {
+                written += numbers[index] == nine ? 1 : 0;
+            }
+            const bool summed = into[0].x == 523776 && into[0].y == 1024 && into[0].z == -2048;
+            const bool now = fills ? written == COUNT : summed;
+            const bool before = fills ? written == 0 && numbers[0] == -1 && numbers[COUNT - 1] == -1024 : into[0].x == 7 && into[0].y == 7 && into[0].z == 7;
+            held &= now != before && (budget == _PLENTY ? status == call_status_t::returned && now
+                                                       : status == call_status_t::trapped && trap(running).kind == trap_kind_t::budget_exhausted);
+            whole += now ? 1 : 0;
+            untouched += before ? 1 : 0;
+            budget = budget == _PLENTY ? spent(running).work - 1 : budget - 1;
+        } while (held && budget > 0);
+        printf("pyco-script-api-tests: %s over %u elements: written at %u of its budgets, untouched at %u\n", fills ? "a fill" : "a sum", COUNT, whole, untouched);
+        PYCO_SCRIPT_CHECK(context, held && whole > 0 && whole < 64 && untouched > 300);
+    }
     destroy(running);
     destroy(program);
     destroy(host);

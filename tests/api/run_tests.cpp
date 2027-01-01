@@ -90,6 +90,7 @@ static const test::case_t CASES[] = {
     {"a_taken_call_asks_for_no_memory", a_taken_call_asks_for_no_memory},
     {"a_batch_is_held_to_its_work_at_each_element", a_batch_is_held_to_its_work_at_each_element},
     {"what_a_host_makes_is_worked_for", what_a_host_makes_is_worked_for},
+    {"a_row_over_a_whole_array_stops_before_it_writes", a_row_over_a_whole_array_stops_before_it_writes},
     {"a_text_of_separators_ends_within_a_piece", a_text_of_separators_ends_within_a_piece},
     {"a_refused_table_of_pages_ends_what_it_is_for", a_refused_table_of_pages_ends_what_it_is_for},
     {"an_entry_inside_another_is_given_texts", an_entry_inside_another_is_given_texts},

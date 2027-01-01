@@ -936,7 +936,8 @@ def restated(kinds_text, trace, before, after):
     """constant_kinds.inc with each kind's statement as its trace gives it: its deciding charge first, then every fixed
     charge it pays, its units by their size and the pairs' steps, which no unit makes. `before`: the figures the trace
     was made at, `after` those recorded. A statement that says the same already stays as it is; a kind whose counts
-    differ from one iteration to the next is left to the tool's own check."""
+    differ from one iteration to the next is left to the tool's own check. A charge stated beside the deciding one
+    whose row runs no longer goes, as one that runs anew comes (008/07)."""
     made_at = {**before, **distinct({name: value for name, value in before.items() if not is_fixed(name)})}
     room = int(re.search(r"\bCONSTANT_CHARGES = (\d+);", kinds_text)[1])
     pieces, changed, left, wrong = [], [], [], []
@@ -959,7 +960,7 @@ def restated(kinds_text, trace, before, after):
         for opcode, times in ran.paid.items():
             pays[opcode] += times
         instructions = sum(ran.rows.values())
-        fixed = [c._replace(times=pays[c.place]) for c in kind.charges if is_fixed(c.place)]
+        fixed = [c._replace(times=pays[c.place]) for at, c in enumerate(kind.charges) if is_fixed(c.place) and (at == 0 or pays[c.place])]
         wrong += [f"{name}: {c.place} never runs" for c in fixed if c.times == 0]
         fixed += [Charge(times, 1, place, 0) for place, times in sorted(pays.items()) if after.get(place, 0) and place not in {c.place for c in fixed}]
         first = kind.charges[0].place if kind.charges else None
@@ -1312,6 +1313,16 @@ constexpr uint32_t CONSTANT_CHARGES = 4;
     recorded_as = kinds_of(restated(unstated, read_trace(ran, codes), free, reading.figures)[0])
     held("the table as recorded states each", {c.place for c in recorded_as["row-load"].charges}, {"load", "zero", "left"})
     held("and solves the same runs alike", read_measure(recorded_as, [], timed).figures, reading.figures)
+    # A row that runs no longer: left out beside the deciding one, and refused as the deciding one (008/07).
+    gone = '''
+constexpr uint32_t CONSTANT_CHARGES = 2;
+    {"loop", "", "", "", "", 1, 2, 1, {}, 0},
+    {"row-zero", "", "", "", "", 1, 2, 3, {CONSTANT_FIXED_ROW(1, zero), CONSTANT_FIXED_ROW(1, left)}, 0},
+'''
+    ran = "COUNT loop 2 0 - 2\nCOUNT loop 3 0 - 3\nCOUNT row-zero 2 0 - 2\nCOUNT row-zero 3 0 - 3\nCOUNT row-zero 2 2 - 2\nCOUNT row-zero 3 2 - 3\nloop  1 steps an iteration\nrow-zero  2 steps an iteration"
+    text, changed, _ = restated(gone, read_trace(ran, codes), free, free)
+    held("a stated row that runs no longer", (changed, kinds_of(text)["row-zero"].charges), (["row-zero"], [Charge(1, 1, "zero", 0)]))
+    refused("a deciding row that runs no longer", lambda: restated(gone.replace("(1, zero)", "(1, load)"), read_trace(ran, codes), free, free), "load never runs")
     # The loop's own row charged by a kind of its own: the loop states it and decides nothing.
     alone = """
 constexpr uint32_t CONSTANT_CHARGES = 2;

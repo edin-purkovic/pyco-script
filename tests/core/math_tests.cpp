@@ -368,6 +368,78 @@ void the_vector_functions_follow_their_formulas(test::context_t *context)
     }
 }
 
+// A function of a float32 beside the float64 routine's result, which is within an ulp of the exact one and shares no
+// line with it: where every float64 within 2^-49 of that rounds to one float32, that is the correctly rounded result.
+// 1 where they agree, 0 where they don't, 2 where the float64 can't tell.
+static uint32_t _rounds_its_float64(math_function_t function, uint32_t bits)
+{
+    const float x = _f(bits);
+    const double wide = core::math_scalar(function, static_cast<double>(x), 0.0, 0.0);
+    const float made = core::math_scalar(function, x, 0.0f, 0.0f);
+    const float low = static_cast<float>(wide * (1.0 - 0x1p-49));
+    const float high = static_cast<float>(wide * (1.0 + 0x1p-49));
+    if (wide != wide)
+    {
+        return made != made ? 1 : 0;
+    }
+    return core::bits_of(low) != core::bits_of(high) ? 2 : core::bits_of(made) == core::bits_of(low) ? 1 : 0;
+}
+
+void float32_functions_round_their_float64s(test::context_t *context)
+{
+    // plans/008-speed 06 W11: the float32 cores at their seams, 40 float32s to either side of each: where the short
+    // reduction by pi/2 begins to count and where the long one takes over, multiples of pi/2, near, and the one that a
+    // float32 comes nearest to; exp's and exp2's ends and a subnormal result's; and the logarithms' at 3/4, 1 and 3/2
+    // of a power of two, a subnormal among them. Then drawn: any bits, and values that a program takes.
+    static const math_function_t FUNCTIONS[] = {math_function_t::sin, math_function_t::cos, math_function_t::tan, math_function_t::asin, math_function_t::acos, math_function_t::atan,
+                                                math_function_t::exp, math_function_t::exp2, math_function_t::log, math_function_t::log2, math_function_t::log10};
+    static const uint32_t SEAMS[] = {0x3F490FDBu, 0x49C90FDAu, 0x3FC90FDBu, 0x40490FDBu, 0x4096CBE4u, 0x437CE5F1u, 0x42B20000u, 0x42B17218u, 0xC2D00000u, 0xC2AEAC50u, 0x43000000u, 0xC3170000u, 0xC2FC0000u,
+                                     0x3F400000u, 0x3F800000u, 0x3FC00000u, 0x3F7F0000u, 0x3F808000u, 0x40400000u, 0x00400000u, 0x00800000u, 0x7F7FFFD7u, 0x3F000000u};
+    test::random_t random = {test::seed(context)};
+    uint32_t told = 0;
+    uint32_t untold = 0;
+    for (const math_function_t function : FUNCTIONS)
+    {
+        uint32_t apart = 0;
+        const uint32_t seams = PYCO_SCRIPT_COUNT_OF(SEAMS) * 81;
+        for (uint32_t at = 0; at < seams * 2 + test::iterations(context, 20000); at++)
+        {
+            uint32_t bits = static_cast<uint32_t>(test::next(&random));
+            if (at < seams * 2)
+            {
+                bits = (SEAMS[at / 2 / 81] + at / 2 % 81 - 40) ^ (at % 2 << 31);
+            }
+            else if (at % 4 != 0)
+            {
+                // From 2^-12 to 2^12, of either sign.
+                bits = (bits & 0x807FFFFFu) | (115u + test::below(&random, 24)) << 23;
+            }
+            const uint32_t said = _rounds_its_float64(function, bits);
+            apart += said == 0 ? 1 : 0;
+            told += said == 1 ? 1 : 0;
+            untold += said == 2 ? 1 : 0;
+            if (said == 0 && apart < 4)
+            {
+                printf("    function %u of 0x%08X isn't its float64 rounded\n", static_cast<uint32_t>(function), bits);
+            }
+        }
+        // And its table's rows, the inputs that its rounding test leaves undecided, each by its row.
+        uint32_t rows = 0;
+        const core::math_exception_t *table = core::math_float32_table(function, &rows);
+        for (uint32_t at = 0; at < rows; at++)
+        {
+            apart += core::bits_of(core::math_scalar(function, _f(table[at].input), 0.0f, 0.0f)) == table[at].result ? 0 : 1;
+        }
+        PYCO_SCRIPT_CHECK(context, apart == 0 && rows > 0);
+    }
+    PYCO_SCRIPT_CHECK(context, untold < 100 && told > 200000);
+    // Zeros, infinities and NaNs, by the formula functions' table: -0.0 stays itself, and no other result has its sign.
+    PYCO_SCRIPT_CHECK(context, _same(core::math_scalar(math_function_t::sin, _f(0x80000000u), 0.0f, 0.0f), 0x80000000u) && _same(core::math_scalar(math_function_t::tan, _f(0x80000000u), 0.0f, 0.0f), 0x80000000u) &&
+                                   _same(core::math_scalar(math_function_t::cos, _f(0x80000000u), 0.0f, 0.0f), 0x3F800000u) && _same(core::math_scalar(math_function_t::log, 1.0f, 0.0f, 0.0f), 0x00000000u));
+    PYCO_SCRIPT_CHECK(context, _same(core::math_scalar(math_function_t::log2, _f(0x80000000u), 0.0f, 0.0f), 0xFF800000u) && _same(core::math_scalar(math_function_t::log, _f(0x80000001u), 0.0f, 0.0f), 0x7FC00000u) &&
+                                   _same(core::math_scalar(math_function_t::exp, _f(0xFF800000u), 0.0f, 0.0f), 0x00000000u) && _same(core::math_scalar(math_function_t::sin, _f(0x7F800000u), 0.0f, 0.0f), 0x7FC00000u));
+}
+
 void math_runs_with_no_fused_operation(test::context_t *context)
 {
     // x * x rounds to 1 + 2^-11 (the exact 1 + 2^-11 + 2^-24 is a tie to even), so dot((x, 1), (x, -(1 + 2^-11)))

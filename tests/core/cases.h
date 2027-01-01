@@ -148,6 +148,7 @@ void the_formula_functions_give_their_edge_table(pyco_script::test::context_t *c
 void radians_and_degrees_round_their_constants_once(pyco_script::test::context_t *context);
 void the_integer_functions_trap_as_division_does_and_keep_the_identity(pyco_script::test::context_t *context);
 void the_vector_functions_follow_their_formulas(pyco_script::test::context_t *context);
+void float32_functions_round_their_float64s(pyco_script::test::context_t *context);
 void math_runs_with_no_fused_operation(pyco_script::test::context_t *context);
 void the_float32_transcendentals_agree_with_the_auditors_sample(pyco_script::test::context_t *context);
 void the_matrix_functions_give_21s_examples(pyco_script::test::context_t *context);

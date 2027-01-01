@@ -12,8 +12,9 @@
 # - `run <release build> <log directory> [function...]`: builds pyco-script-exhaustive there first, through the gate,
 #   and stops when that fails (AQ310: a binary older than the objects fingerprinted would record old results under new
 #   code); then each function named (by default each without a full line that still stands) through the gate's
-#   `exhaustive` group, from a copy of the tool at a path of the run's own, under lldb with a limit; then the rows run
-#   of every function with a full line. The record (RECORD) is written after each run (AQ313), so a run that dies part
+#   `long-fuzz` group, last of all (plans/008-speed 06 W11), two threads each, from a copy of the tool at a path of the
+#   run's own, under lldb with a limit; then the rows run of every function with a full line. The record (RECORD) is
+#   written after each run (AQ313), so a run that dies part
 #   way keeps every line it finished and `run` again takes up at the first function without one. An evaluation object
 #   changed drops every line; the tables' object alone changed drops the rows lines. Each run's log is kept under
 #   KEPT (snapshots/exhaustive/, gitignored, in the tree, so a restart does not empty it) and its line names it relative
@@ -130,7 +131,7 @@ def check(build, path=RECORD):
 
 
 def _gated(logs, what, command, out):
-    gated = ["bash", os.path.join(HERE, "gated.sh"), os.path.join(logs, "gate.log"), what, "exhaustive", "1"]
+    gated = ["bash", os.path.join(HERE, "gated.sh"), os.path.join(logs, "gate.log"), what, "long-fuzz", "1"]
     with open(out, "w") as written:
         return subprocess.run(gated + command, stdin=subprocess.DEVNULL, stdout=written, stderr=subprocess.STDOUT).returncode
 
@@ -183,7 +184,7 @@ def run(build, logs, names):
         print(f"exhaustive: dropped: {reason}", flush=True)
     for name in names or [name for name in FUNCTIONS if name not in full]:
         out = os.path.join(logs, f"{name}.out")
-        _gated(logs, f"exhaustive {name}", _under_lldb(3600, tool, [name, "--threads=4"]), out)
+        _gated(logs, f"exhaustive {name}", _under_lldb(3600, tool, [name, "--threads=2"]), out)
         subprocess.run(["pkill", "-9", "-f", f"^{tool}( |$)"])
         match = FULL.search(open(out, encoding="utf-8", errors="replace").read())
         log, sha = _keep(out)

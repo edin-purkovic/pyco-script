@@ -55,13 +55,55 @@ namespace
         printf("};\n");
     }
 
+    uint64_t _inverse(uint64_t denominator)
+    {
+        return reference::quotient_rounded(reference::format_t::float64, reference::mode_t::nearest, 1, denominator);
+    }
+
+    // sin's and cos's coefficients as the quadrant chooses between them: a row each, sin's with a 0 for its eighth.
+    void _turn_coefficients(const uint64_t *cosine, const uint64_t *sine)
+    {
+        printf("\n// cos(r): 1 - r^2/2! + ... + r^16/16!, then sin(r): r - r^3/3! + ... + r^15/15!: the magnitudes from r^2 and r^3.\n"
+               "alignas(64) static const uint64_t MATH_TURN_COEFFICIENTS[2][8] = {\n");
+        for (uint32_t row = 0; row < 2; row++)
+        {
+            const uint64_t *denominators = row == 0 ? cosine : sine;
+            printf("    {\n");
+            for (uint32_t index = 0; index < 8; index++)
+            {
+                if (denominators[index] == 0)
+                {
+                    printf("        0x0000000000000000ull, // 0\n");
+                    continue;
+                }
+                printf("        0x%016llXull, // 1/%llu\n", static_cast<unsigned long long>(_inverse(denominators[index])), static_cast<unsigned long long>(denominators[index]));
+            }
+            printf("    },\n");
+        }
+        printf("};\n");
+    }
+
+    // pi/2 in three parts that a quarter turn's count multiplies: its nearest float64 cut in two, so that the first two
+    // products are exact, then the rest.
+    void _half_pi_parts()
+    {
+        const uint64_t nearest = _constant(reference::constant_t::half_pi, "pi/2");
+        const uint64_t first = nearest & ~((uint64_t{1} << 26) - 1);
+        double parts[2] = {};
+        memcpy(&parts[0], &nearest, sizeof(nearest));
+        memcpy(&parts[1], &first, sizeof(first));
+        const uint64_t second = _bits_of(parts[0] - parts[1]); // exact: the low 26 bits
+        const uint64_t rest = _decided(reference::constant_rest(_context, reference::constant_t::half_pi, nearest, 0), "pi/2's rest");
+        printf("// pi/2 in three parts, sin, cos and tan's short reduction: its nearest's high 27 bits, its low 26, then the rest.\n");
+        printf("static const uint64_t MATH_HALF_PI_PARTS[3] = {0x%016llXull, 0x%016llXull, 0x%016llXull};\n", static_cast<unsigned long long>(first), static_cast<unsigned long long>(second), static_cast<unsigned long long>(rest));
+    }
+
     void _coefficients(const char *name, const char *comment, const uint64_t *denominators, uint32_t count)
     {
         printf("\n// %s\nstatic const uint64_t %s[%u] = {\n", comment, name, count);
         for (uint32_t index = 0; index < count; index++)
         {
-            uint64_t bits = reference::quotient_rounded(reference::format_t::float64, reference::mode_t::nearest, 1, denominators[index]);
-            printf("    0x%016llXull, // 1/%llu\n", static_cast<unsigned long long>(bits), static_cast<unsigned long long>(denominators[index]));
+            printf("    0x%016llXull, // 1/%llu\n", static_cast<unsigned long long>(_inverse(denominators[index])), static_cast<unsigned long long>(denominators[index]));
         }
         printf("};\n");
     }
@@ -85,6 +127,8 @@ static int _float32()
     printf("constexpr uint64_t MATH_LN2_64_LOW = 0x%016llXull;\n",
            static_cast<unsigned long long>(_constant(reference::constant_t::ln2_sixty_fourth_low, "ln 2/64's low part")));
 
+    _half_pi_parts();
+
     uint64_t values[200];
     char what[64];
     for (uint32_t j = 0; j < 64; j++)
@@ -99,6 +143,11 @@ static int _float32()
         values[j - 192] = _function(reference::function_t::log, j / 256.0, what);
     }
     _table("MATH_LOG_TABLE", "log(j/256), j 192 to 384: the logarithms' reduction, m in [3/4, 3/2] near c = j/256.", values, 193, 192);
+    for (uint32_t j = 192; j <= 384; j++)
+    {
+        values[j - 192] = reference::quotient_rounded(reference::format_t::float64, reference::mode_t::nearest, 256, j);
+    }
+    _table("MATH_LOG_INVERSES", "256/j, j 192 to 384: 1/c, by which what m is past c is multiplied.", values, 193, 192);
     for (uint32_t k = 0; k <= 16; k++)
     {
         snprintf(what, sizeof(what), "atan(%u/16)", k);
@@ -110,6 +159,8 @@ static int _float32()
         fprintf(stderr, "pyco-script-math-tables: 2/pi's bits undecided\n");
         return 1;
     }
+    printf("\n// 2/pi, its first 53 bits: a quarter turn's count for the short reduction.\n");
+    printf("constexpr uint64_t MATH_TWO_OVER_PI_CUT = 0x%016llXull;\n", static_cast<unsigned long long>(_bits_of(static_cast<double>(values[0] >> 11) / 9007199254740992.0))); // 2^53
     printf("\n// 2/pi's binary fraction, 384 bits, the first word's top bit 2^-1: sin, cos and tan's reduction (Payne and Hanek).\n");
     printf("static const uint64_t MATH_TWO_OVER_PI[6] = {\n");
     for (uint32_t index = 0; index < 6; index++)
@@ -119,13 +170,12 @@ static int _float32()
     printf("};\n");
     static const uint64_t EXP[] = {2, 6, 24, 120};
     static const uint64_t LOG1P[] = {2, 3, 4, 5, 6};
-    static const uint64_t SIN[] = {6, 120, 5040, 362880, 39916800, 6227020800, 1307674368000};
+    static const uint64_t SIN[] = {6, 120, 5040, 362880, 39916800, 6227020800, 1307674368000, 0};
     static const uint64_t COS[] = {2, 24, 720, 40320, 3628800, 479001600, 87178291200, 20922789888000};
     static const uint64_t ATAN[] = {3, 5, 7, 9};
     _coefficients("MATH_EXP_COEFFICIENTS", "exp(s): 1 + s + s^2/2! + ... + s^5/5!, the coefficients of s^2 to s^5.", EXP, 4);
     _coefficients("MATH_LOG1P_COEFFICIENTS", "log1p(z): z - z^2/2 + z^3/3 - ... - z^6/6, the coefficients' magnitudes from z^2.", LOG1P, 5);
-    _coefficients("MATH_SIN_COEFFICIENTS", "sin(r): r - r^3/3! + ... + r^15/15!, the magnitudes from r^3.", SIN, 7);
-    _coefficients("MATH_COS_COEFFICIENTS", "cos(r): 1 - r^2/2! + ... + r^16/16!, the magnitudes from r^2.", COS, 8);
+    _turn_coefficients(COS, SIN);
     _coefficients("MATH_ATAN_COEFFICIENTS", "atan(u): u - u^3/3 + ... + u^9/9, the magnitudes from u^3.", ATAN, 4);
     return 0;
 }

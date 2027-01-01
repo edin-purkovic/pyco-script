@@ -1420,6 +1420,13 @@ namespace pyco_script
                 memcpy(elements + index * sizeof(int32_t), &bits, 4);
                 return;
             }
+            // A byte's here as well, not by _store_field: behind the question of the array's holders, an acquire, the
+            // way there and back is what a loop that fills an array of `bool` waits for (008/06 W19, `sieve`).
+            if (bytecode::scalar_size(static_cast<bytecode::type_t>(type)) == 1) [[likely]]
+            {
+                elements[index] = static_cast<uint8_t>(bits);
+                return;
+            }
             _store_field(_element_at(elements, index, type), type, bits);
         }
 

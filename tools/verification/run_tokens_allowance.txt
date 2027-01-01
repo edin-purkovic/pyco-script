@@ -1,17 +1,5 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 008-06-6 (plans/008-speed 06 W14): a float in a register worked on as two lanes, and a return's walk asked together
-cut 008-06-6
-<namespace>
-_binary
-_float32_binary
-_float32_in
-_float32_unary
-_floats_t
-_holds_nothing
-_is_float_operator
-_release_counted
-_unary
-_vector_fixed
-float32_lanes_t
-float32_scalars_t
+# 008-06-3 (plans/008-speed 06 W19): an element of one byte stored in the line
+cut 008-06-3
+_store_element_of

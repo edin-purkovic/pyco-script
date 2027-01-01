@@ -272,3 +272,68 @@ void whole_array_methods_do_what_their_loops_do(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_alike(context, row.text, row.name));
     }
 }
+
+// A program that stores narrow elements: at the first place, the middle and the last of an array alone, in one that
+// shares its storage until the store, by `push`, through a span and in a fixed array; `TERM` is `value` as an int.
+#define STORES(TYPE, ELEMENTS, STORED, TERM)                                                                          \
+    "put :: function(&mutable part span[" TYPE "], at int, value " TYPE ") {\n"                                       \
+    "    part[at] = value\n"                                                                                          \
+    "}\n"                                                                                                             \
+    "\n"                                                                                                              \
+    "main :: function() ([]" TYPE ", []" TYPE ", []" TYPE ", [5]" TYPE ", int) {\n"                                   \
+    "    stored := [" STORED "]\n"                                                                                    \
+    "    alone := [" ELEMENTS "]\n"                                                                                   \
+    "    for step in 0 ..< 3 {\n"                                                                                     \
+    "        alone[step * 2] = stored[step]\n"                                                                        \
+    "    }\n"                                                                                                         \
+    "    shared := alone\n"                                                                                           \
+    "    shared[1] = stored[3]\n"                                                                                     \
+    "    shared[3] = stored[4]\n"                                                                                     \
+    "    pushed := []" TYPE "{}\n"                                                                                    \
+    "    fixed := [5]" TYPE "{}\n"                                                                                    \
+    "    total := 0\n"                                                                                                \
+    "    for at in 0 ..< 5 {\n"                                                                                       \
+    "        value := shared[at]\n"                                                                                   \
+    "        pushed.push(alone[at])\n"                                                                                \
+    "        fixed[4 - at] = value\n"                                                                                 \
+    "        total += " TERM "\n"                                                                                     \
+    "    }\n"                                                                                                         \
+    "    put(&mutable pushed, 2, stored[4])\n"                                                                        \
+    "    return alone, shared, pushed, fixed, total\n"                                                                \
+    "}\n"
+
+// An element narrower than four bytes is stored as its own bytes, its neighbours as they were (008/06 W19: one byte's
+// has a way of its own in the VM).
+void narrow_elements_store_their_bytes_alone(test::context_t *context)
+{
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+    };
+    static const row_t ROWS[] = {
+        {"int8", STORES("int8", "int8(1), 2, 3, 4, 5", "int8(-1), 127, -128, -1, -7", "int(value)"),
+         "returned [-1, 2, 127, 4, -128], [-1, -1, 127, -7, -128], [-1, 2, -7, 4, -128], "
+         "[5]int8 { -128, -7, 127, -1, -1 }, -10"},
+        {"uint8", STORES("uint8", "uint8(1), 2, 3, 4, 5", "uint8(255), 128, 254, 255, 0", "int(value)"),
+         "returned [255, 2, 128, 4, 254], [255, 255, 128, 0, 254], [255, 2, 0, 4, 254], "
+         "[5]uint8 { 254, 0, 128, 255, 255 }, 892"},
+        {"bool", STORES("bool", "false, false, true, true, false", "true, true, true, true, false", "if value then 1 else 0"),
+         "returned [true, false, true, true, true], [true, true, true, false, true], [true, false, false, true, true], "
+         "[5]bool { true, false, true, true, true }, 4"},
+        {"int16", STORES("int16", "int16(1), 2, 3, 4, 5", "int16(-1), 32767, -32768, -256, 255", "int(value)"),
+         "returned [-1, 2, 32767, 4, -32768], [-1, -256, 32767, 255, -32768], [-1, 2, 255, 4, -32768], "
+         "[5]int16 { -32768, 255, 32767, -256, -1 }, -3"},
+        {"uint16", STORES("uint16", "uint16(1), 2, 3, 4, 5", "uint16(65535), 256, 255, 65280, 0", "int(value)"),
+         "returned [65535, 2, 256, 4, 255], [65535, 65280, 256, 0, 255], [65535, 2, 0, 4, 255], "
+         "[5]uint16 { 255, 0, 256, 65280, 65535 }, 131326"},
+    };
+    for (const row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, row.text, row.name));
+    }
+}
+
+#undef STORES

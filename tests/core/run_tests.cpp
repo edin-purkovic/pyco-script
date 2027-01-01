@@ -429,6 +429,7 @@ static const test::case_t CASES[] = {
     {"radians_and_degrees_round_their_constants_once", radians_and_degrees_round_their_constants_once},
     {"the_integer_functions_trap_as_division_does_and_keep_the_identity", the_integer_functions_trap_as_division_does_and_keep_the_identity},
     {"the_vector_functions_follow_their_formulas", the_vector_functions_follow_their_formulas},
+    {"float32_functions_round_their_float64s", float32_functions_round_their_float64s},
     {"math_runs_with_no_fused_operation", math_runs_with_no_fused_operation},
     {"the_float32_transcendentals_agree_with_the_auditors_sample", the_float32_transcendentals_agree_with_the_auditors_sample},
     {"the_matrix_functions_give_21s_examples", the_matrix_functions_give_21s_examples},

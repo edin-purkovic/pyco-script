@@ -904,7 +904,6 @@ static const exception_t TAN_EXCEPTIONS[] = {
     {0x3EA2FEF4u, 0x3EA8BC2Fu},
     {0x3F3C4790u, 0x3F67A1B8u},
     {0x4017205Bu, 0xBF7D5FBDu},
-    {0x40813988u, 0x3FA03481u},
     {0x408174DDu, 0x3FA29B31u},
     {0x40E67F59u, 0x3FA80C88u},
     {0x410B96A9u, 0xBF57D7C4u},
@@ -1106,7 +1105,6 @@ static const exception_t TAN_EXCEPTIONS[] = {
     {0xBEA2FEF4u, 0xBEA8BC2Fu},
     {0xBF3C4790u, 0xBF67A1B8u},
     {0xC017205Bu, 0x3F7D5FBDu},
-    {0xC0813988u, 0xBFA03481u},
     {0xC08174DDu, 0xBFA29B31u},
     {0xC0E67F59u, 0xBFA80C88u},
     {0xC10B96A9u, 0x3F57D7C4u},
@@ -1298,7 +1296,7 @@ static const exception_t TAN_EXCEPTIONS[] = {
     {0xFEC751ADu, 0x3E1CFCAEu},
     {0xFFFFFFFFu, 0x7FC00000u},
 };
-constexpr uint32_t TAN_EXCEPTION_COUNT = 404;
+constexpr uint32_t TAN_EXCEPTION_COUNT = 402;
 
 static const exception_t ASIN_EXCEPTIONS[] = {
     {0x39E89767u, 0x39E89767u},

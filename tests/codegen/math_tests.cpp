@@ -59,3 +59,42 @@ void math_programs_run_alike(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_alike(context, program.text, program.name));
     }
 }
+
+// `min`, `max`, `clamp`, `abs` and `-` of a `float` in the lanes (008/06 W22), each on another's result and through a
+// field, over NaNs, both zeros, infinities and subnormals: a result's bits, a NaN's apart, and whether it is one.
+void a_floats_bounds_run_alike_beside_arithmetic(test::context_t *context)
+{
+    static const char TEXT[] =
+        "body :: struct { speed float, mass float }\n"
+        "\n"
+        "bits :: function(x float) uint32 {\n"
+        "    return if x != x then 1 else bit_cast[uint32](x)\n"
+        "}\n"
+        "\n"
+        "mixed :: function(x float, y float, z float) uint32 {\n"
+        "    b := body { .speed = x, .mass = z }\n"
+        "    total := bits(min(x, y)) ^ rotate_left(bits(max(x, y)), 1) ^ rotate_left(bits(clamp(x, y, z)), 2)\n"
+        "    total ^= rotate_left(bits(-min(x, y)), 3) ^ rotate_left(bits(min(x, z) + y), 4) ^ rotate_left(bits(max(-x, y) * z), 5)\n"
+        "    total ^= rotate_left(bits(clamp(x + y, -z, z)), 6) ^ rotate_left(bits(abs(min(x, y))), 7) ^ rotate_left(bits(max(abs(x), -y)), 8)\n"
+        "    b.speed = clamp(-b.speed, y, b.mass)\n"
+        "    b.mass = min(b.speed, max(b.mass, -x))\n"
+        "    return total ^ rotate_left(bits(b.speed), 9) ^ rotate_left(bits(b.mass), 10)\n"
+        "}\n"
+        "\n"
+        "main :: function() (uint32, uint32, uint32, uint32, bool, bool) {\n"
+        "    edges := [uint32(0x00000000), 0x80000000, 0x00000001, 0x807FFFFF, 0x00800000, 0x3F800000, 0xBF800000, 0x40490FDB, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00001]\n"
+        "    total := uint32(0)\n"
+        "    for one in edges {\n"
+        "        for other in edges {\n"
+        "            for third in edges {\n"
+        "                total = wrapping_add(rotate_left(total, 5), mixed(bit_cast[float](one), bit_cast[float](other), bit_cast[float](third)))\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    zero := bit_cast[float](edges[0])\n"
+        "    below := bit_cast[float](edges[1])\n"
+        "    nan := bit_cast[float](edges[12])\n"
+        "    return total, bits(min(zero, below)), bits(max(below, zero)), bits(clamp(below, zero, zero)), bits(min(1.0, nan)) == 1, bits(clamp(1.0, nan, 2.0)) == 1\n"
+        "}\n";
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "a float's bounds beside arithmetic"));
+}

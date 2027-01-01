@@ -441,7 +441,8 @@ namespace pyco_script
         // A `float32`'s register is worked on whole, as two float lanes, where the compiler has them (core/lanes.h,
         // plans/008-speed 06 W14). The build that dispatches by a switch, the one for a compiler without GNU's
         // extensions, takes the scalar form, so both are built and run by the same cases. Only the rows that gained by
-        // it take it: a load, a store, a comparison, a conversion, a least and a greatest are as they were.
+        // it, beside another as much as by itself (W22), take it: a load, a store, a comparison and a conversion are as
+        // they were.
 #if PYCO_SCRIPT_FLOAT_LANES && !PYCO_SCRIPT_VM_SWITCH_DISPATCH
         using _floats_t = core::float32_lanes_t;
 #else
@@ -543,6 +544,11 @@ namespace pyco_script
             if constexpr (K == core::scalar_kind_t::float32 && _is_float_operator(E))
             {
                 *result = _float32_binary<E>(first_bits, second_bits);
+                return core::scalar_trap_t::none;
+            }
+            if constexpr (K == core::scalar_kind_t::float32 && (E == minimum || E == maximum))
+            {
+                *result = E == minimum ? _floats_t::minimum(first_bits, second_bits) : _floats_t::maximum(first_bits, second_bits);
                 return core::scalar_trap_t::none;
             }
             T first = core::from_bits<T>(first_bits);
@@ -1106,9 +1112,18 @@ namespace pyco_script
             else if constexpr (F == format_t::abcd)
             {
                 static_assert(E == core::operation_t::clamp, "abcd's one operation");
-                using T = _type_of<K>;
-                T clamped = core::clamp(core::from_bits<T>(registers[_b(word)]), core::from_bits<T>(registers[_c<F, P>(word, pc)]), core::from_bits<T>(registers[static_cast<uint8_t>(pc[1])]));
-                *written = core::to_bits(clamped);
+                const uint64_t value = registers[_b(word)];
+                const uint64_t low = registers[_c<F, P>(word, pc)];
+                const uint64_t high = registers[static_cast<uint8_t>(pc[1])];
+                if constexpr (K == core::scalar_kind_t::float32)
+                {
+                    *written = _floats_t::minimum(_floats_t::maximum(value, low), high);
+                }
+                else
+                {
+                    using T = _type_of<K>;
+                    *written = core::to_bits(core::clamp(core::from_bits<T>(value), core::from_bits<T>(low), core::from_bits<T>(high)));
+                }
                 return core::scalar_trap_t::none;
             }
             else if constexpr (F == format_t::abc_count)

@@ -201,3 +201,4 @@ void slots_that_ways_write_are_a_callers_share(pyco_script::test::context_t *con
 // whole_array_tests.cpp (plans/008-speed 06 V7)
 void whole_array_methods_do_what_their_loops_do(pyco_script::test::context_t *context);
 void narrow_elements_store_their_bytes_alone(pyco_script::test::context_t *context);
+void a_floats_bounds_run_alike_beside_arithmetic(pyco_script::test::context_t *context);

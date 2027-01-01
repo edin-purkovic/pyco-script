@@ -70,6 +70,8 @@ constexpr two_t _TWOS[] = {
     {"-", operation_t::subtract, scalars_t::subtract, lanes_t::subtract},
     {"*", operation_t::multiply, scalars_t::multiply, lanes_t::multiply},
     {"/", operation_t::divide, scalars_t::divide, lanes_t::divide},
+    {"min", operation_t::minimum, scalars_t::minimum, lanes_t::minimum},
+    {"max", operation_t::maximum, scalars_t::maximum, lanes_t::maximum},
 };
 
 static bool _one_holds(const one_t &one, uint64_t only)
@@ -104,6 +106,22 @@ static bool _two_hold(const two_t &two, uint64_t first, uint64_t second)
     return held;
 }
 
+// `clamp`, as the VM's row makes it: the greater of the value and the low end, and the lesser of that and the high one.
+static bool _clamp_holds(uint64_t value, uint64_t low, uint64_t high)
+{
+    uint64_t expected = 0;
+    const uint64_t operands[] = {value, low, high};
+    const bool evaluated = core::evaluate(operation_t::clamp, kind_t::float32, kind_t::float32, {operands, 3}, &expected) == core::scalar_trap_t::none;
+    const uint64_t lanes = lanes_t::minimum(lanes_t::maximum(value, low), high);
+    const bool held = evaluated && _alike(lanes, expected);
+    if (!held)
+    {
+        printf("clamp of %08llx, %08llx, %08llx: %016llx, by lanes %016llx\n", static_cast<unsigned long long>(value), static_cast<unsigned long long>(low), static_cast<unsigned long long>(high),
+               static_cast<unsigned long long>(expected), static_cast<unsigned long long>(lanes));
+    }
+    return held;
+}
+
 void a_floats_register_is_whole_by_lanes_as_by_one(test::context_t *context)
 {
     test::random_t random = {test::seed(context)};
@@ -134,6 +152,22 @@ void a_floats_register_is_whole_by_lanes_as_by_one(test::context_t *context)
             const uint64_t first = _drawn(&random);
             wrong += _two_hold(two, first, _drawn(&random)) ? 0 : 1;
         }
+    }
+    for (uint32_t value : _EDGES)
+    {
+        for (uint32_t low : _EDGES)
+        {
+            for (uint32_t high : _EDGES)
+            {
+                wrong += _clamp_holds(value, low, high) ? 0 : 1;
+            }
+        }
+    }
+    for (uint32_t round = 0; round < rounds; round++)
+    {
+        const uint64_t value = _drawn(&random);
+        const uint64_t low = _drawn(&random);
+        wrong += _clamp_holds(value, low, _drawn(&random)) ? 0 : 1;
     }
     PYCO_SCRIPT_CHECK(context, wrong == 0);
 }

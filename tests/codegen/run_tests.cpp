@@ -109,6 +109,7 @@ static const test::case_t CASES[] = {
     {"built_in_types_satisfy_by_their_methods", built_in_types_satisfy_by_their_methods},
     {"whole_array_methods_do_what_their_loops_do", whole_array_methods_do_what_their_loops_do},
     {"narrow_elements_store_their_bytes_alone", narrow_elements_store_their_bytes_alone},
+    {"a_floats_bounds_run_alike_beside_arithmetic", a_floats_bounds_run_alike_beside_arithmetic},
     {"the_ir_verifier_compares_no_value_holding_an_interface", the_ir_verifier_compares_no_value_holding_an_interface},
     {"a_bytecode_run_is_alike_only_whole", a_bytecode_run_is_alike_only_whole},
     {"codegen_emits_the_goldens", codegen_emits_the_goldens},

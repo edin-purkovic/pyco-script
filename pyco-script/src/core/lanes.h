@@ -47,6 +47,16 @@ namespace pyco_script
                 return to_bits(value(first) / value(second));
             }
 
+            static uint64_t minimum(uint64_t first, uint64_t second)
+            {
+                return to_bits(core::minimum(value(first), value(second)));
+            }
+
+            static uint64_t maximum(uint64_t first, uint64_t second)
+            {
+                return to_bits(core::maximum(value(first), value(second)));
+            }
+
             static uint64_t negate(uint64_t only)
             {
                 return to_bits(-value(only));
@@ -146,7 +156,51 @@ namespace pyco_script
                 return whole(lanes(first) / __builtin_shufflevector(lanes(second), floats_t{1.0f, 1.0f}, 0, 2));
             }
 
+            // 03's `min` and `max` are IEEE 754-2019's minimum and maximum, a NaN where either is one and -0.0 under
+            // 0.0: this target's instructions, for which the compilers have no operator. The second value goes first,
+            // as core's scalar form gives back the second of two NaNs.
+#if defined(__aarch64__)
+            static uint64_t minimum(uint64_t first, uint64_t second)
+            {
+                floats_t least;
+                __asm__("fmin %0.2s, %1.2s, %2.2s" : "=w"(least) : "w"(lanes(second)), "w"(lanes(first)));
+                return whole(least);
+            }
+
+            static uint64_t maximum(uint64_t first, uint64_t second)
+            {
+                floats_t greatest;
+                __asm__("fmax %0.2s, %1.2s, %2.2s" : "=w"(greatest) : "w"(lanes(second)), "w"(lanes(first)));
+                return whole(greatest);
+            }
+#else
+            static uint64_t minimum(uint64_t first, uint64_t second)
+            {
+                return float32_scalars_t::minimum(first, second);
+            }
+
+            static uint64_t maximum(uint64_t first, uint64_t second)
+            {
+                return float32_scalars_t::maximum(first, second);
+            }
+#endif
+
             // The lower lane's sign alone, since -0.0 above is another register.
+#if defined(__aarch64__)
+            static uint64_t negate(uint64_t only)
+            {
+                floats_t negated; // an instruction of one lane leaves 0.0 above it
+                __asm__("fneg %s0, %s1" : "=w"(negated) : "w"(lanes(only)));
+                return whole(negated);
+            }
+
+            static uint64_t absolute(uint64_t only)
+            {
+                floats_t cleared;
+                __asm__("fabs %s0, %s1" : "=w"(cleared) : "w"(lanes(only)));
+                return whole(cleared);
+            }
+#else
             static uint64_t negate(uint64_t only)
             {
                 return whole(reinterpret_cast<bits_t>(lanes(only)) ^ bits_t{0x80000000u, 0});
@@ -156,6 +210,7 @@ namespace pyco_script
             {
                 return whole(reinterpret_cast<bits_t>(lanes(only)) & bits_t{0x7FFFFFFFu, 0});
             }
+#endif
 
 #if defined(__clang__)
             static uint64_t square_root(uint64_t only)

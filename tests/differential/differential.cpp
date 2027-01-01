@@ -114,6 +114,25 @@ namespace pyco_script
             return true;
         }
 
+        static bool _is_float32_nan(uint64_t bits)
+        {
+            return bits >> 32 == 0 && (bits & 0x7FFFFFFFu) > 0x7F800000u;
+        }
+
+        // Whether the VM's result of `type` is the evaluator's: its bits, or for a `float32` a NaN each, since no
+        // program sees which NaN a result is (03) and a target's own instruction may give another (008/06 W22).
+        static bool _one_result(bytecode::type_t type, uint64_t one, uint64_t other)
+        {
+            return one == other || (type == bytecode::type_t::float32 && _is_float32_nan(one) && _is_float32_nan(other));
+        }
+
+        // The same of a value inside a struct or an array, whose type isn't asked: its bits, or a `float32`'s NaN that
+        // the VM has made quiet, which is the one bit.
+        static bool _one_leaf(uint64_t one, uint64_t other)
+        {
+            return one == other || (_is_float32_nan(one) && _is_float32_nan(other) && (one ^ other) == 0x00400000u);
+        }
+
         static bool _vm_trap(core::string_builder_t *out, uint32_t trap, source::range_t range, uint32_t function, uint32_t offset)
         {
             return _trap(out, trap, range, function) && core::append(out, core::text(" offset ")) && core::append_unsigned(out, offset);
@@ -151,7 +170,7 @@ namespace pyco_script
             {
                 for (uint32_t index = 0; alike && index < bytecode->results.count; index++)
                 {
-                    alike = bytecode->results.data[index] == results[index];
+                    alike = _one_result(bytecode->types.data[index], bytecode->results.data[index], results[index]);
                 }
                 if (!alike)
                 {
@@ -729,10 +748,14 @@ namespace pyco_script
                         area++;
                     }
                     bool alike = decoded && leaves.count == expected->area_leaves.count && text.count == expected->text.count && (text.count == 0 || memcmp(text.data, expected->text.data, text.count) == 0) &&
-                                 elements.count == expected->elements.count && (elements.count == 0 || memcmp(elements.data, expected->elements.data, sizeof(uint64_t) * elements.count) == 0);
+                                 elements.count == expected->elements.count;
+                    for (uint32_t index = 0; alike && index < elements.count; index++)
+                    {
+                        alike = _one_leaf(elements.data[index], expected->elements.data[index]);
+                    }
                     for (uint32_t index = 0; alike && index < leaves.count; index++)
                     {
-                        alike = leaves.data[index] == expected->area_leaves.data[index];
+                        alike = _one_leaf(leaves.data[index], expected->area_leaves.data[index]);
                     }
                     if (!decoded)
                     {

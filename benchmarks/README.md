@@ -70,6 +70,34 @@ gets.
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
   C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.
 
+## Beside C++
+
+The kernels of `m6-baseline.txt` as multiples of optimized C++'s time, on an Apple M4 Pro with nothing else running:
+
+| What the kernel does | Kernels | Times C++ |
+|---|---|---|
+| Arithmetic in a loop | `loops`, `primes`, `collatz`, `mandelbrot`, `hash`, `fib_iterative` | 2.4 to 9.7 |
+| Vectors, matrices and the fields of structs | `compositions`, `turrets`, `transforms`, `particles`, `nbody`, `flock` | 2.6 to 7.0 |
+| Calls of small functions | `calls_0` to `calls_16`, `calls_through`, `fib`, `tak` | 2.7 to 16 |
+| Calls in a cycle, and through an interface | `calls_kept`, `calls_through_kept`, `shapes`, `shapes_grown` | 9.2 to 13 |
+| Branches over an enum's cases | `states`, `chosen` | 15 to 24 |
+| Sorting, and a map of words | `sorted_keys`, `sorted_by`, `sorted_structs`, `words` | 1.3 to 8.4 |
+| Writing to arrays and growing them | `pushed`, `sieve`, `appended` | 5.1 to 9.6 |
+| A call from a script into its host, and an event | `host_numbers`, `host_struct`, `host_text`, `host_property`, `host_emit` | 4.0 to 12 |
+| A host's member called through an interface | `host_interface` | 18 |
+| A host that calls back into the script each round | `host_callback` | 62 |
+| Summing an array by a loop | `sum_for`, `sum_index`, `fixed_for`, `fixed_index`, `totals` | 46 to 69 |
+
+The kernels not named here, 9 of the 53, take 8.5 times C++'s time at most. `host_callback`'s
+C++ is one call through a pointer, and its script's a whole entry from the host.
+
+The C++ compiler turns the last row's loops into vector instructions that add several numbers at once and checks
+nothing. Beside C++ that checks each index and each overflow, as Pyco Script does, they take 6.6 to 8.4 times as
+long. An array's own `sum()` runs as one instruction of the VM and needs no such loop.
+
+M5's baseline has 45 of these 53 kernels. M6 runs them in 0.46 of its time, in the geometric mean. 40 of the 53 are
+within M6's aims beside C++.
+
 ## Beside GDScript
 
 Seventeen of the kernels in typed GDScript, `gdscript/kernels.gd`, each the same algorithm at the same size. The times

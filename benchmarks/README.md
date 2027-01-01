@@ -98,41 +98,51 @@ long. An array's own `sum()` runs as one instruction of the VM and needs no such
 M5's baseline has 45 of these 53 kernels. M6 runs them in 0.46 of its time, in the geometric mean. 40 of the 53 are
 within M6's aims beside C++.
 
-## Beside GDScript
+## Beside GDScript and Python
 
-Seventeen of the kernels in typed GDScript, `gdscript/kernels.gd`, each the same algorithm at the same size. The times
-are milliseconds on the same Apple M4 Pro, C++'s and Pyco Script's from `m6-baseline.txt`, GDScript's from the same
-hour. **Pyco Script is 6.8 times as fast in the geometric mean.**
+Seventeen of the kernels in typed GDScript, `gdscript/kernels.gd`, and in Python, `python/kernels.py`, each the same
+algorithm at the same size. The times are milliseconds on the same Apple M4 Pro, with nothing else running: C++'s and
+Pyco Script's from `m6-baseline.txt`, the others' from the same day. **In the geometric mean GDScript takes 6.8 times as
+long as Pyco Script, and Python 12 times.**
 
-| Kernel | C++ | Pyco Script | GDScript | GDScript / Pyco Script |
-|---|---|---|---|---|
-| `fib` | 14.25 | 91.26 | 2219.15 | 24.3 |
-| `loops` | 11.91 | 60.36 | 478.26 | 7.9 |
-| `primes` | 11.14 | 61.67 | 498.98 | 8.1 |
-| `collatz` | 16.26 | 151.66 | 859.06 | 5.7 |
-| `hash` | 18.17 | 42.79 | 309.23 | 7.2 |
-| `mandelbrot` | 15.02 | 88.09 | 488.80 | 5.5 |
-| `calls_0` | 16.34 | 43.72 | 1584.05 | 36.2 |
-| `sum_index` | 4.23 | 194.86 | 1370.26 | 7.0 |
-| `sum_for` | 4.37 | 203.78 | 1010.39 | 5.0 |
-| `pushed` | 16.19 | 81.93 | 303.21 | 3.7 |
-| `sieve` | 15.89 | 132.23 | 654.02 | 4.9 |
-| `particles` | 16.25 | 111.80 | 594.05 | 5.3 |
-| `transforms` | 10.86 | 56.85 | 207.67 | 3.7 |
-| `compositions` | 10.87 | 28.42 | 187.01 | 6.6 |
-| `nbody` | 16.32 | 113.30 | 648.58 | 5.7 |
-| `flock` | 15.72 | 109.58 | 695.21 | 6.3 |
-| `turrets` | 15.11 | 45.63 | 174.38 | 3.8 |
+| Kernel | C++ | Pyco Script | GDScript | Python | GDScript / Pyco Script | Python / Pyco Script |
+|---|---|---|---|---|---|---|
+| `fib` | 14.25 | 91.26 | 2219.15 | 562.18 | 24.3 | 6.2 |
+| `loops` | 11.91 | 60.36 | 478.26 | 728.88 | 7.9 | 12.1 |
+| `primes` | 11.14 | 61.67 | 498.98 | 541.92 | 8.1 | 8.8 |
+| `collatz` | 16.26 | 151.66 | 859.06 | 953.01 | 5.7 | 6.3 |
+| `hash` | 18.17 | 42.79 | 309.23 | 1143.53 | 7.2 | 26.7 |
+| `mandelbrot` | 15.02 | 88.09 | 488.80 | 550.63 | 5.5 | 6.3 |
+| `calls_0` | 16.34 | 43.72 | 1584.05 | 606.00 | 36.2 | 13.9 |
+| `sum_index` | 4.23 | 194.86 | 1370.26 | 1954.16 | 7.0 | 10.0 |
+| `sum_for` | 4.37 | 203.78 | 1010.39 | 1414.36 | 5.0 | 6.9 |
+| `pushed` | 16.19 | 81.93 | 303.21 | 549.41 | 3.7 | 6.7 |
+| `sieve` | 15.89 | 132.23 | 654.02 | 730.13 | 4.9 | 5.5 |
+| `particles` | 16.25 | 111.80 | 594.05 | 2834.71 | 5.3 | 25.4 |
+| `transforms` | 10.86 | 56.85 | 207.67 | 2111.40 | 3.7 | 37.1 |
+| `compositions` | 10.87 | 28.42 | 187.01 | 2373.63 | 6.6 | 83.5 |
+| `nbody` | 16.32 | 113.30 | 648.58 | 2194.26 | 5.7 | 19.4 |
+| `flock` | 15.72 | 109.58 | 695.21 | 1817.97 | 6.3 | 16.6 |
+| `turrets` | 15.11 | 45.63 | 174.38 | 269.94 | 3.8 | 5.9 |
 
-- **Godot 4.7 stable, headless, by the editor's binary.** That is a debug build with its checks, so an exported game is
-  faster than these times.
-- **Each script is typed, and a struct is a packed array for each of its fields,** the quickest way GDScript has. One
-  warm-up, then the least of three runs.
-- **Fifteen of the seventeen give the results checked in.** `nbody` and `turrets` differ in their last bits, since
-  GDScript's `float` has 64.
+- **One warm-up, then the least of three runs,** for both.
+- **GDScript: Godot 4.7 stable, headless, by the editor's binary.** That is a debug build with its checks, so an
+  exported game is faster than these times. Each script is typed, and a struct is a packed array for each of its fields,
+  the quickest way GDScript has.
+- **Python: CPython 3.14.2 from python.org, with no package.** Python has no vectors or matrices of its own, so those
+  kernels work on the components one by one. A package such as NumPy would do much of that work in C. `compositions` was
+  timed a minute after the others, beside three of them again, which came within 3% of their first times.
+- **The results are the ones checked in,** but for some last bits: GDScript's and Python's `float` has 64, so `nbody`
+  and `turrets` differ in GDScript, and in Python `flock` too. At full size Python's `transforms` and `compositions`
+  differ as well.
 
-By hand only: `<Godot's binary> --headless --script benchmarks/gdscript/kernels.gd`, from the repository's root, and
-with `-- check` after it each kernel once at the size that ctest runs, its result held to the one checked in.
+By hand only, from the repository's root. `check` runs each kernel once at the size that ctest runs, and holds its
+result to the one checked in:
+
+```sh
+<Godot's binary> --headless --script benchmarks/gdscript/kernels.gd [-- check]
+python3 benchmarks/python/kernels.py [check]
+```
 
 ## The guards
 

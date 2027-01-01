@@ -787,9 +787,10 @@ Rows no suite can check, on this machine or alone:
   5000, mandelbrot 500) on what macOS ships: JavaScriptCore's shell with its JIT off and on, `/usr/bin/python3` and
   `/usr/bin/ruby`, each result held to the C++ reference's, each time the least of three, the load printed. Never in
   ctest: its figures go in a stage's note beside `--benchmark`'s table.
-- **GDScript** (plans/008-speed 07): `benchmarks/gdscript/kernels.gd`, seventeen of the benchmarks in Godot's own
-  language, run by its binary (`benchmarks/README.md`, "Beside GDScript"). `-- check` holds each result to the one
-  checked in, but for the last bits of `nbody` and `turrets`. Never in ctest.
+- **GDScript and Python** (plans/008-speed 07): `benchmarks/gdscript/kernels.gd` and `benchmarks/python/kernels.py`,
+  seventeen of the benchmarks in Godot's own language, run by its binary, and in plain Python (`benchmarks/README.md`,
+  "Beside GDScript and Python"). `check` holds each result to the one checked in, but for the last bits of `nbody` and
+  `turrets`, and of `flock` in Python. Never in ctest.
 - **gcc.** The `gcc` preset, built and run after `brew install gcc` (pending the user's approval), the VM's computed
   goto among it: its uses marked `__extension__` must build warning-free under gcc's `-Wpedantic -Werror` too, and
   `pyco-script-vm-tests` print "the VM dispatches by computed goto".

@@ -64,11 +64,11 @@ move 0 0 0 baked,counted,fib_iterative,hosted,mandelbrot,shapes,sorted,sorted_by
 
 # A loop's round (008/01-3), first held there by its own figures: the add, the compare and the `step` it goes past, 22
 # instructions and 20 against a constant, where the three rows took 31; its one stack access is the budget's, `step`'s.
-round_less_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,matrices,nbody,wholes,words
+round_less_int32 0 0 0 arrays,baked,built,constants,counted,fib_iterative,hash,hosted,loops,mandelbrot,nbody,wholes,words
 round_less_int32_short 0 0 0 arrays,baked,chosen,flock,matrices,nbody,particles,shapes,states,totals,turrets,wholes
 round_less_int32_counted 0 0 0 counted,sorted,sorted_by  # 008/04-4: 23 instructions, where the round and the `call_inlined` after its step took 34
 round_array_load 0 0 0 arrays,sorted,totals,wholes  # 008/04-4: 30 instructions, where the round and the `array_load` after its step took 39
-round_array_element 0 0 0 shapes,sorted,sorted_by  # 008/04-4: 32 instructions, 41 before
+round_array_element 0 0 0 matrices,shapes,sorted,sorted_by  # 008/04-4: 32 instructions, 41 before
 round_array_element_mutable 0 0 0 chosen,nbody,particles,shapes,turrets  # 008/04-4: 42 instructions, 52 before
 add_float64 0 0 0 mandelbrot
 add_immediate_int32 0 0 0 collatz,constants,counted,hosted,mandelbrot,primes,shapes,sorted,states,totals,words
@@ -77,10 +77,10 @@ add_int32 0 0 0 arrays,batches,boundary,chosen,constants,counted,entries,fib,flo
 add_int64 0 0 0 loops
 address_field 0 0 0 chosen,nbody,particles,states
 address_of 0 0 0 batches,chosen,counted,shapes,states
-array_element 0 0 0 hosted,shapes,sorted,sorted_by,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
+array_element 0 0 0 hosted,matrices,shapes,sorted,sorted_by,words  # adrp 0 since 1a6e633 (1d), better, held, then 008/01-2: 1 0 0 before
 array_element_mutable 0 0 0 chosen,nbody,particles,shapes,turrets  # 008/04-2: 1 0 0 before, the same call; adrp 0 since 1a6e633 (1d), better, held
 array_load 0 0 0 arrays,sorted,totals,wholes  # 008/01-2: 1 0 0 before
-array_load_record 1 0 0 flock,matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 5 3 1 before
+array_load_record 1 0 0 flock,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 5 3 1 before
 array_push 0 0 0 arrays,sorted,sorted_by,totals,wholes  # 008/06-1: 30 instructions; 008/01-2: 1 0 0, 4 3 0 before
 array_push_record 1 0 0 built,chosen,flock,matrices,nbody,particles,shapes,sorted,sorted_by,states,turrets  # adrp 1 since 1a6e633 (1d): table base rebuilt, then 008/01-2: 3 2 1 before
 array_store 0 0 0 arrays,wholes  # 008/04-2: 1 0 0 before, the call that asks whether the array is its own

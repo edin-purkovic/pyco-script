@@ -7,8 +7,9 @@
 // payload apart (03); the VM takes the lanes where the compiler has them. internal.h includes this file after math.h;
 // include internal.h, not this.
 
-// GNU's vectors, which clang and GCC have.
-#if defined(__clang__) || defined(__GNUC__)
+// GNU's vectors, which clang and GCC have, on a target whose vectors work as its scalars do: a 32-bit ARM's take a
+// subnormal for zero.
+#if (defined(__clang__) || defined(__GNUC__)) && (defined(__aarch64__) || defined(__x86_64__))
 #define PYCO_SCRIPT_FLOAT_LANES 1
 #else
 #define PYCO_SCRIPT_FLOAT_LANES 0

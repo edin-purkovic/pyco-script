@@ -15,6 +15,9 @@
 // - **A case's payload read where its enum stands** (plans/008-speed 02 S15, S16): an `unpack_case` whose slot has no
 //   other maker and no reader past the block becomes that slot's binding in the enum, where nothing ends the enum's
 //   place before the last of them, by the same question. A case or a payload that its row has no room for is unpacked.
+// - **An array's element read where it stands** (plans/008-speed 06 W15): the same of a struct loaded from an array or
+//   a fixed array, whose slot becomes the element's binding, where nothing ends the array's place before the last of
+//   its readers. One that a copy alone takes away is loaded where that copy puts it instead.
 // - **A case made of its one scalar** where nothing touches the enum between: the payload's slot goes, and the scalar's
 //   store makes the case.
 // - **What nothing reads isn't made,** where making it can't trap, and nothing is copied onto itself.
@@ -81,7 +84,7 @@ namespace pyco_script
             core::array_t<_version_t> versions; // each slot's
             core::array_t<uint32_t> next;      // each access: the next one down of its slot's version
             core::array_t<uint32_t> reads;     // each copy that may be read past: its version's first access
-            core::array_t<uint32_t> last;      // each such copy: its version's last row, or UINT32_MAX for any other row
+            core::array_t<uint32_t> last;      // each such copy: its version's last row, and once it is a binding the last that reads in it; UINT32_MAX for any other row
             core::array_t<uint32_t> waits;     // rows that make a slot from nothing, which their own blocks don't read
             uint32_t walk;
             _held_t held[_HELD];
@@ -215,13 +218,15 @@ namespace pyco_script
             return {.slot = place.slot, .first_index = kept ? first : 0, .index_count = kept ? count : 0};
         }
 
-        // Every access of a version names its place in `place` from now on. The last of them.
-        static uint32_t _move(_forwarding_t *pass, uint32_t first, const access_t &place)
+        // Every access of a version of `slot` names its place in `place` from now on, but for one that a binding has
+        // named by where it stands already. The last of them.
+        static uint32_t _move(_forwarding_t *pass, uint32_t first, uint32_t slot, const access_t &place)
         {
             uint32_t last = UINT32_MAX;
             for (uint32_t access = first; access != UINT32_MAX; access = pass->next.data[access])
             {
-                pass->rewrite->places.data[access] = _within(pass, place, _place(pass, access));
+                const access_t named = _place(pass, access);
+                pass->rewrite->places.data[access] = named.slot == slot ? _within(pass, place, named) : named;
                 last = access;
             }
             return last;
@@ -235,6 +240,28 @@ namespace pyco_script
                 found = pass->held[index].slot == slot ? index : UINT32_MAX;
             }
             return found;
+        }
+
+        // The slot that a place in `slot` is in at last, through each binding that isn't made yet: where one of those
+        // is not made after all, its slot is a copy that nothing writes.
+        static uint32_t _root_of(const _forwarding_t *pass, uint32_t slot)
+        {
+            uint32_t at = slot;
+            for (uint32_t held = _held_of(pass, at); held != UINT32_MAX; held = _held_of(pass, at))
+            {
+                at = pass->held[held].place.slot;
+            }
+            return pass->bound.root.data[at];
+        }
+
+        // Every binding that a place in `slot` lies in is read as far down as `last`.
+        static void _read_until(_forwarding_t *pass, uint32_t slot, uint32_t last)
+        {
+            for (uint32_t at = slot; pass->bound.binding.data[at] != UINT32_MAX; at = _container(&pass->bound, at).slot)
+            {
+                uint32_t *known = &pass->last.data[pass->bound.binding.data[at]];
+                *known = *known < last ? last : *known;
+            }
         }
 
         static void _let_go(_forwarding_t *pass, uint32_t index)
@@ -258,11 +285,20 @@ namespace pyco_script
 
         // ---- read where it stands -----------------------------------------------------------------------------------
 
-        // Whether a payload unpacked may be read in its enum's place instead: its slot has this maker alone, and the
-        // row has room for the case and the payload.
+        // Whether what a row takes out of a place may be read there instead, by a binding: its slot has this maker
+        // alone, and it is a payload whose case and bytes the row has room for, or an array's struct.
         static bool _may_stand(const _forwarding_t *pass, const instruction_t &row, uint32_t slot, uint32_t block)
         {
-            return row.immediate < CASES_IN_PLACE && structure(pass->program, pass->function->slots.data[slot].type).bytes <= PAYLOAD_IN_PLACE && pass->makers.data[slot] == 1 && pass->home.data[slot] == block + 1;
+            const type_t type = pass->function->slots.data[slot].type;
+            const bool may = row.opcode == opcode_t::unpack_case ? row.immediate < CASES_IN_PLACE && structure(pass->program, type).bytes <= PAYLOAD_IN_PLACE :
+                                                                   (row.opcode == opcode_t::array_load_record || row.opcode == opcode_t::fixed_load_record) && is_structure(type);
+            return may && pass->makers.data[slot] == 1 && pass->home.data[slot] == block + 1;
+        }
+
+        // Whether one copy alone reads what a version holds, and takes it whole.
+        static bool _is_taken_whole(const _forwarding_t *pass, const _version_t &version)
+        {
+            return version.first != UINT32_MAX && version.nearest == version.last && pass->function->instructions.data[version.last].opcode == opcode_t::copy && _place(pass, version.first).index_count == 0;
         }
 
         // Which of a block's copies make a slot that rows of the block alone read, and which those are.
@@ -281,7 +317,8 @@ namespace pyco_script
                         continue;
                     }
                     _version_t *version = _version(pass, slot);
-                    if ((held.opcode == opcode_t::copy || (held.opcode == opcode_t::unpack_case && _may_stand(pass, held, slot, block))) && !version->changes && !version->lends && _stays(pass, *version, slot, block))
+                    const bool stands = held.opcode != opcode_t::copy && _may_stand(pass, held, slot, block) && (held.opcode == opcode_t::unpack_case || !_is_taken_whole(pass, *version));
+                    if ((held.opcode == opcode_t::copy || stands) && !version->changes && !version->lends && _stays(pass, *version, slot, block))
                     {
                         pass->reads.data[instruction - 1] = version->first;
                         pass->last.data[instruction - 1] = version->last;
@@ -344,21 +381,25 @@ namespace pyco_script
                 for (uint32_t index = pass->held_count; index > 0; index--)
                 {
                     const _held_t copy = pass->held[index - 1];
-                    // A payload's binding pins its enum until the last of its readers, that one too.
-                    const bool stands = function->instructions.data[copy.copy].opcode == opcode_t::unpack_case;
+                    // A binding pins its enum or its array until the last of its readers, that one too.
+                    const opcode_t opcode = function->instructions.data[copy.copy].opcode;
+                    const bool stands = opcode != opcode_t::copy;
                     const bool leaves = copy.last == instruction && !stands ? _may_read(pass, held, copy) : _leaves(pass, held, copy.place);
                     if (leaves && copy.last == instruction && stands)
                     {
                         const uint32_t place = function->instructions.data[copy.copy].first_access + 1;
-                        pass->rewrite->turned.data[copy.copy].opcode = opcode_t::case_reference;
+                        pass->rewrite->turned.data[copy.copy].opcode = opcode == opcode_t::unpack_case ? opcode_t::case_reference : opcode_t::element_reference;
                         pass->rewrite->elements.data[copy.slot] = 1;
                         pass->rewrite->places.data[place] = copy.place;
+                        pass->last.data[copy.copy] = copy.last;
+                        _read_until(pass, copy.place.slot, copy.last);
                         pass->bound.binding.data[copy.slot] = copy.copy;
-                        pass->bound.root.data[copy.slot] = pass->bound.root.data[copy.place.slot];
+                        pass->bound.root.data[copy.slot] = _root_of(pass, copy.place.slot);
                     }
                     else if (leaves && copy.last == instruction)
                     {
-                        _move(pass, pass->reads.data[copy.copy], copy.place);
+                        _move(pass, pass->reads.data[copy.copy], copy.slot, copy.place);
+                        _read_until(pass, copy.place.slot, copy.last);
                         pass->rewrite->removed.data[copy.copy] = 1;
                     }
                     if (!leaves || copy.last == instruction)
@@ -370,12 +411,12 @@ namespace pyco_script
                 {
                     continue;
                 }
-                // A source that a copy made is where that one's stands. One in a payload that may be bound stays there,
-                // and the payload's readers reach as far as its copy's.
+                // A source that a copy made is where that one's stands. One in a payload or an element that may be
+                // bound stays there, and that one's readers reach as far as its copy's.
                 const uint32_t slot = _place(pass, held.first_access).slot;
                 access_t source = _place(pass, held.first_access + 1);
                 const uint32_t made = _held_of(pass, source.slot);
-                const bool bound = made != UINT32_MAX && function->instructions.data[pass->held[made].copy].opcode == opcode_t::unpack_case;
+                const bool bound = made != UINT32_MAX && function->instructions.data[pass->held[made].copy].opcode != opcode_t::copy;
                 source = made != UINT32_MAX && !bound ? _within(pass, pass->held[made].place, source) : source;
                 if (source.slot != slot && source.index_count <= _STEPS)
                 {
@@ -530,7 +571,7 @@ namespace pyco_script
                         if (whole && _may_make(pass, made, index, copy.place))
                         {
                             pass->next.data[access] = version->first;
-                            const uint32_t last = _move(pass, access, copy.place);
+                            const uint32_t last = _move(pass, access, slot, copy.place);
                             pass->rewrite->removed.data[copy.copy] = 1;
                             // They are that slot's from now on, where its makings are told apart.
                             if (_is_made(pass, copy.place.slot))
@@ -585,9 +626,12 @@ namespace pyco_script
                     {
                         _hold(pass, {.copy = instruction - 1, .slot = place.slot, .last = instruction - 1, .place = to, .rests = rests});
                     }
-                    const touch_t touch = touch_of(pass->program, function, made, index - 1);
-                    _join(pass, version, instruction - 1, access, touch);
                     const uint32_t found = _held_of(pass, place.slot);
+                    // A row that is a binding now lends the slot past the copy that takes it away, where it lasts so
+                    // far.
+                    const bool lent = found != UINT32_MAX && pass->rewrite->turned.data[instruction - 1].opcode != made.opcode && operation_info(pass->rewrite->turned.data[instruction - 1].opcode).form == form_t::element_reference &&
+                                      pass->last.data[instruction - 1] > pass->held[found].copy;
+                    _join(pass, version, instruction - 1, access, lent ? touch_t::binds : touch_of(pass->program, function, made, index - 1));
                     if (found != UINT32_MAX && version->lends)
                     {
                         _let_go(pass, found);

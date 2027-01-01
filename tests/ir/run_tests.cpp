@@ -107,6 +107,7 @@ static const test::case_t CASES[] = {
     {"one_functions_passes_leave_nothing_to_the_next", one_functions_passes_leave_nothing_to_the_next},
     {"forwarding_takes_copies_out", forwarding_takes_copies_out},
     {"a_slot_is_made_on_the_way_that_needs_it", a_slot_is_made_on_the_way_that_needs_it},
+    {"a_struct_is_read_where_its_array_stands", a_struct_is_read_where_its_array_stands},
     {"a_payload_is_bound_where_its_enum_stands", a_payload_is_bound_where_its_enum_stands},
     {"a_row_names_the_first_cases_of_an_enum", a_row_names_the_first_cases_of_an_enum},
     {"the_verifier_holds_a_payloads_binding", the_verifier_holds_a_payloads_binding},

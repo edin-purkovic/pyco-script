@@ -175,6 +175,9 @@ void an_inline_function_is_named_after_what_holds_it(pyco_script::test::context_
 void the_dump_shows_large_constants(pyco_script::test::context_t *context);
 void a_types_parts_apart_are_what_it_holds(pyco_script::test::context_t *context);
 
+// forwarding_tests.cpp: an array's struct bound where it stands (plans/008-speed 06 W15).
+void a_struct_is_read_where_its_array_stands(pyco_script::test::context_t *context);
+
 // case_tests.cpp: a case's payload bound and made where it lies (plans/008-speed 02 S15, S16).
 void a_payload_is_bound_where_its_enum_stands(pyco_script::test::context_t *context);
 void a_row_names_the_first_cases_of_an_enum(pyco_script::test::context_t *context);

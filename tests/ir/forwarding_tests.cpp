@@ -141,3 +141,77 @@ void a_slot_is_made_on_the_way_that_needs_it(test::context_t *context)
         core::destroy(&text);
     }
 }
+
+void a_struct_is_read_where_its_array_stands(test::context_t *context)
+{
+    // `own` has an array, one in a struct, structs with one each and a fixed one; `lent` two that its caller lent. In
+    // `top` each array and enum of `mid` has another of its type at the same field of `mid`'s first one, which is where
+    // a place moved into its copy's source twice would lie (AQ841).
+    using ir::opcode_t;
+    const pass_shape_t SHAPES[] = {
+        {"a struct read", "own", "    p := all[i]\n    return p.x * 10 + p.y", opcode_t::element_reference, 1, 0},
+        {"a struct read, and none copied", "own", "    p := all[i]\n    return p.x * 10 + p.y", opcode_t::array_load_record, 0, 1},
+        {"one with a string", "own", "    p := named[i]\n    return p.name.length() + p.n", opcode_t::array_load_record, 0, 1},
+        {"two of one array", "own", "    p := all[i]\n    q := all[j]\n    return p.x * 10 + q.y", opcode_t::array_load_record, 0, 2},
+        {"a fixed array's", "own", "    p := cells[i]\n    return p.x * 10 + p.y", opcode_t::fixed_load_record, 0, 1},
+        {"one of an array in a struct", "own", "    p := h.all[i]\n    return p.x * 10 + p.y + h.n", opcode_t::array_load_record, 0, 1},
+        {"one of an array in an array's struct", "own", "    p := holders[i].all[j]\n    return p.x * 10 + p.y", opcode_t::array_load_record, 0, 1},
+        {"each round's of a loop by value", "own", "    total := 0\n    for p in all { total = total * 3 + p.x - p.y }\n    return total", opcode_t::array_load_record, 0, 1},
+        {"each round's of a loop by value, lent beside its array, which is written", "own", "    total := 0\n    for p in all { total += put(p, &mutable all) + p.y }\n    return total", opcode_t::array_load_record, 0, 1},
+        {"one of a call's array, read twice", "own", "    p := made(3, 7)[i]\n    return p.x * 10 + p.y", opcode_t::array_load_record, 0, 1},
+        {"its array written after its last use", "own", "    p := all[i]\n    n := p.x * 10 + p.y\n    all[i] = spot { .x = n, .y = j }\n    return n + all[i].x", opcode_t::array_load_record, 0, 1},
+        {"its array written before its last use", "own", "    p := all[i]\n    all[i] = spot { .x = 7, .y = j }\n    return p.x + all[i].x", opcode_t::array_load_record, 1, 1},
+        {"another element written before its last use", "own", "    p := all[i]\n    all[j] = spot { .x = 7, .y = j }\n    return p.x + all[j].x", opcode_t::array_load_record, 1, 1},
+        {"a field of the element written before its last use", "own", "    p := all[i]\n    all[i].x = 9\n    return p.x + all[i].x", opcode_t::array_load_record, 1, 1},
+        {"its array grown before its last use", "own", "    p := all[i]\n    all.push(spot{})\n    return p.x + all.length()", opcode_t::array_load_record, 1, 1},
+        {"another array grown before its last use", "own", "    p := all[i]\n    more.push(spot{})\n    return p.x + more.length()", opcode_t::array_load_record, 0, 1},
+        {"an array that shares its storage grown before its last use", "own", "    twin := all\n    p := all[i]\n    twin.push(spot { .x = 5, .y = 5 })\n    twin[i].x = 8\n    return p.x + twin.length() + twin[i].x", opcode_t::array_load_record, 0, 1},
+        {"a variable given two elements in turn", "own", "    p := all[i]\n    n := p.x\n    p = all[j]\n    return n * 10 + p.y", opcode_t::array_load_record, 2, 2},
+        {"the copy written", "own", "    p := all[i]\n    p.x += 1\n    return p.x * 10 + all[i].x", opcode_t::array_load_record, 1, 1},
+        {"the copy read past its block", "own", "    p := all[i]\n    if i < j { return p.x }\n    return p.y", opcode_t::array_load_record, 1, 1},
+        {"one copied into a struct", "own", "    h.at = all[i]\n    return h.at.x * 10 + h.at.y", opcode_t::array_load_record, 1, 1},
+        {"one put on another array", "own", "    more.push(all[i])\n    return more[more.length() - 1].x", opcode_t::array_load_record, 0, 2},
+        {"one put on its own array", "own", "    all.push(all[i])\n    return all[all.length() - 1].x", opcode_t::array_load_record, 1, 2},
+        {"one of an array in a copy, which one row reads last beside it", "own", "    one := top.mid\n    p := one.all[i]\n    return both(p, one.all)", opcode_t::array_load_record, 0, 1},
+        {"one of a fixed array in a copy, which one row reads last beside it", "own", "    one := top.mid\n    p := one.cells[i]\n    return both(p, one.all) + one.cells[j].x", opcode_t::fixed_load_record, 0, 1},
+        {"a payload of an enum in a copy, which one row reads last beside it", "own", "    one := top.mid\n    return match one.e {\n        .it(m) => both(m, one.all)\n    }", opcode_t::case_reference, 1, 0},
+        {"one of a payload's array, which one row reads last beside it", "own", "    if held is .some(kept, n) {\n        p := kept[i]\n        return both(p, kept) + n\n    }\n    return 0", opcode_t::array_load_record, 0, 1},
+        {"one of an array in a struct of an array, which is made anew before its last use", "own", "    q := holders[i]\n    p := q.all[j]\n    first := q.n\n    fresh := several(3)\n    total := p.x * 10 + p.y + first\n    holders = fresh\n    if total > 5 { return total * 100 + holders.length() }\n    return holders[0].n", opcode_t::array_load_record, 0, 2},
+        {"one in a struct that another variable takes and writes before its last use", "own", "    q := lone(3)\n    p := q.all[i]\n    x := q\n    x.all[i].x = 7\n    return p.x * 100 + x.all[i].x", opcode_t::array_load_record, 0, 1},
+        {"one in a struct that another variable takes and writes after its last use", "own", "    q := lone(3)\n    p := q.all[i]\n    n := p.x\n    x := q\n    x.all[i].x = 7\n    return n * 100 + x.all[i].x", opcode_t::array_load_record, 0, 1},
+        {"a struct that another variable takes once what is read in it is done with, made there", "lent", "    q := lone(3)\n    p := q.all[i]\n    n := p.x\n    x := q\n    x.all[i].x = 7\n    return n * 100 + x.all[i].x", opcode_t::copy, 0, 1},
+        {"one of an array in a struct of an array that another variable takes and writes", "own", "    q := several(3)\n    r := q[i]\n    p := r.all[j]\n    x := q\n    x[i].all[j].x = 7\n    return p.x * 100 + x[i].all[j].x", opcode_t::array_load_record, 0, 2},
+        {"a payload of an enum that another variable takes and writes before its last use", "own", "    q := sole(5)\n    match q {\n        .it(m) => {\n            x := q\n            x = only.it(spot { .x = 1, .y = j })\n            return m.x * 100 + seen(x)\n        }\n    }", opcode_t::case_reference, 1, 0},
+        {"one of a payload's array, its enum made anew before its last use", "own", "    if held is .some(kept, _) {\n        p := kept[i]\n        fresh := drawn(2)\n        total := p.x * 10 + p.y\n        held = fresh\n        return total * 100 + size(held)\n    }\n    return 0", opcode_t::array_load_record, 0, 1},
+        {"one of a caller's array", "lent", "    p := all[i]\n    return p.x * 10 + p.y", opcode_t::array_load_record, 0, 1},
+        {"one of a caller's array, past a call that isn't lent it", "lent", "    p := all[i]\n    n := sum(more)\n    return p.x * 10 + n", opcode_t::array_load_record, 0, 1},
+        {"one of a caller's array, past a call that writes it", "lent", "    p := all[i]\n    n := grown(&mutable all, 3)\n    return p.x * 10 + n", opcode_t::array_load_record, 1, 1},
+        {"one of a caller's array, lent beside it", "lent", "    p := all[i]\n    return both(p, all) + p.y", opcode_t::array_load_record, 0, 1},
+        {"one of a caller's array, lent beside it to be written", "lent", "    p := all[i]\n    return put(p, &mutable all) + p.y", opcode_t::array_load_record, 1, 1},
+    };
+    const shaped_program_t program = {
+        .head = "spot :: struct { x int, y int }\n\ntag :: struct { name string, n int }\n\nholder :: struct { all []spot, at spot, n int }\n\n"
+                "one_of :: enum { some(kept []spot, n int), nothing }\n\nonly :: enum { it(at spot) }\n\nlow :: struct { n int, all []spot, e only, cells [4]spot }\n\nmid :: struct { low low, all []spot, e only, cells [4]spot }\n\nwhole :: struct { mid mid, n int }\n\n"
+                "size :: function(&v one_of) int {\n    return match v {\n        .some(all, n) => sum(all) + n\n        .nothing => 0\n    }\n}\n\n"
+                "several :: function(count int) []holder {\n    list := []holder{}\n    for index in 0 ..< count { list.push(holder { .all = made(2, 13), .at = spot{}, .n = index }) }\n    return list\n}\n\n"
+                "lone :: function(count int) holder {\n    return holder { .all = made(count, 5), .at = spot{}, .n = count }\n}\n\n"
+                "sole :: function(count int) only {\n    return only.it(spot { .x = count, .y = count * 2 })\n}\n\nseen :: function(&v only) int {\n    return match v {\n        .it(m) => m.x * 10 + m.y\n    }\n}\n\n"
+                "drawn :: function(count int) one_of {\n    return if count > 0 then one_of.some(made(count, 9), count) else one_of.nothing\n}\n\n"
+                "made :: function(count int, apart int) []spot {\n    list := []spot{}\n    for index in 0 ..< count { list.push(spot { .x = index * apart, .y = index + apart }) }\n    return list\n}\n\n"
+                "sum :: function(&all []spot) int {\n    total := 0\n    for &one in all { total += one.x + one.y * 2 }\n    return total\n}\n\n"
+                "grown :: function(&mutable all []spot, more int) int {\n    for index in 0 ..< more { all.push(spot { .x = index, .y = more }) }\n    all[0].x += 50\n    all[1].x += 50\n    return all.length()\n}\n\n"
+                "both :: function(&one spot, &all []spot) int {\n    return one.x * 100 + sum(all)\n}\n\n"
+                "put :: function(&one spot, &mutable all []spot) int {\n    all.push(one)\n    return one.x + grown(&mutable all, 2)\n}\n\n"
+                "lent :: function(&mutable all []spot, &mutable more []spot, i int, j int) int {\n",
+        .middle = "\n}\n\nown :: function(i int, j int) int {\n"
+                  "    all := made(4, 3)\n    more := made(2, 5)\n    h := holder { .all = made(3, 7), .at = spot{}, .n = 2 }\n    holders := [h, holder { .all = made(3, 9), .at = spot{}, .n = 3 }]\n"
+                  "    named := [tag { .name = \"ab{i}\", .n = 4 }, tag { .name = \"abc{j}\", .n = 5 }]\n    cells := [3]spot{}\n    cells[i] = spot { .x = i + 3, .y = j }\n"
+                  "    held := drawn(3 - i)\n    under := low { .n = 1, .all = made(3, 11), .e = only.it(spot { .x = 70, .y = 1 }), .cells = [4]spot{} }\n"
+                  "    top := whole { .mid = mid { .low = under, .all = made(4, 3), .e = only.it(spot { .x = 5, .y = 2 }), .cells = [4]spot{} }, .n = 4 }\n    top.mid.cells[i] = spot { .x = 8, .y = i }\n",
+        .end = "\n}\n\nmain :: function() (int, int, int, int) {\n    given := made(4, 3)\n    beside := made(3, 2)\n"
+               "    return own(0, 1), own(1, 0), lent(&mutable given, &mutable beside, 1, 0), lent(&mutable given, &mutable beside, 0, 1)\n}\n",
+        .own = "    _ = all\n    _ = more\n    _ = h\n    _ = holders\n    _ = named\n    _ = cells\n    _ = held\n    _ = top\n    return i + j",
+        .lent = "    return sum(all) + sum(more) + i + j",
+    };
+    check_shapes(context, program, {SHAPES, PYCO_SCRIPT_COUNT_OF(SHAPES)}, ir::pass_t::forwarding);
+}
